@@ -140,6 +140,36 @@ func BuildInputs(facts raw.CapacityFacts, w window.Window, windowDigest string) 
 				gap(file.Repository, file.Revision+":"+file.Path, file.Unavailable)
 			}
 		}
+		// Which act cancelled a cancelled run is evidence the policy reads from these records: a
+		// record not read is named, never taken as no cancellation.
+		for _, run := range r.Runs {
+			jobs, read := r.Jobs[run.ID]
+			if !read {
+				continue
+			}
+			for _, job := range jobs {
+				if _, actor := raw.CancelActOf(run, job); !actor || !job.Ran() {
+					continue
+				}
+				subject := fmt.Sprintf("job %d cancellation log", job.ID)
+				if log, held := r.CancelLogs[job.ID]; !held {
+					gap(repo, subject, "not collected")
+				} else if log.Unavailable != "" {
+					gap(repo, subject, log.Unavailable)
+				}
+			}
+			if run.Conclusion != "cancelled" {
+				continue
+			}
+			subject := fmt.Sprintf("run %d cancellation diagnostics", run.ID)
+			if _, found := raw.CancelDiagnosticJob(run, jobs); !found {
+				gap(repo, subject, "no job of its attempt ran and concluded cancelled, so no check run's annotations were read")
+			} else if d, held := r.CancelDiagnostics[run.ID]; !held {
+				gap(repo, subject, "not collected")
+			} else if d.Unavailable != "" {
+				gap(repo, subject, d.Unavailable)
+			}
+		}
 	}
 	for _, occupancy := range in.OccupancyRepositories {
 		if r := in.Repositories[occupancy.Repository]; r == nil || r.Coverage == nil {
@@ -202,6 +232,22 @@ func (in Inputs) validate() error {
 				if job.ID < 1 || job.RunID != id || job.Attempt < 1 {
 					return fmt.Errorf("capacity inputs: invalid job %d of run %d", job.ID, id)
 				}
+			}
+		}
+		for id, log := range r.CancelLogs {
+			if err := log.Validate(); err != nil {
+				return fmt.Errorf("capacity inputs: %w", err)
+			}
+			if log.JobID != id {
+				return fmt.Errorf("capacity inputs: job %d's cancellation log is held as job %d's", log.JobID, id)
+			}
+		}
+		for id, d := range r.CancelDiagnostics {
+			if err := d.Validate(); err != nil {
+				return fmt.Errorf("capacity inputs: %w", err)
+			}
+			if d.RunID != id {
+				return fmt.Errorf("capacity inputs: run %d's cancellation diagnostic is held as run %d's", d.RunID, id)
 			}
 		}
 	}

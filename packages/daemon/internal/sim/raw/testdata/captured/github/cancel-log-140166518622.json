@@ -1,0 +1,28 @@
+{
+  "source_job_id": 140166518622,
+  "captured_at": "2026-12-07T04:36:31Z",
+  "original_sha256": "d27d9ab405db6efa24400ee0c90b900955f6948347ac6c4745aa012a1b603016",
+  "original_line_count": 248,
+  "lines": [
+    {
+      "line_number": 221,
+      "text": "2026-11-26T20:59:47.5305814Z \u001b[36;1m  echo \"run $id is the ci.yaml merge-group run of the group whose head is $before, and it has not completed: force-cancel it\"\u001b[0m"
+    },
+    {
+      "line_number": 222,
+      "text": "2026-11-26T20:59:47.5308335Z \u001b[36;1m  gh_wait_reset gh api --silent --method POST \"repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel\" ||\u001b[0m"
+    },
+    {
+      "line_number": 223,
+      "text": "2026-11-26T20:59:47.5310332Z \u001b[36;1m    echo \"::warning::force-cancel of run $id failed; it may have completed already\"\u001b[0m"
+    },
+    {
+      "line_number": 231,
+      "text": "2026-11-26T20:59:48.1068687Z pull request #4240 left the queue at 2026-11-26T20:59:36Z for reason 'failed_checks', out of the group whose head is 2f8e8185b6584eb72988314e9c90e2c0a60e9947"
+    },
+    {
+      "line_number": 232,
+      "text": "2026-11-26T20:59:48.6980656Z run 45891304040 is the ci.yaml merge-group run of the group whose head is 2f8e8185b6584eb72988314e9c90e2c0a60e9947, and it has not completed: force-cancel it"
+    }
+  ]
+}

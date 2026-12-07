@@ -77,9 +77,10 @@ func (f *fixture) serveCapacity(w http.ResponseWriter, r *http.Request) bool {
 // capacityOnly says whether a request is one a collection sends for the capacity facts alone,
 // which a collection that names no census repository never sends: the all-event runs listing,
 // a run's jobs, a job's log, the workflow list, a repository's whole pull request listing (by
-// its name or its numeric id), a pull request's commits, a head's check runs, a branch's
-// activity, a reviewer's permission and a file's contents. The event listings of runs, a pull
-// request, its timeline and the walk's reads of a base branch are a collection's own.
+// its name or its numeric id), a pull request's commits, a head's check runs, a check run's
+// annotations, a branch's activity, a reviewer's permission and a file's contents. The event
+// listings of runs, a pull request, its timeline and the walk's reads of a base branch are a
+// collection's own.
 func capacityOnly(sent request) bool {
 	p := sent.path
 	query, err := url.ParseQuery(sent.query)
@@ -91,8 +92,8 @@ func capacityOnly(sent request) bool {
 	}
 	return strings.Contains(p, "/actions/runs/") && strings.HasSuffix(p, "/jobs") || strings.Contains(p, "/actions/jobs/") ||
 		strings.HasSuffix(p, "/actions/workflows") || strings.Contains(p, "/pulls/") && strings.HasSuffix(p, "/commits") ||
-		strings.HasSuffix(p, "/check-runs") || strings.HasSuffix(p, "/activity") || strings.Contains(p, "/collaborators/") ||
-		strings.Contains(p, "/contents/")
+		strings.HasSuffix(p, "/check-runs") || strings.Contains(p, "/check-runs/") && strings.HasSuffix(p, "/annotations") ||
+		strings.HasSuffix(p, "/activity") || strings.Contains(p, "/collaborators/") || strings.Contains(p, "/contents/")
 }
 
 func censusPull(f *fixture, number int, state, closed, merged, updated string) string {

@@ -1,0 +1,20 @@
+{
+  "source_job_id": 146274141799,
+  "captured_at": "2026-12-07T02:41:24Z",
+  "original_sha256": "2c13467e2eff243205a9667ecb42ae5142b23ae03a9918b62df29f9482da3d5a",
+  "original_line_count": 280,
+  "lines": [
+    {
+      "line_number": 262,
+      "text": "2026-12-06T22:29:01.4242398Z run 47708988246 (gh-readonly-queue/main/pr-7500-1b5ea0a0e95e0f0ea3a019a7e8b59e53d5d09f5a) tested 70f3f0441942b336e6ab1db4e4d49e69f1c70f2b and is in_progress, and neither read names the branch at that head (first read: gone, second: gone): the queue removed that group, so its run tests a tree that will not land: cancel it"
+    },
+    {
+      "line_number": 263,
+      "text": "2026-12-06T22:29:01.4254804Z cancel 47708988246"
+    },
+    {
+      "line_number": 264,
+      "text": "2026-12-06T22:29:01.9077164Z cancelled 47708988246"
+    }
+  ]
+}

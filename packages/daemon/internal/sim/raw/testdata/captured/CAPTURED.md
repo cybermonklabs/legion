@@ -299,6 +299,55 @@ The original log digest is `f0c44ff808ee61f863fbb6d13ced2931499946706d5d315b9b12
 No other log line or full log file was retained.
 The raw workflow contents have Git blob SHA `04b3427cad8a9e0a3a98addc52e9d2d84dcf39f3`; their response SHA-256 is `24f9e6d8cc6e66b7c70f61dac7925d4f9d5d35a3212ce66c2f1d3d3d23052e4a`.
 
+### Cancellation evidence
+
+The files of the first table below are shape fixtures of 2026-12-06 and 2026-12-07, not observations of the scored November week: they hold the parsers and the collector to the real lines and annotations that name a cancelling act, and give no delay, count or mix of cancels of any recorded week.
+They were captured for the cancellation policy and copied from that capture whole, with its neutralization: an issue key became `ACME-<n>` wherever one appeared (none of these files holds one), user-entered free text (pull request titles, commit messages, repository descriptions) became `neutralized`, and the public repository, its Apps, commits, workflow paths, run, attempt and job ids, event names, times, conclusions, runner names and labels, job and step names, GitHub's cancel diagnostics and the cancelling acts' log lines were kept.
+No human user object appeared in these responses.
+Each time is `date -u +%FT%TZ` after its command finished, and each original SHA-256 is that of the command's whole stdout before compaction, neutralization or extraction; a log's is that of the whole log, which is not held here.
+
+| File under `github/` | Command | Captured UTC | Original SHA-256 |
+|---|---|---|---|
+| `cancel-log-146269995458.json` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/146269995458/logs`: the started act's job, `ci.yaml`'s `cancel-started` | 2026-12-07T02:38:55Z | `78cd7e899e1211f67189ca6d39c136823d7265ed8e24142426eefd4281f9beea` |
+| `cancel-log-146269988295.json` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/146269988295/logs`: a removal act's job whose call GitHub refused with 409 | 2026-12-07T02:38:56Z | `e2303626f2274144963050cb208283ac5299e341dc0a17f202d54e88c8925f42` |
+| `cancel-log-146326592723.json` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/146326592723/logs`: a removal act's job whose call GitHub accepted | 2026-12-07T02:38:57Z | `cdcebd6647b5b230365f14e69eb742f7df2b586acab6e054541e4d5badb602cc` |
+| `cancel-log-146274141799.json` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/146274141799/logs`: a removal act's job whose call GitHub accepted | 2026-12-07T02:41:24Z | `2c13467e2eff243205a9667ecb42ae5142b23ae03a9918b62df29f9482da3d5a` |
+| `annotations-146327568936.json` | `gh api --paginate 'repos/cybermonklabs/legion/check-runs/146327568936/annotations?per_page=100'`: a job of a `pull_request` run that a newer run of its concurrency group cancelled | 2026-12-07T02:38:58Z | `69b0ec185d51709fe261c5f3a57697e9a0057a22830cf34c4a5b01986de48cf6` |
+| `annotations-146265029866.json` | `gh api --paginate 'repos/cybermonklabs/legion/check-runs/146265029866/annotations?per_page=100'`: a job of the run the started act cancelled | 2026-12-07T02:38:59Z | `bbbf9578d3137bdf04f5a689aa98c42c65ceb089a3ff706468c649c637073264` |
+| `annotations-146324367019.json` | `gh api --paginate 'repos/cybermonklabs/legion/check-runs/146324367019/annotations?per_page=100'`: a job of a run a removal act cancelled | 2026-12-07T02:38:59Z | `51a0f176b4410837207b713d25deb60124e1885ce85f7391f913ce43409e5eba` |
+| `run-47708988246.json` | `gh api 'repos/cybermonklabs/legion/actions/runs/47708988246'`: the started act's run | 2026-12-07T02:38:29Z | `41cc756830ade8f1e693ab8d2d654ccd0c9d3a17462b29f434b8d5a43298c38d` |
+| `jobs-actor-47708988246.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47708988246/jobs?filter=all&per_page=100'` | 2026-12-07T02:38:35Z | `21d00cd41f3dc129b3e182e55d049d61108d88ebff0310b4f60d23f371db9f7f` |
+| `run-47708986669.json` | `gh api 'repos/cybermonklabs/legion/actions/runs/47708986669'`: the refused removal act's run | 2026-12-07T02:38:40Z | `e0af3e2dfb639d83524310fe6ceab5402de55d1f99c1145f052fe1ca938948d1` |
+| `jobs-actor-47708986669.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47708986669/jobs?filter=all&per_page=100'` | 2026-12-07T02:38:41Z | `bc224026c2a66cb2cb3775cbb02cf857cbffd1786174717e7b559e44efa2663e` |
+| `run-47726720661.json` | `gh api 'repos/cybermonklabs/legion/actions/runs/47726720661'`: an accepted removal act's run | 2026-12-07T02:38:42Z | `9f3927ab29a104a2fbdfbcd152eda532bc473091749cf78f969cbb0fc2fce378` |
+| `jobs-actor-47726720661.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47726720661/jobs?filter=all&per_page=100'` | 2026-12-07T02:38:42Z | `1f7382b404136e61e36a3b80021cdba6cff88c329b22ec1d55acadcc9e71bcf5` |
+| `run-47710288684.json` | `gh api 'repos/cybermonklabs/legion/actions/runs/47710288684'`: an accepted removal act's run | 2026-12-07T02:41:23Z | `c4bd0359e8b9c755f79d37f7cf370618036048bfb44ad012a18edfe0956c87c9` |
+| `jobs-actor-47710288684.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/47710288684/jobs?filter=all&per_page=100'` | 2026-12-07T02:41:22Z | `f7fbadadefde0e8e062057cbfdebd884c4740f4017a4e0877b73414c58516439` |
+
+A `cancel-log-*.json` file is an extract, not a GitHub response: the job, the capture time, the whole log's original digest and line count, and lines of the log, each with its one-based line number in the whole log; an extract of the table above holds only the lines that name a cancel's target or its refusal, and the dequeued act's extracts below hold more.
+No other line of a log and no whole log was retained.
+The tests build a log around an extract, its lines at their own numbers among unrelated ones, and hold the collector's filter to keeping exactly those lines.
+The run, jobs and annotations files are whole responses, each one compact JSON value a line; an annotations file less its last newline is the original response byte for byte, so its digest is the original's.
+
+#### The dequeued act of the scored week
+
+Until commit `2f88cf67c0` (#6266) deleted it on 2026-11-29, `.github/workflows/dequeued.yaml`'s `cancel-dequeued` job, on `pull_request_target` `dequeued`, cancelled a removed group's run; `merge-group-removed.yaml`, which that commit added, ran only from then on, so the removal cancels of the scored week of 2026-11-22 to 2026-11-29 are this act's.
+These four files are of that week: one run of the act that force-cancelled a run and one that cancelled nothing, each job's log extract, and the first run's object and jobs.
+They were found with GET reads alone: `gh api --paginate 'repos/cybermonklabs/legion/actions/workflows/dequeued.yaml/runs?created=2026-11-22..2026-11-29&per_page=100'`, with `--jq` printing each run's id, conclusion and creation time, returned 1,000 runs, the filtered-run ceiling, so it was a discovery sample and no inventory; of eight runs spread over it, each run's jobs (`gh api 'repos/cybermonklabs/legion/actions/runs/<run>/jobs?per_page=100'`) and its `cancel-dequeued` job's log were read, and two of the eight were kept, one that cancelled a run and one that cancelled nothing; the other six's removals were merges, which cancel nothing.
+
+| File under `github/` | Command | Captured UTC | Original SHA-256 |
+|---|---|---|---|
+| `cancel-log-140166518622.json` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/140166518622/logs`: run 45894967902 of 2026-11-26, pull request #4240 removed for `failed_checks`, which force-cancelled run 45891304040 and wrote no warning | 2026-12-07T04:36:31Z | `d27d9ab405db6efa24400ee0c90b900955f6948347ac6c4745aa012a1b603016` |
+| `cancel-log-141150277357.json` | `gh api --allow-escape-sequences repos/cybermonklabs/legion/actions/jobs/141150277357/logs`: run 46200144701 of 2026-11-28, pull request #5986 removed for `failed_checks`, whose group's run had completed, so it cancelled nothing | 2026-12-07T04:36:32Z | `c943de4dc37f09ccf6e9f91072168e4a1aa50c0c53921a6ef80d4a72779d0159` |
+| `run-45894967902.json` | `gh api 'repos/cybermonklabs/legion/actions/runs/45894967902'` | 2026-12-07T04:37:37Z | `4c1c3d552174ed96e5265ce83bd8bbdd5d55b2e411d23e6e1aa20eb0bc18708f` |
+| `jobs-actor-45894967902.json` | `gh api --paginate 'repos/cybermonklabs/legion/actions/runs/45894967902/jobs?filter=all&per_page=100'` | 2026-12-07T04:37:38Z | `dd99e71261f11ac7a16af7da4a6318009ed7708cd4dff6bfe9a6e65d8e147c38` |
+
+Each log extract keeps, of the step "Cancel the removed group's ci.yaml run", the act's own lines and lines of the runner's echo of the step's script, with their colour escapes, that hold the words of its decision, its call, its refusal's warning or its decision to cancel nothing: the evidence and the lines beside it that are no evidence.
+The first log's line 232 is the act's decision, and its call, which the act makes right after it and writes no line for, is silent: no warning followed, so the filter keeps the decision and a call inferred from it.
+The second log's lines name the removal and the group run that had completed, and the filter keeps none of them.
+The run and jobs responses were neutralized by the rules above: the issue key in the pull request's branch became `ACME-1`, the run's display title and its head commit's message became `neutralized`, and the head commit's author and committer became `person` and `person@example.invalid`; no key, type or array length was changed, and each is one compact JSON value a line.
+The two log extracts hold no issue key and no person and were not changed.
+
 
 ## Kinds with no line in 30 days
 

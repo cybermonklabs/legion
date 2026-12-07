@@ -60,6 +60,7 @@ var httpRoutes = []Route{
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/collaborators/{login}/permission"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/contents/{path}?ref={sha}"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"},
+	{System: GitHub, Pattern: "/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations?per_page=100"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/rules/branches/{branch}"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/rulesets/{id}"},
 	{System: GitHub, Pattern: "/repos/{owner}/{repo}/rulesets/{id}/history"},

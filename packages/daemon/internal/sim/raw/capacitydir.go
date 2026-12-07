@@ -25,6 +25,15 @@ const (
 	LatestCheckRunsDir = "checks"
 )
 
+// The cancellation evidence of a repository, each in a directory of its own under the
+// repository's capacity directory: CancelLogsDir holds the kept lines of each actor job's log
+// (CancelLog, `<job id>.json`), and CancelDiagnosticsDir the kept annotations of one job's check
+// run of each cancelled run (CancelDiagnostics, `<run id>.json`).
+const (
+	CancelLogsDir        = "cancel-logs"
+	CancelDiagnosticsDir = "cancel-diagnostics"
+)
+
 type OccupancyRepository struct {
 	Repository string    `json:"repository"`
 	From       time.Time `json:"from"`
@@ -43,22 +52,26 @@ type CapacityCoverage struct {
 // CapacityRepository retains source facts, not workflow-selection or readiness
 // verdicts. A missing map entry differs from a successfully read empty listing.
 // CheckRuns holds each head's filter=all listing (CheckRunsDir) and nothing else.
+// CancelLogs holds each actor job's kept log lines by job id, and CancelDiagnostics
+// each cancelled run's kept check-run annotations by run id.
 type CapacityRepository struct {
-	Coverage      *CapacityCoverage         `json:"coverage"`
-	DefaultBranch string                    `json:"default_branch"`
-	Census        []PullRequest             `json:"census"`
-	Inventory     *CensusInventory          `json:"-"`
-	Pulls         map[int]PullRequest       `json:"pulls"`
-	Timelines     map[int][]TimelineEvent   `json:"timelines"`
-	Runs          []Run                     `json:"runs"`
-	Jobs          map[int64][]Job           `json:"jobs"`
-	CheckRuns     map[string][]CheckRun     `json:"check_runs"`
-	Commits       map[int][]PullCommit      `json:"commits"`
-	Permissions   map[string]PermissionRead `json:"permissions"`
-	Activity      []Activity                `json:"activity"`
-	Workflows     []Workflow                `json:"workflows"`
-	Sources       []SourceFile              `json:"sources"`
-	CheckoutLogs  map[int64]CheckoutLog     `json:"checkout_logs"`
+	Coverage          *CapacityCoverage           `json:"coverage"`
+	DefaultBranch     string                      `json:"default_branch"`
+	Census            []PullRequest               `json:"census"`
+	Inventory         *CensusInventory            `json:"-"`
+	Pulls             map[int]PullRequest         `json:"pulls"`
+	Timelines         map[int][]TimelineEvent     `json:"timelines"`
+	Runs              []Run                       `json:"runs"`
+	Jobs              map[int64][]Job             `json:"jobs"`
+	CheckRuns         map[string][]CheckRun       `json:"check_runs"`
+	Commits           map[int][]PullCommit        `json:"commits"`
+	Permissions       map[string]PermissionRead   `json:"permissions"`
+	Activity          []Activity                  `json:"activity"`
+	Workflows         []Workflow                  `json:"workflows"`
+	Sources           []SourceFile                `json:"sources"`
+	CheckoutLogs      map[int64]CheckoutLog       `json:"checkout_logs"`
+	CancelLogs        map[int64]CancelLog         `json:"cancel_logs"`
+	CancelDiagnostics map[int64]CancelDiagnostics `json:"cancel_diagnostics"`
 }
 
 type CapacityFacts struct {
@@ -95,7 +108,8 @@ func (d *rawDirData) capacityRepo(name string) *CapacityRepository {
 	r := d.capacity[name]
 	if r == nil {
 		r = &CapacityRepository{Jobs: map[int64][]Job{}, CheckRuns: map[string][]CheckRun{}, Commits: map[int][]PullCommit{},
-			Permissions: map[string]PermissionRead{}, CheckoutLogs: map[int64]CheckoutLog{}}
+			Permissions: map[string]PermissionRead{}, CheckoutLogs: map[int64]CheckoutLog{}, CancelLogs: map[int64]CancelLog{},
+			CancelDiagnostics: map[int64]CancelDiagnostics{}}
 		d.capacity[name] = r
 	}
 	return r
@@ -128,7 +142,7 @@ func CapacityFileKind(name string) (lines bool, known bool) {
 	switch parts[2] {
 	case "census", "jobs", CheckRunsDir, LatestCheckRunsDir, "commits", "activity":
 		return true, strings.HasSuffix(parts[3], ".jsonl")
-	case "permissions", "sources", "checkout":
+	case "permissions", "sources", "checkout", CancelLogsDir, CancelDiagnosticsDir:
 		return false, strings.HasSuffix(parts[3], ".json")
 	}
 	return false, false
@@ -290,6 +304,24 @@ func (d *rawDirData) loadCapacityValue(name string, body []byte) error {
 			return fmt.Errorf("invalid checkout run %q", stem)
 		}
 		r.CheckoutLogs[id] = log
+	case CancelLogsDir:
+		log, err := ParseCancelLog(body)
+		if err != nil {
+			return err
+		}
+		if id, err := strconv.ParseInt(stem, 10, 64); err != nil || id != log.JobID {
+			return fmt.Errorf("cancellation log file %q holds job %d's log", name, log.JobID)
+		}
+		r.CancelLogs[log.JobID] = log
+	case CancelDiagnosticsDir:
+		d, err := ParseCancelDiagnostics(body)
+		if err != nil {
+			return err
+		}
+		if id, err := strconv.ParseInt(stem, 10, 64); err != nil || id != d.RunID {
+			return fmt.Errorf("cancellation diagnostic file %q holds run %d's diagnostic", name, d.RunID)
+		}
+		r.CancelDiagnostics[d.RunID] = d
 	}
 	return nil
 }

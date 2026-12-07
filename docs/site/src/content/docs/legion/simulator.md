@@ -355,6 +355,17 @@ A collection given `--census-repository` makes these capacity reads of each repo
 
 - For each `pull_request`, `pull_request_review` and `pull_request_target` run whose referenced workflows name no revision of its event's ref, the log of one job of the run that ran: the collection keeps only the log's checkout lines and its digest.
 
+- The log of each job that ran of the acts that cancel merge group runs, each known by its run's workflow file and its own name: `ci.yaml`'s `cancel-started` job (`started_act`), `merge-group-removed.yaml`'s `cancel-removed-group` job (`removal_act`), and `dequeued.yaml`'s `cancel-dequeued` job (`dequeued_act`), which cancelled a removed group's run until #6266 deleted that workflow on 2026-11-29, in the runs of the revisions that held it.
+  The collection keeps only the act's lines from its first decision to cancel a run on, each with its line number in the log and what it says — a decision naming the run, a call to cancel it, GitHub's acceptance of the call, or a refusal with the HTTP status the line names — beside the act and the log's digest.
+  The started act and the dequeued act write no line for a call: each makes one call for each decision, the started act after all its decisions and the dequeued act right after each, and writes a warning only when the call fails, so the collection keeps after each of their decisions a call marked `inferred`, standing on the decision's line, which says the act made the call and nothing of when or of GitHub's answer.
+  The removal act writes its own `cancel <id>` line before each call, which is kept as the call.
+  A job whose log is read for its checkout lines as well is read once, and keeps both.
+
+- For each run that concluded `cancelled`, the annotations of the check run of one of its jobs, the one with the lowest id of those that ran and were cancelled, every page at 100 a page: the collection keeps only an annotation naming the concurrency group a newer run of which cancelled the run, or the actor of a forced cancel, and the pages' digest.
+  A run none of whose jobs ran and was cancelled has none read.
+  Neither record decides anything: which act stopped which run is for the cancellation policy to judge from them, and a 409 is a call that did not stop the run.
+  GitHub's 404 or 410 for a log or for annotations is kept as that input unavailable, with its reason; any other refusal stops the collection, as every other read's does.
+
 - Each workflow file and `CODEOWNERS` file at each revision the runs and the base branch's activity name, and at the clone's `HEAD`, the candidate revision: git reads it from the clone, and one contents request reads it where the clone does not hold it.
 
 GitHub can answer a page too large for it to serve with a 5xx, or with no whole answer, on every read, so where a page of a pull request's commits, a run's jobs, an activity record, a head's check runs or the workflow list still meets one after the collection's own retries, the collection reads that listing again from its first page at 50 items a page, then at 25, keeps the first that reads whole, and its `collect: GET <path>: <N> requests` line counts every request of each size and names each size refused and the one that read.
@@ -554,6 +565,8 @@ The file names each fact it lacks in `missing`, with its repository, subject and
 - a repository with no candidate revision;
 
 - a workflow or `CODEOWNERS` file that neither git nor GitHub gave: `http-404` where GitHub answered that the path is absent at that revision, and the local git reason where no clone holds the file;
+
+- the log of an actor job that ran, or the annotations of a cancelled run's job, that the collection did not read (`not collected`), that GitHub no longer has (`http-404`, `http-410`), or of a job that links no check run (`no-check-run-url`), and a cancelled run none of whose jobs ran and was cancelled, whose annotations were not read for that; none of these says the run was not cancelled, or by no act, and a raw directory collected before these reads names each such log and run so;
 
 - an occupancy repository that the collection did not read.
 

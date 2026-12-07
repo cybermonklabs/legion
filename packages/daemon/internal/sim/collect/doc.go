@@ -18,11 +18,13 @@
 // A collection that names a census repository (Config.CensusRepository, --census-repository)
 // also reads the capacity facts of each repository it reads: all-event runs, every attempt's
 // jobs and steps, check runs with filter=all, pull request commits, reviewer permissions at read
-// time, branch activity, the workflow list, checkout lines, immutable workflow files and
-// CODEOWNERS. Of that one repository alone it discovers every pull request: the base-filtered
-// census and an unfiltered created-order inventory through its last page, each inventory
-// response kept with its actual request, Link header, next path and read time in one atomic raw
-// JSONL file. A current base or an updated_at timestamp is not a historical-membership decision.
+// time, branch activity, the workflow list, checkout lines, the cancellation lines of each
+// actor job's log and the cancel annotations of one job of each cancelled run, immutable
+// workflow files and CODEOWNERS. Of that one repository alone it discovers every pull request:
+// the base-filtered census and an unfiltered created-order inventory through its last page, each
+// inventory response kept with its actual request, Link header, next path and read time in one
+// atomic raw JSONL file. A current base or an updated_at timestamp is not a historical-membership
+// decision.
 // The census repository may be named by any name GitHub answers for it: the collection resolves
 // it as it resolves every repository name, before it writes anything, and its marker
 // (collect.json) and manifest (raw.json's census_repository) record the canonical name. A resume

@@ -1,0 +1,28 @@
+{
+  "source_job_id": 141150277357,
+  "captured_at": "2026-12-07T04:36:32Z",
+  "original_sha256": "c943de4dc37f09ccf6e9f91072168e4a1aa50c0c53921a6ef80d4a72779d0159",
+  "original_line_count": 350,
+  "lines": [
+    {
+      "line_number": 319,
+      "text": "2026-11-28T23:15:45.0295133Z \u001b[36;1m  echo \"no ci.yaml merge-group run with head $before is still going, so nothing is cancelled. What that commit's runs are: $(jq -c --arg sha \"$before\" '[.[] | select(.headSha == $sha) | {databaseId, status, conclusion}]' <<<\"$runs\")\"\u001b[0m"
+    },
+    {
+      "line_number": 323,
+      "text": "2026-11-28T23:15:45.0301366Z \u001b[36;1m  echo \"run $id is the ci.yaml merge-group run of the group whose head is $before, and it has not completed: force-cancel it\"\u001b[0m"
+    },
+    {
+      "line_number": 325,
+      "text": "2026-11-28T23:15:45.0305653Z \u001b[36;1m    echo \"::warning::force-cancel of run $id failed; it may have completed already\"\u001b[0m"
+    },
+    {
+      "line_number": 333,
+      "text": "2026-11-28T23:15:45.5715124Z pull request #5986 left the queue at 2026-11-28T23:08:40Z for reason 'failed_checks', out of the group whose head is 47cb4173c7b6a4b7b041091e10c8d7d30ad4200d"
+    },
+    {
+      "line_number": 334,
+      "text": "2026-11-28T23:15:46.1423875Z no ci.yaml merge-group run with head 47cb4173c7b6a4b7b041091e10c8d7d30ad4200d is still going, so nothing is cancelled. What that commit's runs are: [{\"databaseId\":46196482854,\"status\":\"completed\",\"conclusion\":\"failure\"}]"
+    }
+  ]
+}

@@ -24,6 +24,7 @@ const (
 	permissionRoute  = "/repos/{owner}/{repo}/collaborators/{login}/permission"
 	contentsRoute    = "/repos/{owner}/{repo}/contents/{path}?ref={sha}"
 	checkoutRoute    = "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"
+	annotationsRoute = "/repos/{owner}/{repo}/check-runs/{check_run_id}/annotations?per_page=100"
 )
 
 type capacityShape struct {
@@ -296,6 +297,11 @@ func capturedCapacityRows(t *testing.T) map[string]capturedRow {
 	for name, want := range map[string]capacityShape{
 		"run-46195915320.json": {Count: 45, FirstID: 46195915320, Events: []string{"pull_request_review"}, Samples: []string{".github/workflows/large-pr-lanes.yaml", "0fd24ce05888c56880b4d8dcf5f25f0d73135e49"}},
 		"run-45595123202.json": {FirstID: 45595123202, Events: []string{"pull_request"}, Samples: []string{".github/workflows/codeql.yaml", "401e2f65ae03bb8b81699780f76b0f67efc68834"}},
+		"run-47708988246.json": {Count: 45, FirstID: 47708988246, Events: []string{"merge_group"}, Samples: []string{".github/workflows/ci.yaml", "70f3f0441942b336e6ab1db4e4d49e69f1c70f2b"}},
+		"run-47726720661.json": {FirstID: 47726720661, Events: []string{"delete"}, Samples: []string{".github/workflows/merge-group-removed.yaml", "8e961beb11c11a026ebb7451afc514909a70033c"}},
+		"run-47708986669.json": {FirstID: 47708986669, Events: []string{"delete"}, Samples: []string{".github/workflows/merge-group-removed.yaml", "1b5ea0a0e95e0f0ea3a019a7e8b59e53d5d09f5a"}},
+		"run-47710288684.json": {FirstID: 47710288684, Events: []string{"delete"}, Samples: []string{".github/workflows/merge-group-removed.yaml", "1b5ea0a0e95e0f0ea3a019a7e8b59e53d5d09f5a"}},
+		"run-45894967902.json": {FirstID: 45894967902, Events: []string{"pull_request_target"}, Samples: []string{".github/workflows/dequeued.yaml", "3eb67c697c1e7e672ec11f0d0caa323aff78fdb4"}},
 	} {
 		rows[name] = capturedRow{route: singleRunRoute, read: func(data []byte) (any, error) {
 			r, err := ParseRun(data)
@@ -310,6 +316,36 @@ func capturedCapacityRows(t *testing.T) map[string]capturedRow {
 		log, err := ParseCheckoutLog(data)
 		return capacityShape{FirstID: log.JobID, Count: len(log.Lines), Samples: []string{log.Digest}}, err
 	}, want: capacityShape{FirstID: 139139044228, Count: 3, Samples: []string{"f0c44ff808ee61f863fbb6d13ced2931499946706d5d315b9b123fe9e7507a61"}}}
+	// The cancellation evidence (CAPTURED.md, "Cancellation evidence"): each actor job log's
+	// extract as the collector keeps it from a log built around it, each check run's annotations,
+	// and the jobs of each actor run.
+	for name, want := range map[string]capacityShape{
+		"cancel-log-146269995458.json": {FirstID: 146269995458, Count: 2, Samples: []string{"280:decision:47707008048:0", "280:call(inferred):47707008048:0"}},
+		"cancel-log-146326592723.json": {FirstID: 146326592723, Count: 3, Samples: []string{"262:decision:47725733999:0", "263:call:47725733999:0", "264:accepted:47725733999:0"}},
+		"cancel-log-146274141799.json": {FirstID: 146274141799, Count: 3, Samples: []string{"262:decision:47708988246:0", "263:call:47708988246:0", "264:accepted:47708988246:0"}},
+		"cancel-log-146269988295.json": {FirstID: 146269988295, Count: 4, Samples: []string{"262:decision:47707008048:0", "263:call:47707008048:0", "264:refused:0:409", "265:refused:47707008048:409"}},
+		"cancel-log-140166518622.json": {FirstID: 140166518622, Count: 2, Samples: []string{"232:decision:45891304040:0", "232:call(inferred):45891304040:0"}},
+		"cancel-log-141150277357.json": {FirstID: 141150277357},
+	} {
+		rows[name] = capturedRow{route: checkoutRoute, read: readCapturedCancelLog, want: want}
+	}
+	for name, want := range map[string]capacityShape{
+		"annotations-146327568936.json": {Pages: 1, Count: 1, Samples: []string{"concurrency:ci-5781", "69b0ec185d51709fe261c5f3a57697e9a0057a22830cf34c4a5b01986de48cf6"}},
+		"annotations-146265029866.json": {Pages: 1, Count: 1, Samples: []string{"forced:github-actions[bot]", "bbbf9578d3137bdf04f5a689aa98c42c65ceb089a3ff706468c649c637073264"}},
+		"annotations-146324367019.json": {Pages: 1, Count: 1, Samples: []string{"forced:github-actions[bot]", "51a0f176b4410837207b713d25deb60124e1885ce85f7391f913ce43409e5eba"}},
+	} {
+		rows[name] = capturedRow{route: annotationsRoute, read: readCapturedAnnotations, want: want}
+	}
+	arm := []string{"ubuntu-24.04-arm"}
+	for name, want := range map[string]capacityShape{
+		"jobs-actor-47708988246.json": {Pages: 2, Count: 107, FirstID: 146269995140, Ran: 75, Skipped: 31, Attempts: []int{1}, Labels: ubuntu},
+		"jobs-actor-47726720661.json": {Pages: 1, Count: 1, FirstID: 146326592723, Ran: 1, Attempts: []int{1}, Labels: arm},
+		"jobs-actor-47708986669.json": {Pages: 1, Count: 1, FirstID: 146269988295, Ran: 1, Attempts: []int{1}, Labels: arm},
+		"jobs-actor-47710288684.json": {Pages: 1, Count: 1, FirstID: 146274141799, Ran: 1, Attempts: []int{1}, Labels: arm},
+		"jobs-actor-45894967902.json": {Pages: 1, Count: 1, FirstID: 140166518622, Ran: 1, Attempts: []int{1}, Labels: arm},
+	} {
+		rows[name] = capturedRow{route: jobsRoute, read: capacityCapturedJobs, want: want}
+	}
 	rows["jobs-reported-44994579769.json"] = capturedRow{route: jobsRoute, read: capacityCapturedJobs,
 		want: capacityShape{Pages: 1, Count: 80, FirstID: 137122732040, Ran: 34, Skipped: 23, Attempts: []int{1}, Labels: []string{"ubuntu-24.04", "ubuntu-24.04-arm"}}}
 	rows["check-runs-reported-44994579769.json"] = capturedRow{route: checksRoute, read: func(data []byte) (any, error) {

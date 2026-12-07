@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
@@ -294,7 +295,8 @@ func (c *collection) readCapacityJobs(ctx context.Context, r *repoReads) error {
 
 // readCapacity reads the capacity facts of one repository the window's inputs name: its runs of
 // every event, every attempt's jobs, its activity, each pull request's commits, each head's
-// check runs, each reviewer's permission, its workflow list, checkout lines and source files.
+// check runs, each reviewer's permission, its workflow list, checkout lines, the cancellation
+// lines of each actor job's log and the cancel annotations of each cancelled run, and source files.
 // Only a collection that names a census repository reads them, of every repository it reads;
 // one that names none reads no capacity fact of any repository its inputs name and writes no
 // capacity file, and an occupancy repository is read for its runs and jobs either way
@@ -423,8 +425,11 @@ func (c *collection) readCapacity(ctx context.Context, r *repoReads) error {
 	if total != read {
 		return fmt.Errorf("collect: %s returned %d of %d workflows", r.name, read, total)
 	}
-	logs, err := c.readCheckoutLogs(ctx, r)
+	logs, err := c.readJobLogs(ctx, r)
 	if err != nil {
+		return err
+	}
+	if err := c.readCancelDiagnostics(ctx, r); err != nil {
 		return err
 	}
 	candidate, err := c.readSources(ctx, r, logs)
@@ -497,59 +502,154 @@ func needsCheckout(run raw.Run, repository string) bool {
 	return true
 }
 
-func (c *collection) readCheckoutLogs(ctx context.Context, r *repoReads) (map[int64]raw.CheckoutLog, error) {
+// readJobLogs reads the log of each job a capacity fact needs one of, and keeps only the lines
+// each fact needs, under a name of its own: the checkout lines of the first job that ran of the
+// attempt of each run that needsCheckout (checkout/<run>.json), and the cancellation lines of
+// each job of raw.CancelActs that ran (raw.CancelLogsDir/<job>.json). A job that supplies both is
+// read once, and a job each of whose files a resume holds is read not at all. A 404 or a 410 is
+// the log unavailable, kept with its reason under each name; any other refusal ends the
+// collection with no file of the log written, so `--resume` reads it again. It answers the
+// checkout lines by run.
+func (c *collection) readJobLogs(ctx context.Context, r *repoReads) (map[int64]raw.CheckoutLog, error) {
 	logs := map[int64]raw.CheckoutLog{}
 	for _, run := range r.capacityRuns {
-		if !needsCheckout(run, r.name) {
-			continue
+		jobs := r.capacityJobs[run.ID]
+		checkout := -1
+		if needsCheckout(run, r.name) {
+			checkout = slices.IndexFunc(jobs, func(j raw.Job) bool { return j.Ran() && j.Attempt == run.Attempt })
 		}
-		var job *raw.Job
-		for i := range r.capacityJobs[run.ID] {
-			j := &r.capacityJobs[run.ID][i]
-			if j.Ran() && j.Attempt == run.Attempt {
-				job = j
-				break
+		for i, job := range jobs {
+			var checkoutName, cancelName string
+			if i == checkout {
+				checkoutName = capacityPath(r.name, "checkout", strconv.FormatInt(run.ID, 10)+".json")
+				body, held, err := c.reuse(checkoutName)
+				if err != nil {
+					return nil, err
+				}
+				if held {
+					log, err := raw.ParseCheckoutLog(body)
+					if err != nil {
+						return nil, err
+					}
+					logs[run.ID], checkoutName = log, ""
+				}
 			}
-		}
-		if job == nil {
-			continue
-		}
-		name := capacityPath(r.name, "checkout", strconv.FormatInt(run.ID, 10)+".json")
-		if body, held, err := c.reuse(name); err != nil {
-			return nil, err
-		} else if held {
-			log, err := raw.ParseCheckoutLog(body)
+			act, actor := raw.CancelActOf(run, job)
+			if actor && job.Ran() {
+				cancelName = capacityPath(r.name, raw.CancelLogsDir, strconv.FormatInt(job.ID, 10)+".json")
+				if _, held, err := c.reuse(cancelName); err != nil {
+					return nil, err
+				} else if held {
+					cancelName = ""
+				}
+			}
+			if checkoutName == "" && cancelName == "" {
+				continue
+			}
+			body, readAt, unavailable, err := c.readJobLog(ctx, r, job.ID)
 			if err != nil {
 				return nil, err
 			}
-			logs[run.ID] = log
-			continue
-		}
-		before := c.counts.GitHubReads
-		first := c.repository(r.name).JoinPath("actions", "jobs", strconv.FormatInt(job.ID, 10), "logs")
-		body, _, err := c.github.read(ctx, r.owner, first)
-		fmt.Fprintf(c.stderr(), "collect: GET %s: %d requests\n", first.Path, c.counts.GitHubReads-before)
-		log := raw.CheckoutLog{JobID: job.ID, ReadAt: c.github.clock().UTC(), Lines: []string{}}
-		var refused *serverRefusal
-		switch {
-		case errors.Is(err, errNotFound):
-			log.Unavailable = "http-404"
-		case errors.As(err, &refused) && refused.status == http.StatusGone:
-			log.Unavailable = "http-410"
-		case err != nil:
-			return nil, err
-		default:
-			log, err = raw.FilterCheckoutLog(job.ID, log.ReadAt, bytes.NewReader(body))
-			if err != nil {
-				return nil, err
+			if checkoutName != "" {
+				log := raw.CheckoutLog{JobID: job.ID, ReadAt: readAt, Lines: []string{}, Unavailable: unavailable}
+				if unavailable == "" {
+					if log, err = raw.FilterCheckoutLog(job.ID, readAt, bytes.NewReader(body)); err != nil {
+						return nil, err
+					}
+				}
+				if err := c.putCapacity(checkoutName, log); err != nil {
+					return nil, err
+				}
+				logs[run.ID] = log
+			}
+			if cancelName != "" {
+				log := raw.CancelLog{JobID: job.ID, RunID: job.RunID, Attempt: job.Attempt, Act: act, ReadAt: readAt,
+					Lines: []raw.CancelLine{}, Unavailable: unavailable}
+				if unavailable == "" {
+					if log, err = raw.FilterCancelLog(job, act, readAt, bytes.NewReader(body)); err != nil {
+						return nil, err
+					}
+				}
+				if err := c.putCapacity(cancelName, log); err != nil {
+					return nil, err
+				}
 			}
 		}
-		if err := c.putCapacity(name, log); err != nil {
-			return nil, err
-		}
-		logs[run.ID] = log
 	}
 	return logs, nil
+}
+
+// readJobLog reads one job's log, with one request counted and printed: its bytes and the time it
+// was read, or the reason GitHub has none (unavailableReason).
+func (c *collection) readJobLog(ctx context.Context, r *repoReads, job int64) ([]byte, time.Time, string, error) {
+	before := c.counts.GitHubReads
+	first := c.repository(r.name).JoinPath("actions", "jobs", strconv.FormatInt(job, 10), "logs")
+	body, _, err := c.github.read(ctx, r.owner, first)
+	fmt.Fprintf(c.stderr(), "collect: GET %s: %d requests\n", first.Path, c.counts.GitHubReads-before)
+	unavailable, err := unavailableReason(err)
+	return body, c.github.clock().UTC(), unavailable, err
+}
+
+// readCancelDiagnostics reads, for each run that concluded cancelled, the annotations GitHub
+// attached to the check run of one of its jobs (raw.CancelDiagnosticJob), every page at 100 a
+// page, and keeps only those naming a concurrency group or a forced cancel's actor
+// (raw.CancelDiagnosticsDir/<run>.json). A run none of whose jobs ran and concluded cancelled
+// has nothing read and no file, which the capacity input names; a job that links no check run
+// is kept unavailable with no read. A 404 or a 410 is the annotations unavailable, kept with its
+// reason; any other refusal ends the collection with no file of them written, so `--resume`
+// reads them again.
+func (c *collection) readCancelDiagnostics(ctx context.Context, r *repoReads) error {
+	for _, run := range r.capacityRuns {
+		if run.Conclusion != "cancelled" {
+			continue
+		}
+		job, found := raw.CancelDiagnosticJob(run, r.capacityJobs[run.ID])
+		if !found {
+			continue
+		}
+		name := capacityPath(r.name, raw.CancelDiagnosticsDir, strconv.FormatInt(run.ID, 10)+".json")
+		if _, held, err := c.reuse(name); err != nil {
+			return err
+		} else if held {
+			continue
+		}
+		check, linked := job.CheckRunID()
+		d := raw.CancelDiagnostics{RunID: run.ID, Attempt: job.Attempt, JobID: job.ID, CheckRunID: check,
+			ReadAt: c.github.clock().UTC(), Annotations: []raw.CancelAnnotation{}, Unavailable: "no-check-run-url"}
+		if linked {
+			first := paged(c.repository(r.name).JoinPath("check-runs", strconv.FormatInt(check, 10), "annotations"))
+			before := c.counts.GitHubReads
+			pages, err := c.github.pages(ctx, r.owner, first)
+			fmt.Fprintf(c.stderr(), "collect: GET %s: %d requests\n", first.Path, c.counts.GitHubReads-before)
+			if d.Unavailable, err = unavailableReason(err); err != nil {
+				return err
+			}
+			d.ReadAt = c.github.clock().UTC()
+			if d.Unavailable == "" {
+				if d, err = raw.FilterCancelAnnotations(job, check, d.ReadAt, pages); err != nil {
+					return fmt.Errorf("collect: GET %s: %w", first.Path, err)
+				}
+			}
+		}
+		if err := c.putCapacity(name, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unavailableReason is the reason a GitHub read that answered that it has no such input keeps
+// that input as unavailable: a 404 or a 410. Any other refusal is no answer about the input and
+// is answered as the error it is.
+func unavailableReason(err error) (string, error) {
+	var refused *serverRefusal
+	switch {
+	case errors.Is(err, errNotFound):
+		return "http-404", nil
+	case errors.As(err, &refused) && refused.status == http.StatusGone:
+		return "http-410", nil
+	}
+	return "", err
 }
 
 func (c *collection) readOccupancy(ctx context.Context) error {

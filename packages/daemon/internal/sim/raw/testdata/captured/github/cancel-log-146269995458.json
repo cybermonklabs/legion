@@ -1,0 +1,12 @@
+{
+  "source_job_id": 146269995458,
+  "captured_at": "2026-12-07T02:38:55Z",
+  "original_sha256": "78cd7e899e1211f67189ca6d39c136823d7265ed8e24142426eefd4281f9beea",
+  "original_line_count": 296,
+  "lines": [
+    {
+      "line_number": 280,
+      "text": "2026-12-06T22:16:18.4370725Z run 47707008048 (gh-readonly-queue/main/pr-7500-62f3270d435aaf884d5e8d33e8d5586d8f86fdf9) is a group of pull request 7500 created at 2026-12-06T21:56:55Z, before this run's 2026-12-06T22:15:38Z, and is in_progress, so it tests a tree that will not land: cancel it"
+    }
+  ]
+}

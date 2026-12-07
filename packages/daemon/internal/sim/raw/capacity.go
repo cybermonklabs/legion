@@ -323,22 +323,34 @@ var loggedCommit = regexp.MustCompile(`(?:^|\s)([0-9a-f]{40})\s*$`)
 
 func FilterCheckoutLog(jobID int64, readAt time.Time, source io.Reader) (CheckoutLog, error) {
 	out := CheckoutLog{JobID: jobID, ReadAt: readAt.UTC(), Lines: []string{}}
-	digest := sha256.New()
-	scanner := bufio.NewScanner(io.TeeReader(source, digest))
-	scanner.Buffer(make([]byte, 64<<10), 4<<20)
 	afterLog := false
-	for scanner.Scan() {
-		line := scanner.Text()
+	digest, err := scanLog(source, func(_ int, line string) {
 		if checkoutFetch.MatchString(line) || checkoutMerge.MatchString(line) || afterLog && loggedCommit.MatchString(line) {
 			out.Lines = append(out.Lines, line)
 		}
 		afterLog = strings.Contains(line, "git log -1 --format=%H") || strings.Contains(line, "/git log -1 --format=%H")
-	}
-	if err := scanner.Err(); err != nil {
+	})
+	if err != nil {
 		return CheckoutLog{}, err
 	}
-	out.Digest = hex.EncodeToString(digest.Sum(nil))
+	out.Digest = digest
 	return out, nil
+}
+
+// scanLog is the one reader of a job log GitHub answered: it hands keep each line with its
+// one-based number in the log, and answers the sha256 of the whole log as GitHub served it, which
+// each record kept of the log names as its original's digest.
+func scanLog(source io.Reader, keep func(number int, line string)) (string, error) {
+	digest := sha256.New()
+	scanner := bufio.NewScanner(io.TeeReader(source, digest))
+	scanner.Buffer(make([]byte, 64<<10), 4<<20)
+	for number := 1; scanner.Scan(); number++ {
+		keep(number, scanner.Text())
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 // SourceFile preserves one immutable file, or the reason neither local git nor a

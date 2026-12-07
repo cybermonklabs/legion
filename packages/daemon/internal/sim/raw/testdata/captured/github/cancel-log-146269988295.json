@@ -1,0 +1,24 @@
+{
+  "source_job_id": 146269988295,
+  "captured_at": "2026-12-07T02:38:56Z",
+  "original_sha256": "e2303626f2274144963050cb208283ac5299e341dc0a17f202d54e88c8925f42",
+  "original_line_count": 281,
+  "lines": [
+    {
+      "line_number": 262,
+      "text": "2026-12-06T22:16:22.0501194Z run 47707008048 (gh-readonly-queue/main/pr-7500-62f3270d435aaf884d5e8d33e8d5586d8f86fdf9) tested 5e8338addc610564ecc339270667b6a5483ec8c4 and is in_progress, and neither read names the branch at that head (first read: gone, second: gone): the queue removed that group, so its run tests a tree that will not land: cancel it"
+    },
+    {
+      "line_number": 263,
+      "text": "2026-12-06T22:16:22.0515100Z cancel 47707008048"
+    },
+    {
+      "line_number": 264,
+      "text": "2026-12-06T22:16:22.3747848Z gh: Cannot cancel a workflow run that is completed. (HTTP 409)"
+    },
+    {
+      "line_number": 265,
+      "text": "2026-12-06T22:16:22.3782212Z ##[warning]force-cancel of run 47707008048 was answered 409: the run completed between the list and the call"
+    }
+  ]
+}
