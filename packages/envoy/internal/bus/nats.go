@@ -3770,13 +3770,15 @@ func unacknowledged(err error, mayHold bool) error {
 // ErrStreamFull or ErrDuplicateInProcess it is. It is the one send of the stored path: its callers
 // (publishStoredEnvelope, publishStoredRaw) bound ctx, connected first and pass nats.Context(ctx)
 // among the options, so the acknowledgement wait ends with that bound. A send no stream takes
-// (nats.ErrNoStreamResponse) is sent again while the notification stream is there and ctx lasts
-// (sentAgainWhileNoStream), as a stream whose leader has just taken the lead answers until the
-// stream subscribes to its subjects, and fails with that answer, which stored nothing. Each send
-// is one request (nats.RetryAttempts(0)), so every pause between two sends is the bus loop's,
-// which stops before a send once ctx has ended: nats.go's own loop sends again with a ctx that
-// ended in its pause and answers ctx's error (nats.go v1.55.0 js.go:598-618), which would read
-// below as a send that may have stored the message.
+// (nats.ErrNoStreamResponse) is sent again while the notification stream is there, its subjects
+// capture subject, and ctx lasts (sentAgainWhileNoStream, streamWillNotTake), as a stream whose
+// leader has just taken the lead answers until the stream subscribes to its subjects. A stream
+// whose subjects do not capture subject, as a hub move's quiesce narrows a role's kept lane, cannot
+// take it, so it is sent once. A publish no stream took fails with that answer, which stored
+// nothing. Each send is one request (nats.RetryAttempts(0)), so every pause between two sends is
+// the bus loop's, which stops before a send once ctx has ended: nats.go's own loop sends again
+// with a ctx that ended in its pause and answers ctx's error (nats.go v1.55.0 js.go:598-618),
+// which would read below as a send that may have stored the message.
 //
 // A send the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and
@@ -3834,9 +3836,8 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 		}
 	}
 	gone := func(ctx context.Context) bool {
-		return streamGone(ctx, func() error {
-			_, err := c.JS().StreamInfo(Stream)
-			return err
+		return streamWillNotTake(ctx, subject, func() (*nats.StreamInfo, error) {
+			return c.JS().StreamInfo(Stream)
 		})
 	}
 	// live is whether ctx was live as the last send was made, read just before it.

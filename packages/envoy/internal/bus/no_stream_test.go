@@ -1,13 +1,16 @@
 package bus
 
-// A write no stream takes is sent again while the stream is there and the write's bound lasts
-// (sentAgainWhileNoStream): a stream whose leader was just named answers "no response from
-// stream" until that leader serves. The loop's own rows script the answers, with no server. The
-// rest make "no responders" on one server, with no timing deciding it: the bucket's or the
-// notification stream's stream deleted, or the notification stream moved off the subject a
-// publish is sent on, which is a stream that is there and does not take the write, as one whose
-// leader does not serve yet. A row that ends a context ends it from inside a send, at the send it
-// names.
+// A write no stream takes is sent again while the stream is there, captures the write's subject
+// and the write's bound lasts (sentAgainWhileNoStream): a stream whose leader was just named
+// answers "no response from stream" until that leader serves. The loop's own rows script the
+// answers, with no server. The rest make "no responders" on one server, with no timing deciding
+// it: the bucket's or the notification stream's stream deleted; a bucket's stream moved off a
+// key's subject (keyUnserved), which a bucket write still sends again for; a stored publish sent
+// where no stream captures it while the notification stream keeps its subjects (offSubjectClient),
+// which is a stream that is there, captures the publish's subject and does not take it, as one
+// whose leader does not serve yet; or the notification stream moved off the publish's subject, a
+// narrowing, which a stored publish is not sent again for. A row that ends a context ends it from
+// inside a send, at the send it names.
 
 import (
 	"context"
@@ -406,17 +409,27 @@ func TestAConflictingUpdateIsSentOnce(t *testing.T) {
 // through it and the messages the connection sent during it, and calls after, when set, with the
 // publish's number and answer before it returns, and read, when set, with the number of publishes
 // made so far once a read of a stream through it (StreamInfo, the stored path's read after a send
-// no stream took) is answered.
+// no stream took) is answered. While off is on, it sends each publish to its subject under
+// offStreamPrefix, which no stream captures, so the server answers "no responders" whatever the
+// stream captures, and each send is still one request.
 type countedPublisher struct {
 	nats.JetStreamContext
 	conn  *nats.Conn
 	after func(n int, err error)
 	read  func(sent int)
+	off   atomic.Bool
 	mu    sync.Mutex
 	sent  []uint64
 }
 
+// offStreamPrefix is what a countedPublisher whose off switch is on puts before a publish's
+// subject: no stream on the test's server captures a subject under it.
+const offStreamPrefix = "offstream."
+
 func (p *countedPublisher) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	if p.off.Load() {
+		subject = offStreamPrefix + subject
+	}
 	before := p.conn.Stats().OutMsgs
 	ack, err := p.JetStreamContext.Publish(subject, data, opts...)
 	p.mu.Lock()
@@ -443,43 +456,45 @@ func (p *countedPublisher) messages() []uint64 {
 	return slices.Clone(p.sent)
 }
 
-// offSubjectClient is a client owning the notification stream on the test's own server, with the
-// stream moved off the subjects of agent notifications, so a stored publish on one draws "no
-// response from stream" while the stream is there. It returns the client, the counting publisher
-// its stored path now sends through, and a func that moves the stream back onto those subjects.
-func offSubjectClient(t *testing.T) (*Client, *countedPublisher, func() error) {
+// countedClient is a client owning the notification stream on the test's own server, whose stored
+// path sends through the counting publisher it returns. Its keeper and its own read of the
+// deployed stream's subjects run only every hour, so neither puts back nor reads a change a row
+// makes to the stream.
+func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js := client.JS()
-	info, err := js.StreamInfo(Stream, nats.Context(rowWait(t)))
-	if err != nil {
-		t.Fatalf("read the stream: %v", err)
-	}
-	original := info.Config
-	off := original
-	off.Subjects = slices.DeleteFunc(slices.Clone(original.Subjects), func(s string) bool { return s == "notifications.agent.>" })
-	if len(off.Subjects) == len(original.Subjects) {
-		t.Fatalf("the stream carries no notifications.agent.> to move off: %v", original.Subjects)
-	}
-	if _, err := js.UpdateStream(&off, nats.Context(rowWait(t))); err != nil {
-		t.Fatalf("move the stream off notifications.agent.>: %v", err)
-	}
-	counted := &countedPublisher{JetStreamContext: js, conn: client.Conn}
+	counted := &countedPublisher{JetStreamContext: client.JS(), conn: client.Conn}
 	client.mu.Lock()
 	client.js = counted
 	client.mu.Unlock()
+	return client, counted
+}
+
+// offSubjectClient is countedClient with its publisher's off switch on: the notification stream
+// keeps its subjects, which capture agent notifications, and each stored publish goes where no
+// stream captures it, so it draws "no response from stream" while the stream is there and
+// captures the publish's subject, as a stream whose leader does not serve yet answers. It returns
+// the client, the counting publisher, and a func that turns the switch off, so the next send goes
+// to the publish's own subject, and fails when the switch was off already.
+func offSubjectClient(t *testing.T) (*Client, *countedPublisher, func() error) {
+	t.Helper()
+	client, counted := countedClient(t)
+	counted.off.Store(true)
 	restore := func() error {
-		_, err := js.UpdateStream(&original, nats.Context(rowWait(t)))
-		return err
+		if !counted.off.Swap(false) {
+			return errors.New("the publisher sent to the publish's own subject already")
+		}
+		return nil
 	}
 	return client, counted, restore
 }
 
-// offSubjectEnvelope is an agent notification, on a subject the stream moved off.
+// offSubjectEnvelope is an agent notification, on a subject the notification stream captures
+// until a row moves the stream off it.
 var offSubjectEnvelope = contracts.Envelope{
 	EventID: "event-off-subject", Source: "dispatch",
 	Topic: "notifications.agent.ses_off_subject", DedupeKey: "dispatch.event.off_subject",
@@ -488,12 +503,13 @@ var offSubjectEnvelope = contracts.Envelope{
 // A stored publish sends one request at each send, so every pause between two sends is the bus
 // loop's, which stops before a send once the publish's context has ended. nats.go's own loop sends
 // again with a context that ended in its pause and answers the context's error, which the stored
-// path reads as a send that may have stored the message. Here the stream is there and does not
-// take the subject, and the read of the stream after the second send ends the context: the publish
-// fails with "no response from stream", without ErrUnacknowledged, after two sends of one message
-// each. The context ends after the second send has answered, not inside it: a send runs under the
-// publish's context (Bounded), so a context that ended inside a send could answer that send with
-// its own end, a send that may have stored the message.
+// path reads as a send that may have stored the message. Here the stream is there and captures the
+// subject, the publisher sends the publish where no stream captures it (offSubjectClient), and the
+// read of the stream after the second send ends the context: the publish fails with "no response
+// from stream", without ErrUnacknowledged, after two sends of one message each. The context ends
+// after the second send has answered, not inside it: a send runs under the publish's context
+// (Bounded), so a context that ended inside a send could answer that send with its own end, a send
+// that may have stored the message.
 func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	client, counted, _ := offSubjectClient(t)
@@ -513,9 +529,9 @@ func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *t
 	}
 }
 
-// A stored publish the server answers "no response from stream" while the stream is there is sent
-// again and stored: here the stream is moved back onto the publish's subject inside the first send
-// that draws that answer.
+// A stored publish the server answers "no response from stream" while the stream is there and
+// captures its subject is sent again and stored: here the publisher sends to the publish's own
+// subject again (offSubjectClient's restore) inside the first send that draws that answer.
 func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
 	client, counted, restore := offSubjectClient(t)
@@ -528,7 +544,7 @@ func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 	ack, err := client.PublishStoredAck(rowWait(t), offSubjectEnvelope.Topic, offSubjectEnvelope, "")
 	sent := counted.messages()
 	if err != nil || restored != nil {
-		t.Fatalf("a publish no stream took, the stream then moved back = %v (move back %v, messages a send %v)", err, restored, sent)
+		t.Fatalf("a publish no stream took, then sent to its own subject = %v (restore %v, messages a send %v)", err, restored, sent)
 	}
 	if ack.Sequence == 0 || ack.Duplicate || len(sent) < 2 {
 		t.Fatalf("the publish was acknowledged %+v after %d sends, want a new message stored by a send after the first", ack, len(sent))
@@ -550,6 +566,54 @@ func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.
 	}
 	if sent := counted.messages(); !slices.Equal(sent, []uint64{1}) {
 		t.Fatalf("messages the connection sent during each publish = %v, want [1]: one send, not sent again", sent)
+	}
+}
+
+// A stored publish to a subject the notification stream does not capture fails with
+// nats.ErrNoStreamResponse without ErrUnacknowledged after one send of one message, and stores
+// nothing: the read after the answer finds the stream, and none of its subjects captures the
+// publish's, so sending it again cannot be taken. It is the case of #6201's keep during a
+// narrowing: a hub move's quiesce moves the stream off a role's kept lane while the listener's
+// client still holds subjects that capture it, so the keep's publish goes through JetStream. Here
+// the stream is moved off the subjects of agent notifications behind the client, which still holds
+// subjects that capture them, and the read of the stream after a second send ends the context, so
+// a loop that sends again fails at once rather than at the row's bound.
+func TestAStoredPublishToASubjectTheStreamDoesNotCaptureIsSentOnceAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	client, counted := countedClient(t)
+	js := client.JS()
+	before, err := js.StreamInfo(Stream, nats.Context(rowWait(t)))
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	narrowed := before.Config
+	narrowed.Subjects = slices.DeleteFunc(slices.Clone(before.Config.Subjects), func(s string) bool { return s == "notifications.agent.>" })
+	if len(narrowed.Subjects) == len(before.Config.Subjects) {
+		t.Fatalf("the stream carries no notifications.agent.> to move off: %v", before.Config.Subjects)
+	}
+	if _, err := js.UpdateStream(&narrowed, nats.Context(rowWait(t))); err != nil {
+		t.Fatalf("move the stream off notifications.agent.>: %v", err)
+	}
+	ctx, end := context.WithCancel(rowWait(t))
+	defer end()
+	counted.read = func(sent int) {
+		if sent == 2 {
+			end()
+		}
+	}
+	_, err = client.PublishStoredAck(ctx, offSubjectEnvelope.Topic, offSubjectEnvelope, "")
+	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("a publish to a subject the stream does not capture = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
+	}
+	if sent := counted.messages(); !slices.Equal(sent, []uint64{1}) {
+		t.Fatalf("messages the connection sent during each publish = %v, want [1]: one send to a subject the stream does not capture, not sent again", sent)
+	}
+	after, err := js.StreamInfo(Stream, nats.Context(rowWait(t)))
+	if err != nil {
+		t.Fatalf("read the stream again: %v", err)
+	}
+	if after.State.Msgs != before.State.Msgs {
+		t.Fatalf("the stream holds %d messages after the publish, %d before: the publish was stored", after.State.Msgs, before.State.Msgs)
 	}
 }
 

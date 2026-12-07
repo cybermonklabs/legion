@@ -12,7 +12,8 @@ import (
 
 // sentAgainWhileNoStream is what send, one write to a stream (a key's put, create, update, delete
 // or purge, or a publish to the notification stream), answers, sent again while that answer is
-// "no response from stream", the stream is still there (gone answers false) and ctx lasts. Its
+// "no response from stream", a read of the stream after it says the write may still be taken
+// (gone answers false: the stream is there and captures the write's subject), and ctx lasts. Its
 // callers are the bucket handle's writes (writtenOn, writtenWithin) and the stored publish path
 // (sendStored).
 //
@@ -29,13 +30,19 @@ import (
 // (mset.setLeader, server/jetstream_cluster.go:6224), and every other member learns of that
 // subscription over its route. A write sent in between, a start's caller's first write among
 // them, draws that answer: "nats: no response from stream". nats.go's own sends again exist for
-// such a blip in a lead and end after half a second; these go on while the stream is there, until
-// ctx, the write's own bound, ends.
+// such a blip in a lead and end after half a second; these go on while the stream is there and
+// captures the write's subject, until ctx, the write's own bound, ends.
 //
-// A stream that is gone answers the same, so after each such answer the stream is read (gone):
-// when the read is answered that the stream is not there, that answer is returned at once, so a
-// write to a deleted stream is sent once. A read that finds the stream, or draws no answer, says
-// nothing against sending again.
+// A stream that is gone answers the same, and so does a stream whose subjects do not capture the
+// write's subject, as a hub move's quiesce narrows a role's kept lane: sending again cannot be
+// taken by either. So after each such answer the stream is read once (gone), and when the read is
+// answered that the stream is not there, or, on the stored path, with the stream's configuration
+// whose subjects do not capture the publish's subject (streamWillNotTake), the send's answer is
+// returned at once: a write to a deleted stream, or a publish to a subject the stream does not
+// capture, is sent once. During a leader's first moments the stream's configured subjects capture
+// the subject, so the write is sent again. A read that finds the stream capturing the subject, or
+// draws no answer, says nothing against sending again. A bucket write reads only whether its
+// stream is gone (streamGone), since a bucket's stream captures every key's subject.
 //
 // Between two sends it waits noStreamPause, which grows with each send, so the writes of every
 // client a recovering cluster has made wait do not all come back at once. No send again starts
@@ -98,9 +105,42 @@ func noStreamPause(sent int, draw func(n int64) int64) time.Duration {
 }
 
 // streamGone reports whether read, one read of a stream, made within ctx and its run's read limit
-// (limitedRead), is answered that the stream is not there: the one answer that says a write no
-// stream took will not be taken by sending it again (sentAgainWhileNoStream).
+// (limitedRead), is answered that the stream is not there (streamNotFound): the one answer that
+// says a bucket write no stream took will not be taken by sending it again
+// (sentAgainWhileNoStream). It is the bucket writes' reading (sentAgainOn): a bucket's stream
+// captures every key's subject ($KV.<bucket>.>), so a bucket stream that is there takes the write
+// once its leader serves. The stored path reads the stream's subjects too (streamWillNotTake).
 func streamGone(ctx context.Context, read func() error) bool {
 	_, _, answered, err := limitedRead(ctx, readLimitOf(ctx), func() (struct{}, error) { return struct{}{}, read() })
-	return answered && (errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound))
+	return answered && streamNotFound(err)
+}
+
+// streamWillNotTake reports whether read, one read of the notification stream's info, made within
+// ctx and its run's read limit (limitedRead), says a publish to subject that no stream took will
+// not be taken by sending it again (sentAgainWhileNoStream): the read is answered that the stream
+// is not there (streamNotFound), as streamGone reads it, or with the stream's configuration, none
+// of whose subjects captures subject (subjectsCapture). It is the stored path's reading
+// (sendStored). During a stream leader's first moments, which the loop sends again for, the
+// stream's configured subjects capture the subject; during a narrowing, as a hub move's quiesce
+// narrows a role's kept lane, they do not, and the publish is sent once. A read that draws no
+// answer, or that is answered with any other error, says nothing against sending again. The
+// subjects it reads answer this one question: the deployed subjects the client holds
+// (Client.deployedSubjects, DeployedStreamCaptures) stay as they were, so the publish still fails
+// with its own send's answer, nats.ErrNoStreamResponse.
+func streamWillNotTake(ctx context.Context, subject string, read func() (*nats.StreamInfo, error)) bool {
+	info, _, answered, err := limitedRead(ctx, readLimitOf(ctx), read)
+	if !answered {
+		return false
+	}
+	if err != nil {
+		return streamNotFound(err)
+	}
+	return !subjectsCapture(info.Config.Subjects, subject)
+}
+
+// streamNotFound reports whether err is a read's answer that the stream is not there, from
+// nats.go's legacy JetStream (nats.ErrStreamNotFound) or its jetstream package
+// (jetstream.ErrStreamNotFound).
+func streamNotFound(err error) bool {
+	return errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }

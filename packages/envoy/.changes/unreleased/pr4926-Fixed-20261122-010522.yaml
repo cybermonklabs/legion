@@ -7,7 +7,9 @@ body: |-
   subscription over its route, so a write sent in between reached no subscriber. This covers every
   key-value bucket write (put, create, update, delete, purge) and every stored publish to the
   notification stream, including the listener's send route and Dispatch's publishes. A write to a
-  stream that has been deleted still fails at once. A write that keeps getting this answer fails
+  stream that has been deleted still fails at once, and so does a stored publish whose subject the
+  stream does not capture, as during a hub move's narrowing of a role's kept lane: it is answered
+  `no response from stream` after one send, as before. A write that keeps getting this answer fails
   when its bound ends: the caller's own context and at most 10 seconds of sending again for a
   bucket write, or the publish's bound for a stored publish. No send again starts within 100 ms of
   that bound, and a send already out runs to its own wait. It fails
