@@ -4272,6 +4272,12 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
 			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, why.reason())}
 	case TriggerTesterFailed:
+		// A move back with no testing move has no head, waits or checks to name: its notice is
+		// written from why.reason(), as a backward move's is, and reads no field of a nil why.Testing.
+		if why.Testing == nil {
+			return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
+				Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, why.reason())}
+		}
 		return why.Testing.notice(handoff)
 	case TriggerSignOff, TriggerPullRequestMerged:
 		return record.Notice{}
