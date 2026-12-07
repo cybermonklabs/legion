@@ -266,7 +266,7 @@ func TestParseDiagnostics(t *testing.T) {
 }
 
 // A file nested too deep for TypeScript's parser, which runs out of stack on it, fails alone: it
-// gets the stack failure and no specifier, and the file after it in the same call its specifiers.
+// is TooDeep with no specifier, and the file after it in the same call gets its specifiers.
 func TestParseFailsAFileTooDeepAlone(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	tooDeep := "export const a = " + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + ";\nimport \"./b\";\n"
@@ -280,12 +280,12 @@ func TestParseFailsAFileTooDeepAlone(t *testing.T) {
 	if len(parsed) != 2 {
 		t.Fatalf("Parse of two files gave %d answers", len(parsed))
 	}
-	if got := parsed[0]; got.Failure != StackFailure || len(got.Specifiers) != 0 || len(got.Diagnostics) != 0 {
-		t.Errorf("the file too deep got the failure %q, the specifiers %+v and the diagnostics %+v; want %q and neither", got.Failure, got.Specifiers, got.Diagnostics, StackFailure)
+	if got := parsed[0]; !got.TooDeep || len(got.Specifiers) != 0 || len(got.Diagnostics) != 0 {
+		t.Errorf("the file too deep got TooDeep %t, the specifiers %+v and the diagnostics %+v; want TooDeep and neither", got.TooDeep, got.Specifiers, got.Diagnostics)
 	}
 	want := []Specifier{{Start: 14, End: 19, Form: "import", Text: `"./a"`, Quote: `"`, Value: "./a"}}
-	if got := parsed[1]; got.Failure != "" || !slices.EqualFunc(got.Specifiers, want, sameSpecifier) {
-		t.Errorf("the file after it got the failure %q and the specifiers:\n%s", got.Failure, diff(got.Specifiers, want, sameSpecifier))
+	if got := parsed[1]; got.TooDeep || !slices.EqualFunc(got.Specifiers, want, sameSpecifier) {
+		t.Errorf("the file after it got TooDeep %t and the specifiers:\n%s", got.TooDeep, diff(got.Specifiers, want, sameSpecifier))
 	}
 }
 

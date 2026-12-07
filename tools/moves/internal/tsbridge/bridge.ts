@@ -6,10 +6,10 @@
 //
 // {"op":"parse","path":P,"source":<base64 bytes>,"at":[{"root":R,"importer":I},...]} answers the
 // relative specifiers of the file P and its parse diagnostics, {"specifiers":[...],
-// "diagnostics":[...]}, each module specifier with its resolution mode at each place of at: the
-// mode TypeScript gives its literal with the file read at the path I of the tree at the absolute
-// path R. A file whose parse throws answers {"specifiers":[],"diagnostics":[],"failure":F}, F
-// saying why.
+// "diagnostics":[...]}, each specifier with its resolution mode at each place of at: the mode
+// TypeScript gives its literal with the file read at the path I of the tree at the absolute path
+// R. A file nested too deep for TypeScript's parser, which runs out of stack on it, answers
+// {"specifiers":[],"diagnostics":[],"tooDeep":true}.
 // {"op":"resolve","root":R,"importer":I,"specifier":S,"form":F,"mode":M} resolves the value S of
 // a specifier of the form F that the file I of the tree at R holds: {"module":{...},
 // "targets":[...]} for a module specifier, in the resolution mode M (0 for none), and
@@ -321,8 +321,8 @@ function literals(sf: TS.SourceFile): Literal[] {
 
 /**
  * A relative specifier: the byte range of its literal in the file, from the opening quote to just
- * past the closing one, its form, its source text, its opening quote, its decoded value, and, for
- * a module specifier, its resolution mode at each place of the parse request.
+ * past the closing one, its form, its source text, its opening quote, its decoded value, and its
+ * resolution mode at each place of the parse request.
  */
 interface Specifier {
   start: number;
@@ -342,44 +342,44 @@ interface Diagnostic {
 
 /**
  * The answer to a parse request: the file's relative specifiers, in order, and its parse
- * diagnostics; where parsing the file threw, no specifier, no diagnostic, and the failure, why.
+ * diagnostics; for a file nested too deep for TypeScript's parser, no specifier, no diagnostic,
+ * and tooDeep.
  */
 interface Parsed {
   specifiers: Specifier[];
   diagnostics: Diagnostic[];
-  failure?: string;
+  tooDeep?: true;
 }
 
 /**
- * The answer to the parse request req, or the failure of its file where createSourceFile (with its
- * pass that sets each node's parent), the byte offsets, the walk or the modes throw: TypeScript's
- * parser runs out of stack on a file nested too deep for it.
+ * The parse of the file at filePath whose text is text, which sets the parent of each node, or
+ * undefined where TypeScript's parser runs out of stack on it: createSourceFile recurses, its pass
+ * that sets each node's parent too, and a file nested too deep for it ends the parse so. Every
+ * other throw goes on.
  */
-function parse(req: ParseRequest): Parsed {
+function parseSource(filePath: string, text: string): ParsedSourceFile | undefined {
   try {
-    return read(req);
+    return ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true);
   } catch (err) {
     if (err instanceof RangeError && err.message.includes("Maximum call stack size exceeded")) {
-      return { specifiers: [], diagnostics: [], failure: "TypeScript's parser ran out of stack" };
+      return undefined;
     }
-    const text = err instanceof Error ? err.message : String(err);
-    return { specifiers: [], diagnostics: [], failure: `the bridge could not read it: ${text}` };
+    throw err;
   }
 }
 
 /**
- * The relative specifiers of the request's file, in order, and its parse diagnostics. Each
- * module specifier of a file with no diagnostic has its mode at each place of the request, from
- * this one parse, which sets the parent of each node, as getModeForUsageLocation needs.
+ * The relative specifiers of the request's file, in order, and its parse diagnostics, or tooDeep
+ * for a file TypeScript's parser runs out of stack on (parseSource). Each specifier has its mode
+ * at each place of the request, from this one parse, which sets the parent of each node, as
+ * getModeForUsageLocation needs. Every other throw is the request's error.
  */
-function read(req: ParseRequest): Parsed {
+function parse(req: ParseRequest): Parsed {
   const file = decode(Buffer.from(req.source, "base64"));
-  const sf: ParsedSourceFile = ts.createSourceFile(
-    req.path,
-    file.text,
-    ts.ScriptTarget.Latest,
-    true
-  );
+  const sf = parseSource(req.path, file.text);
+  if (sf === undefined) {
+    return { specifiers: [], diagnostics: [], tooDeep: true };
+  }
   const diagnostics = (sf.parseDiagnostics ?? []).map((d) => ({
     line: sf.getLineAndCharacterOfPosition(d.start).line + 1,
     message: ts.flattenDiagnosticMessageText(d.messageText, " "),
@@ -395,10 +395,7 @@ function read(req: ParseRequest): Parsed {
     return pos8;
   };
   let views: View[] | undefined;
-  const modes = (form: Form, node: TS.StringLiteralLike): Mode[] => {
-    if (form === "new-url" || diagnostics.length > 0) {
-      return [];
-    }
+  const modes = (node: TS.StringLiteralLike): Mode[] => {
     views ??= req.at.map((place) => viewAt(sf, place));
     return views.map((v) => ts.getModeForUsageLocation(v.file, node, v.options) ?? 0);
   };
@@ -410,7 +407,7 @@ function read(req: ParseRequest): Parsed {
       text: file.text.slice(start, node.end),
       quote: file.text[start] ?? "",
       value: node.text,
-      modes: modes(form, node),
+      modes: modes(node),
     })
   );
   return { specifiers, diagnostics };

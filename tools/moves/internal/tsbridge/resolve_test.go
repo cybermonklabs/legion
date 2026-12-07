@@ -36,8 +36,8 @@ func writeTree(t *testing.T, b *Bridge, files map[string]string) *Tree {
 	return tree
 }
 
-// sources are files that hold one relative specifier of each form: each formats with its value,
-// quoted.
+// sources are files that hold one relative specifier of each module form: each formats with its
+// value, quoted.
 var sources = map[Form]string{
 	FormImport:       "import x from %s;\n",
 	FormExport:       "export * from %s;\n",
@@ -45,23 +45,24 @@ var sources = map[Form]string{
 	FormImportType:   "type T = typeof import(%s);\n",
 	FormImportEquals: "import x = require(%s);\n",
 	FormRequire:      "require(%s);\n",
-	FormNewURL:       "new URL(%s, import.meta.url);\n",
 	FormMockModule:   "mock.module(%s, () => ({}));\n",
 }
 
-// resolveOne is the bridge's resolution of specifier, of form, in the file importer of tree: it
-// parses a file at importer that holds the specifier alone, and queries that specifier.
+// resolveOne is the bridge's resolution of the module specifier specifier, of form, in the file
+// importer of tree: it parses a file at importer that holds the specifier alone, and queries that
+// specifier.
 func resolveOne(t *testing.T, b *Bridge, tree *Tree, importer, specifier string, form Form) Resolution {
 	t.Helper()
 	return resolveIn(t, b, tree, importer, fmt.Sprintf(sources[form], strconv.Quote(specifier)), specifier, form)
 }
 
-// resolveIn is the bridge's resolution of specifier, of form, in the file importer of tree, whose
-// text is source: its one relative specifier is that one, and it resolves in the mode the parse
-// of the file at importer in tree gives it.
+// resolveIn is the bridge's resolution of the module specifier specifier, of form, in the file
+// importer of tree, whose text is source: its one relative specifier is that one, and it resolves
+// in the mode the parse of the file at importer in tree gives it.
 func resolveIn(t *testing.T, b *Bridge, tree *Tree, importer, source, specifier string, form Form) Resolution {
 	t.Helper()
-	parsed, err := b.Parse(t.Context(), []File{{Path: importer, Source: []byte(source), At: []Place{{Root: tree.Root(), Importer: importer}}}})
+	at := Place{Root: tree.Root(), Importer: importer}
+	parsed, err := b.Parse(t.Context(), []File{{Path: importer, Source: []byte(source), At: []Place{at}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,11 +70,7 @@ func resolveIn(t *testing.T, b *Bridge, tree *Tree, importer, source, specifier 
 	if len(specs) != 1 || specs[0].Form != form {
 		t.Fatalf("%s holds the specifiers %+v, want one of the form %s", importer, specs, form)
 	}
-	mode := ModeNone
-	if form != FormNewURL {
-		mode = specs[0].Modes[0]
-	}
-	got, err := b.Resolve(t.Context(), []Query{{Root: tree.Root(), Importer: importer, Specifier: specifier, Form: form, Mode: mode}})
+	got, err := b.Resolve(t.Context(), []Query{{Place: at, Specifier: specifier, Form: form, Mode: specs[0].Modes[0]}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,27 +322,36 @@ func TestResolveModuleMode(t *testing.T) {
 	}
 }
 
-// One parse gives a module specifier its mode at each place of its file: under node16 options,
-// the import of a file read at a .cts path is CommonJS, and at a .mts path ESNext. A query
-// resolves in its own mode, whichever importer it names: in CommonJS, TypeScript adds the ending
-// ./foo lacks, and in ESNext, where a relative specifier needs its ending, it resolves ./foo to
-// nothing.
+// One parse gives every specifier its mode at each place of its file, a new-url specifier and a
+// specifier of a file with diagnostics too: under node16 options, the import of a file read at a
+// .cts path is CommonJS, and at a .mts path ESNext. A query resolves in its own mode, whichever
+// importer it names: in CommonJS, TypeScript adds the ending ./foo lacks, and in ESNext, where a
+// relative specifier needs its ending, it resolves ./foo to nothing.
 func TestParseGivesAModeAtEachPlace(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
 	tree := writeTree(t, b, with(files("a.cts", "a.mts", "foo.ts"), map[string]string{
 		"tsconfig.json": `{"compilerOptions": {"module": "node16", "moduleResolution": "node16"}}`,
 	}))
-	parsed, err := b.Parse(t.Context(), []File{{
-		Path:   "a.cts",
-		Source: []byte("import x from \"./foo\";\n"),
-		At:     []Place{{Root: tree.Root(), Importer: "a.cts"}, {Root: tree.Root(), Importer: "a.mts"}},
-	}})
+	at := []Place{{Root: tree.Root(), Importer: "a.cts"}, {Root: tree.Root(), Importer: "a.mts"}}
+	parsed, err := b.Parse(t.Context(), []File{
+		{Path: "a.cts", Source: []byte("import x from \"./foo\";\n"), At: at},
+		{Path: "b.ts", Source: []byte("const u = new URL(\"./foo.ts\", import.meta.url);\n"), At: at},
+		{Path: "c.ts", Source: []byte("import y from \"./foo\";\nconst s = \"oops;\n"), At: at},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if specs := parsed[0].Specifiers; len(specs) != 1 || !slices.Equal(specs[0].Modes, []Mode{ModeCommonJS, ModeESNext}) {
 		t.Fatalf("the import read at a.cts and at a.mts gives the specifiers %+v, want one with the modes %d and %d", specs, ModeCommonJS, ModeESNext)
+	}
+	if len(parsed[2].Diagnostics) == 0 {
+		t.Fatalf("c.ts has no diagnostic, and the test needs a file TypeScript cannot parse")
+	}
+	for i, name := range []string{"the new-url specifier of b.ts", "the import of c.ts, which has diagnostics"} {
+		if specs := parsed[i+1].Specifiers; len(specs) != 1 || len(specs[0].Modes) != len(at) {
+			t.Errorf("%s: the specifiers %+v, want one with a mode at each of the %d places", name, specs, len(at))
+		}
 	}
 	for _, tc := range []struct {
 		importer   string
@@ -357,7 +363,7 @@ func TestParseGivesAModeAtEachPlace(t *testing.T) {
 		{"a.mts", ModeCommonJS, []string{"foo.ts"}},
 		{"a.cts", ModeESNext, nil},
 	} {
-		got, err := b.Resolve(t.Context(), []Query{{Root: tree.Root(), Importer: tc.importer, Specifier: "./foo", Form: FormImport, Mode: tc.mode}})
+		got, err := b.Resolve(t.Context(), []Query{{Place: Place{Root: tree.Root(), Importer: tc.importer}, Specifier: "./foo", Form: FormImport, Mode: tc.mode}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -374,7 +380,7 @@ func TestResolveRefusesABadQuery(t *testing.T) {
 	b := acquire(t, ctx)
 	tree := writeTree(t, b, files("a.ts", "b.ts"))
 	query := func(form Form, mode Mode) Query {
-		return Query{Root: tree.Root(), Importer: "a.ts", Specifier: "./b", Form: form, Mode: mode}
+		return Query{Place: Place{Root: tree.Root(), Importer: "a.ts"}, Specifier: "./b", Form: form, Mode: mode}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -399,7 +405,7 @@ func TestResolveRefusesABadQuery(t *testing.T) {
 
 // A new-url specifier resolves as WHATWG URLs do, against the importer's file URL, to a file or a
 // directory of the tree; one that names nothing in the tree, or a path above its root, resolves to
-// nothing. Its URL is written relative to the tree's root.
+// nothing. Its URL is written relative to the tree's root. Its query has no mode.
 func TestResolveURL(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
@@ -417,7 +423,14 @@ func TestResolveURL(t *testing.T) {
 		{name: "above the root", importer: "app/main.ts", specifier: "../../x", url: "../x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := resolveOne(t, b, tree, tc.importer, tc.specifier, FormNewURL)
+			answers, err := b.Resolve(t.Context(), []Query{{Place: Place{Root: tree.Root(), Importer: tc.importer}, Specifier: tc.specifier, Form: FormNewURL}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(answers) != 1 {
+				t.Fatalf("Resolve of one query gave %d answers", len(answers))
+			}
+			got := answers[0]
 			if got.URL == nil || got.Module != nil || got.URL.URL != tc.url {
 				t.Errorf("url answer %+v and module answer %+v; want url %q alone", got.URL, got.Module, tc.url)
 			}
@@ -437,8 +450,8 @@ func TestResolveConfigErrors(t *testing.T) {
 		"app/tsconfig.json": `{"extends": "./missing.json"}`,
 	}))
 	queries := []Query{
-		{Root: tree.Root(), Importer: "app/a.ts", Specifier: "./c", Form: FormImport},
-		{Root: tree.Root(), Importer: "app/b.ts", Specifier: "./c", Form: FormImport},
+		{Place: Place{Root: tree.Root(), Importer: "app/a.ts"}, Specifier: "./c", Form: FormImport},
+		{Place: Place{Root: tree.Root(), Importer: "app/b.ts"}, Specifier: "./c", Form: FormImport},
 	}
 	first, err := b.Resolve(t.Context(), queries)
 	if err != nil {

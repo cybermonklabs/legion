@@ -1495,6 +1495,24 @@ func tsReadStep() []tsRow {
 	}
 }
 
+// A throw in the bridge's parse of a file, other than TypeScript's parser running out of stack on
+// the file itself, is no fault of the file. Here the read of the tsconfig.json that holds the
+// importer throws while the parse gives the importer's specifier its mode: the config nests too
+// deep for TypeScript's JSON parser. Apply fails with an error, and refuses nothing.
+func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
+	lab := newTSLab(t)
+	tree, _ := lab.plant(t, tsRow{files: map[string]string{
+		"src/ui/foo.ts": tsModule("foo.ts"),
+		"src/main.ts":   `import { foo } from "./ui/foo";` + "\n",
+		"tsconfig.json": `{"a": ` + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + "}\n",
+	}})
+	_, err := transform.Apply(lab.ctx, lab.r, tree, tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"))
+	var refusal *refuse.Refusal
+	if err == nil || errors.As(err, &refusal) {
+		t.Fatalf("Apply = %v, want an error that is no refusal", err)
+	}
+}
+
 // A moved file whose new path lies under a file, or that a directory needs, is refused as
 // occupied-destination before the specifier pass, whose moved tree would hold no file there, so
 // no importer of it is refused as ambiguous-specifier; that refusal names no path two files land

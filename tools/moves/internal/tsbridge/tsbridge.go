@@ -40,7 +40,7 @@ const (
 
 // File is a file the bridge parses: its path, from whose suffix TypeScript takes the file's
 // script kind; its bytes; and At, the places its specifiers will be resolved from, at each of
-// which the bridge gives each module specifier its mode (Specifier.Modes).
+// which the bridge gives each specifier its mode (Specifier.Modes).
 type File struct {
 	Path   string
 	Source []byte
@@ -59,19 +59,14 @@ type Place struct {
 // The bridge reads the file's text as TypeScript's ts.sys.readFile decodes it: its bytes after a
 // UTF-8 byte order mark where it starts with one, with U+FFFD for each sequence that is not valid
 // UTF-8. A specifier's Start and End still count the file's own bytes, and a literal that holds
-// such a sequence holds U+FFFD in its Text and Value. Failure is set where parsing the file threw
-// in the bridge, and says why: StackFailure where TypeScript's parser ran out of stack, else "the
-// bridge could not read it: " and the error's text. Such a file has no specifier and no
-// diagnostic, and the other files of the call their answers.
+// such a sequence holds U+FFFD in its Text and Value. TooDeep is set for a file nested too deep
+// for TypeScript's parser, which runs out of stack on it: a file it cannot parse to its end, which
+// has no specifier and no diagnostic, while the other files of the call get their answers.
 type Parsed struct {
 	Specifiers  []Specifier  `json:"specifiers"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
-	Failure     string       `json:"failure"`
+	TooDeep     bool         `json:"tooDeep"`
 }
-
-// StackFailure is the Failure of a file nested too deep for TypeScript's parser, which runs out of
-// stack on it: a file it cannot parse to its end.
-const StackFailure = "TypeScript's parser ran out of stack"
 
 // Mode is a resolution mode, with the values TypeScript's ResolutionMode takes: the mode
 // ts.getModeForUsageLocation gives a specifier's literal, and that ts.resolveModuleName resolves
@@ -107,8 +102,8 @@ const (
 // are its resolution modes, one for each place of its file's At, in order: the mode
 // ts.getModeForUsageLocation gives the literal with the file read at that place's path, under the
 // options of the config that place's tree gives that path, with the module format TypeScript
-// implies for it there (ts.getImpliedNodeFormatForFile). A new-url specifier, and every specifier
-// of a file with diagnostics, has none.
+// implies for it there (ts.getImpliedNodeFormatForFile). Every specifier has them, a new-url one
+// and each one of a file with diagnostics too.
 type Specifier struct {
 	Start int    `json:"start"`
 	End   int    `json:"end"`
@@ -125,15 +120,14 @@ type Diagnostic struct {
 	Message string `json:"message"`
 }
 
-// Query asks for the resolution of one specifier: Root is the absolute path of a skeleton
-// (Tree.Root), Importer the tree-relative slash path of the file that holds the specifier (its
-// path in the tree, which a move may have given it), Specifier the value to resolve, with any
-// "?..." or "#..." suffix of a module specifier already cut, Form its form, and Mode the
-// resolution mode a module specifier resolves in: its mode at that place (Specifier.Modes). A
-// new-url specifier's Mode is ModeNone.
+// Query asks for the resolution of one specifier: Place is where it is resolved from, a skeleton's
+// root and the tree-relative slash path of the file that holds the specifier (its path in the
+// tree, which a move may have given it); Specifier the value to resolve, with any "?..." or
+// "#..." suffix of a module specifier already cut; Form its form; and Mode the resolution mode a
+// module specifier resolves in: its mode at that place (Specifier.Modes). A new-url specifier's
+// Mode is ModeNone.
 type Query struct {
-	Root      string `json:"root"`
-	Importer  string `json:"importer"`
+	Place
 	Specifier string `json:"specifier"`
 	Form      Form   `json:"form"`
 	Mode      Mode   `json:"mode"`
@@ -422,9 +416,10 @@ func exitText(err error) string {
 	return err.Error()
 }
 
-// Parse reads each file's relative specifiers and parse diagnostics, each module specifier with
-// its mode at each place of its file's At: one answer per file, in order. A file whose parse
-// throws in the bridge gets its Failure, and the other files of the call their answers.
+// Parse reads each file's relative specifiers and parse diagnostics, each specifier with its mode
+// at each place of its file's At: one answer per file, in order. A file nested too deep for
+// TypeScript's parser gets TooDeep, and the other files of the call their answers; any other throw
+// in the bridge's parse of a file fails the call.
 func (b *Bridge) Parse(ctx context.Context, files []File) ([]Parsed, error) {
 	parsed := make([]Parsed, len(files))
 	err := b.exchange(ctx, len(files), func(i int) error {
@@ -444,12 +439,8 @@ func (b *Bridge) Parse(ctx context.Context, files []File) ([]Parsed, error) {
 			return "", err
 		}
 		for j, sp := range parsed[i].Specifiers {
-			want := len(files[i].At)
-			if sp.Form == FormNewURL || len(parsed[i].Diagnostics) > 0 {
-				want = 0
-			}
-			if len(sp.Modes) != want {
-				return "", fmt.Errorf("the answer to the parse of %s gives its specifier %d %d modes, and it needs %d", files[i].Path, j, len(sp.Modes), want)
+			if len(sp.Modes) != len(files[i].At) {
+				return "", fmt.Errorf("the answer to the parse of %s gives its specifier %d %d modes, and it needs %d", files[i].Path, j, len(sp.Modes), len(files[i].At))
 			}
 		}
 		return answer.Error, nil
