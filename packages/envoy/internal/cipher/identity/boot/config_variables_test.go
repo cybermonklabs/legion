@@ -1258,7 +1258,7 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 			site:    "config.go:2043",
 			env:     cluster(map[string]string{"BROKER_POD_OPERATORS": "ada@example.com=system:serviceaccount:example-ns:worker", "BROKER_SERVICE_LOGINS": "person-ada=system:serviceaccount:example-ns:worker", "BROKER_NATS_SERVICES": "daemon/-/*=system:serviceaccount:example-ns:worker"}),
 			nats:    true,
-			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and the BROKER_NATS_SERVICES entry \"daemon/-/*=system:serviceaccount:example-ns:worker\" names it; the person's pod would be answered as that service, by the NATS auth service with its NATS grant and, for an edge-listener entry, also by GET /v1/project-repositories, so take the account out of BROKER_NATS_SERVICES or out of BROKER_POD_OPERATORS",
+			refusal: "BROKER_POD_OPERATORS maps the service account system:serviceaccount:example-ns:worker to ada@example.com, and the BROKER_NATS_SERVICES entry \"daemon/-/*=system:serviceaccount:example-ns:worker\" names it; the person's pod would be answered as that service, by the NATS auth service with its NATS grant, so take the account out of BROKER_NATS_SERVICES or out of BROKER_POD_OPERATORS",
 		},
 		{
 			path:    "mapped/no-login",

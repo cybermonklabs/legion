@@ -18,7 +18,6 @@ body: |-
   browser's and Dispatch's access log does not name it. The cookie-origin guard's refusal carries
   a `code` now.
 
-  The secrets broker's judge, project-access check and project-repositories read name the broker
-  in their Dispatch requests' `User-Agent`, `envoy-broker-judge/<commit>`,
-  `envoy-broker-project-access/<commit>` and `envoy-broker-project-repositories/<commit>`, so
+  The secrets broker's judge and project-access check name the broker in their Dispatch requests'
+  `User-Agent`, `envoy-broker-judge/<commit>` and `envoy-broker-project-access/<commit>`, so
   Dispatch's access log tells their calls apart.

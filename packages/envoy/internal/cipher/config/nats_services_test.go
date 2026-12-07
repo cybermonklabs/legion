@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -48,31 +47,55 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	require.Empty(t, none)
 }
 
-// An edge listener's entry names its machine id and, in place of a scope, the projects it serves,
-// comma separated: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. The projects are read
-// sorted, each once, and no other kind's entry carries any.
-func TestParseNATSServicesReadsAnEdgeListenersProjects(t *testing.T) {
+// An edge listener's entry names its machine id and, in place of a scope, the projects it served,
+// comma separated: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. It still parses, so a broker
+// starts under a setting that lists one (the auth service refuses its connection), and it sets
+// neither AllProjects nor any project of its own.
+func TestParseNATSServicesStillReadsAnEdgeListenersEntry(t *testing.T) {
 	edge, listener := "edge-listener/edge-a/PRIV,OTHER="+edgeAccount, "listener/host-a/*="+listenerAccount
 	services, err := ParseNATSServices(edge + " " + listener)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
-		{Kind: NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"OTHER", "PRIV"}, Text: edge},
+		{Kind: NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Text: edge},
 		{Kind: NATSListener, MachineID: "host-a", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
 	}, services)
 }
 
-// EdgeListeners is each edge listener's entry as the broker's API reads it, its account and its
-// projects, and no entry of another kind: a listener's account is no edge listener, whatever
-// projects its own grant reaches.
-func TestEdgeListenersAreTheEdgeListenerEntries(t *testing.T) {
-	services, err := ParseNATSServices("listener/host-a/*=" + listenerAccount + " edge-listener/edge-a/PRIV=" + edgeAccount +
-		" edge-listener/edge-g/OTHER=google:example-edge@example-project.iam.gserviceaccount.com daemon/-/-=" + daemonAccount)
+// TestEdgeSessionEntryNamesNoProject: an edge session's entry is edge-session/<machine id>/*=<account>,
+// read with its machine id, its account and the * that names no project, named
+// edge-session/<machine id>, and asked for by the CONNECT user natscred.EdgeSessionUserPrefix and a
+// session's id, which is no service's user, so its account may also hold an edge-listener entry or
+// an entry of another kind. Every other scope - a project, a list of them, the exchange's projects
+// (-) - is refused at the broker's start naming the entry and saying that the entry names no
+// project, and so are an entry with no machine id, one whose machine id the listener refuses, and
+// a second edge-session entry of one account.
+func TestEdgeSessionEntryNamesNoProject(t *testing.T) {
+	const edgeSession = "edge-session/example-edge/*=" + edgeAccount
+	services, err := ParseNATSServices(edgeSession + " edge-listener/edge-a/PRIV=" + edgeAccount)
 	require.NoError(t, err)
-	require.Equal(t, []api.EdgeListener{
-		{Account: inCluster(edgeAccount), Projects: []string{"PRIV"}},
-		{Account: identity.Account{Kind: google.Kind, Address: "example-edge@example-project.iam.gserviceaccount.com"}, Projects: []string{"OTHER"}},
-	}, NATSCallout{Services: services}.EdgeListeners())
-	require.Empty(t, NATSCallout{}.EdgeListeners())
+	require.Equal(t, NATSService{Kind: NATSEdgeSession, MachineID: "example-edge", Account: inCluster(edgeAccount), AllProjects: true, Text: edgeSession}, services[0])
+	require.Equal(t, "edge-session/example-edge", services[0].Name())
+	require.Equal(t, natscred.EdgeSessionUserPrefix, services[0].User())
+	require.Equal(t, natscred.ServiceUser, services[1].User())
+	_, err = ParseNATSServices(edgeSession + " listener/host-a/*=" + edgeAccount)
+	require.NoError(t, err, "an edge-session entry beside a listener entry of one account")
+
+	for _, scope := range []string{"PRIV", "PRIV,OTHER", "-"} {
+		entry := "edge-session/example-edge/" + scope + "=" + edgeAccount
+		_, err := ParseNATSServices(entry)
+		require.ErrorContains(t, err, strconv.Quote(entry), "scope %q", scope)
+		require.ErrorContains(t, err, "an edge session's grant names no project", "scope %q", scope)
+	}
+	for name, raw := range map[string]string{
+		"no machine id":                           "edge-session/-/*=" + edgeAccount,
+		"a machine id holding the escape":         "edge-session/a%2Eb/*=" + edgeAccount,
+		"a machine id holding a wildcard":         "edge-session/a*b/*=" + edgeAccount,
+		"two edge-session entries of one account": edgeSession + " edge-session/example-edge-b/*=" + edgeAccount,
+	} {
+		_, err := ParseNATSServices(raw)
+		require.ErrorContains(t, err, "BROKER_NATS_SERVICES", name)
+		require.ErrorContains(t, err, strconv.Quote(strings.Fields(raw)[len(strings.Fields(raw))-1]), name)
+	}
 }
 
 // The measurement job's grant holds a KV read, which no project scope can hold, and it reads no
@@ -128,11 +151,10 @@ func TestParseNATSServicesRefusals(t *testing.T) {
 // Check l16 of dispatch://INFRA-3589 (R18) at the setting: each kind of entry that names a machine
 // takes a dotted machine id, as the listener starts with one (bus.CheckListenerMachineID), and
 // keeps that id whole. natscallout's TestADottedMachineIDStartsAndDelivers checks the grant the auth
-// service answers such an entry with, and its TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix
-// the edge listener's.
+// service answers such an entry with.
 func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 	const machineID = "host.example.internal"
-	for kind, scope := range map[NATSServiceKind]string{NATSListener: "*", NATSWebhookListener: "*", NATSDispatch: "*", NATSEdgeListener: "PRIV"} {
+	for kind, scope := range map[NATSServiceKind]string{NATSListener: "*", NATSWebhookListener: "*", NATSDispatch: "*", NATSEdgeListener: "PRIV", NATSEdgeSession: "*"} {
 		t.Run(string(kind), func(t *testing.T) {
 			services, err := ParseNATSServices(string(kind) + "/" + machineID + "/" + scope + "=" + listenerAccount)
 			require.NoError(t, err)
@@ -209,7 +231,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*=" + account)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, edge-session, daemon, measure, jsread, stepdown, operator or probe")
 }
 
 // The leader step-down service's entries are of their own kind, stepdown, each with no machine id

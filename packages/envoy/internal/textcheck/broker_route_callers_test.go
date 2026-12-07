@@ -10,7 +10,6 @@ package textcheck
 //ci:reads packages/envoy/internal/ciphertoken/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
 //ci:reads packages/envoy/internal/dispatch/cipher/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
 //ci:reads packages/envoy/internal/dispatch/api/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
-//ci:reads packages/envoy/cmd/listener/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
 //ci:reads packages/envoy/internal/holdrecord/*_test.go goTestNames parses the test files of each package the tables name a Go test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
 //ci:reads packages/cipher-client/src/__tests__/*.test.ts typeScriptText reads each TypeScript test file the tables name a test in (TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut)
 
@@ -48,7 +47,7 @@ const brokerRoutesTable = "../cipher/api/routes_table.go"
 // keySetRouteWrappers are the adapters of the route table whose caller presents an identity token
 // the broker checks against an issuer's key set: a row whose handler is a call of one of them,
 // bare or inside bounded(bound, h), is a route of the class.
-var keySetRouteWrappers = []string{"accountAuth", "serviceAuth", "edgeListenerAuth", "operatorAuth"}
+var keySetRouteWrappers = []string{"accountAuth", "serviceAuth", "operatorAuth"}
 
 // otherRouteAdapters are the route table's other adapters, whose caller presents no identity token
 // the broker checks against a key set: public takes no credential, launcherAuth and
@@ -83,7 +82,6 @@ var brokerServer = []string{
 	"packages/envoy/internal/cipher/enroll",
 	"packages/envoy/internal/cipher/natshold",
 	"packages/envoy/internal/cipher/natscallout",
-	"packages/envoy/internal/cipher/projectrepos",
 	"packages/envoy/internal/cipher/requests",
 	"packages/envoy/internal/cipher/store",
 	"packages/envoy/internal/cipher/approval",
@@ -160,14 +158,6 @@ var routeCallers = []callerRow{
 		files: []string{"packages/envoy/internal/dispatch/cipher/client.go"},
 		tests: []namedTest{goTest("packages/envoy/internal/dispatch/cipher", "TestABrokerAnswerKeepsItsRetryAfter")},
 		why:   "client: Dispatch's broker client, which relays a person's pages and decisions",
-	},
-	{
-		files: []string{"packages/envoy/cmd/listener/edge_repositories.go"},
-		tests: []namedTest{
-			goTest("packages/envoy/cmd/listener", "TestAnEdgeRegistrationRelaysTheBrokersRetryAfter"),
-			goTest("packages/envoy/cmd/listener", "TestAnEdgeRefreshWaitsOutA503sRetryAfter"),
-		},
-		why: "client: the edge listener's read of its projects' repositories",
 	},
 	{
 		files: []string{"packages/cipher-client/src/wire.ts"},

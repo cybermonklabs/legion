@@ -422,6 +422,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	export := natsgrant.ReplyRoot + ".>"
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
+	edgeSession, err := natsgrant.EdgeSession("00000000-0000-4000-8000-000000000001", "ses_a")
+	require.NoError(t, err)
 	rows := []struct {
 		name  string
 		grant natsgrant.Permissions
@@ -437,6 +439,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
 		{"session", session, "", nil},
+		// An edge session subscribes no reply inbox: its receipts are publishes alone.
+		{"edge session", edgeSession, "", nil},
 		// The measurement job's prefix before its move shares the root's characters but not its
 		// token, so the root's export does not reach it; it goes when no job sets it.
 		{"measure", natsgrant.Measure(), natsgrant.MeasureInbox, []string{"_INBOX_envoy_measure.>"}},
@@ -767,6 +771,69 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	require.True(t, natsgrant.SessionToken("ses_a"))
 }
 
+// An edge session's grant is one subscribe, the session's relay subject spelled with its token
+// (bus.EdgeDeliverSubject), and one publish, that session's receipts under that token
+// (bus.EdgeSessionReplies), and nothing else. It reaches no subject of another session or another
+// token, no session's plain relay or reply subject, no notification or private subject, no reply
+// inbox, no agent stream subject and no JetStream or KV call; it opens neither direction and names
+// no system subject, so the auth service's guard passes it. Either id that is not one subject token
+// is refused naming it. The control is each refused subject checked against an entry that reaches
+// it, which shows the check finds a collision.
+func TestEdgeSessionGrantNamesOnlyItsOwnDeliverySubject(t *testing.T) {
+	const tokenID, sessionID = "00000000-0000-4000-8000-000000000001", "ses_a"
+	grant, err := natsgrant.EdgeSession(tokenID, sessionID)
+	require.NoError(t, err)
+	require.Equal(t, natsgrant.Permissions{
+		Publish:   []string{"_INBOX.*." + tokenID + ".ses_a.>"},
+		Subscribe: []string{"notifications.envoy.deliver." + tokenID + ".ses_a"},
+	}, grant)
+	require.Equal(t, bus.EdgeSessionReplies(tokenID, sessionID), grant.Publish[0])
+	require.Equal(t, bus.EdgeDeliverSubject(tokenID, sessionID), grant.Subscribe[0])
+	direction, open := natsgrant.OpenDirection(grant)
+	require.False(t, open, "EdgeSession opens its %s direction", direction)
+	entry, named := natsgrant.NamesSystemSubject(grant)
+	require.False(t, named, "EdgeSession names %q", entry)
+
+	inbox := "_INBOX.Fq3kZ"
+	unreached := []string{
+		bus.EdgeDeliverSubject("tok-other", sessionID),
+		bus.EdgeDeliverSubject(tokenID, "ses_b"),
+		bus.EdgeSessionReplySubject(inbox, "tok-other", sessionID),
+		bus.EdgeSessionReplySubject(inbox, tokenID, "ses_b"),
+		bus.DeliverSubject(sessionID),
+		bus.SessionReplySubject(inbox, sessionID),
+		inbox,
+		inbox + ".7",
+		"notifications.agent.ses_a",
+		"notifications.role.PRIV.reviewer",
+		"private.PRIV.notifications.role.PRIV.reviewer",
+		contracts.AgentStreamFramesSubject(sessionID),
+		contracts.AgentStreamControlSubject(sessionID),
+		"$JS.API.INFO",
+		"$JS.API.STREAM.INFO." + bus.Stream,
+		"$JS.API.CONSUMER.CREATE." + bus.Stream + ".s-ses_a",
+		"$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + ".s-ses_a",
+		"$JS.API.DIRECT.GET.KV_" + bus.SessionBucket + ".$KV." + bus.SessionBucket + ".ses_a",
+		"$KV." + bus.SessionBucket + ".ses_a",
+	}
+	for _, subject := range unreached {
+		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+			require.False(t, natsserver.SubjectsCollide(entry, subject), "EdgeSession(%s, %s)'s entry %q reaches %q", tokenID, sessionID, entry, subject)
+		}
+		require.True(t, natsserver.SubjectsCollide(">", subject), "control: > does not reach %q", subject)
+	}
+	require.True(t, natsserver.SubjectsCollide(grant.Publish[0], bus.EdgeSessionReplySubject(inbox, tokenID, sessionID)),
+		"EdgeSession's publish does not reach its own receipts")
+
+	for _, bad := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b"} {
+		for _, ids := range [][2]string{{bad, sessionID}, {tokenID, bad}} {
+			refused, err := natsgrant.EdgeSession(ids[0], ids[1])
+			require.ErrorContains(t, err, strconv.Quote(bad), "EdgeSession(%q, %q)", ids[0], ids[1])
+			require.Equal(t, natsgrant.Permissions{}, refused)
+		}
+	}
+}
+
 // A BROKER_NATS_SERVICES entry's machine id is one MachineIDToken takes, a dotted one among them,
 // that holds neither delimiter of the entry's own form, '/' and '=', and is not "-", the entry's
 // spelling of no machine id: ServiceMachineID takes those and refuses a space, a wildcard, either
@@ -849,17 +916,20 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
+	edgeSession, err := natsgrant.EdgeSession("00000000-0000-4000-8000-000000000001", "ses_a")
+	require.NoError(t, err)
 	grants := map[string]natsgrant.Permissions{
-		"SessionPattern()":   natsgrant.SessionPattern(),
-		"Session(ses_a)":     session,
-		"Daemon()":           natsgrant.Daemon(),
-		"Measure()":          natsgrant.Measure(),
-		"JSRead()":           natsgrant.JSRead(),
-		"StepDown()":         natsgrant.StepDown(),
-		"HoldProbe()":        natsgrant.HoldProbe(),
-		"Operator(released)": natsgrant.Operator(natsgrant.OperatorPhaseReleased),
-		"Operator(prepare)":  natsgrant.Operator(natsgrant.OperatorPhasePrepare),
-		"Operator(held)":     natsgrant.Operator(natsgrant.OperatorPhaseHeld),
+		"SessionPattern()":        natsgrant.SessionPattern(),
+		"Session(ses_a)":          session,
+		"EdgeSession(tok, ses_a)": edgeSession,
+		"Daemon()":                natsgrant.Daemon(),
+		"Measure()":               natsgrant.Measure(),
+		"JSRead()":                natsgrant.JSRead(),
+		"StepDown()":              natsgrant.StepDown(),
+		"HoldProbe()":             natsgrant.HoldProbe(),
+		"Operator(released)":      natsgrant.Operator(natsgrant.OperatorPhaseReleased),
+		"Operator(prepare)":       natsgrant.Operator(natsgrant.OperatorPhasePrepare),
+		"Operator(held)":          natsgrant.Operator(natsgrant.OperatorPhaseHeld),
 	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)

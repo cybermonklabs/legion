@@ -37,6 +37,73 @@ func TestASessionReplySubjectNamesItsSessionAndARandomToken(t *testing.T) {
 	}
 }
 
+// An edge-bound session's subjects spell the agent token's id and the session's id: its relay
+// subject is notifications.envoy.deliver.<token id>.<session id>, two tokens after the prefix where
+// a session's plain relay subject has one, and its reply subject <inbox>.<token id>.<session
+// id>.<token>, the token 26 characters of crypto/rand.Text and new on every call. The publish entry
+// of that token and session admits its reply subjects, and neither another token's nor another
+// session's, nor a session's plain reply subject; the session's plain relay subject and its plain
+// reply entry reach neither of its edge-bound subjects. Each builder answers "" for an id that is
+// not one subject token, in either place.
+func TestEdgeBoundSessionSubjectsSpellTheTokenAndTheSession(t *testing.T) {
+	t.Parallel()
+	const tokenID, sessionID = "00000000-0000-4000-8000-000000000001", "ses_one"
+	deliver := bus.EdgeDeliverSubject(tokenID, sessionID)
+	if deliver != "notifications.envoy.deliver."+tokenID+"."+sessionID {
+		t.Fatalf("EdgeDeliverSubject(%q, %q) = %q, want notifications.envoy.deliver.%s.%s", tokenID, sessionID, deliver, tokenID, sessionID)
+	}
+	if bus.SubjectContains(bus.DeliverSubject(sessionID), deliver) || bus.SubjectContains(deliver, bus.DeliverSubject(sessionID)) {
+		t.Fatalf("the plain relay subject %s and the edge-bound %s reach each other", bus.DeliverSubject(sessionID), deliver)
+	}
+	if bus.EdgeDeliverSubject("tok-two", sessionID) == deliver || bus.EdgeDeliverSubject(tokenID, "ses_two") == deliver {
+		t.Fatalf("another token's or another session's relay subject is %s", deliver)
+	}
+
+	inbox := natsgo.NewInbox()
+	first, second := bus.EdgeSessionReplySubject(inbox, tokenID, sessionID), bus.EdgeSessionReplySubject(inbox, tokenID, sessionID)
+	for _, reply := range []string{first, second} {
+		token, ok := strings.CutPrefix(reply, inbox+"."+tokenID+"."+sessionID+".")
+		if !ok || len(token) != 26 || strings.Trim(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
+			t.Fatalf("reply subject %q, want %s.%s.%s.<26 characters of base32>", reply, inbox, tokenID, sessionID)
+		}
+	}
+	if first == second {
+		t.Fatalf("two reply subjects of one edge-bound session are both %q", first)
+	}
+	own := bus.EdgeSessionReplies(tokenID, sessionID)
+	if own != "_INBOX.*."+tokenID+"."+sessionID+".>" {
+		t.Fatalf("EdgeSessionReplies(%q, %q) = %q, want _INBOX.*.%s.%s.>", tokenID, sessionID, own, tokenID, sessionID)
+	}
+	if !bus.SubjectContains(own, first) {
+		t.Fatalf("%s does not admit %s", own, first)
+	}
+	for _, other := range []string{bus.EdgeSessionReplies("tok-two", sessionID), bus.EdgeSessionReplies(tokenID, "ses_two"), bus.SessionReplies(sessionID)} {
+		if bus.SubjectContains(other, first) {
+			t.Fatalf("%s admits %s, the reply subject of session %s under token %s", other, first, sessionID, tokenID)
+		}
+	}
+	if plain := bus.SessionReplySubject(inbox, sessionID); bus.SubjectContains(own, plain) {
+		t.Fatalf("%s admits the plain reply subject %s", own, plain)
+	}
+
+	for _, bad := range []string{"", "a.b", "*", ">", "a b", "a\tb", "a\x00b"} {
+		if !bus.SubjectToken(tokenID) || bus.SubjectToken(bad) {
+			t.Fatalf("SubjectToken takes %q or refuses %q", bad, tokenID)
+		}
+		for _, ids := range [][2]string{{bad, sessionID}, {tokenID, bad}} {
+			for name, got := range map[string]string{
+				"EdgeDeliverSubject":      bus.EdgeDeliverSubject(ids[0], ids[1]),
+				"EdgeSessionReplySubject": bus.EdgeSessionReplySubject(inbox, ids[0], ids[1]),
+				"EdgeSessionReplies":      bus.EdgeSessionReplies(ids[0], ids[1]),
+			} {
+				if got != "" {
+					t.Fatalf("%s(%q, %q) = %q, want the refusal \"\"", name, ids[0], ids[1], got)
+				}
+			}
+		}
+	}
+}
+
 // A user whose one publish entry under _INBOX. is a session's (SessionReplies) publishes to that
 // session's reply subjects and to no other _INBOX. subject: not another session's, not a plain
 // inbox (_INBOX.<id>, which the listener's connection probe asked on before), not nats.go's request

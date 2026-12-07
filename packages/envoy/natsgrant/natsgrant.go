@@ -739,15 +739,41 @@ func Session(sessionID string) (Permissions, error) {
 	return session(sessionID, bus.SessionReplies(sessionID)), nil
 }
 
-// SessionToken reports whether id is one NATS subject token that names nothing but itself:
-// non-empty, and holding no '.', '*', '>', whitespace or control character.
-func SessionToken(id string) bool {
-	if id == "" {
-		return false
+// EdgeSession is the grant of one edge connection: the connection an edge listener opens for
+// session sessionID while it holds a relay socket of that session, which the NATS auth service
+// admits with the agent token of the caller the socket serves, whose Dispatch id is tokenID
+// (agenttoken.Caller.TokenID, natscallout's edge-session decision). Subscribe: the session's relay
+// subject spelled with that token (bus.EdgeDeliverSubject), on which the shared listener that owns
+// the session sends its frames once that token registered it. Publish: the receipts of those
+// frames, spelled with the same token and session (bus.EdgeSessionReplies), so the connection
+// answers no other session's frames and no frame sent under another token. Nothing else: no reply
+// inbox, no stream, consumer or KV call, no notification subject, no private. subject and no agent
+// stream subject. Its entries name no project: what reaches the connection is what the shared
+// listener sends the session, which that listener holds to the projects the token sees now.
+//
+// A connection whose token did not register the session is granted the subjects spelled with its
+// own token, which nothing publishes on, and none of the session's: the binding of a session to
+// the token that registered it is held by the subject itself, with no read of the session's record.
+// Either id that is not one subject token (SessionToken) is refused naming it, since a dot, a
+// wildcard or a space in it would reach another session's or another token's subjects.
+func EdgeSession(tokenID, sessionID string) (Permissions, error) {
+	if !SessionToken(tokenID) {
+		return Permissions{}, fmt.Errorf("natsgrant: the edge session's token id %q is not one subject token", tokenID)
 	}
-	return !strings.ContainsFunc(id, func(r rune) bool {
-		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
-	})
+	if !SessionToken(sessionID) {
+		return Permissions{}, fmt.Errorf("natsgrant: the edge session's id %q is not one subject token", sessionID)
+	}
+	return Permissions{
+		Publish:   []string{bus.EdgeSessionReplies(tokenID, sessionID)},
+		Subscribe: []string{bus.EdgeDeliverSubject(tokenID, sessionID)},
+	}, nil
+}
+
+// SessionToken reports whether id is one NATS subject token that names nothing but itself:
+// non-empty, and holding no '.', '*', '>', whitespace or control character (bus.SubjectToken, the
+// one copy of the rule).
+func SessionToken(id string) bool {
+	return bus.SubjectToken(id)
 }
 
 // MachineIDToken is SessionToken's rule with the dot allowed: whether id can name the machine a
