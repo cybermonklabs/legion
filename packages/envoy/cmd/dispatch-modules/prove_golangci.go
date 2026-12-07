@@ -185,6 +185,20 @@ func fixturePatterns(rows []*proofRow) []string {
 	return patterns
 }
 
+// fixtureImportPaths are fixturePatterns' packages, in its order, by their import paths in the
+// module modulePath that packages/envoy holds: the paths by which loadProblems reads them.
+func fixtureImportPaths(modulePath string, rows []*proofRow) []string {
+	paths := fixturePatterns(rows)
+	for i, pattern := range paths {
+		if pattern == "." {
+			paths[i] = modulePath
+		} else {
+			paths[i] = modulePath + "/" + strings.TrimPrefix(pattern, "./")
+		}
+	}
+	return paths
+}
+
 // command runs a command in dir with env added to the process's, and returns its standard output,
 // its standard error and its exit status; an error is a command that did not start or did not exit.
 func command(dir string, env []string, name string, args ...string) ([]byte, []byte, int, error) {
@@ -212,10 +226,15 @@ func command(dir string, env []string, name string, args ...string) ([]byte, []b
 // hashing each file of the package and of its dependencies and running go tool compile -V=full and
 // the other tools for their versions, and it stamps each main package's build info from its version
 // control status. Where -json names neither Stale nor StaleReason, it does none of that (Go
-// 1.27.3's cmd/go/internal/list runList: needStale, and SuppressBuildInfo in its load options).
+// 1.27.3's cmd/go/internal/list runList: needStale, and SuppressBuildInfo in its load options). It
+// names each package by its import path, where lintContext gives golangci-lint fixturePatterns'
+// local patterns: on each pass of its loader, go turns each directory of a local pattern into an
+// import path by reading the directory with go/build's ImportDir, and it takes a literal import
+// path as written, with no such reading (Go 1.27.3's cmd/go/internal/modload LoadPackages, whose
+// updateMatches calls resolveLocalPackage for each directory of a local pattern).
 func (p *proof) loadContext(run *proofRun, goos, goarch string, rows []*proofRow) ([]string, error) {
 	envoy := filepath.Join(run.Root, tables.EnvoyTree)
-	args := append([]string{"list", "-e", goListJSON, "-deps"}, fixturePatterns(rows)...)
+	args := append([]string{"list", "-e", goListJSON, "-deps"}, fixtureImportPaths(p.repo.modulePath, rows)...)
 	label := contextLabel(goos, goarch)
 	out, stderr, exit, err := command(envoy, contextEnv(goos, goarch), "go", args...)
 	if err != nil {

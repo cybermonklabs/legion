@@ -483,16 +483,48 @@ type listedPackage struct {
 // where -json names EmbedFiles or names no field: there a pattern that matches no file is the
 // package's error, and it fails the listing as it does under -f (cmd/go/internal/list runList,
 // SuppressEmbedFiles, and cmd/go/internal/load (*Package).load, which calls resolveEmbed).
+//
+// It gives go list each local argument, "." or one that starts with "./", as the same pattern under
+// the path of dir's module, which go list -m prints, and gives each Match back as the caller wrote
+// it. On each pass of its loader, go turns each directory that a local pattern matches into an
+// import path by reading the directory with go/build's ImportDir, once for each local pattern that
+// matches it, so the lint's overlapping patterns read the same directories again and again; it
+// matches an import path pattern against the module's directories, and takes a literal one as
+// written, with no such reading (Go 1.27.3's cmd/go/internal/modload LoadPackages, whose
+// updateMatches calls resolveLocalPackage for each directory of a local pattern). A local wildcard
+// whose directory does not exist still fails, as go fails it when it walks that directory, where
+// an import path pattern that matches no directory only draws a warning (cmd/go/internal/search
+// (*Match).MatchDirs).
 func goList(ctx context.Context, dir, field string, args []string) ([]listedPackage, error) {
-	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-json=" + field + ",EmbedFiles"}, args...)...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return nil, fmt.Errorf("go list: %w: %s", err, exitErr.Stderr)
-	}
+	out, err := goOutput(ctx, dir, "go list -m", "list", "-m", "-f", "{{.Path}}")
 	if err != nil {
-		return nil, fmt.Errorf("go list: %w", err)
+		return nil, err
+	}
+	module, ok := strings.CutSuffix(string(out), "\n")
+	if !ok || module == "" || strings.Contains(module, "\n") {
+		return nil, fmt.Errorf("go list -m in %s printed %q, want the path of one module", dir, out)
+	}
+	qualified, local := slices.Clone(args), map[string]string{}
+	for i, arg := range args {
+		switch {
+		case arg == ".":
+			qualified[i] = module
+		case strings.HasPrefix(arg, "./"):
+			if wild := strings.Index(arg, "..."); wild >= 0 {
+				walked := arg[:strings.LastIndex(arg[:wild], "/")+1]
+				if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(walked))); err != nil {
+					return nil, fmt.Errorf("go list: pattern %s: %w", arg, err)
+				}
+			}
+			qualified[i] = module + "/" + strings.TrimPrefix(arg, "./")
+		default:
+			continue
+		}
+		local[qualified[i]] = arg
+	}
+	out, err = goOutput(ctx, dir, "go list", append([]string{"list", "-json=" + field + ",EmbedFiles"}, qualified...)...)
+	if err != nil {
+		return nil, err
 	}
 	var pkgs []listedPackage
 	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
@@ -502,8 +534,29 @@ func goList(ctx context.Context, dir, field string, args []string) ([]listedPack
 		} else if err != nil {
 			return nil, fmt.Errorf("go list printed what does not parse: %w", err)
 		}
+		for i, match := range pkg.Match {
+			if arg, ok := local[match]; ok {
+				pkg.Match[i] = arg
+			}
+		}
 		pkgs = append(pkgs, pkg)
 	}
+}
+
+// goOutput runs go with args in dir and gives its standard output. Its error starts with name,
+// and holds the standard error of a go command that exits with an error.
+func goOutput(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return nil, fmt.Errorf("%s: %w: %s", name, err, exitErr.Stderr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return out, nil
 }
 
 func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
