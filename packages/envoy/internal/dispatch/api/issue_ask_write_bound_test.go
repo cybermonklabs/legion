@@ -37,7 +37,7 @@ func TestAnAskRepairAndAClosesSweepWaitingOnTheIssuesLockEndAtTheWriteBound(t *t
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	const bound = 2 * time.Second
 	f := newRepairFixture(t)
-	bounded := &server{deps: f.deps, issueAskWriteLimit: bound}
+	bounded := &server{deps: f.deps, serverWriteState: serverWriteState{issueAskWriteLimit: bound}}
 	issue := createInteractionIssue(t, f.handler, "TEST", "Repaired while another writer holds it", "Context\n")
 	ask := createSessionAsk(t, f.handler, issue.Key, "Which region?")
 	awaitSettled(t, f.database, issue.PrimaryArtifactID)
@@ -155,7 +155,7 @@ func TestACloseSweepUnderAKeyedRequestWaitsForAnOwnerLockPastTheCallersBound(t *
 	}{
 		{"the keyed close's sweep", func(t *testing.T) pastTheBound {
 			f := newRepairFixture(t)
-			served := &server{deps: f.deps, issueAskWriteLimit: time.Minute}
+			served := &server{deps: f.deps, serverWriteState: serverWriteState{issueAskWriteLimit: time.Minute}}
 			issue := createInteractionIssue(t, f.handler, "TEST", "Swept past its caller's bound", "Context\n")
 			awaitSettled(t, f.database, issue.PrimaryArtifactID)
 			closer := repairActor("session-closer")
