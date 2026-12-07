@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // BodyBudgetEnvVar sets the listener's webhook body budget (WebhookConfig.BodyBudget).
@@ -33,7 +33,7 @@ type GitHubWebhook struct {
 	MentionTrigger string
 	// VerdictAppID is the verdict App's id, trimmed, from ENVOY_VERDICT_APP_ID or, while that is
 	// unset or blank, its former name ENVOY_REVIEWER_APP_ID (envconf.Renamed): a `tester` or
-	// `architect` run counts only from that App (contracts.ReviewerVerdictDecision), and its own
+	// `architect` run counts only from that App (normalize.ReviewerVerdictDecision), and its own
 	// check suites are left out of the CI record. It is never empty: the github provider refuses a
 	// start that sets neither.
 	VerdictAppID string
@@ -127,7 +127,7 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if verdictAppID == "" {
 		return fmt.Errorf("ENVOY_VERDICT_APP_ID required when github enabled (ENVOY_REVIEWER_APP_ID is read while it is unset)")
 	}
-	if !contracts.IsGithubAppID(verdictAppID) {
+	if !normalize.IsGithubAppID(verdictAppID) {
 		if name == "ENVOY_VERDICT_APP_ID" {
 			return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", name, verdictAppID)
 		}

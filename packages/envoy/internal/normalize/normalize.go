@@ -1,4 +1,4 @@
-package contracts
+package normalize
 
 import (
 	"cmp"
@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 type GithubEnvelopeInput struct {
@@ -24,16 +26,16 @@ type GithubEnvelopeInput struct {
 	TraceID  string
 }
 
-func GithubEnvelope(input GithubEnvelopeInput) Envelope {
+func GithubEnvelope(input GithubEnvelopeInput) contracts.Envelope {
 	owner, repo := githubRepo(input.Body)
 	topic := githubTopic(owner, repo, input.Event, input.Body)
-	return Envelope{
+	return contracts.Envelope{
 		EventID:        input.EventID,
 		Source:         "github",
 		SourceEventID:  input.Delivery,
 		Topic:          topic,
 		DedupeKey:      "github." + input.Delivery,
-		IssuedAt:       NowMillis(),
+		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: githubSummary(input.Event, input.Body),
 		Payload:        githubPayload(input.Event, input.Body),
 		TraceID:        input.TraceID,
@@ -58,13 +60,13 @@ const (
 // settlement carries it, unless it is a run of CIResultsPath or CIResultsPushPath: Dispatch hears of
 // a CI-results run from its workflow_run event, and a push run of a branch that an open pull
 // request of the repository's own has as its head names that pull request.
-func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
+func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []contracts.Envelope {
 	if input.Event == "workflow_run" && len(sliceValue(nested(input.Body, "workflow_run", "pull_requests"))) > 0 &&
 		!IsCIResultsPath(nestedString(input.Body, "workflow_run", "path")) {
 		return nil
 	}
 	if _, _, ok := githubActionsJob(input.Event, input.Body); ok {
-		return []Envelope{GithubEnvelope(input)}
+		return []contracts.Envelope{GithubEnvelope(input)}
 	}
 	if githubCIEvent(input.Event) {
 		// A pull request's CI events fold into envoy_ci_state through the webhook handler's
@@ -87,14 +89,14 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// session that follows both topics takes the copy first, and its client writes one event id
 		// and dedupe key once, so the session is handed the run once, on the topic that names its
 		// event.
-		return []Envelope{copied, item}
+		return []contracts.Envelope{copied, item}
 	}
 	if !githubCommentEvent(input.Event) {
-		return []Envelope{item}
+		return []contracts.Envelope{item}
 	}
 	body := githubCommentBody(input.Event, input.Body)
 	if !ContainsMention(body, trigger) {
-		return []Envelope{item}
+		return []contracts.Envelope{item}
 	}
 	owner, repo := githubRepo(input.Body)
 	// Publish mention topic with same structure: type.number.mention
@@ -106,33 +108,33 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	// whose subscriptions match several copies receives exactly one push,
 	// labeled with the most specific matching topic. Publishing the base copy
 	// first instead would silently starve the more specific subscriptions.
-	mentions := []Envelope{}
+	mentions := []contracts.Envelope{}
 	if num != "" {
 		// notifications.github.owner.repo.pr.7706.mention
 		mention := item
-		mention.Topic = GithubSubject(owner, repo, base+"."+num+"."+githubMentionKind)
+		mention.Topic = contracts.GithubSubject(owner, repo, base+"."+num+"."+githubMentionKind)
 		mentions = append(mentions, mention)
 	}
 	// Also publish repo-wide mention: notifications.github.owner.repo.mention
 	mention := item
-	mention.Topic = GithubSubject(owner, repo, githubMentionKind)
+	mention.Topic = contracts.GithubSubject(owner, repo, githubMentionKind)
 	mentions = append(mentions, mention)
 	return append(mentions, item)
 }
 
 // githubDefaultBranchWorkflowCopy is item, the envelope of a workflow_run, on its default-branch
-// topic (GithubDefaultBranchWorkflowSubject), and whether the run has one. It has one when the run's
+// topic (contracts.GithubDefaultBranchWorkflowSubject), and whether the run has one. It has one when the run's
 // event, its head branch, the repository's default branch and the run's head repository are all
 // named, the head branch is the default branch exactly, and the head repository is the repository
 // itself, compared without case as GitHub compares names: a fork's run on a branch of the fork
 // named as the default branch (a pull_request run that names no pull request) is no run of the
-// default branch. A copy whose topic is past SubjectMaxBytes is dropped with one line naming the
+// default branch. A copy whose topic is past contracts.SubjectMaxBytes is dropped with one line naming the
 // run: the webhook handler publishes a delivery's envelopes in order and stops at the first that
 // fails, so a copy the bus refuses, which goes first, would keep the workflow envelope from the bus
 // on every redelivery.
-func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (Envelope, bool) {
+func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item contracts.Envelope) (contracts.Envelope, bool) {
 	if input.Event != "workflow_run" {
-		return Envelope{}, false
+		return contracts.Envelope{}, false
 	}
 	body := input.Body
 	event := nestedString(body, "workflow_run", "event")
@@ -141,15 +143,15 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (
 	headRepository := nestedString(body, "workflow_run", "head_repository", "full_name")
 	if event == "" || headBranch == "" || defaultBranch == "" || headRepository == "" ||
 		headBranch != defaultBranch || !strings.EqualFold(headRepository, nestedString(body, "repository", "full_name")) {
-		return Envelope{}, false
+		return contracts.Envelope{}, false
 	}
 	owner, repo := githubRepo(body)
 	filename := githubWorkflowFilename(body)
-	topic := GithubDefaultBranchWorkflowSubject(owner, repo, filename, stringValue(body["action"]), event)
-	if len(topic) > SubjectMaxBytes {
+	topic := contracts.GithubDefaultBranchWorkflowSubject(owner, repo, filename, stringValue(body["action"]), event)
+	if len(topic) > contracts.SubjectMaxBytes {
 		log.Printf("github default branch workflow copy dropped: its subject is past the subject limit repo=%s/%s run_id=%s workflow=%q event=%q subject_bytes=%d subject_max_bytes=%d",
-			owner, repo, nestedNumberString(body, "workflow_run", "id"), first(filename, 100), first(event, 100), len(topic), SubjectMaxBytes)
-		return Envelope{}, false
+			owner, repo, nestedNumberString(body, "workflow_run", "id"), first(filename, 100), first(event, 100), len(topic), contracts.SubjectMaxBytes)
+		return contracts.Envelope{}, false
 	}
 	item.Topic = topic
 	return item, true
@@ -571,7 +573,7 @@ type SlackEnvelopeInput struct {
 	TraceID string
 }
 
-func SlackEnvelope(input SlackEnvelopeInput) Envelope {
+func SlackEnvelope(input SlackEnvelopeInput) contracts.Envelope {
 	team := stringValue(input.Body["team_id"])
 	if team == "" {
 		team = "unknown"
@@ -582,22 +584,22 @@ func SlackEnvelope(input SlackEnvelopeInput) Envelope {
 		channel = "unknown"
 	}
 	text := slackDeliveredText(input.Body)
-	return Envelope{
+	return contracts.Envelope{
 		EventID:        input.EventID,
 		Source:         "slack",
 		SourceEventID:  stringValue(input.Body["event_id"]),
-		Topic:          SlackSubject(team, channel, slackKind(input.Body)),
+		Topic:          contracts.SlackSubject(team, channel, slackKind(input.Body)),
 		DedupeKey:      "slack." + stringValue(input.Body["event_id"]),
-		IssuedAt:       NowMillis(),
+		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: slackSummary(input.Body, text),
 		Payload:        slackPayload(input.Body, text),
 		TraceID:        input.TraceID,
 	}
 }
 
-func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
+func SlackEnvelopes(input SlackEnvelopeInput) []contracts.Envelope {
 	item := SlackEnvelope(input)
-	out := []Envelope{item}
+	out := []contracts.Envelope{item}
 	event := mapValue(input.Body["event"])
 	thread := stringValue(event["thread_ts"])
 	if thread != "" {
@@ -605,12 +607,12 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 		channel := stringValue(event["channel"])
 		if team != "" && channel != "" {
 			threaded := item
-			threaded.Topic = SlackThreadSubject(team, channel, thread, slackKind(input.Body))
+			threaded.Topic = contracts.SlackThreadSubject(team, channel, thread, slackKind(input.Body))
 			// Thread copy FIRST, sharing the base dedupe key: per-(key, session)
 			// dedupe + publish-order delivery means a dual-subscribed session gets
 			// one push labeled with the most specific topic, while thread-only and
 			// channel-only subscribers each get their matching copy.
-			out = []Envelope{threaded, item}
+			out = []contracts.Envelope{threaded, item}
 		}
 	}
 	return out
@@ -630,14 +632,14 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 // Returns empty string for events that should not be routed (e.g. push to refs that aren't heads or tags).
 func githubTopic(owner string, repo string, event string, body map[string]any) string {
 	if runID, _, ok := githubActionsJob(event, body); ok {
-		return GithubJobSubject(owner, repo, runID, "completed")
+		return contracts.GithubJobSubject(owner, repo, runID, "completed")
 	}
 	if event == "push" {
 		refType, refName, ok := githubPushRefSegments(body)
 		if !ok {
 			return ""
 		}
-		return GithubPushSubject(owner, repo, refType, refName)
+		return contracts.GithubPushSubject(owner, repo, refType, refName)
 	}
 	if event == "workflow_run" {
 		filename := githubWorkflowFilename(body)
@@ -645,7 +647,7 @@ func githubTopic(owner string, repo string, event string, body map[string]any) s
 		if filename == "" || action == "" {
 			return ""
 		}
-		return GithubWorkflowSubject(owner, repo, filename, action)
+		return contracts.GithubWorkflowSubject(owner, repo, filename, action)
 	}
 	kind := githubEventKinds[event]
 	if kind == "" {
@@ -655,14 +657,14 @@ func githubTopic(owner string, repo string, event string, body map[string]any) s
 	parent := githubParentKind(event, body)
 	if num != "" && kind != parent {
 		// e.g., pr.7706.comment, pr.7706.review, issue.42.comment
-		return GithubSubject(owner, repo, parent+"."+num+"."+kind)
+		return contracts.GithubSubject(owner, repo, parent+"."+num+"."+kind)
 	}
 	if num != "" {
 		// e.g., pr.7706, issue.42
-		return GithubSubject(owner, repo, kind+"."+num)
+		return contracts.GithubSubject(owner, repo, kind+"."+num)
 	}
 	// e.g., ci (un-PR'd; filtered out by GithubEnvelopes)
-	return GithubSubject(owner, repo, kind)
+	return contracts.GithubSubject(owner, repo, kind)
 }
 
 // githubPushRefSegments splits a push event's ref field into (refType, refName).
@@ -750,7 +752,7 @@ const githubJobKind = "job"
 const githubMentionKind = "mention"
 
 // githubDefaultBranchKind is the token a run's default-branch copy is published under after the
-// repository (GithubDefaultBranchWorkflowSubject, githubDefaultBranchWorkflowCopy).
+// repository (contracts.GithubDefaultBranchWorkflowSubject, githubDefaultBranchWorkflowCopy).
 const githubDefaultBranchKind = "default_branch"
 
 // GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind

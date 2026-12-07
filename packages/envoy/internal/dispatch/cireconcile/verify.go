@@ -13,10 +13,10 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 const (
@@ -138,7 +138,7 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 		return next
 	}
 	// The read requests, at most once each ReadRequestInterval (readsListedAt).
-	var reads []contracts.CIReadRequest
+	var reads []normalize.CIReadRequest
 	if now := r.clock(); r.readsListedAt.IsZero() || now.Sub(r.readsListedAt) >= ReadRequestInterval {
 		r.readsListedAt = now
 		reads, err = writer.ReadRequests(ctx)
@@ -175,7 +175,7 @@ func (r *Reconciler) forgetVerifyFailures() {
 
 // answer answers the verify requests and then the read requests in turn (verify, read), until the
 // pass's end or a limit on the App's budget.
-func (r *Reconciler) answer(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, reads []contracts.CIReadRequest) {
+func (r *Reconciler) answer(ctx context.Context, writer Writer, requests []normalize.CIVerifyRequest, reads []normalize.CIReadRequest) {
 	goOn := func() bool {
 		return ctx.Err() == nil && r.limited(ctx, githubapp.AppScope) == nil
 	}
@@ -192,7 +192,7 @@ func (r *Reconciler) answer(ctx context.Context, writer Writer, requests []contr
 }
 
 // verifyHeadKey is the key the loop remembers head's failures under (pullHead.key).
-func verifyHeadKey(head contracts.CIHead) string {
+func verifyHeadKey(head normalize.CIHead) string {
 	return pullHead{owner: head.Owner, repo: head.Repo, number: head.Number, sha: head.SHA}.key()
 }
 
@@ -202,7 +202,7 @@ func verifyHeadKey(head contracts.CIHead) string {
 // rate limit or the pass's own end stopped the read, which is no failure of the head's, and goOn
 // then whether the pass goes on to the next request: a limit on one installation's budget costs
 // that installation's heads alone, and a limit on the App's ends the pass.
-func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, c *counts) (answer headAnswer, what string, err error, stopped, goOn bool) {
+func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head normalize.CIHead, c *counts) (answer headAnswer, what string, err error, stopped, goOn bool) {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return headAnswer{}, "", nil, true, at.scope != githubapp.AppScope
@@ -260,7 +260,7 @@ func failure(failures *map[string]verifyFailure, key string, failed verifyFailur
 
 // verify answers one verify request (Verify), and reports whether the pass goes on to the next:
 // false when a limit on the App's budget stopped it, or the pass ended.
-func (r *Reconciler) verify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) bool {
+func (r *Reconciler) verify(ctx context.Context, writer Writer, request normalize.CIVerifyRequest) bool {
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
 	failed, held := r.verifyFailed[key]
@@ -328,7 +328,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 // open pull request listing made, so the rate reading's ci_reconcile count is what both cost. The
 // verify loop's answers to verify requests are left untagged and count as githubrate.Other, as
 // they did before read requests.
-func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.CIReadRequest) bool {
+func (r *Reconciler) read(ctx context.Context, writer Writer, request normalize.CIReadRequest) bool {
 	ctx = githubrate.WithCaller(ctx, string(githubreads.CIReconcile))
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
@@ -388,7 +388,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 // Dispatch holds no row of it, a pull request no event of has reached Dispatch. The repository is
 // compared without case, as every row is keyed. A Reconciler with no Pool, a test's, reads every
 // head.
-func (r *Reconciler) openHead(ctx context.Context, request contracts.CIReadRequest) (bool, error) {
+func (r *Reconciler) openHead(ctx context.Context, request normalize.CIReadRequest) (bool, error) {
 	if r.Pool == nil {
 		return true, nil
 	}
@@ -420,7 +420,7 @@ func (r *Reconciler) openHead(ctx context.Context, request contracts.CIReadReque
 }
 
 // doneVerifying deletes request where the key still holds it at its revision.
-func (r *Reconciler) doneVerifying(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) {
+func (r *Reconciler) doneVerifying(ctx context.Context, writer Writer, request normalize.CIVerifyRequest) {
 	head := request.Head
 	if err := writer.DoneVerifying(ctx, head, request.Revision); err != nil {
 		r.Logger.Warn("ci verify did not delete a verify request",
@@ -429,7 +429,7 @@ func (r *Reconciler) doneVerifying(ctx context.Context, writer Writer, request c
 }
 
 // doneReading deletes request where the key still holds it at its revision.
-func (r *Reconciler) doneReading(ctx context.Context, writer Writer, request contracts.CIReadRequest) {
+func (r *Reconciler) doneReading(ctx context.Context, writer Writer, request normalize.CIReadRequest) {
 	head := request.Head
 	if err := writer.DoneReading(ctx, head, request.Revision); err != nil {
 		r.Logger.Warn("ci verify did not delete a read request",

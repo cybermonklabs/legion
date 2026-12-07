@@ -14,9 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // webhookBody is one GitHub webhook body carrying payload as its event, with the repository and
@@ -70,7 +70,7 @@ type failingWriter struct {
 	records int
 }
 
-func (w *failingWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
+func (w *failingWriter) RecordRuns(ctx context.Context, observations []normalize.CIObservation) (bool, error) {
 	w.mu.Lock()
 	failing := w.records > 0
 	if failing {

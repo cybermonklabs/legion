@@ -16,8 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -103,13 +103,13 @@ func (h *harness) ciStreamInfo() *nats.StreamInfo {
 }
 
 // verifyRequestKey is the key of head's verify request (cistore's verifyKey).
-func verifyRequestKey(head contracts.CIHead) string {
+func verifyRequestKey(head normalize.CIHead) string {
 	return "verify." + cistore.Key(head.Owner, head.Repo, head.Number, head.SHA)
 }
 
 // verifyRequestValue is head's verify request for episode encoded as cistore's summary loop writes
 // it.
-func verifyRequestValue(t *testing.T, head contracts.CIHead, episode uint64) []byte {
+func verifyRequestValue(t *testing.T, head normalize.CIHead, episode uint64) []byte {
 	t.Helper()
 	value, err := json.Marshal(map[string]any{
 		"kind": "verify", "owner": head.Owner, "repo": head.Repo, "number": head.Number, "sha": head.SHA, "generation": episode,
@@ -122,13 +122,13 @@ func verifyRequestValue(t *testing.T, head contracts.CIHead, episode uint64) []b
 
 // putVerifyRequest writes head's verify request for episode, as the listener's summary loop writes
 // one, and answers the revision the write got.
-func putVerifyRequest(t *testing.T, kv nats.KeyValue, head contracts.CIHead, episode uint64) (uint64, error) {
+func putVerifyRequest(t *testing.T, kv nats.KeyValue, head normalize.CIHead, episode uint64) (uint64, error) {
 	t.Helper()
 	return kv.Put(verifyRequestKey(head), verifyRequestValue(t, head, episode))
 }
 
 // mustPutVerifyRequest is putVerifyRequest, failing the test on an error.
-func (h *harness) mustPutVerifyRequest(kv nats.KeyValue, head contracts.CIHead, episode uint64) uint64 {
+func (h *harness) mustPutVerifyRequest(kv nats.KeyValue, head normalize.CIHead, episode uint64) uint64 {
 	h.t.Helper()
 	revision, err := putVerifyRequest(h.t, kv, head, episode)
 	if err != nil {
@@ -138,13 +138,13 @@ func (h *harness) mustPutVerifyRequest(kv nats.KeyValue, head contracts.CIHead, 
 }
 
 // verifyHead is a head no listener holds a record of, numbered n.
-func verifyHead(n int) contracts.CIHead {
-	return contracts.CIHead{Owner: "answered", Repo: "requests", Number: strconv.Itoa(n), SHA: fmt.Sprintf("%040x", n)}
+func verifyHead(n int) normalize.CIHead {
+	return normalize.CIHead{Owner: "answered", Repo: "requests", Number: strconv.Itoa(n), SHA: fmt.Sprintf("%040x", n)}
 }
 
 // listed is what one listing answered: the requests, or the error.
 type listed struct {
-	Requests []contracts.CIVerifyRequest
+	Requests []normalize.CIVerifyRequest
 	Err      error
 }
 
@@ -160,28 +160,28 @@ func (h *harness) listing() listed {
 }
 
 // holds reports whether the listing answered head's request at revision.
-func (l listed) holds(head contracts.CIHead, revision uint64) bool {
-	return l.Err == nil && slices.ContainsFunc(l.Requests, func(request contracts.CIVerifyRequest) bool {
+func (l listed) holds(head normalize.CIHead, revision uint64) bool {
+	return l.Err == nil && slices.ContainsFunc(l.Requests, func(request normalize.CIVerifyRequest) bool {
 		return request.Head == head && request.Revision == revision
 	})
 }
 
 // holdsHead reports whether the listing answered any request of head.
-func (l listed) holdsHead(head contracts.CIHead) bool {
-	return slices.ContainsFunc(l.Requests, func(request contracts.CIVerifyRequest) bool { return request.Head == head })
+func (l listed) holdsHead(head normalize.CIHead) bool {
+	return slices.ContainsFunc(l.Requests, func(request normalize.CIVerifyRequest) bool { return request.Head == head })
 }
 
 // waitListed lists the requests until a listing answers head's request at revision, and answers
 // that request.
-func (h *harness) waitListed(head contracts.CIHead, revision uint64) contracts.CIVerifyRequest {
+func (h *harness) waitListed(head normalize.CIHead, revision uint64) normalize.CIVerifyRequest {
 	h.t.Helper()
-	return testwait.Until(h.t, fmt.Sprintf("a listing of the verify request of %s at revision %d", head.SHA, revision), func() (contracts.CIVerifyRequest, bool) {
+	return testwait.Until(h.t, fmt.Sprintf("a listing of the verify request of %s at revision %d", head.SHA, revision), func() (normalize.CIVerifyRequest, bool) {
 		got := h.listing()
-		index := slices.IndexFunc(got.Requests, func(request contracts.CIVerifyRequest) bool {
+		index := slices.IndexFunc(got.Requests, func(request normalize.CIVerifyRequest) bool {
 			return request.Head == head && request.Revision == revision
 		})
 		if got.Err != nil || index < 0 {
-			return contracts.CIVerifyRequest{}, false
+			return normalize.CIVerifyRequest{}, false
 		}
 		return got.Requests[index], true
 	})
@@ -336,7 +336,7 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 		t.Fatalf("list the new bucket's verify requests: %v", got.Err)
 	}
 	if !got.holds(fresh, revision) || got.holdsHead(old) ||
-		slices.ContainsFunc(got.Requests, func(request contracts.CIVerifyRequest) bool { return request.Stream != stream }) ||
+		slices.ContainsFunc(got.Requests, func(request normalize.CIVerifyRequest) bool { return request.Stream != stream }) ||
 		len(got.Requests) != 1 {
 		t.Fatalf("the new bucket's listing is %+v, want its one request", got)
 	}
@@ -465,7 +465,7 @@ func TestVerifyRequestsListsARequestWrittenAgainDuringTheRead(t *testing.T) {
 		run := runAt(pull, int64(100+i), "ci-ok", "completed", "success", "2026-11-22T00:05:00Z")
 		h.post("check_run", webhookFor("check_run", run, pull.number), fmt.Sprintf("d%d", i))
 	}
-	var asked contracts.CIVerifyRequest
+	var asked normalize.CIVerifyRequest
 	for _, pull := range pulls {
 		asked = h.waitForRequestOf(pull.sha, 0)
 	}
@@ -493,7 +493,7 @@ func TestVerifyRequestsListsARequestWrittenAgainDuringTheRead(t *testing.T) {
 				t.Fatalf("call %d of VerifyRequests: %v", call, err)
 			}
 			for _, pull := range pulls {
-				index := slices.IndexFunc(requests, func(listed contracts.CIVerifyRequest) bool { return listed.Head.SHA == pull.sha })
+				index := slices.IndexFunc(requests, func(listed normalize.CIVerifyRequest) bool { return listed.Head.SHA == pull.sha })
 				if index < 0 {
 					t.Fatalf("call %d of VerifyRequests left out the request of head %s of pull request %d, which the bucket holds: it listed %+v", call, pull.sha, pull.number, requests)
 				}
@@ -535,8 +535,8 @@ func TestVerifyRequestsReadsNoAnsweredRequestFromTheLeader(t *testing.T) {
 	// request is the key, the value and the head of the verify request of the i-th head of a
 	// repository no other request names, the value as the listener writes it (cistore's
 	// verifyRequest).
-	request := func(i int) (string, []byte, contracts.CIHead) {
-		head := contracts.CIHead{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(i + 1), SHA: fmt.Sprintf("%040x", i+1)}
+	request := func(i int) (string, []byte, normalize.CIHead) {
+		head := normalize.CIHead{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(i + 1), SHA: fmt.Sprintf("%040x", i+1)}
 		return verifyRequestKey(head), verifyRequestValue(t, head, 1), head
 	}
 	// The answered requests are written with no round trip each, through the harness's JetStream

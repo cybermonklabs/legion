@@ -40,7 +40,7 @@ type bootConfig struct {
 	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
 	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
 	// Set or empty, the CI reconcile pass records only the suites whose App can hold a head
-	// (contracts.GithubSuiteCanHold).
+	// (normalize.GithubSuiteCanHold).
 	VerdictAppID string
 	// ClosePullRequests is true only when DISPATCH_CLOSE_PULL_REQUESTS is set to on.
 	ClosePullRequests bool

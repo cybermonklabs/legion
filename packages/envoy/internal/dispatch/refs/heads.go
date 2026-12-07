@@ -1,8 +1,8 @@
 package refs
 
 import (
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // The heads of stored text that Dispatch sends a reader to draw with its references: a first
@@ -11,7 +11,7 @@ import (
 // drawn: `CORE-12` of `CORE-1234` would be a working link to another issue. heads_test.go holds
 // every other cut of Dispatch text to the reason it is none of these.
 
-// firstLineRunes bounds a first line, its ellipsis included: the bound contracts.OneLineSummary
+// firstLineRunes bounds a first line, its ellipsis included: the bound normalize.OneLineSummary
 // cuts a line to.
 const firstLineRunes = 160
 
@@ -22,8 +22,8 @@ const excerptRunes = 240
 const BlockExcerptRunes = 480
 
 // FirstLine is the line a person reads to tell one text from another: its first line that holds
-// more than whitespace (contracts.FirstNonEmptyLine), cut to firstLineRunes runes with `…` as
-// contracts.OneLineSummary cuts it, but where no reference crosses the cut; origins are the
+// more than whitespace (normalize.FirstNonEmptyLine), cut to firstLineRunes runes with `…` as
+// normalize.OneLineSummary cuts it, but where no reference crosses the cut; origins are the
 // server's, whose dashboard URLs are references (text.HeadRefs). It is an Inbox row's subject
 // and its reply's first line, and an id prefix candidate's first line.
 func FirstLine(body string, origins text.Origins) string {
@@ -33,7 +33,7 @@ func FirstLine(body string, origins text.Origins) string {
 // FirstLineWithin is FirstLine cut to runes runes in place of firstLineRunes, for a surface whose
 // own design gives its first line more room: a person's page shows 240 (api/person_nodes.go).
 func FirstLineWithin(body string, origins text.Origins, runes int) string {
-	return text.HeadRefs(contracts.FirstNonEmptyLine(body), runes, "…", origins)
+	return text.HeadRefs(normalize.FirstNonEmptyLine(body), runes, "…", origins)
 }
 
 // itemExcerpt is the head of an item's text shown beside an edge (Edges): its first excerptRunes

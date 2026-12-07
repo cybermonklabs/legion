@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // VerifyWatch is the one watch of the verify requests (verifyRequestKeys) that a process answering
@@ -86,7 +86,7 @@ type VerifyWatch struct {
 // verifyEntry is one request the copy holds, and when the bucket stored it (kvwatch.Entry.Created,
 // on the server's clock).
 type verifyEntry struct {
-	request contracts.CIVerifyRequest
+	request normalize.CIVerifyRequest
 	created time.Time
 }
 
@@ -139,8 +139,8 @@ func decodeVerifyRequest(entry kvwatch.Entry) (verifyEntry, bool, error) {
 		return verifyEntry{}, false, nil
 	}
 	return verifyEntry{
-		request: contracts.CIVerifyRequest{
-			Head:     contracts.CIHead{Owner: request.Owner, Repo: request.Repo, Number: request.Number, SHA: request.SHA},
+		request: normalize.CIVerifyRequest{
+			Head:     normalize.CIHead{Owner: request.Owner, Repo: request.Repo, Number: request.Number, SHA: request.SHA},
 			Revision: entry.Revision,
 			Episode:  request.Generation,
 		},
@@ -164,7 +164,7 @@ func decodeVerifyRequest(entry kvwatch.Entry) (verifyEntry, bool, error) {
 // such a record with no delete marker, so no record would take it out of the copy, and every listing
 // would answer it again until a read of the whole set. The age is read on this process's clock
 // against the server's record time.
-func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIVerifyRequest, error) {
+func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]normalize.CIVerifyRequest, error) {
 	watcher, err := v.watcherOn(kv)
 	if err != nil {
 		return nil, err
@@ -185,7 +185,7 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 	v.repairs, v.repairAt = 0, time.Time{}
 	now := v.clock()
 	stream := v.stream.UnixNano()
-	requests := make([]contracts.CIVerifyRequest, 0, v.requests.Len())
+	requests := make([]normalize.CIVerifyRequest, 0, v.requests.Len())
 	for key, held := range v.requests.All() {
 		if v.maxAge > 0 && now.Sub(held.created) > v.maxAge {
 			v.requests.Forget(key)
@@ -195,7 +195,7 @@ func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CI
 		request.Stream = stream
 		requests = append(requests, request)
 	}
-	slices.SortFunc(requests, func(a, b contracts.CIVerifyRequest) int { return cmp.Compare(a.Revision, b.Revision) })
+	slices.SortFunc(requests, func(a, b normalize.CIVerifyRequest) int { return cmp.Compare(a.Revision, b.Revision) })
 	return requests, nil
 }
 

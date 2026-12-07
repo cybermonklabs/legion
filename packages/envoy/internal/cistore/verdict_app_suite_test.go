@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -210,11 +211,11 @@ func (l *verdictListener) suiteWithoutApp(id int, action, status, conclusion str
 
 // recorded writes a check suite of the head in status, created by app ("" for none), to the CI
 // store, as a listener before the webhook route stopped taking a requested check_suite delivery
-// (contracts.GithubCIObservations) recorded one. No delivery records a suite before it completes
+// (normalize.GithubCIObservations) recorded one. No delivery records a suite before it completes
 // now, so a queued suite is in a record only that way.
 func (l *verdictListener) recorded(id int, status, app string) {
 	l.t.Helper()
-	if err := l.store.RecordSuite(l.t.Context(), contracts.CIObservation{
+	if err := l.store.RecordSuite(l.t.Context(), normalize.CIObservation{
 		Owner: "acme", Repo: "widgets", Number: "42", SHA: verdictHead,
 		AppID: app, SuiteID: fmt.Sprint(id), Status: status, ObservedAt: "2026-11-20T02:00:00Z",
 	}); err != nil {
@@ -378,8 +379,8 @@ func TestVerdictAppSuiteLeavesTheHeadToSettle(t *testing.T) {
 // therefore wakes no implementer a second time.
 func TestLegionVerdictRunIsLeftOutOfTheSettlement(t *testing.T) {
 	l := newVerdictListener(t)
-	l.run(2, contracts.LegionVerdictCheck, "failure", verdictApp)
-	l.run(3, contracts.LegionVerdictCheck, "failure", otherApp)
+	l.run(2, normalize.LegionVerdictCheck, "failure", verdictApp)
+	l.run(3, normalize.LegionVerdictCheck, "failure", otherApp)
 	l.run(1, "build", "success", actionsApp)
 	settled := l.settlement("a settlement that omits both legion-verdict runs")
 	if len(settled.CheckRuns) != 1 || settled.CheckRuns[0].Name != "build" {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -32,7 +33,7 @@ func appDelivery(id string) map[string]string {
 	return map[string]string{"X-GitHub-Hook-Installation-Target-Type": "integration", "X-GitHub-Hook-Installation-Target-ID": id}
 }
 
-// A GitHub envelope is keyed by the delivery's GUID (contracts.GithubEnvelope), so the two Apps'
+// A GitHub envelope is keyed by the delivery's GUID (normalize.GithubEnvelope), so the two Apps'
 // copies of one event, which differ in their installation member and their hook-target header
 // alone, leave one message on each topic the event is published on, under the key `github.<GUID>`,
 // through the handler and a real NATS server; one body under two GUIDs is two events and leaves
@@ -115,7 +116,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 	})
 
 	// A check suite and a pull request's check runs are folded into the CI store and published
-	// only as its settlement (contracts.GithubEnvelopes), so the ci kind reaches the stream from no
+	// only as its settlement (normalize.GithubEnvelopes), so the ci kind reaches the stream from no
 	// delivery.
 	covered := map[string]bool{"ci": true}
 	for _, topic := range published {
@@ -123,7 +124,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 			covered[token] = true
 		}
 	}
-	for _, kind := range contracts.GithubTopicKinds {
+	for _, kind := range normalize.GithubTopicKinds {
 		if !covered[kind] {
 			t.Errorf("no row publishes under the topic kind %q", kind)
 		}
@@ -190,7 +191,7 @@ func githubTopics(t *testing.T, event string, body []byte) []string {
 	if err := json.Unmarshal(body, &decoded); err != nil {
 		t.Fatalf("decode the delivery: %v", err)
 	}
-	return envelopeTopics(contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+	return envelopeTopics(normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{
 		Event: event, Delivery: "topics", Body: decoded, EventID: "topics", TraceID: "topics",
 	}, "@legion"))
 }

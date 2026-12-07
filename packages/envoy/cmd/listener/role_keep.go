@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -2169,7 +2170,7 @@ const dispatchPostUnquoted = "Envoy names a comment or a message from Dispatch b
 const dispatchUnquoted = "Envoy does not quote a message from Dispatch, and names this one by its event ID alone."
 
 // keptCopyNamed is the line of item's dead letter that says which message item is. A message from
-// any source but dispatch is named by its first line: its summary cut by contracts.OneLineSummary,
+// any source but dispatch is named by its first line: its summary cut by normalize.OneLineSummary,
 // the rule the publish route cuts every summary it stores by, so a copy the route kept is quoted
 // as it was stored, and a raw role publish's at the same 160 runes. A Dispatch frame's summary is
 // the head of what the event carries (internal/dispatch/outbox payloadSummary), and the line
@@ -2181,7 +2182,7 @@ const dispatchUnquoted = "Envoy does not quote a message from Dispatch, and name
 // is named by its event id alone, and the line says only that (dispatchUnquoted).
 func keptCopyNamed(item contracts.Envelope) string {
 	if item.Source != "dispatch" {
-		return "The first line of the message is: " + contracts.OneLineSummary(item.PayloadSummary)
+		return "The first line of the message is: " + normalize.OneLineSummary(item.PayloadSummary)
 	}
 	kind, postID, ref := dispatchPostRef(item.Payload)
 	if ref == "" {

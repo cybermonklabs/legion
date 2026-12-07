@@ -24,7 +24,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -34,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specreport"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 const (
@@ -263,11 +263,11 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 	}
 
 	event, branch := valueOf(run.Event), valueOf(run.HeadBranch)
-	push := run.Path == contracts.CIResultsPushPath && event == "push"
-	if !push && (run.Path != contracts.CIResultsPath || event != "schedule" || branch != ciResultsBranch) {
+	push := run.Path == normalize.CIResultsPushPath && event == "push"
+	if !push && (run.Path != normalize.CIResultsPath || event != "schedule" || branch != ciResultsBranch) {
 		return nil, refusedAs(apicode.RunNotThePairs,
 			"GitHub names run %d a run of %q on the event %q at the branch %q, and Dispatch records the results of a run of %s on a push and of %s on a schedule at the branch %s alone",
-			key.RunID, githubapp.ShownBody(run.Path), githubapp.ShownBody(event), githubapp.ShownBody(branch), contracts.CIResultsPushPath, contracts.CIResultsPath, ciResultsBranch), nil
+			key.RunID, githubapp.ShownBody(run.Path), githubapp.ShownBody(event), githubapp.ShownBody(branch), normalize.CIResultsPushPath, normalize.CIResultsPath, ciResultsBranch), nil
 	}
 
 	jobsAt, ref, callerJob := run.HeadSHA, ciResultsRef, ""
@@ -286,7 +286,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 			return nil, refusedAs(apicode.CallerShapeRefused,
 				"%s of %s at %s, the caller push run %d ran, %s. Dispatch requires one job with "+
 					"permissions: {contents: read}, uses: %s and optionally with: {depth: ci | deep}, with no other keys.",
-				contracts.CIResultsPushPath, run.Repository, run.HeadSHA, key.RunID, why, mainsCall(run.Repository)), nil
+				normalize.CIResultsPushPath, run.Repository, run.HeadSHA, key.RunID, why, mainsCall(run.Repository)), nil
 		}
 		callerJob = job
 	}
@@ -307,8 +307,8 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 	judged := &judgedRun{
 		ci: c, reader: reader, owner: owner, name: name, project: project, tree: files.Tree(), files: files,
 		base: oauthwire.Run{
-			Repository: run.Repository, WorkflowRef: run.Repository + "/" + contracts.CIResultsPath + "@" + ciResultsRef,
-			JobWorkflowSHA: jobsAt, Ref: ref, SHA: run.HeadSHA, EventName: event, Workflow: contracts.CIResultsPath,
+			Repository: run.Repository, WorkflowRef: run.Repository + "/" + normalize.CIResultsPath + "@" + ciResultsRef,
+			JobWorkflowSHA: jobsAt, Ref: ref, SHA: run.HeadSHA, EventName: event, Workflow: normalize.CIResultsPath,
 			ID: key.RunID, Attempt: key.Attempt,
 		},
 	}
@@ -354,7 +354,7 @@ func calledMains(run FetchedRun) (commit, why string) {
 		calls = strings.Join(named, ", ")
 	}
 	return "", fmt.Sprintf("called %s, and a push run's results are recorded only where it called %s/%s at %s, at a commit, whose jobs ran",
-		calls, run.Repository, contracts.CIResultsPath, ciResultsRef)
+		calls, run.Repository, normalize.CIResultsPath, ciResultsRef)
 }
 
 // callsCIResults reports whether path, a referenced workflow's `<owner>/<repo>/<file>@<ref>`, names
@@ -362,13 +362,13 @@ func calledMains(run FetchedRun) (commit, why string) {
 // exactly, then the "@" before the ref.
 func callsCIResults(path, repository string) bool {
 	return len(path) > len(repository) && strings.EqualFold(path[:len(repository)], repository) &&
-		strings.HasPrefix(path[len(repository):], "/"+contracts.CIResultsPath+"@")
+		strings.HasPrefix(path[len(repository):], "/"+normalize.CIResultsPath+"@")
 }
 
 // mainsCall is the uses: of the one job rule 19 (p) holds CIResultsPushPath to, for repository:
 // its CIResultsPath at main.
 func mainsCall(repository string) string {
-	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
+	return repository + "/" + normalize.CIResultsPath + "@" + ciResultsBranch
 }
 
 // isCommit reports whether text is a commit as GitHub names one: 40 lowercase hex digits.
@@ -383,9 +383,9 @@ func isCommit(text string) bool {
 func (c *CIResults) readCaller(ctx context.Context, owner, name string, run FetchedRun) (job, why string, err error) {
 	token, err := c.github.RepositoryToken(ctx, owner, name)
 	if err != nil {
-		return "", "", fmt.Errorf("mint installation token to read %s of %s/%s: %w", contracts.CIResultsPushPath, owner, name, err)
+		return "", "", fmt.Errorf("mint installation token to read %s of %s/%s: %w", normalize.CIResultsPushPath, owner, name, err)
 	}
-	content, err := c.github.File(ctx, token, owner, name, run.HeadSHA, contracts.CIResultsPushPath)
+	content, err := c.github.File(ctx, token, owner, name, run.HeadSHA, normalize.CIResultsPushPath)
 	var tooLarge *githubapp.ResponseTooLargeError
 	switch {
 	case errors.Is(err, notes.ErrFileTooLarge):
@@ -393,7 +393,7 @@ func (c *CIResults) readCaller(ctx context.Context, owner, name string, run Fetc
 	case errors.As(err, &tooLarge):
 		return "", fmt.Sprintf("GitHub's answer for it is over %d bytes, the most Dispatch reads of one file", tooLarge.Limit), nil
 	case err != nil:
-		return "", "", fmt.Errorf("read %s of %s at %s: %w", contracts.CIResultsPushPath, run.Repository, run.HeadSHA, err)
+		return "", "", fmt.Errorf("read %s of %s at %s: %w", normalize.CIResultsPushPath, run.Repository, run.HeadSHA, err)
 	}
 	job, why = callerShape(content, run.Repository)
 	return job, why, nil

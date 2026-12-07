@@ -304,7 +304,7 @@ func pageNumber(page int) int {
 }
 
 // ObjectPage is one page of a conditional read of GitHub check objects or commit statuses: the
-// objects as contracts.GithubCIObservation or contracts.GithubStatusObservation takes them, the
+// objects as normalize.GithubCIObservation or normalize.GithubStatusObservation takes them, the
 // answer's ETag, whether GitHub answered 304 Not Modified (Objects is then empty), and whether the
 // page was full, so a caller knows another page may follow.
 type ObjectPage struct {
@@ -386,7 +386,7 @@ func (c *Client) CommitStatuses(ctx context.Context, token, owner, repo, sha str
 // the objects under the one key that listing carries. The caller passes that decode rather than
 // the key's name, so a listing nobody has written a decode for cannot be asked for at all, where a
 // name this function chose a field by could answer no objects and no error. Each decode takes the
-// objects alone into maps, as the webhook's own bodies reach contracts.GithubCIObservation:
+// objects alone into maps, as the webhook's own bodies reach normalize.GithubCIObservation:
 // total_count is GitHub's count of the whole list, which the page size and Full already say what
 // a caller needs of.
 func (c *Client) readObjectPage(ctx context.Context, token, path, repoFull, etag string, objects func([]byte) ([]map[string]any, error)) (ObjectPage, error) {

@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -90,7 +90,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	}
 	_, natsURL := testnats.Start(t)
 	ci := makeCIStateBucket(t, natsURL)
-	if err := ci.Record(t.Context(), contracts.CIObservation{
+	if err := ci.Record(t.Context(), normalize.CIObservation{
 		Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead, CheckName: "build",
 		CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: time.Now().Format(time.RFC3339),
 	}); err != nil {
@@ -153,7 +153,7 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 	t.Helper()
 	// Use the listener's normalizer and publish its single PR envelope to the real stream.
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+	items := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr", EventID: "window-off-event", TraceID: "window-off-trace",
 		Body: map[string]any{
 			"action": "opened", "number": float64(7), "repository": repo,

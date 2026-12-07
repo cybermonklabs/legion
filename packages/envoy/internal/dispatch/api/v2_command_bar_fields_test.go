@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 // GET /api/v2/issues/{key} answers blocks, the keys of the issues whose blocked_by names the
@@ -139,9 +140,9 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	argument := func(fields []contracts.ToolField, name string) contracts.ToolField {
+	argument := func(fields []toolspec.ToolField, name string) toolspec.ToolField {
 		t.Helper()
-		at := slices.IndexFunc(fields, func(field contracts.ToolField) bool { return field.Name == name })
+		at := slices.IndexFunc(fields, func(field toolspec.ToolField) bool { return field.Name == name })
 		if at < 0 {
 			t.Fatalf("dispatch_issue_update takes no %s: %+v", name, fields)
 		}

@@ -10,8 +10,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // Verify-before-announce (ENVOY_CI_VERIFY=on, WithVerify).
@@ -173,7 +173,7 @@ type verifyRequest struct {
 // revision the write got. It is a put, never a compare-and-swap: every write gets a revision past
 // every earlier one, which is all a request needs, and a request another listener wrote for the
 // head is served by the same read.
-func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, generation uint64) (uint64, error) {
+func (s *Store) requestVerify(ctx context.Context, head normalize.CIHead, generation uint64) (uint64, error) {
 	buf, err := json.Marshal(verifyRequest{Kind: verifyKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA, Generation: generation})
 	if err != nil {
 		return 0, err
@@ -278,7 +278,7 @@ func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
 // copy that follows the stream within those bounds, it returns an error, not a partial list.
 // The watch follows the bucket a moment behind its writes, so a request written as a listing
 // runs may be listed only by the next one.
-func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
+func (w *Writer) VerifyRequests(ctx context.Context) ([]normalize.CIVerifyRequest, error) {
 	ctx, cancel := context.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	return w.requests.list(ctx, w.store.kv())
@@ -302,7 +302,7 @@ var errStreamChanged = errors.New("cistore: the CI bucket was created again sinc
 // compare, and the listener takes only an answer of the stream it reads (ClaimStillHeld). A record
 // the bucket no longer holds is not made again for it. It answers whether the write changed the
 // record.
-func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
+func (w *Writer) MarkVerified(ctx context.Context, head normalize.CIHead, revision uint64, stream int64) (bool, error) {
 	read, cancel := context.WithTimeout(ctx, RecordWait)
 	current, err := streamIdentity(read, w.store.kv())
 	cancel()
@@ -331,7 +331,7 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 // for the next read, and a request already gone is no error. A request it deleted, or found gone,
 // leaves the process's watch of the requests at once (VerifyWatch.drop): one gone with no delete
 // marker brings the watch nothing that would take it out.
-func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
+func (w *Writer) DoneVerifying(ctx context.Context, head normalize.CIHead, revision uint64) error {
 	kv := w.store.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
@@ -395,7 +395,7 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // the revision the write got, the one an answer must reach. A write that fails keeps the wait
 // unwritten, and the next pass writes it; the claim holds the head meanwhile. A request that
 // landed is never written again under its claim (checkVerify).
-func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHead, now int64, wait verifyWait) {
+func (z *summarizer) ask(logger *logging.Logger, key string, head normalize.CIHead, now int64, wait verifyWait) {
 	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	revision, err := z.store.requestVerify(ctx, head, wait.generation)

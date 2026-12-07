@@ -33,7 +33,7 @@ import (
 // startup. A malformed former value warns and matches no App, so deployments
 // with that value can still start during an upgrade. Set or empty, the pass records
 // only the completed suites whose App can hold a head, GitHub Actions' or one naming
-// no App (contracts.GithubSuiteCanHold).
+// no App (normalize.GithubSuiteCanHold).
 func verdictAppID(env settingValues) (string, error) {
 	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
 	raw := strings.TrimSpace(env.get(name))

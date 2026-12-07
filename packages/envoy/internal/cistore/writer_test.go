@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,7 +88,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick,
 		metrics.New().NewGauge("held", ""), logging.New("loop"))
 
-	if _, err := writer.RecordRuns(ctx, []contracts.CIObservation{{
+	if _, err := writer.RecordRuns(ctx, []normalize.CIObservation{{
 		Owner:      owner,
 		Repo:       repo,
 		Number:     number,
@@ -101,7 +102,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("the writer's check run: %v", err)
 	}
-	if _, err := writer.RecordSuite(ctx, contracts.CIObservation{
+	if _, err := writer.RecordSuite(ctx, normalize.CIObservation{
 		Owner:      owner,
 		Repo:       repo,
 		Number:     number,
@@ -206,8 +207,8 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 		t.Fatalf("open the writer: %v", err)
 	}
 	const owner, repo = "example-org", "example-repo"
-	suite := func(number, sha, app, conclusion string, listsNoPullRequest bool) contracts.CIObservation {
-		return contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, AppID: app, SuiteID: "9" + number,
+	suite := func(number, sha, app, conclusion string, listsNoPullRequest bool) normalize.CIObservation {
+		return normalize.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, AppID: app, SuiteID: "9" + number,
 			Status: "completed", Conclusion: conclusion, ObservedAt: "2026-11-30T05:32:00Z", SuiteListsNoPullRequest: listsNoPullRequest}
 	}
 	for _, c := range []struct {
@@ -219,11 +220,11 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	}{
 		{"no record", "40", func(string) error { return nil }, false, false},
 		{"a check run", "41", func(sha string) error {
-			return store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "41", SHA: sha, CheckName: "build",
+			return store.Record(ctx, normalize.CIObservation{Owner: owner, Repo: repo, Number: "41", SHA: sha, CheckName: "build",
 				CheckRunID: 7, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z"})
 		}, true, true},
 		{"a commit status alone", "42", func(sha string) error {
-			_, err := writer.RecordStatus(ctx, contracts.StatusObservation{Owner: owner, Repo: repo, Number: "42", SHA: sha,
+			_, err := writer.RecordStatus(ctx, normalize.StatusObservation{Owner: owner, Repo: repo, Number: "42", SHA: sha,
 				Context: "ci", State: "success", CreatedAt: "2026-11-30T05:32:00Z"})
 			return err
 		}, false, false},
@@ -242,9 +243,9 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 		{"a record that overflowed", "47", func(sha string) error {
 			// Job names at the envelope text cap, in a character that costs six bytes in the record:
 			// 200 of them pass the record's bound, and the record is written empty, marked overflowed.
-			runs := make([]contracts.CIObservation, 0, 200)
+			runs := make([]normalize.CIObservation, 0, 200)
 			for i := range 200 {
-				runs = append(runs, contracts.CIObservation{Owner: owner, Repo: repo, Number: "47", SHA: sha,
+				runs = append(runs, normalize.CIObservation{Owner: owner, Repo: repo, Number: "47", SHA: sha,
 					CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
 					Status: "completed", Conclusion: "success", ObservedAt: "2026-11-30T05:32:00Z"})
 			}
@@ -254,16 +255,16 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return nil
 		}, true, false},
 		{"a check run Dispatch's read wrote", "48", func(sha string) error {
-			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{{Owner: owner, Repo: repo, Number: "48", SHA: sha, CheckName: "build",
+			_, err := writer.RecordRuns(ctx, []normalize.CIObservation{{Owner: owner, Repo: repo, Number: "48", SHA: sha, CheckName: "build",
 				CheckRunID: 8, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-30T05:32:00Z"}})
 			return err
 		}, false, false},
 		{"a read of a head written into a record a webhook wrote", "49", func(sha string) error {
-			if err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
+			if err := store.Record(ctx, normalize.CIObservation{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
 				CheckRunID: 9, Status: "in_progress", ObservedAt: "2026-11-30T05:32:00Z"}); err != nil {
 				return err
 			}
-			_, err := writer.RecordRuns(ctx, []contracts.CIObservation{{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
+			_, err := writer.RecordRuns(ctx, []normalize.CIObservation{{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
 				CheckRunID: 9, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-30T05:40:00Z"}})
 			return err
 		}, true, true},
@@ -317,7 +318,7 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 		t.Fatalf("open the writer: %v", err)
 	}
 
-	observation := contracts.CIObservation{
+	observation := normalize.CIObservation{
 		Owner:      "example-org",
 		Repo:       "example-repo",
 		Number:     "42",
@@ -329,7 +330,7 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 		Conclusion: "success",
 		ObservedAt: "2026-09-07T03:01:00Z",
 	}
-	changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{observation})
+	changed, err := writer.RecordRuns(ctx, []normalize.CIObservation{observation})
 	if err != nil {
 		t.Fatalf("the first record: %v", err)
 	}
@@ -337,7 +338,7 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 		t.Fatal("the first observation of a head with no record is reported as no change")
 	}
 
-	changed, err = writer.RecordRuns(ctx, []contracts.CIObservation{observation})
+	changed, err = writer.RecordRuns(ctx, []normalize.CIObservation{observation})
 	if err != nil {
 		t.Fatalf("the same record again: %v", err)
 	}
@@ -349,7 +350,7 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 	older.ObservedAt = "2026-09-07T02:59:00Z"
 	older.Status = "in_progress"
 	older.Conclusion = ""
-	changed, err = writer.RecordRuns(ctx, []contracts.CIObservation{older})
+	changed, err = writer.RecordRuns(ctx, []normalize.CIObservation{older})
 	if err != nil {
 		t.Fatalf("the older record: %v", err)
 	}
@@ -391,7 +392,7 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		number = "42"
 		sha    = "dddddddddddddddddddddddddddddddddddddddd"
 	)
-	held := contracts.CIObservation{
+	held := normalize.CIObservation{
 		Owner:      owner,
 		Repo:       repo,
 		Number:     number,
@@ -402,14 +403,14 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 		Conclusion: "success",
 		ObservedAt: "2026-09-07T03:01:00Z",
 	}
-	if changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{held}); err != nil || !changed {
+	if changed, err := writer.RecordRuns(ctx, []normalize.CIObservation{held}); err != nil || !changed {
 		t.Fatalf("seed the record with the check the burst finds it already holding: changed = %v, %v", changed, err)
 	}
 	newRun := held
 	newRun.CheckName = "ci-ok"
 	newRun.CheckRunID = 8
 	newRun.ObservedAt = "2026-09-07T03:02:00Z"
-	newSuite := contracts.CIObservation{
+	newSuite := normalize.CIObservation{
 		Owner:      owner,
 		Repo:       repo,
 		Number:     number,
@@ -422,10 +423,10 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	}
 
 	callers := []func() (bool, error){
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{newRun}) },
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
-		func() (bool, error) { return writer.RecordRuns(ctx, []contracts.CIObservation{held}) },
+		func() (bool, error) { return writer.RecordRuns(ctx, []normalize.CIObservation{newRun}) },
+		func() (bool, error) { return writer.RecordRuns(ctx, []normalize.CIObservation{newRun}) },
+		func() (bool, error) { return writer.RecordRuns(ctx, []normalize.CIObservation{held}) },
+		func() (bool, error) { return writer.RecordRuns(ctx, []normalize.CIObservation{held}) },
 		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
 		func() (bool, error) { return writer.RecordSuite(ctx, newSuite) },
 	}

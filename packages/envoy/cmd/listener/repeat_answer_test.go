@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -226,7 +227,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	client := setupPublishTestClient(t)
 	topic := "notifications.team.stored-copy-" + id.New()
 	message := func(text string) contracts.Envelope {
-		return contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: text}, topic, bus.PublishDedupePrefix+uuid.NewString())
+		return normalize.MessageEnvelope(normalize.Message{SourceSession: "ses_stored_copy", Text: text}, topic, bus.PublishDedupePrefix+uuid.NewString())
 	}
 	ctx := testwait.Context(t)
 	first, other := message("the first message"), message("another message")
@@ -264,7 +265,7 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 
 	// The sequence guard: the next copy on the subject carries the same dedupe key.
 	sameKeyTopic := "notifications.team.stored-copy-same-key-" + id.New()
-	sameKey := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "one key, two copies"}, sameKeyTopic, bus.PublishDedupePrefix+uuid.NewString())
+	sameKey := normalize.MessageEnvelope(normalize.Message{SourceSession: "ses_stored_copy", Text: "one key, two copies"}, sameKeyTopic, bus.PublishDedupePrefix+uuid.NewString())
 	keptAck, err := client.PublishStoredAck(ctx, sameKeyTopic, sameKey, bus.ForwardMsgID(sameKey.DedupeKey, sameKeyTopic))
 	if err != nil {
 		t.Fatalf("publish the copy under its message id: %v", err)
@@ -282,8 +283,8 @@ func TestTheStoredCopyIsReadOnlyAtTheSequenceTheVerdictNamed(t *testing.T) {
 	// The subject, not the topic: a role forward under a holder's own send key.
 	const holder, key = "ses_stored_copy_holder", "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6c"
 	subject := contracts.LegacyAgentSubject(holder)
-	send := contracts.AgentSendEnvelope(holder, key, contracts.Message{SourceSession: "ses_stored_copy", Text: "a repeat of the forward"})
-	forward := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_stored_copy", Text: "a comment"}, contracts.RoleTopicPrefix+"stored-copy-role", send.DedupeKey)
+	send := normalize.AgentSendEnvelope(holder, key, normalize.Message{SourceSession: "ses_stored_copy", Text: "a repeat of the forward"})
+	forward := normalize.MessageEnvelope(normalize.Message{SourceSession: "ses_stored_copy", Text: "a comment"}, contracts.RoleTopicPrefix+"stored-copy-role", send.DedupeKey)
 	forwardAck, err := client.PublishStoredAck(ctx, subject, forward, bus.ForwardMsgID(forward.DedupeKey, subject))
 	if err != nil {
 		t.Fatalf("store the forward on %s: %v", subject, err)

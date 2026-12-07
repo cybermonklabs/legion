@@ -4,8 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // cachedRecord is what the store's copy keeps of one record of the bucket (decodeRecord): the
@@ -19,7 +19,7 @@ import (
 // read it (casState, ClaimStillHeld, whose record every settlement is built from), and the line
 // that names what holds a head reads the record at the row's revision (logOwed).
 type cachedRecord struct {
-	contracts.CIHead
+	normalize.CIHead
 	Revision uint64
 	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
 	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with

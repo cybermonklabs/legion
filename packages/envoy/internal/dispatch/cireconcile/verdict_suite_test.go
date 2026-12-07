@@ -69,7 +69,7 @@ func TestAReadLeavesVerdictRunsAndTheVerdictAppsSuiteOutOfTheRecord(t *testing.T
 }
 
 // With no verdict App set, a pass records only the check suites whose App can hold a head
-// (contracts.GithubSuiteCanHold): GitHub Actions' and one naming no App. The completed suites of
+// (normalize.GithubSuiteCanHold): GitHub Actions' and one naming no App. The completed suites of
 // Apps 900 and 901 are left out, while every check run of theirs, the merge window's
 // `merge-window` among them, is recorded. Once the head has settled on App 900's merge-window run,
 // a pass that reads App 900's completed suite changes nothing and publishes no second settlement,

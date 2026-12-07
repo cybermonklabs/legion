@@ -1,6 +1,9 @@
-package contracts
+package normalize
 
-import "github.com/sjawhar/envoy/internal/id"
+import (
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+)
 
 // Message is what the sender of a message writes into its envelope: everything but the topic and
 // dedupe key it goes under, which the route sending it decides (MessageEnvelope,
@@ -21,7 +24,7 @@ type Message struct {
 	// Urgency and ExpectsReply left empty are absent from the envelope, as a sender that names
 	// neither left them.
 	Urgency      string
-	ExpectsReply ExpectsReply
+	ExpectsReply contracts.ExpectsReply
 	ExpiresAt    *int64
 }
 
@@ -29,7 +32,7 @@ type Message struct {
 // id, source event id and trace id, issued now, from source "agent" where m names none, its
 // payload summary and payload read from m as Message says. The listener's publish route builds
 // every message it is asked to publish with it, and AgentSendEnvelope every direct send.
-func MessageEnvelope(m Message, topic, dedupeKey string) Envelope {
+func MessageEnvelope(m Message, topic, dedupeKey string) contracts.Envelope {
 	summary := OneLineSummary(m.Text)
 	payload := ""
 	if m.Payload != nil {
@@ -41,14 +44,14 @@ func MessageEnvelope(m Message, topic, dedupeKey string) Envelope {
 	if source == "" {
 		source = "agent"
 	}
-	return Envelope{
+	return contracts.Envelope{
 		EventID:        id.New(),
 		Source:         source,
 		SourceSession:  m.SourceSession,
 		SourceEventID:  id.New(),
 		Topic:          topic,
 		DedupeKey:      dedupeKey,
-		IssuedAt:       NowMillis(),
+		IssuedAt:       contracts.NowMillis(),
 		ExpiresAt:      m.ExpiresAt,
 		PayloadSummary: summary,
 		Payload:        payload,
@@ -61,9 +64,9 @@ func MessageEnvelope(m Message, topic, dedupeKey string) Envelope {
 }
 
 // AgentSendEnvelope is the envelope of a direct message to targetSession as the stream stores it:
-// on the session's own topic, in the form every reader takes (LegacyAgentSubject), under
-// AgentSendDedupeKey(targetSession, idempotencyKey), with a key minted here for a send that names
-// none, which only a re-send of that very envelope repeats (MintedDedupeKeyPattern).
+// on the session's own topic, in the form every reader takes (contracts.LegacyAgentSubject), under
+// contracts.AgentSendDedupeKey(targetSession, idempotencyKey), with a key minted here for a send that names
+// none, which only a re-send of that very envelope repeats (contracts.MintedDedupeKeyPattern).
 //
 // Two senders build it, and both build it here so the two cannot drift apart: the listener's send
 // route (POST /v1/messages/send), which stores it for a session it holds a record of, and
@@ -72,9 +75,9 @@ func MessageEnvelope(m Message, topic, dedupeKey string) Envelope {
 // its known-session store holds the session. That copy then reaches the session's host as the
 // send would have, under the same topic and dedupe key, so the stream and the host take a copy
 // whose send did land as that same message again rather than a second one.
-func AgentSendEnvelope(targetSession, idempotencyKey string, m Message) Envelope {
+func AgentSendEnvelope(targetSession, idempotencyKey string, m Message) contracts.Envelope {
 	if idempotencyKey == "" {
 		idempotencyKey = id.New()
 	}
-	return MessageEnvelope(m, LegacyAgentSubject(targetSession), AgentSendDedupeKey(targetSession, idempotencyKey))
+	return MessageEnvelope(m, contracts.LegacyAgentSubject(targetSession), contracts.AgentSendDedupeKey(targetSession, idempotencyKey))
 }

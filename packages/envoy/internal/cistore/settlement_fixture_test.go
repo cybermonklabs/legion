@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -214,7 +215,7 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	// before the check runs, so the settlement that names every run already holds them.
 	var unrecorded []string
 	for _, status := range fixture.Statuses {
-		observation, ok := contracts.GithubStatusObservation(status, head.owner, head.repo, head.number, head.sha)
+		observation, ok := normalize.GithubStatusObservation(status, head.owner, head.repo, head.number, head.sha)
 		if !ok {
 			unrecorded = append(unrecorded, fmt.Sprint(status["state"]))
 			continue

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // recordingBus is a Bus that records every envelope it was handed, in the order it was handed
@@ -449,7 +450,7 @@ func TestPublisherLogsNothingForAnUnnamedRepository(t *testing.T) {
 }
 
 // A run of a renamed repository's default branch reaches the publisher as two envelopes, its
-// default-branch copy and then its workflow envelope (contracts.GithubEnvelopes), and the publisher
+// default-branch copy and then its workflow envelope (normalize.GithubEnvelopes), and the publisher
 // puts each under the former name straight after it, as it does every GitHub envelope: a session
 // that subscribed to the copy's topic under the former name before the rename still hears the run,
 // on its default-branch topic, and every copy carries the run's one dedupe key and event id. A
@@ -465,7 +466,7 @@ func TestPublisherRewritesTheDefaultBranchWorkflowCopy(t *testing.T) {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
+	items := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
 	const (
 		current      = "notifications.github.cybermonklabs.legion"
 		copyTail     = ".default_branch.workflow.e2e_yaml.completed.schedule"

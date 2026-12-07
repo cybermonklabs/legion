@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -122,13 +123,13 @@ type observedCIRecord struct {
 	run, suite chan error
 }
 
-func (r observedCIRecord) Record(ctx context.Context, observation contracts.CIObservation) error {
+func (r observedCIRecord) Record(ctx context.Context, observation normalize.CIObservation) error {
 	err := r.CIRecorder.Record(ctx, observation)
 	r.run <- err
 	return err
 }
 
-func (r observedCIRecord) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
+func (r observedCIRecord) RecordSuite(ctx context.Context, observation normalize.CIObservation) error {
 	err := r.CIRecorder.RecordSuite(ctx, observation)
 	r.suite <- err
 	return err

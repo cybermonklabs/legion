@@ -17,12 +17,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -477,7 +477,7 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 
 // push publishes the one envelope Envoy's webhook makes of GitHub's push of ref to owner/name: the
 // push fixture with its repository and ref set to these, normalized and checked as the webhook
-// normalizes and checks it (contracts.GithubEnvelopes, Envelope.Validate), on the envelope's own
+// normalizes and checks it (normalize.GithubEnvelopes, Envelope.Validate), on the envelope's own
 // topic. Each push takes a delivery id of its own: the bus stores a GitHub envelope under a
 // message id made of its dedupe key, which holds the delivery id, and its topic, so two pushes of
 // one ref under one id would be stored once. The ids need only differ within this bus's stream,
@@ -498,7 +498,7 @@ func (b *pushBus) push(t *testing.T, owner, name, ref string) {
 	}
 	b.sent++
 	id := fmt.Sprintf("push-%d", b.sent)
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+	items := normalize.GithubEnvelopes(normalize.GithubEnvelopeInput{
 		Event: "push", Delivery: id, Body: body, EventID: "event-" + id, TraceID: "trace-" + id,
 	}, "@legion")
 	if len(items) != 1 {

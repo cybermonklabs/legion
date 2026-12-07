@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // CIResultsRetention is how far back the listing of the runs of the two CI-results workflows from
@@ -73,7 +73,7 @@ const CIResultsSweepInterval = 24 * time.Hour
 const ciResultsRunsPerWindow = 10
 
 // ciResultsPaths is the two workflow files a pass lists the runs of, in the order it lists them.
-var ciResultsPaths = [...]string{contracts.CIResultsPushPath, contracts.CIResultsPath}
+var ciResultsPaths = [...]string{normalize.CIResultsPushPath, normalize.CIResultsPath}
 
 // errRunsEnded ends a listing's walk (delivery.ListWorkflowRuns) where the pass's bound or a rate
 // limit ended the pass: before a page, or at a run the visit reached. errRunsCapped ends it after

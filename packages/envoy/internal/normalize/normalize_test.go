@@ -1,4 +1,4 @@
-package contracts
+package normalize
 
 import (
 	"encoding/json"
@@ -13,6 +13,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -723,7 +724,7 @@ func TestGithubResourceSubject(t *testing.T) {
 		{owner: "org", repo: "repo", resourceType: "pr", resourceNum: "1", want: "notifications.github.org.repo.pr.1"},
 	}
 	for _, item := range cases {
-		got := GithubResourceSubject(item.owner, item.repo, item.resourceType, item.resourceNum)
+		got := contracts.GithubResourceSubject(item.owner, item.repo, item.resourceType, item.resourceNum)
 		if got != item.want {
 			t.Fatalf("GithubResourceSubject(%s, %s, %s, %s) = %s, want %s", item.owner, item.repo, item.resourceType, item.resourceNum, got, item.want)
 		}
@@ -731,21 +732,21 @@ func TestGithubResourceSubject(t *testing.T) {
 }
 
 // A GitHub repository's name may hold a dot, and a NATS subject splits on dots, so every GitHub
-// subject writes the owner and the name each as one segment, a dot as `_` (SanitizeSubjectSegment):
+// subject writes the owner and the name each as one segment, a dot as `_` (contracts.SanitizeSubjectSegment):
 // `sjawhar/.github` is otherwise an empty token no stream stores, and `acme/a.b` lands inside
 // `acme/a`'s `notifications.github.acme.a.>`. A name without a dot is written as it is.
 func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ got, want string }{
-		{GithubSubject("sjawhar", ".github", "mention"), "notifications.github.sjawhar._github.mention"},
-		{GithubResourceSubject("acme", "a.b", "pr", "7"), "notifications.github.acme.a_b.pr.7"},
-		{GithubPushSubject("my-org", "a_b.c", "branch", "legion/X-1"), "notifications.github.my-org.a_b_c.push.branch.legion/X-1"},
-		{GithubWorkflowSubject("acme", "site.io", "ci.yml", "completed"), "notifications.github.acme.site_io.workflow.ci_yml.completed"},
+		{contracts.GithubSubject("sjawhar", ".github", "mention"), "notifications.github.sjawhar._github.mention"},
+		{contracts.GithubResourceSubject("acme", "a.b", "pr", "7"), "notifications.github.acme.a_b.pr.7"},
+		{contracts.GithubPushSubject("my-org", "a_b.c", "branch", "legion/X-1"), "notifications.github.my-org.a_b_c.push.branch.legion/X-1"},
+		{contracts.GithubWorkflowSubject("acme", "site.io", "ci.yml", "completed"), "notifications.github.acme.site_io.workflow.ci_yml.completed"},
 		// The TypeScript row of githubDefaultBranchWorkflowSubject (envelope.test.ts) names the same
 		// subject from the same values.
-		{GithubDefaultBranchWorkflowSubject("acme.co", "site.io", "ci.yml", "completed", "workflow_dispatch"), "notifications.github.acme_co.site_io.default_branch.workflow.ci_yml.completed.workflow_dispatch"},
-		{GithubJobSubject("acme", "site.io", "500", "completed"), "notifications.github.acme.site_io.job.500.completed"},
-		{GithubSubject("acme", "widgets", "pr.7.checks"), "notifications.github.acme.widgets.pr.7.checks"},
+		{contracts.GithubDefaultBranchWorkflowSubject("acme.co", "site.io", "ci.yml", "completed", "workflow_dispatch"), "notifications.github.acme_co.site_io.default_branch.workflow.ci_yml.completed.workflow_dispatch"},
+		{contracts.GithubJobSubject("acme", "site.io", "500", "completed"), "notifications.github.acme.site_io.job.500.completed"},
+		{contracts.GithubSubject("acme", "widgets", "pr.7.checks"), "notifications.github.acme.widgets.pr.7.checks"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("subject = %s, want %s", tc.got, tc.want)
@@ -761,12 +762,12 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 	t.Parallel()
 	const prefix = "notifications.github.example-org.example-repo."
 	topics := []string{
-		GithubSubject("example-org", "example-repo", "mention"),
-		GithubPushSubject("example-org", "example-repo", "branch", "main"),
-		GithubWorkflowSubject("example-org", "example-repo", "ci.yml", "completed"),
-		GithubDefaultBranchWorkflowSubject("example-org", "example-repo", "ci.yml", "completed", "schedule"),
-		GithubJobSubject("example-org", "example-repo", "500", "completed"),
-		GithubSubject("example-org", "example-repo", "pr.7.checks"),
+		contracts.GithubSubject("example-org", "example-repo", "mention"),
+		contracts.GithubPushSubject("example-org", "example-repo", "branch", "main"),
+		contracts.GithubWorkflowSubject("example-org", "example-repo", "ci.yml", "completed"),
+		contracts.GithubDefaultBranchWorkflowSubject("example-org", "example-repo", "ci.yml", "completed", "schedule"),
+		contracts.GithubJobSubject("example-org", "example-repo", "500", "completed"),
+		contracts.GithubSubject("example-org", "example-repo", "pr.7.checks"),
 	}
 	var events []string
 	for event := range githubEventKinds {
@@ -901,7 +902,7 @@ func actionsJob(change func(body, checkRun map[string]any)) map[string]any {
 	return body
 }
 
-func checkRunEnvelopes(body map[string]any) []Envelope {
+func checkRunEnvelopes(body map[string]any) []contracts.Envelope {
 	return GithubEnvelopes(GithubEnvelopeInput{Event: "check_run", Delivery: "d-job", EventID: "e-job", TraceID: "t-job", Body: body}, "@legion")
 }
 
@@ -1468,7 +1469,7 @@ func TestGhostWisprSubject(t *testing.T) {
 		{sessionId: "20260326041629", kind: "summary.ready", want: "notifications.ghostwispr.20260326041629.summary.ready"},
 	}
 	for _, item := range cases {
-		got := GhostWisprSubject(item.sessionId, item.kind)
+		got := contracts.GhostWisprSubject(item.sessionId, item.kind)
 		if got != item.want {
 			t.Fatalf("GhostWisprSubject(%s, %s) = %s, want %s", item.sessionId, item.kind, got, item.want)
 		}
@@ -1477,24 +1478,24 @@ func TestGhostWisprSubject(t *testing.T) {
 
 func TestGhostWisprTopicPrefix(t *testing.T) {
 	t.Parallel()
-	if GhostWisprTopicPrefix != "notifications.ghostwispr." {
-		t.Fatalf("unexpected prefix: %s", GhostWisprTopicPrefix)
+	if contracts.GhostWisprTopicPrefix != "notifications.ghostwispr." {
+		t.Fatalf("unexpected prefix: %s", contracts.GhostWisprTopicPrefix)
 	}
-	subject := GhostWisprSubject("20260326041405", "session.ended")
-	if !strings.HasPrefix(subject, GhostWisprTopicPrefix) {
-		t.Fatalf("subject %s does not start with prefix %s", subject, GhostWisprTopicPrefix)
+	subject := contracts.GhostWisprSubject("20260326041405", "session.ended")
+	if !strings.HasPrefix(subject, contracts.GhostWisprTopicPrefix) {
+		t.Fatalf("subject %s does not start with prefix %s", subject, contracts.GhostWisprTopicPrefix)
 	}
 }
 
 func TestGhostWisprSourceValidation(t *testing.T) {
 	t.Parallel()
-	env := Envelope{
+	env := contracts.Envelope{
 		EventID:        "evt-1",
 		Source:         "ghostwispr",
 		SourceEventID:  "gw-delivery-1",
 		Topic:          "notifications.ghostwispr.20260326041405.session.ended",
 		DedupeKey:      "ghostwispr.gw-delivery-1",
-		IssuedAt:       NowMillis(),
+		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "ghostwispr session_ended for session 20260326041405",
 		TraceID:        "trace-1",
 	}
@@ -1516,7 +1517,7 @@ func TestWhatsappSubject(t *testing.T) {
 		{phone: "15551234567", jid: "5551234567@s.whatsapp.net", kind: "status", want: "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.status"},
 	}
 	for _, item := range cases {
-		got := WhatsappSubject(item.phone, item.jid, item.kind)
+		got := contracts.WhatsappSubject(item.phone, item.jid, item.kind)
 		if got != item.want {
 			t.Fatalf("WhatsappSubject(%s, %s, %s) = %s, want %s", item.phone, item.jid, item.kind, got, item.want)
 		}
@@ -1525,13 +1526,13 @@ func TestWhatsappSubject(t *testing.T) {
 
 func TestWhatsappSourceValidation(t *testing.T) {
 	t.Parallel()
-	env := Envelope{
+	env := contracts.Envelope{
 		EventID:        "evt-wa",
 		Source:         "whatsapp",
 		SourceEventID:  "whatsapp://messages/15551234567/5551234567@s.whatsapp.net",
-		Topic:          WhatsappSubject("15551234567", "5551234567@s.whatsapp.net", "message"),
+		Topic:          contracts.WhatsappSubject("15551234567", "5551234567@s.whatsapp.net", "message"),
 		DedupeKey:      "whatsapp.15551234567.5551234567@s.whatsapp.net.1712345678000",
-		IssuedAt:       NowMillis(),
+		IssuedAt:       contracts.NowMillis(),
 		PayloadSummary: "WhatsApp message in chat 5551234567@s.whatsapp.net",
 		TraceID:        "trace-wa",
 	}
@@ -1839,11 +1840,11 @@ func githubFixture(t *testing.T, name string) map[string]any {
 
 // workflowRunEnvelopes is what the listener publishes for a workflow_run webhook body, in the order
 // it publishes them.
-func workflowRunEnvelopes(body map[string]any) []Envelope {
+func workflowRunEnvelopes(body map[string]any) []contracts.Envelope {
 	return GithubEnvelopes(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
 }
 
-func envelopeTopics(items []Envelope) []string {
+func envelopeTopics(items []contracts.Envelope) []string {
 	topics := make([]string, 0, len(items))
 	for _, item := range items {
 		topics = append(topics, item.Topic)
@@ -2013,33 +2014,33 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunOfAForkHasNoCopy(t *testing.T) {
 }
 
 // A copy's topic names the workflow's file and the run's event, and the bus refuses a subject past
-// SubjectMaxBytes. The webhook handler publishes a delivery's envelopes in order and stops at the
+// contracts.SubjectMaxBytes. The webhook handler publishes a delivery's envelopes in order and stops at the
 // first that fails, so a copy the bus would refuse, which goes first, would keep the workflow
 // envelope from the bus on every redelivery: such a copy is dropped here, with one line naming the
-// run, and the workflow envelope still goes out. A copy of exactly SubjectMaxBytes is published and
+// run, and the workflow envelope still goes out. A copy of exactly contracts.SubjectMaxBytes is published and
 // logs nothing.
 func TestGithubEnvelopesDefaultBranchWorkflowCopyPastTheSubjectBoundIsLoggedAndDropped(t *testing.T) {
 	// Not parallel: it reads what the default logger writes (logtest.SetDefault).
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	shortest := len(GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", "", "completed", "schedule"))
+	shortest := len(contracts.GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", "", "completed", "schedule"))
 	for _, tc := range []struct {
 		name    string
 		bytes   int
 		dropped bool
 	}{
-		{name: "a copy of exactly SubjectMaxBytes", bytes: SubjectMaxBytes},
-		{name: "a copy one byte past SubjectMaxBytes", bytes: SubjectMaxBytes + 1, dropped: true},
+		{name: "a copy of exactly SubjectMaxBytes", bytes: contracts.SubjectMaxBytes},
+		{name: "a copy one byte past SubjectMaxBytes", bytes: contracts.SubjectMaxBytes + 1, dropped: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := logged.Len()
 			file := strings.Repeat("a", tc.bytes-shortest)
 			body := githubFixture(t, "workflow-run-default-branch-schedule")
 			mapValue(body["workflow_run"])["path"] = ".github/workflows/" + file
-			copyTopic := GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", file, "completed", "schedule")
-			workflowTopic := GithubWorkflowSubject("cybermonklabs", "legion", file, "completed")
-			if len(copyTopic) != tc.bytes || len(workflowTopic) > SubjectMaxBytes {
-				t.Fatalf("the copy's topic is %d bytes and the workflow's %d, want %d and at most %d", len(copyTopic), len(workflowTopic), tc.bytes, SubjectMaxBytes)
+			copyTopic := contracts.GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", file, "completed", "schedule")
+			workflowTopic := contracts.GithubWorkflowSubject("cybermonklabs", "legion", file, "completed")
+			if len(copyTopic) != tc.bytes || len(workflowTopic) > contracts.SubjectMaxBytes {
+				t.Fatalf("the copy's topic is %d bytes and the workflow's %d, want %d and at most %d", len(copyTopic), len(workflowTopic), tc.bytes, contracts.SubjectMaxBytes)
 			}
 			items := workflowRunEnvelopes(body)
 			written := logged.String()[before:]
@@ -2307,7 +2308,7 @@ func TestGithubEnvelopesPublishNoEnvelopeWithAnEmptyPayload(t *testing.T) {
 
 // Every envelope the listener publishes for a GitHub event carries a JSON object as its payload:
 // a Legion daemon terminates as poison an envelope whose payload is not JSON, and an envelope
-// with an empty payload goes on the bus with none at all (Envelope's payload is omitempty). Each
+// with an empty payload goes on the bus with none at all (contracts.Envelope's payload is omitempty). Each
 // event the two tables name is published here from a body of its own, so an event added to them
 // without a normalizer fails here rather than in a daemon's log. The comment and review events are
 // published again with a body past every cap, with bytes that are not UTF-8, edited and deleted.

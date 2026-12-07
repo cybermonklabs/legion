@@ -10,9 +10,9 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/normalize"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -59,7 +59,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 		if err := json.Unmarshal(entry.Value(), &request); err != nil || request != (readRequest{Kind: "read", Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}) {
 			t.Fatalf("%s: the read request holds %s (%v), want one naming %s", what, entry.Value(), err, h.key())
 		}
-		if err := writer.DoneReading(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, entry.Revision()); err != nil {
+		if err := writer.DoneReading(ctx, normalize.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, entry.Revision()); err != nil {
 			t.Fatalf("%s: delete the read request: %v", what, err)
 		}
 	}
@@ -75,7 +75,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	r.pass(bound)
 	answer("at the bound")
 	// Dispatch's read finds the run still going and writes what it read, the record's own runs.
-	changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{
+	changed, err := writer.RecordRuns(ctx, []normalize.CIObservation{
 		h.check("build", 9501, "completed", "success", "2026-11-30T01:00:00Z"),
 		h.check("deploy", 9502, "in_progress", "", "2026-11-30T01:01:00Z"),
 	})
@@ -130,7 +130,7 @@ func TestARecordOnlyDispatchsReadWroteCarriesNothingAndAsksNoRead(t *testing.T) 
 	writer := &Writer{store: r.store}
 	ctx := context.Background()
 	running := h.check("deploy", 9592, "in_progress", "", "2026-11-30T01:01:00Z")
-	if changed, err := writer.RecordRuns(ctx, []contracts.CIObservation{running}); err != nil || !changed {
+	if changed, err := writer.RecordRuns(ctx, []normalize.CIObservation{running}); err != nil || !changed {
 		t.Fatalf("Dispatch's read of the head wrote %t (%v), want a new record", changed, err)
 	}
 	st := cachedAsStored(t, r.store, h)
@@ -211,7 +211,7 @@ const fixtureActionsAppID = "15368"
 
 // forkSuiteWaiting is GitHub Actions' suite of a workflow run waiting for a person to approve it,
 // on a fork's pull request: completed, action_required, no run, and no pull request listed on it.
-func forkSuiteWaiting(h head, id string) contracts.CIObservation {
+func forkSuiteWaiting(h head, id string) normalize.CIObservation {
 	suite := suiteObservation(h, id, fixtureActionsAppID, "completed", "action_required", "2026-11-30T05:32:05Z")
 	suite.SuiteListsNoPullRequest = true
 	return suite
@@ -450,7 +450,7 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	defer cleanup()
 	s := openStore(t, conn)
 	h := head{"example-org", "example-repo", "54", "5e1d000000000000000000000000000000000054"}
-	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	ciHead := normalize.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	ctx := context.Background()
 	if written, err := s.requestRead(ctx, ciHead); err != nil || !written {
 		t.Fatalf("write the read request: %t, %v", written, err)

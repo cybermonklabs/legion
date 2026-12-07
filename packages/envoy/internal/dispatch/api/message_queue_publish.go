@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/normalize"
 )
 
 // mayQueueForUnknownSession reports whether an attempt whose last try ended in failure is one
@@ -51,7 +52,7 @@ func (s *server) mayQueueForUnknownSession(
 
 // queueForUnknownSession queues a targeted message for a session no store of the listener's holds:
 // it publishes onto the session's own subject, in the form every reader takes
-// (contracts.LegacyAgentSubject, through contracts.AgentSendEnvelope), the envelope the
+// (contracts.LegacyAgentSubject, through normalize.AgentSendEnvelope), the envelope the
 // listener's send route would have stored for this attempt, under the same dedupe key, and
 // answers as a send to a stopped session does - queued, with the envelope it stored, or with
 // none and duplicate when the stream already held it.
@@ -137,13 +138,13 @@ func queueFailure(failure string, err error) string {
 }
 
 // queuedEnvelope is the envelope the listener's send route stores for input: built with the
-// builder that route uses (contracts.AgentSendEnvelope), on the session's own subject under
+// builder that route uses (normalize.AgentSendEnvelope), on the session's own subject under
 // AgentSendDedupeKey(session, idempotency key), from the message Client.Send writes its body from
 // (dispatchenvoy.SendInput.EnvelopeMessage). A send that did reach the listener and the copy
 // Dispatch queued are then one message under one stream id (bus.ForwardMsgID), which the stream
 // stores once.
 func queuedEnvelope(input dispatchenvoy.SendInput) contracts.Envelope {
-	return contracts.AgentSendEnvelope(input.TargetSession, input.IdempotencyKey, input.EnvelopeMessage())
+	return normalize.AgentSendEnvelope(input.TargetSession, input.IdempotencyKey, input.EnvelopeMessage())
 }
 
 // AgentPublishRecorder is the AgentPublisher of a test process that has no NATS: the browser
