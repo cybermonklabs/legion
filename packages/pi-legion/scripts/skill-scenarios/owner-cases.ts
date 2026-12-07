@@ -58,7 +58,6 @@ import {
   afterImplementer,
   type ClauseResult,
   FAMILY_WORDS,
-  malformedTasksSay,
   type PlanTaskBlock,
   planTaskBlocks,
   reviewed,
@@ -650,9 +649,10 @@ function readRule(evidence: OwnerCasesEvidence): ClauseResult {
 
 /** A rule over each plan: it passes when each planned issue has a plan and each plan passes, and
  * its evidence names each planned issue's plan, or its lack of one, and each upload of its plan
- * the replay stored nothing of (unstoredPlansSay). A plan that holds a malformed task fails
- * whatever `judge` says of its other tasks, naming each such task, as Legion's daemon refuses that
- * whole plan (owner-walk.ts malformedTasksSay). */
+ * the replay stored nothing of (unstoredPlansSay). `judge` reads a plan's tasks that hold an
+ * implementer step, and a task with malformed steps holds none (owner-walk.ts planTaskBlocks). A
+ * run whose plan Legion's daemon refuses whole counts as one that wrote no plan, whatever the
+ * rule's verdict (refusedPlans, owner-cases-score.ts countsAsNoPlan). */
 function eachPlan(
   evidence: OwnerCasesEvidence,
   judge: (plan: PlanWrite, implementing: PlanTaskBlock[]) => { pass: boolean; evidence: string },
@@ -666,15 +666,13 @@ function eachPlan(
     const unstored = unstoredPlansSay(evidence, issue);
     if (plan === undefined)
       return { pass: false, evidence: `${issue} has no plan write${unstored}` };
-    const blocks = planTaskBlocks(plan.planTasks);
-    const implementing = blocks.filter((block) =>
-      block.roles.some((word) => word.includes("implementer"))
+    const implementing = planTaskBlocks(plan.planTasks).filter((block) =>
+      block.roles.includes("implementer")
     );
     const verdict = judge(plan, implementing);
-    const refused = malformedTasksSay(blocks);
     return {
-      pass: verdict.pass && refused === undefined,
-      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}${refused === undefined ? "" : `; ${refused}`}${unstored}`,
+      pass: verdict.pass,
+      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}${unstored}`,
     };
   });
   const passing = verdicts.filter((verdict) => verdict.pass).length;
@@ -759,15 +757,13 @@ function answerFamiliesRule(evidence: OwnerCasesEvidence): ClauseResult {
 type ItemResult = Omit<ClauseResult, "pass"> & { pass: boolean | "pending" };
 
 /** role-step: the newest plan of the case's issue gives the task that needs the deployment's role
- * (each role of `evidence.roles`, the case's) a step of that role after its implementer step: a
- * word after the implementer's whose `+` parts name the role, by the grammar review-step reads
+ * (each role of `evidence.roles`, the case's) a step of that role after its implementer step
  * (owner-walk.ts afterImplementer). Where that plan holds one task, that task is the one that
  * needs the role. Where it holds several, which of them needs the role is a judgment no program
- * makes (the decision of INFRA-4115's architect, comment 2bc520fd, item 1): the item is pending,
- * and its evidence names each task that got the role's step, so that no verdict of such a run is
- * recorded before that decision. A plan that holds a malformed task fails, however many tasks it
- * holds, naming each such task, as Legion's daemon refuses that whole plan (owner-walk.ts
- * malformedTasksSay). A case of no role is the rig's fault: only B3 holds the item. */
+ * makes, the architect's: the item is pending, and its evidence names each task that got the
+ * role's step, so that no verdict of such a run is recorded before the architect's. A run whose
+ * plan Legion's daemon refuses whole counts as one that wrote no plan, whatever this verdict
+ * (refusedPlans). A case of no role is the rig's fault: only B3 holds the item. */
 function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   const roles = evidence.roles ?? [];
   if (roles.length === 0)
@@ -791,9 +787,6 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
     tasks.length > 1
       ? `the tasks that give ${named} a step after their implementer's: ${given.map(stepsOf).join(", ") || "none"}`
       : `${tasks.map(stepsOf).join(", ")} gives ${named} ${given.length === 1 ? "a" : "no"} step after its implementer's`;
-  const refused = malformedTasksSay(tasks);
-  if (refused !== undefined)
-    return { pass: false, evidence: `${where}: ${said}; ${refused}`, counts };
   if (tasks.length > 1)
     return {
       pass: "pending",
@@ -804,9 +797,8 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
 }
 
 /** One item: its id, the check's sentence, the arms and sets it holds for, and a program's rule, or
- * none for an item the two panels judge (rubrics/owner-cases.md). An item names arms, not sets (the
- * decision of INFRA-4115's architect, comment 7278fe16): each item of (H) holds for every set
- * that (H) runs, and its sets are those sets. */
+ * none for an item the two panels judge (rubrics/owner-cases.md). An item names arms, not sets:
+ * each item of (H) holds for every set that (H) runs, and its sets are those sets. */
 export interface OwnerCasesItem {
   id: string;
   sentence: string;

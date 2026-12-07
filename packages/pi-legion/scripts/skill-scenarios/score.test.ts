@@ -3338,8 +3338,9 @@ function handoffRefusals(body: object) {
 }
 
 // The tester writes its handoff body whole, and its prompt gives `head`, a `note` where it has one,
-// and the three fields dispatch://INFRA-4930 moves later. The schema reads that body, with or
-// without `note`, `failures` and `failed`, and with no `issue`, since the record holds the issue.
+// and the three fields it still writes, `implementerProof`, `failures` and `failed`. The schema
+// reads that body, with or without `note`, `failures` and `failed`, and with no `issue`, since the
+// record holds the issue.
 // `head` is the commit the tester tested, 40 lower-case hexadecimal characters as recordHead reads
 // it, so a body with no head, or with an upper-case one, is refused at `head`.
 test("a test handoff of head, note and the three fields the tester still writes is read, and one with no head is not", () => {

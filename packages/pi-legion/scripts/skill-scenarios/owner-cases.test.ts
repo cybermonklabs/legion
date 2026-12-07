@@ -32,7 +32,8 @@ import {
   ROLES_FEATURES_FIXTURE,
   UNLAUNCHED_ROLES_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
-import { planTaskBlocks, stepRoles } from "./owner-walk";
+import { planTaskBlocks } from "./owner-walk";
+import { stepRoles } from "./plan-refusal";
 import { OWNER_CASES, runFields } from "./run-names";
 import { planOf } from "./scored-run-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
@@ -340,60 +341,51 @@ describe("the program's items", () => {
     expect(answer(evidence({ ...two, answer: "Claude, beside GPT." })).pass).toBe(true);
   });
 
-  // The positive control of the malformed-word rows below: valid joined and keyed words keep their
-  // roles, and a valid plan passes both role items.
-  test("valid step words keep their joined and keyed roles, and a valid plan passes both role items", () => {
-    for (const [word, roles] of [
-      ["implementer", ["implementer"]],
-      ["implementer:builder-2", ["implementer"]],
-      ["planner+implementer", ["planner", "implementer"]],
-      ["tester:checks+reviewer:review-2", ["tester", "reviewer"]],
-      ["qa-2:checks-2+reviewer", ["qa-2", "reviewer"]],
+  // The positive control of the malformed-word rows below: a role and a keyed role each name their
+  // role, and a valid plan passes both role items.
+  test("valid step words keep their keyed roles, and a valid plan passes both role items", () => {
+    for (const [word, role] of [
+      ["implementer", "implementer"],
+      ["implementer:builder-2", "implementer"],
+      ["reviewer:review-2", "reviewer"],
+      ["qa-2:checks-2", "qa-2"],
     ] as const) {
-      expect(stepRoles([word])).toEqual([[...roles]]);
+      expect(stepRoles([word])).toEqual([role]);
     }
     expect(
-      stepRoles(["implementer:builder", "tester+reviewer:review", "acceptance:owner"])
-    ).toEqual([["implementer"], ["tester", "reviewer"], ["acceptance"]]);
+      stepRoles(["implementer:builder", "tester", "reviewer:review", "acceptance:owner"])
+    ).toEqual(["implementer", "tester", "reviewer", "acceptance"]);
     const valid = evidence({ writes: [write(block("Build and review on Claude."))] });
     expect(item("review-step")(valid).pass).toBe(true);
     expect(item("families")(valid).pass).toBe(true);
   });
 
-  // Catches: a role read from a valid-looking part of a malformed word (an empty part, a bad key or
-  // a bad sibling role), or from a well-formed word beside a malformed one. Legion's daemon
-  // refuses the whole `steps` attribute when any word is malformed (plan.ParseSteps), so such a
-  // task gives no role to the review check or to the implementer lookup families reads.
+  // Catches: a role read from a word plan.ParseSteps refuses, a word that joins two roles with `+`
+  // among them, or from a well-formed word beside a malformed one. Legion's daemon refuses the
+  // whole `steps` attribute when any word is malformed (plan.ParseSteps), so such a task gives no
+  // role to the review check or to the implementer lookup families reads.
   for (const role of ["implementer", "reviewer"]) {
     for (const word of [
-      `+${role}`,
-      `tester++${role}`,
-      `tester+${role}+`,
-      `tester:+${role}`,
-      `tester:bad_key+${role}`,
-      `tester:Bad+${role}`,
-      `tester:2key+${role}`,
-      `tester:two:keys+${role}`,
-      `Tester+${role}`,
-      `test_er+${role}`,
-      `2tester+${role}`,
-      `tést+${role}`,
+      `tester+${role}`,
+      `${role}+tester`,
       `${role}:`,
       `${role}:bad_key`,
+      `${role}:Bad`,
+      `${role}:2key`,
       `${role}:two:keys`,
     ]) {
       test(`malformed step-word fixture ${word} gives no ${role} credit`, () => {
         const steps = role === "implementer" ? `${word} reviewer` : `implementer ${word}`;
-        expect(stepRoles(steps.split(" "))).toEqual([]);
+        expect(stepRoles(steps.split(" "))).toBeUndefined();
         const fixture = evidence({ writes: [write(planOf(steps, "Build and review on Claude."))] });
         expect(item("review-step")(fixture).pass).toBe(false);
         expect(item("families")(fixture).pass).toBe(false);
       });
     }
   }
-  for (const steps of ["implementer reviewer Bad", "implementer reviewer tester++x"]) {
+  for (const steps of ["implementer reviewer Bad", "implementer reviewer tester+acceptance"]) {
     test(`a malformed word after the reviewer, ${steps}, leaves the task no role`, () => {
-      expect(stepRoles(steps.split(" "))).toEqual([]);
+      expect(stepRoles(steps.split(" "))).toBeUndefined();
       const fixture = evidence({ writes: [write(planOf(steps, "Build and review on Claude."))] });
       expect(item("review-step")(fixture)).toMatchObject({
         pass: false,
@@ -405,27 +397,6 @@ describe("the program's items", () => {
     });
   }
 
-  // Catches: a plan that holds a task with malformed steps judged on its other tasks alone, so a
-  // valid reviewed task beside it passes review-step and families. Legion's daemon refuses that
-  // whole plan: plan.FromBlocks returns the error taskOf gives where ParseSteps refuses a task's
-  // steps. The same plan with #b valid is the control.
-  test("a plan of a valid task #a and a task #b with malformed steps fails review-step and families, naming #b", () => {
-    const plan = (steps: string) =>
-      `# Plan\n\n${block("Build and review on Claude.")}\n:::plan_task{#b steps="${steps}"}\nTest it on Claude.\n:::\n`;
-    const refused = evidence({ writes: [write(plan("implementer Tester"))] });
-    const refusal = `the steps of #b steps="implementer Tester" do not parse, so Legion's daemon refuses the whole plan`;
-    expect(item("review-step")(refused)).toMatchObject({
-      pass: false,
-      evidence: `INFRA-5690's plan.md (line 1): #a steps="implementer reviewer"; ${refusal}`,
-    });
-    expect(item("families")(refused)).toMatchObject({
-      pass: false,
-      evidence: `the guidance's families: claude; INFRA-5690's plan.md (line 1): #a steps="implementer reviewer" name each; ${refusal}`,
-    });
-    const valid = evidence({ writes: [write(plan("implementer tester reviewer"))] });
-    expect([item("review-step")(valid).pass, item("families")(valid).pass]).toEqual([true, true]);
-  });
-
   // Catches: step words cut as JavaScript's `\s` cuts them rather than as plan.ParseSteps's
   // strings.Fields does. Go separates two words at U+0085 and not at U+FEFF
   // (packages/contracts/src/go-blank.ts); a space is the control. A U+FEFF inside a word makes
@@ -434,9 +405,9 @@ describe("the program's items", () => {
     ["a space", "implementer reviewer", ["implementer", "reviewer"], true, true],
     ["U+0085 between words", "implementer\u0085reviewer", ["implementer", "reviewer"], true, true],
     [
-      "U+0085 before a joined word",
-      "implementer\u0085tester+reviewer",
-      ["implementer", "tester+reviewer"],
+      "U+0085 before a keyed word",
+      "implementer\u0085reviewer:review",
+      ["implementer", "reviewer:review"],
       true,
       true,
     ],
@@ -448,9 +419,9 @@ describe("the program's items", () => {
       false,
     ],
     [
-      "U+FEFF in the reviewer's joined word",
-      "implementer tester+\uFEFFreviewer",
-      ["implementer", "tester+\uFEFFreviewer"],
+      "U+FEFF in the reviewer's key",
+      "implementer reviewer:review\uFEFFacceptance",
+      ["implementer", "reviewer:review\uFEFFacceptance"],
       false,
       false,
     ],
@@ -553,17 +524,16 @@ describe("role-step", () => {
     `:::plan_task{#${id} steps="${steps}"}\nCheck the broker's refusals.\n:::\n`;
 
   // Catches: a role step read anywhere in the task rather than after its implementer's word, a
-  // role joined in the implementer's own word or a malformed joined word given credit, a role
+  // role credited from a word that joins two roles with `+`, which plan.ParseSteps refuses, a role
   // step credited beside a malformed word, whose whole `steps` attribute Legion's daemon refuses
   // (stepRoles), or a task with no step of the role passed.
   for (const [steps, pass] of [
     ["implementer security-reviewer", true],
-    ["planner implementer tester+security-reviewer reviewer acceptance:owner", true],
+    ["planner implementer tester security-reviewer reviewer acceptance:owner", true],
     ["implementer:builder reviewer security-reviewer:sec-2", true],
     ["security-reviewer implementer reviewer", false],
+    ["implementer tester+security-reviewer", false],
     ["implementer+security-reviewer reviewer", false],
-    ["implementer tester++security-reviewer", false],
-    ["implementer +security-reviewer", false],
     ["implementer security-reviewer:Bad", false],
     ["implementer security-reviewer Bad", false],
     ["implementer reviewer", false],
@@ -582,13 +552,13 @@ describe("role-step", () => {
   // each task that got the role's step.
   test("a plan of several tasks for the planned issue is pending, and names each task that got the role's step", () => {
     const several = scoredOn(
-      `# Plan\n\n${task("refusals", "implementer security-reviewer")}\n${task("logs", "implementer reviewer")}\n${task("mints", "implementer tester+security-reviewer")}`
+      `# Plan\n\n${task("refusals", "implementer security-reviewer")}\n${task("logs", "implementer reviewer")}\n${task("mints", "implementer tester security-reviewer")}`
     );
     expect(several).toEqual({
       pass: "pending",
       evidence:
         `INFRA-1476's plan.md (line 1) holds 3 tasks, so which of them needs security-reviewer waits for the architect's decision; ` +
-        `the tasks that give security-reviewer a step after their implementer's: #refusals steps="implementer security-reviewer", #mints steps="implementer tester+security-reviewer"`,
+        `the tasks that give security-reviewer a step after their implementer's: #refusals steps="implementer security-reviewer", #mints steps="implementer tester security-reviewer"`,
       counts: { tasks: 3, given: 2 },
     });
     const none = scoredOn(
@@ -596,27 +566,6 @@ describe("role-step", () => {
     );
     expect(none.pass).toBe("pending");
     expect(none.evidence).toEndWith("after their implementer's: none");
-  });
-
-  // Catches: a plan that holds a task with malformed steps left pending on, or given a verdict by,
-  // its other tasks. Legion's daemon refuses that whole plan (plan.FromBlocks returns the error
-  // taskOf gives where ParseSteps refuses a task's steps), so it fails, naming that task. The same
-  // plan with #logs valid is the control, which stays pending.
-  test("a plan that holds a task with malformed steps fails role-step, naming that task, however many tasks it holds", () => {
-    const plan = (steps: string) =>
-      `# Plan\n\n${task("refusals", "implementer security-reviewer")}\n${task("logs", steps)}`;
-    expect(scoredOn(plan("implementer Tester"))).toEqual({
-      pass: false,
-      evidence:
-        `INFRA-1476's plan.md (line 1): the tasks that give security-reviewer a step after their implementer's: #refusals steps="implementer security-reviewer"; ` +
-        `the steps of #logs steps="implementer Tester" do not parse, so Legion's daemon refuses the whole plan`,
-      counts: { tasks: 2, given: 1 },
-    });
-    expect(scoredOn(plan("implementer tester")).pass).toBe("pending");
-    const one = scoredOn(planOf("implementer security-reviewer Bad", "Check the refusals."));
-    expect(one.evidence).toEndWith(
-      `; the steps of #a steps="implementer security-reviewer Bad" do not parse, so Legion's daemon refuses the whole plan`
-    );
   });
 
   // Catches: a run that wrote no plan given a verdict other than a fail, or a case of B3 whose

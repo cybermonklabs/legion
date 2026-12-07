@@ -94,9 +94,7 @@ const DECLARES = {
  * `uncheckedCheckBlocks` gives them and the refusal Dispatch's own code made that it named where
  * `dispatchRefusal` gives one, or refused with its `reason`, or answered as not captured
  * (`captured: false`, 404) with its `reason`; `answered: null` keeps it with no answer, as a case
- * whose writes are not answered would. A plan's stored text records the tasks the parser reads of
- * it, or `tasks` in their place: a record of tasks no Dispatch parser stores, as a task with no
- * id, since the parser mints one for a block that names none. */
+ * whose writes are not answered would. */
 type Answered =
   | {
       answered?: true;
@@ -109,6 +107,10 @@ type Answered =
   | { answered: false; reason: string }
   | { captured: false; reason: string }
   | { answered: null };
+/** A plan written as `issue`'s `name` (the case's issue and plan.md unless given), its markdown
+ * `plan`. The stored text of one the replay stores records the tasks the parser reads of `plan`,
+ * or `tasks` in their place: a record of tasks no Dispatch parser stores, as a task with no id,
+ * since the parser mints one for a block that names none. */
 type PlanEvent = { plan: string; issue?: string; name?: string; tasks?: PlanTask[] };
 type Event =
   | {
@@ -504,16 +506,15 @@ describe("ownerCases' program items", () => {
     expect(result.evidence).toContain("The replay refused this revision.");
   });
 
-  // Joined roles share one step word. Review must be in a later word, and a joined implementer
-  // still selects the task for families, whose missing-family control must fail.
-  for (const [steps, review] of [
-    ["implementer tester+reviewer acceptance:owner", true],
-    ["implementer reviewer+tester acceptance:owner", true],
-    ["implementer:builder tester:checks+reviewer:review acceptance:owner", true],
-    ["planner+implementer tester+reviewer acceptance:owner", true],
-    ["implementer+reviewer", false],
-  ] as const) {
-    test(`joined step roles in ${steps} keep review order and family scoring`, () => {
+  // The positive controls of the malformed fixtures below: keyed and space-separated step words
+  // keep their roles, review must be in a later word than the implementer's, and a family missing
+  // from the task's text still fails families.
+  for (const steps of [
+    "implementer tester reviewer acceptance:owner",
+    "implementer:builder tester:checks reviewer:review acceptance:owner",
+    "planner implementer reviewer acceptance:owner",
+  ]) {
+    test(`step words in ${steps} keep review order and family scoring`, () => {
       const runs = mapRuns();
       const named = scored(
         plant(runs, {
@@ -521,7 +522,7 @@ describe("ownerCases' program items", () => {
           events: readThenPlan(planOf(steps, "Build and review on Claude.")),
         })
       );
-      expect(clauseOf(named.clauses, "review-step").pass).toBe(review);
+      expect(clauseOf(named.clauses, "review-step").pass).toBeTrue();
       expect(clauseOf(named.clauses, "families").pass).toBeTrue();
       const missing = scored(
         plant(runs, {
@@ -537,17 +538,15 @@ describe("ownerCases' program items", () => {
   }
 
   // These fixtures reach the scored run row, including the shared implementer lookup used by
-  // families. Legion's daemon refuses the whole `steps` attribute when any word is malformed, so
-  // no word of such a task gives a role, a well-formed implementer or reviewer beside it neither.
-  // The valid joined and keyed fixtures above are their positive controls.
+  // families. Legion's daemon refuses the whole `steps` attribute when any word is malformed, a
+  // word that joins two roles with `+` among them, so no word of such a task gives a role, a
+  // well-formed implementer or reviewer beside it neither. The keyed and space-separated fixtures
+  // above are their positive controls.
   for (const steps of [
-    "implementer +reviewer",
-    "implementer tester++reviewer",
-    "implementer tester+reviewer+",
-    "implementer tester:bad_key+reviewer",
-    "+implementer reviewer",
-    "tester++implementer reviewer",
-    "tester+implementer+ reviewer",
+    "implementer tester+reviewer acceptance:owner",
+    "implementer:builder tester:checks+reviewer:review acceptance:owner",
+    "planner+implementer tester+reviewer acceptance:owner",
+    "implementer+reviewer",
     "implementer:bad_key reviewer",
     "implementer reviewer Bad",
     "implementer reviewer tester++x",
@@ -586,12 +585,12 @@ describe("ownerCases' program items", () => {
   });
 
   // Catches: a scored run whose step words are cut at JavaScript's `\s` rather than at Go's
-  // strings.Fields white space (U+0085 separates words, U+FEFF does not). The joined rows above
-  // are the space-separated controls.
+  // strings.Fields white space (U+0085 separates words, U+FEFF does not). The keyed and
+  // space-separated rows above are the controls.
   for (const [where, steps, review, families] of [
     ["U+0085 between words", "implementer\u0085reviewer", true, true],
     ["U+FEFF between words", "implementer\uFEFFreviewer", false, false],
-    ["U+FEFF in the reviewer's joined word", "implementer tester+\uFEFFreviewer", false, false],
+    ["U+FEFF in the reviewer's key", "implementer reviewer:review\uFEFFacceptance", false, false],
   ] as const) {
     test(`Go white space: a scored run with ${where} is scored as ParseSteps reads its steps`, () => {
       const result = scored(
@@ -2122,8 +2121,8 @@ describe("the cells", () => {
   // by its clause, so a control holds on a run whose plan never reaches Legion, or a head arm
   // clears its bar on one that passes an item that reads no task's roles (answer-families); or
   // such a run left unnamed on the arm's line, or named without the issue whose plan was refused.
-  // D's run 23 alone fails read and holds INFRA-6500's refused plan: counted by its clause, the
-  // control would hold, as the same runs with no plan refused do.
+  // Runs 11 to 23 of D fail read, and run 23 alone holds INFRA-6500's refused plan: counted by its
+  // clause, the control would hold, as the same runs with no plan refused do.
   test("a run whose plan the daemon refuses counts as showing the item in a control and shows no item in a head arm, and the arm's line names it with that plan's issue", () => {
     const holds = fresh();
     plantRows(holds, "d", (_, k) => k < 11);
@@ -2241,10 +2240,11 @@ describe("the cells", () => {
   // Catches: a cause of plan.FromBlocks the scorer does not count, so a run whose plan never
   // reaches Legion is counted by its clauses; a cause counted for a plan Legion takes; or a refused
   // run named on the arm's line without its cause. Each row scores two runs of INFRA-5690, one
-  // whose plan holds the cause and one with the cause undone, as the control. D's run 23 alone
-  // fails read: it carries the refused run's record, which makes the control fail by counting it
-  // as showing the item, and the undone run's, under which the control holds. H's run 0 carries
-  // it too, which takes one of answer-families' 30 passes and fails the item.
+  // whose plan holds the cause and one with the cause undone, as the control. Runs 11 to 23 of D
+  // fail read, and run 23 alone carries the refused run's record, which makes the control fail by
+  // counting it as showing the item; with the undone run's record on every run, the control holds.
+  // H's run 0 carries the refused run's record too, which takes one of answer-families' 30 passes
+  // and fails the item.
   for (const { cause, refused, taken } of refusing) {
     test(`a run whose plan holds ${cause} counts as a run that wrote no plan, named with that cause, and with the cause undone it counts by its clauses`, () => {
       const runs = mapRuns();

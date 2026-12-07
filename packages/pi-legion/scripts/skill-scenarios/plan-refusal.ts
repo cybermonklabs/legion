@@ -9,14 +9,21 @@
  * every block is read, task blocks whose parents make a cycle (`Places`). The answer is the first
  * cause FromBlocks meets, as its error names that one alone.
  *
- * testdata/whole-plan-refusals.json holds this copy to the Go it copies: each of its plans names
- * the cause FromBlocks refuses it for, or none, which TestFromBlocksHoldsTheRigsPlanRefusals
- * (packages/daemon/internal/plan/rig_refusals_test.go) holds FromBlocks to, and plan-refusal.test.ts
- * holds this copy to. That Go test also counts FromBlocks's refusing returns against the causes the
- * table names, so a cause FromBlocks gains fails it until the table and this copy name it.
+ * packages/contracts/fixtures/whole-plan-refusals.json holds this copy to the Go it copies: each of
+ * its plans names the cause FromBlocks refuses it for, or none, which
+ * TestFromBlocksHoldsTheRigsPlanRefusals (packages/daemon/internal/plan/rig_refusals_test.go) holds
+ * FromBlocks to, and plan-refusal.test.ts holds this copy to. That Go test also counts the refusing
+ * returns of FromBlocks's own body against the causes the table names, so a refusing return that
+ * body gains fails it until the table and this copy name its cause. A refusal gained inside
+ * ParentOf, ParseSteps or Places, which this file copies as parentOf, stepRoles and standInCycle,
+ * leaves FromBlocks through a return the count already holds, and fails the Go test only where a
+ * plan of the table holds it.
+ *
+ * The step grammar has its one home here: STEP_WORD and stepRoles read the words of a task's
+ * `steps` for `malformed-steps` below and for the role credit of both scorers (owner-walk.ts
+ * planTaskBlocks), so what a scorer credits and what the table holds to ParseSteps are one reading.
  */
 import { STEP_TASK_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import { STEP_WORD } from "./owner-walk";
 import type { StoredText } from "./plan-tasks";
 import type { PlanRefusalCause } from "./scored-runs-contracts";
 
@@ -34,20 +41,30 @@ export interface PlanBlock {
   readonly parent?: string | null;
 }
 
+/** A word of `steps` as plan.ParseSteps's strings.Fields cuts one, and of `parent` as
+ * plan.ParentOf's does: a run of characters outside Unicode White_Space, which is the set Go's
+ * unicode.IsSpace reports. It differs from JavaScript's `\s` on U+0085 and U+FEFF
+ * (packages/contracts/src/go-blank.ts). */
+export const STEP_WORD = /\P{White_Space}+/gu;
 /** A role of a step and its key (plan.nameWord). */
 const NAME_WORD = /^[a-z][a-z0-9-]*$/;
 /** The pin `@v<N>` of a reference (plan.pin). */
 const PIN = /^v[1-9][0-9]*$/;
 
-/** Whether plan.ParseSteps takes `steps`: each word (STEP_WORD) a role or `role:key`, cut at its
- * first colon, the role and the key each a NAME_WORD. */
-function stepsParse(steps: string): boolean {
-  return (steps.match(STEP_WORD) ?? []).every((word) => {
+/** The role of each of `words`, a task's step words (STEP_WORD) in their order, as plan.ParseSteps
+ * reads a word: `role` or `role:key`, cut at its first colon, the role and the key each a
+ * NAME_WORD, so no word names two roles; undefined where any word is neither, as ParseSteps then
+ * refuses the whole `steps`. */
+export function stepRoles(words: readonly string[]): string[] | undefined {
+  const roles: string[] = [];
+  for (const word of words) {
     const colon = word.indexOf(":");
-    return colon < 0
-      ? NAME_WORD.test(word)
-      : NAME_WORD.test(word.slice(0, colon)) && NAME_WORD.test(word.slice(colon + 1));
-  });
+    const role = colon < 0 ? word : word.slice(0, colon);
+    if (!NAME_WORD.test(role) || (colon >= 0 && !NAME_WORD.test(word.slice(colon + 1))))
+      return undefined;
+    roles.push(role);
+  }
+  return roles;
 }
 
 /** url.PathUnescape of `encoded`: each percent escape, `%` and two hexadecimal digits, decoded to
@@ -153,7 +170,8 @@ export function planRefusal(
     });
     if (parent === undefined) return "unreadable-parent";
     if (parent !== "") parents.set(block.id, parent);
-    if (!stepsParse(block.steps ?? "")) return "malformed-steps";
+    if (stepRoles((block.steps ?? "").match(STEP_WORD) ?? []) === undefined)
+      return "malformed-steps";
     tasks.push(block.id);
   }
   return standInCycle(tasks, parents) ? "parent-cycle" : undefined;
