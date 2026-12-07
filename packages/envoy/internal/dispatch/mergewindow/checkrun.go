@@ -203,15 +203,17 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 // "PRIV-3, inheriting the rank of ACME-1 at board rank A, which waits on it through blocked_by";
 // where the issue it inherits from is of a private project, the line names neither that issue nor
 // its board rank, as in "ACME-3 at board rank V, inheriting a higher rank from an unfinished issue
-// that waits on it through blocked_by".
+// that waits on it through blocked_by". It is rankWords with a place that writes the issue's board
+// rank and answers false for an issue of a private project.
 func rankText(r DeliveryRank) string {
-	return rankWords(r, false, func(b deliveryrank.Base) string { return "board rank " + b.Board })
+	return rankWords(r, func(b deliveryrank.Base) (string, bool) { return "board rank " + b.Board, !b.Private })
 }
 
-// rankWords is rankText with each place in the one order written by place, naming the board rank
-// of its own issue and the issue it inherits from, with its board rank, even where either is of a
-// private project when namesPrivate is set.
-func rankWords(r DeliveryRank, namesPrivate bool, place func(deliveryrank.Base) string) string {
+// rankWords is rankText with each place written by place, which answers false where the text
+// names nothing of that issue's place: the own issue's key is always named, and its place only
+// where place answers true; the issue it inherits from is named at its place where place answers
+// true for it, and neither the issue nor its place is named otherwise.
+func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) string {
 	switch {
 	case !r.Known:
 		return r.Unread + " not read"
@@ -219,17 +221,17 @@ func rankWords(r DeliveryRank, namesPrivate bool, place func(deliveryrank.Base) 
 		return "no Dispatch issue"
 	}
 	words := r.IssueKey
-	if !r.Ranked.Own.Private || namesPrivate {
-		words += " at " + place(r.Ranked.Own)
+	if at, named := place(r.Ranked.Own); named {
+		words += " at " + at
 	}
-	switch source := r.Ranked.Effective; {
-	case !r.Ranked.Inherits():
-	case source.Private && !namesPrivate:
-		words += ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
-	default:
-		words += fmt.Sprintf(", inheriting the rank of %s at %s, which waits on it through blocked_by", source.Issue, place(source))
+	if !r.Ranked.Inherits() {
+		return words
 	}
-	return words
+	source := r.Ranked.Effective
+	if at, named := place(source); named {
+		return words + fmt.Sprintf(", inheriting the rank of %s at %s, which waits on it through blocked_by", source.Issue, at)
+	}
+	return words + ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
 }
 
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each
@@ -247,15 +249,16 @@ func (w *window) effectiveRankText(i int) string {
 
 // admissionRank is pull request i's effective rank as the pass's log carries it: each rank it
 // counts at (sources), its own first, each place with its board rank and its issue's creation
-// time, so the log alone orders two of them. Only operators read the log, so it names each issue's
-// place, and the issue a rank is inherited from, even where the issue is of a private project.
+// time, so the log alone orders two of them. Only operators read the log, so its place answers
+// true for every issue: the log names each issue's place, and the issue a rank is inherited from,
+// even where the issue is of a private project.
 func (w *window) admissionRank(i int) string {
-	place := func(b deliveryrank.Base) string {
-		return "board rank " + b.Board + " made " + b.CreatedAt.UTC().Format(time.RFC3339)
+	place := func(b deliveryrank.Base) (string, bool) {
+		return "board rank " + b.Board + " made " + b.CreatedAt.UTC().Format(time.RFC3339), true
 	}
 	ranks := make([]string, len(w.sources[i]))
 	for k, s := range w.sources[i] {
-		ranks[k] = rankWords(w.prs[s].Rank, true, place)
+		ranks[k] = rankWords(w.prs[s].Rank, place)
 		if k > 0 {
 			ranks[k] = fmt.Sprintf("at the rank of #%d above it, %s", w.prs[s].Number, ranks[k])
 		}

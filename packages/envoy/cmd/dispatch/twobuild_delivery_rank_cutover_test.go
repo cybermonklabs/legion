@@ -64,10 +64,9 @@ var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch",
 // The previous build must serve the per-project rank route and read the setting from
 // project_rank_orders, as the release that stores the setting in a table does: a build before the
 // route fails the row at its first rank read, naming the route, and one that reads
-// projects.rank_order, as the release that added the route does, fails it once the cutover is
-// made, since the cutover writes no row of projects and that build's rank route still answers a
-// decision.
-func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackUndoesIt(t *testing.T) {
+// projects.rank_order, as the reader release does, fails it once the cutover is made, since the
+// cutover writes no row of projects and that build's rank route still answers a decision.
+func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(t *testing.T) {
 	builds := newTwoBuilds(t)
 	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp)
 	startCurrent := func() *dispatchProcess {
@@ -193,7 +192,7 @@ func rankDecision(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, 
 	answer := p.send(t, http.MethodPost, "/api/v2/projects/"+project+"/delivery-rank",
 		jsonBody(t, map[string]any{"returned": []string{}, "starting": []string{lower, higher}}), asUser(dispatchTestLogin))
 	if answer.status == http.StatusNotFound && answer.code() == "NOT_FOUND" {
-		t.Fatalf("the %s serves no POST /api/v2/projects/{key}/delivery-rank (%s): this row needs a previous build of the release that added that route or later", builds.buildName(p), answer)
+		t.Fatalf("the %s serves no POST /api/v2/projects/{key}/delivery-rank (%s): this row needs a previous build of the reader release or later", builds.buildName(p), answer)
 	}
 	var decision struct {
 		Setting *string `json:"rank_order"`

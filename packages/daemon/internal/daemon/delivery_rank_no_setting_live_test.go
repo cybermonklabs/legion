@@ -790,7 +790,7 @@ func (b *rankBoardRig) projectsSchema() string {
 }
 
 // rankTwoBuildsTest is the repository's two-build test of the cutover.
-const rankTwoBuildsTest = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackUndoesIt"
+const rankTwoBuildsTest = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone"
 
 // noSettingTwoBuilds is c-no-setting's "Two builds". The release before this change and the
 // release of this change serve one database side by side through the repository's two-build test

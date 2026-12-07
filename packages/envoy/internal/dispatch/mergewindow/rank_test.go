@@ -147,94 +147,94 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	w.require(t, "K's rank past the loader's bound", create(l, "failure", unread), create(k, "failure", unread))
 }
 
-// The check run GitHub shows every reader of the repository names nothing of an issue of a
-// private project. L (ACME-90, #1) is an unfinished start prerequisite of PRIV-10, of the private
-// project PRIV, at board rank R0010, and the unrelated K (ACME-50, #2) conflicts with it: L takes
-// PRIV-10's rank, so it holds K, and each run says that L inherits a higher rank, while no title
-// or summary names PRIV-10, its project or its board rank. Once PRIV is public, each run's summary
-// is patched to name PRIV-10 at its board rank. Board ranks start with R, which no commit's
-// hexadecimal name holds, so a summary holds R0010 only where it names that rank.
-func TestTheCheckRunNamesNoRankSourceOfAPrivateProject(t *testing.T) {
+// The check run GitHub shows every reader of the repository names nothing of a private project's
+// place: neither the board rank of a pull request's own issue of a private project, nor an issue
+// of a private project whose rank it inherits, nor that issue's board rank. In each row, own, the
+// issue of #1, is an unfinished start prerequisite of waiter, one of the two is of the private
+// project PRIV, and the unrelated K (ACME-50, #2) conflicts with #1: #1 takes waiter's rank, so
+// it holds K. While PRIV is private, no title or summary holds any of forbidden, and each summary
+// holds whilePrivate; once PRIV is public, each run's summary is patched to hold oncePublic.
+func TestTheCheckRunNamesNothingOfAPrivateProjectsPlace(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	w := &writes{h: h}
-	h.Exec(`insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'PRIV', 'alice', 'private')`)
-	h.Issue("PRIV-10", "PRIV", -1, "R0010")
-	h.Issue("ACME-90", "ACME", -1, "R0090")
-	h.Issue("ACME-50", "ACME", -1, "R0050")
-	h.BlockedBy("PRIV-10", "ACME-90")
-	base := h.Origin.SHA("main")
-	l := h.Commit(base, "l edits s", map[string]string{"s.txt": "l\n"})
-	k := h.Commit(base, "k edits s", map[string]string{"s.txt": "k\n"})
-	for n, head := range map[int]string{1: l, 2: k} {
-		h.Open(n, map[int]string{1: "ACME-90", 2: "ACME-50"}[n], head, fmt.Sprintf("b%d", n), "main")
-		h.Approve(n, head)
-		h.Settle(n, head)
-	}
-	h.Pass()
-	unnamed := "#1 (ACME-90 at board rank R0090, inheriting a higher rank from an unfinished issue that waits on it through blocked_by;"
-	for _, p := range w.require(t, "L at the rank of the private PRIV-10", create(l, "success", freeTitle(1)), create(k, "failure", "Held by #1")) {
-		for _, private := range []string{"PRIV", "R0010"} {
-			if strings.Contains(p.Title, private) || strings.Contains(p.Summary, private) {
-				t.Fatalf("the run at %s, %q, reads %q: it names %s of the private PRIV-10", p.Head, p.Title, p.Summary, private)
+	type issue struct{ key, project, board string }
+	for _, row := range []struct {
+		name string
+		// own is the issue of #1, an unfinished start prerequisite of waiter.
+		own, waiter issue
+		// forbidden is what no title or summary holds while PRIV is private.
+		forbidden []string
+		// whilePrivate and oncePublic are #1's line in each run's summary while PRIV is private
+		// and once it is public.
+		whilePrivate, oncePublic string
+	}{
+		{
+			// L (ACME-90, #1) is an unfinished start prerequisite of PRIV-10, of the private project
+			// PRIV, at board rank R0010, and the unrelated K (ACME-50, #2) conflicts with it: L takes
+			// PRIV-10's rank, so it holds K, and each run says that L inherits a higher rank, while
+			// no title or summary names PRIV-10, its project or its board rank. Once PRIV is public,
+			// each run's summary is patched to name PRIV-10 at its board rank. Board ranks start with
+			// R, which no commit's hexadecimal name holds, so a summary holds R0010 only where it
+			// names that rank.
+			name:         "a rank inherited from an issue of a private project",
+			own:          issue{"ACME-90", "ACME", "R0090"},
+			waiter:       issue{"PRIV-10", "PRIV", "R0010"},
+			forbidden:    []string{"PRIV", "R0010"},
+			whilePrivate: "#1 (ACME-90 at board rank R0090, inheriting a higher rank from an unfinished issue that waits on it through blocked_by;",
+			oncePublic:   "#1 (ACME-90 at board rank R0090, inheriting the rank of PRIV-10 at board rank R0010, which waits on it through blocked_by;",
+		},
+		{
+			// The check run names a pull request's own issue of a private project by its key alone,
+			// which the pull request's branch and body name already, and never by its board rank.
+			// P (#1) is of PRIV-20, of the private project PRIV, at board rank R0020, an unfinished
+			// start prerequisite of ACME-10, at R0010, and the unrelated K (ACME-50, #2) conflicts
+			// with it: P takes ACME-10's rank, so it holds K, and each run names PRIV-20 and the rank
+			// it inherits, while no title or summary holds R0020. Once PRIV is public, each run's
+			// summary is patched to name PRIV-20 at its board rank. Board ranks start with R, which
+			// no commit's hexadecimal name holds.
+			name:         "an own issue of a private project",
+			own:          issue{"PRIV-20", "PRIV", "R0020"},
+			waiter:       issue{"ACME-10", "ACME", "R0010"},
+			forbidden:    []string{"R0020"},
+			whilePrivate: "#1 (PRIV-20, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;",
+			oncePublic:   "#1 (PRIV-20 at board rank R0020, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			w := &writes{h: h}
+			h.Exec(`insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'PRIV', 'alice', 'private')`)
+			for _, i := range []issue{row.waiter, row.own, {"ACME-50", "ACME", "R0050"}} {
+				h.Issue(i.key, i.project, -1, i.board)
 			}
-		}
-		if !strings.Contains(p.Summary, unnamed) {
-			t.Fatalf("the run at %s reads %q; want L's rank inherited from an issue it does not name", p.Head, p.Summary)
-		}
-	}
-	h.Exec(`update projects set visibility = 'public' where key = 'PRIV'`)
-	h.Pass()
-	named := "#1 (ACME-90 at board rank R0090, inheriting the rank of PRIV-10 at board rank R0010, which waits on it through blocked_by;"
-	for _, p := range w.require(t, "PRIV public", patch(l), patch(k)) {
-		if !strings.Contains(p.Summary, named) {
-			t.Fatalf("the run at %s reads %q; want L's rank inherited from PRIV-10, named at its board rank", p.Head, p.Summary)
-		}
-	}
-}
-
-// The check run names a pull request's own issue of a private project by its key alone, which the
-// pull request's branch and body name already, and never by its board rank. P (#1) is of PRIV-20,
-// of the private project PRIV, at board rank R0020, an unfinished start prerequisite of ACME-10,
-// at R0010, and the unrelated K (ACME-50, #2) conflicts with it: P takes ACME-10's rank, so it
-// holds K, and each run names PRIV-20 and the rank it inherits, while no title or summary holds
-// R0020. Once PRIV is public, each run's summary is patched to name PRIV-20 at its board rank.
-// Board ranks start with R, which no commit's hexadecimal name holds.
-func TestTheCheckRunNamesNoBoardRankOfAPrivateOwnIssue(t *testing.T) {
-	t.Parallel()
-	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	w := &writes{h: h}
-	h.Exec(`insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'PRIV', 'alice', 'private')`)
-	h.Issue("PRIV-20", "PRIV", -1, "R0020")
-	h.Issue("ACME-10", "ACME", -1, "R0010")
-	h.Issue("ACME-50", "ACME", -1, "R0050")
-	h.BlockedBy("ACME-10", "PRIV-20")
-	base := h.Origin.SHA("main")
-	own := h.Commit(base, "p edits s", map[string]string{"s.txt": "p\n"})
-	k := h.Commit(base, "k edits s", map[string]string{"s.txt": "k\n"})
-	for n, head := range map[int]string{1: own, 2: k} {
-		h.Open(n, map[int]string{1: "PRIV-20", 2: "ACME-50"}[n], head, fmt.Sprintf("b%d", n), "main")
-		h.Approve(n, head)
-		h.Settle(n, head)
-	}
-	h.Pass()
-	keyAlone := "#1 (PRIV-20, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;"
-	for _, p := range w.require(t, "P of the private PRIV-20", create(own, "success", freeTitle(1)), create(k, "failure", "Held by #1")) {
-		if strings.Contains(p.Title, "R0020") || strings.Contains(p.Summary, "R0020") {
-			t.Fatalf("the run at %s, %q, reads %q: it names R0020, the board rank of the private PRIV-20", p.Head, p.Title, p.Summary)
-		}
-		if !strings.Contains(p.Summary, keyAlone) {
-			t.Fatalf("the run at %s reads %q; want P's issue PRIV-20 by its key alone, at the rank it inherits from ACME-10", p.Head, p.Summary)
-		}
-	}
-	h.Exec(`update projects set visibility = 'public' where key = 'PRIV'`)
-	h.Pass()
-	named := "#1 (PRIV-20 at board rank R0020, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;"
-	for _, p := range w.require(t, "PRIV public", patch(own), patch(k)) {
-		if !strings.Contains(p.Summary, named) {
-			t.Fatalf("the run at %s reads %q; want PRIV-20 named at its board rank", p.Head, p.Summary)
-		}
+			h.BlockedBy(row.waiter.key, row.own.key)
+			base := h.Origin.SHA("main")
+			p := h.Commit(base, "p edits s", map[string]string{"s.txt": "p\n"})
+			k := h.Commit(base, "k edits s", map[string]string{"s.txt": "k\n"})
+			for n, head := range map[int]string{1: p, 2: k} {
+				h.Open(n, map[int]string{1: row.own.key, 2: "ACME-50"}[n], head, fmt.Sprintf("b%d", n), "main")
+				h.Approve(n, head)
+				h.Settle(n, head)
+			}
+			h.Pass()
+			for _, run := range w.require(t, "PRIV private", create(p, "success", freeTitle(1)), create(k, "failure", "Held by #1")) {
+				for _, private := range row.forbidden {
+					if strings.Contains(run.Title, private) || strings.Contains(run.Summary, private) {
+						t.Fatalf("the run at %s, %q, reads %q: it names %s, of the private project PRIV", run.Head, run.Title, run.Summary, private)
+					}
+				}
+				if !strings.Contains(run.Summary, row.whilePrivate) {
+					t.Fatalf("the run at %s reads %q; while PRIV is private, want #1's line %q", run.Head, run.Summary, row.whilePrivate)
+				}
+			}
+			h.Exec(`update projects set visibility = 'public' where key = 'PRIV'`)
+			h.Pass()
+			for _, run := range w.require(t, "PRIV public", patch(p), patch(k)) {
+				if !strings.Contains(run.Summary, row.oncePublic) {
+					t.Fatalf("the run at %s reads %q; once PRIV is public, want #1's line %q", run.Head, run.Summary, row.oncePublic)
+				}
+			}
+		})
 	}
 }

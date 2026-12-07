@@ -95,8 +95,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		// c-unread: a rank the merge window cannot read frees nothing.
 		{"c-unread-window", false, false, (*deliveryRankProof).unreadWindow},
 		// c-no-setting: no project has a rank setting, and the one rule starts at the cutover, beside
-		// the daemon of the release that reads its rank from Dispatch's decision and Dispatch of the
-		// release before this change.
+		// the daemon of the reader release and Dispatch of the release before this change.
 		{"c-no-setting-reader", false, false, (*deliveryRankProof).noSettingReader},
 		{"c-no-setting-project", false, false, (*deliveryRankProof).noSettingProject},
 		{"c-no-setting-upgrade", false, false, (*deliveryRankProof).noSettingUpgrade},

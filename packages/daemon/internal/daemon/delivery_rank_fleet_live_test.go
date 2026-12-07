@@ -22,18 +22,17 @@ import (
 )
 
 // The c-no-setting steps run the releases before this change beside the branch: the Legion daemon
-// of the release that reads its rank from Dispatch's decision, which takes the setting and the
-// bands from Dispatch's answer and compares nothing of its own (record.OrderLine), and Dispatch of
-// the release before this change, which ranks each project by its row of project_rank_orders and
-// refuses a value it does not know. Each step runs one database that the earlier release migrates
-// first, as production's is, and the branch's Dispatch rolls in beside it or replaces it. The
-// cutover is the branch's own (api.DeliveryRankCutover), made by the startup announcer when every
-// live server process serves the branch's stamped commit, so every branch process of these steps
-// is a stamped build. rankBuilds builds each of them once per run, on the first step that needs
-// it.
+// of the reader release, which takes the setting and the bands from Dispatch's answer and compares
+// nothing of its own (record.OrderLine), and Dispatch of the release before this change, which
+// ranks each project by its row of project_rank_orders and refuses a value it does not know. Each
+// step runs one database that the earlier release migrates first, as production's is, and the
+// branch's Dispatch rolls in beside it or replaces it. The cutover is the branch's own
+// (api.DeliveryRankCutover), made by the startup announcer when every live server process serves
+// the branch's stamped commit, so every branch process of these steps is a stamped build.
+// rankBuilds builds each of them once per run, on the first step that needs it.
 
-// rankEarlierDaemonCommit is the merge commit of the daemon release that reads its rank from
-// Dispatch's decision, the release of the daemons production runs.
+// rankEarlierDaemonCommit is the reader release's merge commit, the release of the daemons
+// production runs.
 const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 
 // rankEarlierDispatchDefault is the earlier Dispatch release when
@@ -133,7 +132,7 @@ func (p *deliveryRankProof) earlierDaemon() rankDaemonBuild {
 		contract := rankRun(t, tree, "bash", "scripts/daemon-contract.sh")
 		standin, seedRepo, seedSHA := rankStandinAndSeed(t, b.root, filepath.Join(b.work, "daemon-earlier-fixtures"))
 		b.daemon = &rankDaemonBuild{legion: legion, contract: contract, standin: standin, seedRepo: seedRepo, seedSHA: seedSHA}
-		p.note("archived %s (the earlier daemon release's merge) and built its legion (contract %s) in %s", rankEarlierDaemonCommit, contract, time.Since(started).Round(time.Millisecond))
+		p.note("archived %s (the reader release's merge) and built its legion (contract %s) in %s", rankEarlierDaemonCommit, contract, time.Since(started).Round(time.Millisecond))
 	}
 	return *b.daemon
 }

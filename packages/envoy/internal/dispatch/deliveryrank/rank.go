@@ -17,7 +17,8 @@ const BoardRankAlone Setting = "board_rank_alone"
 
 // Base is one issue's own rank: its place in the one board order across all projects. Private
 // says the issue's project is private, as every load reads it. No ordering rule reads it
-// (Compare): it tells a text that shows the rank where anyone reads it to name nothing of the issue.
+// (Compare): where it is set, a text that shows the rank where anyone reads it names neither the
+// issue's board rank nor, for a rank the issue lends, the issue.
 type Base struct {
 	Issue, Project string
 	Board          string // The board rank. The smaller in byte order is higher.
