@@ -70,7 +70,7 @@ No pull request or merge group runs it, and no merge waits for it.
 The job's gate, `.github/ci-gates/formal-models-deep.py`, names what its legs read.
 Each part's check step prints the model, the commit and its bounds, and is one checker command, or one call of `quint-check.sh`, at the model's deep bounds:
 
-- a Quint model's simulator part: the `hold` kind with no `--seed`. Quint 0.35.0 prints a run's seed only where the run finds a violation, so the script draws a new seed, prints it and hands it to `--seed`, and writes it to `GITHUB_OUTPUT` with the path of the trace it keeps on a violation, `$RUNNER_TEMP/traces/<id>-hold-<seed>.itf.json`.
+- a Quint model's simulator part: the `hold` kind with no `--seed`. Quint 0.35.0 prints a run's seed only where the run finds a violation, so the script draws a new seed, prints it and hands it to `--seed`, and writes it to `GITHUB_OUTPUT` with the path of the trace it keeps on a violation: `$RUNNER_TEMP/traces/<id>-hold-<property>-<seed>.itf.json` for a part of one property, and `$RUNNER_TEMP/traces/<id>-hold-<seed>.itf.json` for a part of several, since one run of several does not say which broke.
 - a Quint model's TLC part: the `tlc` kind, TLC's own command, `java … tlc2.TLC`, on the module `quint compile --target=tlaplus` writes against the pinned `apalache-mc server` a step before it starts, with `-dumpTrace json` at the path the call names, such as `$RUNNER_TEMP/traces/<id>-hold-tlc.json`, since Quint's TLC path keeps no trace.
 - a Go fuzz test: `go test -fuzz` for its deep fuzz time, from the committed seeds and the corpus the part restores and, on `main`, saves with `actions/cache`.
 

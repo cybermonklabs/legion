@@ -162,14 +162,14 @@ for patch in packages/envoy/internal/cipher/proxyrules/testdata/mutants/*.patch;
   start=$SECONDS
   git apply "$patch"
   trap 'git apply -R "$patch"' EXIT
-  go -C packages/envoy test -count=1 -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules > "$RUNNER_TEMP/$name.log" 2>&1 && passed=yes || passed=
+  go -C packages/envoy test -count=1 -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules > "$RUNNER_TEMP/$name.log" 2>&1 && passed=passed || passed=
   git apply -R "$patch"
   trap - EXIT
   failing=$(sed -n 's/^--- FAIL: \(FuzzAirlock\|TestModelAgreesOnHostShapes\|TestTheModelRefusesAHostlessEntry\) .*/\1/p' "$RUNNER_TEMP/$name.log" | sort -u | paste -sd ' ')
   if [[ -z $passed && -n $failing ]]; then
     echo "$name: caught by the comparison, $failing failed ($((SECONDS - start)) s)"
   else
-    echo "::error::$name: not caught by the comparison; go test ${passed:+passed}${passed:-failed with no test of the comparison failing}: $(tail -n 3 "$RUNNER_TEMP/$name.log" | tr '\n' ' ') ($((SECONDS - start)) s)"
+    echo "::error::$name: not caught by the comparison; go test ${passed:-failed with no test of the comparison failing}: $(tail -n 3 "$RUNNER_TEMP/$name.log" | tr '\n' ' ') ($((SECONDS - start)) s)"
     failed=1
   fi
 done
@@ -191,7 +191,7 @@ for patch in packages/envoy/internal/cipher/proxyrules/testdata/mutants/*.patch;
   start=$SECONDS
   git apply "$patch"
   trap 'git apply -R "$patch"' EXIT
-  (cd packages/envoy/internal/cipher/proxyrules/lean && lake build) > "$RUNNER_TEMP/$name.log" 2>&1 && built=yes || built=
+  (cd packages/envoy/internal/cipher/proxyrules/lean && lake build) > "$RUNNER_TEMP/$name.log" 2>&1 && built=passed || built=
   where=$(sed -n 's/^error: \([^:]*\):\([0-9][0-9]*\):.*/\1 \2/p' "$RUNNER_TEMP/$name.log" | while read -r file line; do
     if [[ $file == Airlock/Proofs.lean ]]; then
       awk -v at="$line" -v file="$file" 'NR > at { exit } $1 == "theorem" { name = $2 } $1 == "private" && $2 == "theorem" { name = $3 } END { print (name == "" ? file ":" at : name) }' "packages/envoy/internal/cipher/proxyrules/lean/$file"
@@ -204,7 +204,7 @@ for patch in packages/envoy/internal/cipher/proxyrules/testdata/mutants/*.patch;
   if [[ -z $built && -n $where && " $where " == *" $theorem "* && $where != *:* ]]; then
     echo "$name: caught by lake build at Airlock.$theorem ($((SECONDS - start)) s)"
   else
-    echo "::error::$name: not caught by lake build at Airlock.$theorem; the build ${built:+passed}${built:-failed at ${where:-no line it names}} ($((SECONDS - start)) s)"
+    echo "::error::$name: not caught by lake build at Airlock.$theorem; the build ${built:-failed at ${where:-no line it names}} ($((SECONDS - start)) s)"
     failed=1
   fi
 done

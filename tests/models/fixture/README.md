@@ -50,7 +50,7 @@ Each block below is the step of its leg with the id `check-<leg>`, line for line
 
 1. `fixture-simulate`, the simulator part, at a new seed each run.
    The script's `hold` kind draws the seed, prints it and hands it to `--seed`, since Quint 0.35.0 prints a run's seed only where the run finds a violation; on one thread, that seed alone replays the run.
-   On a violation it prints the states of the run's trace and keeps the trace at `$RUNNER_TEMP/traces/fixture-hold-<seed>.itf.json`, which a failed run keeps as its artifact `fixture-hold-<seed>`.
+   On a violation it prints the states of the run's trace and keeps the trace at `$RUNNER_TEMP/traces/fixture-hold-mutex-<seed>.itf.json`, which a failed run keeps as its artifact `fixture-mutex-<seed>`, named by the model, the property and the seed.
    To replay a run, add `--seed <seed>` with the seed its log prints.
 
    ```bash

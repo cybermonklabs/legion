@@ -4677,8 +4677,9 @@ request or merge group runs it, and no verdict, gate or merge waits for it
   draws a seed from /dev/urandom, prints it and hands it to `--seed`. Quint 0.35.0 prints the seed
   of a run only where the run finds a violation, so without `--seed` a passing run's log would
   name no seed; with one thread the seed alone replays the run. On a violation the script prints
-  the states of the run's trace and keeps it at `$RUNNER_TEMP/traces/fixture-hold-<seed>.itf.json`,
-  and it writes the seed and that path to the step's outputs, which the upload reads.
+  the states of the run's trace and keeps it at
+  `$RUNNER_TEMP/traces/fixture-hold-mutex-<seed>.itf.json`, named by its one property, and it
+  writes the seed and that path to the step's outputs, which the upload reads.
 - `fixture-tlc`: the hold properties through TLC's own command, 2 workers and a 4 GB heap, the
   script's `tlc` kind. It transpiles the model with `quint compile --target=tlaplus --main fixture
   --invariant true`, against the pinned Apalache server a step before it starts, writes a wrapper
@@ -4695,8 +4696,9 @@ request or merge group runs it, and no verdict, gate or merge waits for it
 
 Each check step prints the model, the commit (`git rev-parse HEAD`), its bounds and, for the
 simulator, the seed before the checker runs, and the result after it. A leg that fails uploads its
-trace as an artifact of the run named like its file: `fixture-hold-<seed>`, `fixture-hold-tlc`, or
-`airlock-FuzzAirlock-<hash>`. TLC searches every state, so its trace is named by the checker
+trace as an artifact of the run: `fixture-mutex-<seed>`, named by the model, the property and the
+seed; `fixture-hold-tlc`; or `airlock-FuzzAirlock-<hash>`, named by the model, the fuzz test and
+the hash of the input it failed on. TLC searches every state, so its trace is named by the checker
 rather than a seed. A failed leg fails the job and so the run, and that
 failed run is the alert: the Envoy listener publishes each completed workflow run of the default
 branch on a topic of its own

@@ -40,11 +40,13 @@
 # it for a run. To replay a run, pass the seed its log prints as --seed.
 #
 # On a violation, hold and violate print each state of the run's trace (--out-itf, in the Informal Trace Format)
-# and keep it at $RUNNER_TEMP/traces/<model>-hold-<seed>.itf.json or
-# $RUNNER_TEMP/traces/<model>-violate-<property>-<seed>.itf.json, each run of the property's characters other than
-# letters, digits and _ made one -, and print that path; a run that breaks nothing leaves no file there. $TMPDIR,
-# else /tmp, stands in for an unset RUNNER_TEMP. Where GITHUB_OUTPUT is set, test, hold and violate write
-# `seed=<seed>` to it, and hold and violate `itf=<that path>`, so that a later step can name and upload the trace.
+# and keep it at $RUNNER_TEMP/traces/<model>-hold-<property>-<seed>.itf.json where hold is given one property,
+# at $RUNNER_TEMP/traces/<model>-hold-<seed>.itf.json where it is given several, since one run of several does not
+# say which broke, or at $RUNNER_TEMP/traces/<model>-violate-<property>-<seed>.itf.json, each run of the property's
+# characters other than letters, digits and _ made one -, and print that path; a run that breaks nothing leaves no
+# file there. $TMPDIR, else /tmp, stands in for an unset RUNNER_TEMP. Where GITHUB_OUTPUT is set, test, hold and
+# violate write `seed=<seed>` to it, and hold and violate `itf=<that path>`, so that a later step can name and
+# upload the trace.
 #
 # A TLC run transpiles the main module once, `quint compile --target=tlaplus --main <module> --invariant
 # <invariant>`, which calls the Apalache command that `quint verify --backend=tlc` calls and writes the same TLA+.
@@ -266,6 +268,15 @@ choose_seed() {
   if [[ -n ${GITHUB_OUTPUT-} ]]; then printf 'seed=%s\n' "$seed" >>"$GITHUB_OUTPUT"; fi
 }
 
+# Sets label to a property as part of a file's name: each run of its characters other than letters, digits and _
+# made one -, trimmed, or `property` where nothing is left.
+label_of() {
+  label=$(printf '%s' "$1" | tr -cs 'A-Za-z0-9_' '-')
+  label=${label#-}
+  label=${label%-}
+  label=${label:-property}
+}
+
 # Runs a command, printed first, and sets code to its exit status.
 run() {
   say "run: $(shown "$@")"
@@ -412,7 +423,13 @@ case $kind in
   hold)
     say "hold: ${properties[*]}, together, in $samples samples of $steps steps on one thread"
     choose_seed
-    itf=$temp/traces/$model-hold-$seed.itf.json
+    # One run of several properties does not say which broke, so only a run of one names its property.
+    if [[ ${#properties[@]} == 1 ]]; then
+      label_of "${properties[0]}"
+      itf=$temp/traces/$model-hold-$label-$seed.itf.json
+    else
+      itf=$temp/traces/$model-hold-$seed.itf.json
+    fi
     simulate --invariants "${properties[@]}"
     case $status in
       ok) say "status ok, expected ok: pass" ;;
@@ -435,10 +452,7 @@ case $kind in
     then_tlc=${fallback:+, then in TLC where they give no verdict}
     say "violate: $property, in $samples samples of $steps steps on one thread$then_tlc"
     choose_seed
-    label=$(printf '%s' "$property" | tr -cs 'A-Za-z0-9_' '-')
-    label=${label#-}
-    label=${label%-}
-    label=${label:-property}
+    label_of "$property"
     itf=$temp/traces/$model-violate-$label-$seed.itf.json
     simulate --invariant="$property"
     case $status in
