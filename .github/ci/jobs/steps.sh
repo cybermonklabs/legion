@@ -33,7 +33,9 @@
 #
 # The job's end, on every exit, success or not: it stops and waits for the rig's origin and
 # fault proxy, using only their recorded PIDs after checking that their current command lines
-# still name this job's own rig directory.
+# still name this job's own rig directory. A live PID whose command line names none is read
+# again for up to half a second before the job's end leaves it alone, since a server inside its
+# exec shows such a command line for a moment.
 
 declare -gA STEP_OUTPUTS=() STEP_OUTCOMES=()
 
@@ -51,13 +53,22 @@ job_start() {
 }
 
 # A recorded PID may already have exited. Never signal a reused PID belonging to another job.
+# A server's command line names no rig path for a moment between its fork and its exec, and reads
+# empty, or part old and part new, while an exec runs. So one sample that names none is no proof
+# that the PID is another job's: a live PID is read up to ten times, 0.05 s apart, before it is
+# refused. A PID with no /proc entry is refused at once, and one that names the rig is owned at
+# the first read that shows it.
 _job_owns_server() {
-  local pid=$1 argument
+  local pid=$1 argument samples=10
   [[ $pid =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] || return 1
-  [ -r "/proc/$pid/cmdline" ] || return 1
-  while IFS= read -r -d '' argument; do
-    [[ $argument != "$RUNNER_TEMP/ci-tools-proof/"* ]] || return 0
-  done < "/proc/$pid/cmdline"
+  while [ -r "/proc/$pid/cmdline" ]; do
+    while IFS= read -r -d '' argument; do
+      [[ $argument != "$RUNNER_TEMP/ci-tools-proof/"* ]] || return 0
+    done < "/proc/$pid/cmdline"
+    samples=$((samples - 1))
+    [ "$samples" -gt 0 ] || return 1
+    sleep 0.05
+  done
   return 1
 }
 
