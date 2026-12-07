@@ -119,6 +119,7 @@ import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -148,6 +149,8 @@ import {
   NATS_DEFAULT_PORT,
   onTestClock,
   type PiFixture,
+  rowSessionShutdown,
+  rowShutdown,
   sessionContext,
   sessionRoleLines,
   settle,
@@ -17669,10 +17672,27 @@ console.log(JSON.stringify(args));
         }
       };
 
+      /** Each loop a row's command ran until the row let it go (`loopRunning`), by its pid, and
+       *  whether that process has ended. The last row of this block reads them. */
+      const loops: { readonly pid: number; ended: boolean }[] = [];
+
       /**
        * Boots ses_delivery on a host that runs typed input, in a working directory of its own and
        * with a viewer watching its live stream. The limit a command is stopped after is read when
        * the extension instance is made, so it is set before the boot; `afterEach` clears it.
+       *
+       * The session shuts down when its row ends (`rowSessionShutdown`), and its shutdown kills the
+       * command it still runs, as a host's does; the row's end then waits for each loop the row
+       * recorded (`loopRunning`) to have ended. A row that fails before it lets its command go
+       * would otherwise leave that command running into the rows after it, until its limit (two
+       * minutes by default) or bun's exit ends it.
+       *
+       * `loopRunning` waits for a loop command that writes its own pid to `file` as its first act
+       * (`echo $$ > FILE`) to be running, and records it in `loops`. The shell creates the file
+       * when it opens it for `echo`, before `echo` writes to it, so the pid is read once the file
+       * holds it as one whole line. Its end is taken while the loop still waits for its row, so it
+       * names the loop's own process: `processEnded` tells a zombie, and a pid the kernel has given
+       * another process since, from the loop itself.
        */
       const bootShellSession = async (
         query: string,
@@ -17717,10 +17737,29 @@ console.log(JSON.stringify(args));
             dispatchCredential: options.dispatchCredential,
           }),
         });
+        const shutDown = rowSessionShutdown(session.fixture, session.context);
+        const loopEnds: Promise<void>[] = [];
+        rowShutdown(async () => {
+          await shutDown();
+          await settled("each loop this row ran to end with its session", Promise.all(loopEnds));
+        });
+        const loopRunning = async (file: string, what = "the command to be running") => {
+          const written = await until(what, () => {
+            const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+            return /^\d+\n$/u.test(text) ? text : undefined;
+          });
+          const loop = { pid: Number(written), ended: false };
+          loops.push(loop);
+          loopEnds.push(
+            processEnded(loop.pid).then(() => {
+              loop.ended = true;
+            })
+          );
+        };
         natsState.controls
           .get("agentstream.ses_delivery.control")
           ?.push(JSON.stringify({ type: "watch", v: 1 }));
-        return { ...session, work };
+        return { ...session, loopRunning, work };
       };
 
       test("runs the line itself: the host is never handed it, and all three answers carry it", async () => {
@@ -18046,18 +18085,18 @@ console.log(JSON.stringify(args));
       // session the host moved to must not be handed it as its own, while the person is answered
       // and the live view of the session that ran it still shows the report.
       test("hands the agent no copy when the session moved on while the command ran", async () => {
-        const { agent, fixture, replied, replies, work } = await bootShellSession(
+        const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
           "shell-command-switched",
           {
             accept: () => ({
               accepted: true,
-              body: "!touch running; until [ -f go ]; do sleep 0.05; done; printf hi",
+              body: "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi",
             }),
           }
         );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-switched"));
-        await until("the command to be running", () => existsSync(join(work, "running")));
+        await loopRunning(join(work, "running"));
 
         // A `/new` while the command runs. The viewer follows the session the host moved to, as
         // the relay's watch does, so the publisher is armed again and the frame this command
@@ -18101,19 +18140,19 @@ console.log(JSON.stringify(args));
       // conversation the host is on is handed nothing here either.
       test("hands the agent no copy when the host moved on with no session event", async () => {
         let live = "ses_delivery";
-        const { agent, fixture, replied, replies, work } = await bootShellSession(
+        const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
           "shell-command-host-moved",
           {
             accept: () => ({
               accepted: true,
-              body: "!touch running; until [ -f go ]; do sleep 0.05; done; printf hi",
+              body: "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi",
             }),
             hostSessionID: () => live,
           }
         );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-host-moved"));
-        await until("the command to be running", () => existsSync(join(work, "running")));
+        await loopRunning(join(work, "running"));
 
         // The host is on another conversation now. No handler is fired for it, so the plugin's
         // own `sessionID` still reads ses_delivery.
@@ -18748,12 +18787,12 @@ console.log(JSON.stringify(args));
           }
         });
         try {
-          const { agent, fixture, replied, replies } = await bootShellSession(
+          const { agent, fixture, loopRunning, replied, replies } = await bootShellSession(
             "shell-command-broker-left-while-running",
             {
               accept: () => ({
                 accepted: true,
-                body: `!touch '${started}'; while [ ! -e '${go}' ]; do sleep 0.02; done; printf hi`,
+                body: `!echo $$ > '${started}'; while [ ! -e '${go}' ]; do sleep 0.02; done; printf hi`,
               }),
               dispatch: broker.trade,
               dispatchCredential: "broker",
@@ -18764,7 +18803,7 @@ console.log(JSON.stringify(args));
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"));
           // The command is running: the host leaves, and the move's pass runs to its end, before
           // the command is let go.
-          await until("the command to be running", () => existsSync(started));
+          await loopRunning(started);
           await moveHost(fixture, other);
           writeFileSync(go, "");
           await settled("the reply to the command", replied(1));
@@ -18896,23 +18935,21 @@ console.log(JSON.stringify(args));
       // command nor a command this session was running.
       test("runs a command for the session the host moved to while another session's still runs", async () => {
         const other = otherSessionDirectory();
-        const { agent, fixture, replied, replies, work } = await bootShellSession(
+        const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
           "shell-command-busy-other-session",
           {
             accept: (count) => ({
               accepted: true,
               body:
                 count === 1
-                  ? "!touch running; until [ -f go ]; do sleep 0.05; done; printf first"
+                  ? "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf first"
                   : "!touch ran; printf second",
             }),
           }
         );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-busy-other-1"));
-        await until("the first session's command to be running", () =>
-          existsSync(join(work, "running"))
-        );
+        await loopRunning(join(work, "running"), "the first session's command to be running");
 
         // A `/new` to a conversation of its own, with ses_delivery's command still running.
         await moveHost(fixture, other);
@@ -18943,7 +18980,7 @@ console.log(JSON.stringify(args));
         expect(replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID))?.body).toEqual({
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
-          body: `!touch running; until [ -f go ]; do sleep 0.05; done; printf first\n\n\`\`\`\nfirst\n\`\`\`\n\n${withheldOutput}`,
+          body: `!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf first\n\n\`\`\`\nfirst\n\`\`\`\n\n${withheldOutput}`,
         });
       });
 
@@ -18953,24 +18990,22 @@ console.log(JSON.stringify(args));
       // act on.
       test("says the agent was handed no output when the session moved on while the command ran", async () => {
         const other = otherSessionDirectory();
-        const { agent, fixture, replied, replies, sends, work } = await bootShellSession(
-          "shell-command-withheld-copy",
-          {
+        const { agent, fixture, loopRunning, replied, replies, sends, work } =
+          await bootShellSession("shell-command-withheld-copy", {
             accept: () => ({
               accepted: true,
-              body: "!touch running; until [ -f go ]; do sleep 0.05; done; printf hi",
+              body: "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi",
             }),
-          }
-        );
+          });
 
         agent.push(directDispatchEnvelope("steer", "shell-command-withheld-copy"));
-        await until("the command to be running", () => existsSync(join(work, "running")));
+        await loopRunning(join(work, "running"));
 
         await moveHost(fixture, other);
         writeFileSync(join(work, "go"), "");
         await replied(1);
 
-        const report = `!touch running; until [ -f go ]; do sleep 0.05; done; printf hi\n\n\`\`\`\nhi\n\`\`\`\n\n${withheldOutput}`;
+        const report = `!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi\n\n\`\`\`\nhi\n\`\`\`\n\n${withheldOutput}`;
         expect(replies[0]?.body).toMatchObject({ body: report });
         const frames = streamFrames();
         expect(frames).toHaveLength(1);
@@ -19125,6 +19160,17 @@ console.log(JSON.stringify(args));
         });
         expect(streamFrames()).toEqual([]);
         expect(replies).toEqual([]);
+      });
+
+      // A row that fails before it lets its command go - an assertion, a wait that ran out, a
+      // throw - leaves that command's loop running as the row ends. The row's end shuts its
+      // session down and waits for the loop to have ended (`bootShellSession`); with no shutdown
+      // the loop ran on into the rows after it, until its two-minute limit or bun's exit ended
+      // it. This row comes last, so it reads the loop of every row above that ran one. Each row's
+      // end waited for its own loops, so one read at this row's start is the whole answer, where
+      // a wait here would wait out that limit and pass.
+      test("leaves no loop of a row above running", () => {
+        expect(loops.filter((loop) => !loop.ended).map((loop) => loop.pid)).toEqual([]);
       });
     });
 
