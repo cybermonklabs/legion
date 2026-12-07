@@ -4641,8 +4641,9 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// plannedRoles is the roles the issue's plan defines, in the plan's order. Each task scope has
-// the same plan, so the first task's walk supplies its roles. An issue with no task scope has none.
+// plannedRoles is the roles the issue's plan defines, in the order of their names, as the store
+// reads them (record.Store.Plan). Each task scope has the same plan, so the first task's walk
+// supplies its roles. An issue with no task scope has none.
 func plannedRoles(scopes []TaskScope) []record.PlanRole {
 	if len(scopes) == 0 {
 		return nil

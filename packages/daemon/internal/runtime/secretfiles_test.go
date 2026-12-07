@@ -13,13 +13,14 @@ import (
 
 // No file a claim owns in the secrets directory bears the name of another claim's token: each name
 // that follows a claim's token and a "-" (claimFiles) holds a character no agent's name holds, so
-// no agent is named `<agent>-<name>`, whose token would be that file's name (ClaimOwns). An agent's
-// name can end in `-gh`, the tail of a claim's gh directory, so ClaimOwns owns that name as a
-// directory alone.
+// no agent is named `<agent>-<name>`, whose token would be that file's name (ClaimOwns). It asks
+// the role grammar of `a-<name>`, the shortest agent's name and its "-", so a name of every length
+// the grammar leaves after them is read. An agent's name can end in `-gh`, the tail of a claim's
+// gh directory, so ClaimOwns owns that name as a directory alone.
 func TestNoFileAClaimOwnsBearsTheNameOfAnotherClaimsToken(t *testing.T) {
 	for _, name := range claimFiles {
-		if claim.IsRoleName("reviewer-" + name) {
-			t.Errorf("a claim owns the file of its token, \"-\" and %q, and an agent may be named reviewer-%s, whose token is that file's name", name, name)
+		if claim.IsRoleName("a-" + name) {
+			t.Errorf("a claim owns the file of its token, \"-\" and %q, and an agent may be named a-%s, whose token is that file's name", name, name)
 		}
 	}
 }

@@ -29,11 +29,14 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 - A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role.
   An agent whose role's name another agent of the version took or a key held takes that name with a number, as `implementer-2`, so a name a key held stays that key's: over `implementer tester:a reviewer`, the version `implementer:a tester reviewer` keeps `tester` for key `a` and names its fresh tester `tester-2`.
 
-### A role under a running task
+### A role under a running or done task
 
 - A later version that changes the type, the model or the prompt of a role block that a step of a running task names is refused (`task <id> is running, so a later version can change only its text. …`).
   Stop that task with `stop_task` first, then give the version.
   A change of a role block that no step names changes no task.
+
+- A later version that changes the type, the model or the prompt of a role block that a step of a done task names changes that task, so it is refused (`TASK_DONE`).
+  To give other tasks a changed role, add a role block of a new name for them and keep the old block as it is.
 
 - A later version that takes away a role block that a step still names is refused whether the task runs or not (`… which neither the deployment nor the plan defines.`), and stopping the task does not help.
   Keep the block, or change the task's steps too, and then the rule above for a running task applies.

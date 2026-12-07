@@ -13,6 +13,7 @@
 -- changes no outbox kind and no queued row.
 --
 -- At a rollback, first run the selected ways back from newer shipped releases:
+-- 20261205150818_merge_forward_own, 20261205150814_plan_roles,
 -- 20261205170634_claim_role_entries, 20261204223521_plan_added,
 -- 20261204140411_claim_start_plan_task, 20261204104442_task_pull_request_kinds,
 -- 20261204062900_join_wait, 20261128145838_idle_decline_claim,

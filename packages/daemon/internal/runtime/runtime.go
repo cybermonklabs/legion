@@ -585,6 +585,21 @@ func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
 	return role
 }
 
+// JudgedLack is what a pod lacks of a launch whose claim runs in a slot on a step of role, given
+// lack, what PodLacks answered of judged, the role JudgedRole answered for that launch. Where
+// judged is the slot rather than role, the role lack names is that slot, so the answer names it as
+// the slot of the claim's agent (PodLack.Slot), which is what the pod lacks: no pod has a slot
+// named for a role of the plan, and a wait's text (Names) must not send its reader to look for
+// one. Otherwise it is lack as it is. Each reader that names what a judged pod lacks asks it:
+// internal/daemon's outbox start (roleWaitsForItsPod) and the Sandbox runtime's launch into a
+// kept pod.
+func JudgedLack(lack PodLack, judged, role claim.Role) PodLack {
+	if judged != role {
+		return PodLack{Slot: lack.Role}
+	}
+	return lack
+}
+
 // OtherSlot says whether a claim that runs in slot on a step of role runs in a slot of another name
 // than role: a keyed agent's in the slot of another role, or a second agent's of one role
 // (`implementer-2`). A claim named for its role, whose slot is its role or none, does not. Each

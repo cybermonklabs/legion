@@ -892,7 +892,8 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 // every role that generation holds, so a role an earlier version defined and this one does not is
 // gone, and nil leaves the generation with none. A role of another issue, generation or version is
 // refused before anything is written, so the transaction stays usable; a version the issue's plans
-// do not hold is refused by the store (the foreign key on issue_plans).
+// do not hold is refused by the store (the foreign key on issue_plans). A write keeps the mark of a
+// write to a plan's rows, which admission reads (RecordsWritten), as PutPlan does.
 func (s *Postgres) PutPlanRoles(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, roles []PlanRole) error {
 	describe := fmt.Sprintf("put the roles of version %d of the plan of %s at generation %d", version, issue, generation)
 	for _, role := range roles {
@@ -910,6 +911,7 @@ func (s *Postgres) PutPlanRoles(ctx context.Context, tx pgx.Tx, issue string, ge
 			return fmt.Errorf("%s: role %s: %w", describe, role.Role, err)
 		}
 	}
+	noteRecordWrite(ctx)
 	return nil
 }
 

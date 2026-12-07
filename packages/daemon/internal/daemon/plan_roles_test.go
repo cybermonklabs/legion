@@ -176,13 +176,13 @@ func (r *planRolesRig) planRoleRefused(name, markdown string) string {
 
 // makePlanRoleCreatable writes, on the plan_role supertag node of Dispatch's own store, the node the
 // server builds its block schema from (pmdoc/schemanodes.Read), creatable_since at the version of
-// the schema Dispatch serves (GET /api/v1/schema/blocks), its embedded manifest's own version, 14
-// at this build, and waits until Dispatch serves plan_role as a type this build creates. The write
-// fires the store's trigger on the channel dispatch_block_schema (migration 20261109051232), on
-// which the server's installer reads the nodes again (schemanodes.Installer) and installs them at
-// that version (pmdoc.Install), where a creatable_since of that version is one this build creates;
-// no restart and no interval is waited for. It answers the version it wrote. The version is read
-// from Dispatch, since the daemon's module cannot import Dispatch's manifest.
+// the schema Dispatch serves (GET /api/v1/schema/blocks), its embedded manifest's own version, and
+// waits until Dispatch serves plan_role as a type this build creates. The write fires the store's
+// trigger on the channel dispatch_block_schema (migration 20261109051232), on which the server's
+// installer reads the nodes again (schemanodes.Installer) and installs them at that version
+// (pmdoc.Install), where a creatable_since of that version is one this build creates; no restart
+// and no interval is waited for. It answers the version it wrote. The version is read from
+// Dispatch, since the daemon's module cannot import Dispatch's manifest.
 func (r *planRolesRig) makePlanRoleCreatable() int {
 	t := r.t
 	t.Helper()
@@ -278,18 +278,17 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 		t.Fatalf("register_plan of prober on other-model = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
 	}
 
-	t.Run("control: the plan without its role block", func(t *testing.T) {
-		r.on(noBlock)
-		status, body := r.registerPlan(r.document("plan.md", planWithProber("", false)), 1)
-		want := "step 2 of task a names the role prober, which neither the deployment nor the plan defines."
-		if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, want) {
-			t.Fatalf("register_plan of `implementer prober` with no role block = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
-		}
-		err := r.walkImplementerProber()
-		if want := noBlock + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("the walk's assertion on %s, whose plan was refused, says %v; want it to say %q", noBlock, err, want)
-		}
-	})
+	// The control: the plan without its role block.
+	r.on(noBlock)
+	status, body = r.registerPlan(r.document("plan.md", planWithProber("", false)), 1)
+	want = "step 2 of task a names the role prober, which neither the deployment nor the plan defines."
+	if status != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, want) {
+		t.Fatalf("register_plan of `implementer prober` with no role block = %d %s, want 409 PLAN_REFUSED saying %q", status, body, want)
+	}
+	err := r.walkImplementerProber()
+	if want := noBlock + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the walk's assertion on %s, whose plan was refused, says %v; want it to say %q", noBlock, err, want)
+	}
 }
 
 // A deployment that lists no `models` and whose role checker names checker-model lists that one

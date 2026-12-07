@@ -4314,9 +4314,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if value.Phase == phase.Step {
 				// A row names no step of the task, so at step the worker it goes to, the role of the
 				// running step (MergeForwardWorker, Issue.WorkerAt), is held only to be a role the
-				// deployment defines, the one kind of role that runs a step there.
+				// deployment or the issue's plan defines, the two kinds of role that run a step there.
 				if !claim.IsDeploymentRole(value.Role) {
-					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment defines; a %s goes to %q", value.Phase, value.Step, value.Role)
+					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment or the issue's plan defines; a %s goes to %q", value.Phase, value.Step, value.Role)
 				}
 			} else if worker, _ := MergeForwardWorker(value.Step, Issue{}, value.Phase); worker != value.Role {
 				return fmt.Errorf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to %q, not %q", value.Step, value.Phase, worker, value.Role)

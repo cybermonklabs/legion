@@ -383,11 +383,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// its own (it names none of the deployment's overlays, launch.overlays, and acts as the App of
 	// its type in the slot it runs in), so its launch asks the slot alone (runtime.JudgedRole): no
 	// pod has a slot named for such a role that a keyed agent runs in the slot of another, and no
-	// drift gives it one.
+	// drift gives it one. What the pod lacks of such a launch is that slot, the slot of the claim's
+	// agent, which the wait names as such (runtime.JudgedLack).
 	slot, _ := spec.Claim.Slot()
 	var lacks runtime.PodLack
 	if !replace {
-		lacks = podLack(pod, slot, runtime.JudgedRole(spec.PlanRole, slot, spec.Role))
+		judged := runtime.JudgedRole(spec.PlanRole, slot, spec.Role)
+		lacks = runtime.JudgedLack(podLack(pod, slot, judged), judged, spec.Role)
 	}
 	if !replace && !lacks.Any() {
 		unbound, err := r.launcherBound(bounded, s, pod, &l)

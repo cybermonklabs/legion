@@ -6221,11 +6221,9 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !lack.Any() {
 		return nil
 	}
-	if judged != role {
-		// A role of the plan judged by its slot: what the pod lacks is that slot, the slot of the
-		// claim's agent, which the wait names as such.
-		lack = runtime.PodLack{Slot: lack.Role}
-	}
+	// Where a role of the plan is judged by its slot, what the pod lacks is that slot, the slot of
+	// the claim's agent, which the wait names as such (runtime.JudgedLack).
+	lack = runtime.JudgedLack(lack, judged, role)
 	made := podMade(lack, slot, role)
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
 	if !told {

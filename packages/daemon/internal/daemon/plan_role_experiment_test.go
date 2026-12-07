@@ -13,13 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A model a role names wins over an experiment, and the experiment still reaches the role: an
-// issue whose plan defines prober on model m-plan, drawn into an arm of an experiment that names
-// no roles, launches prober with the model m-plan and with the arm, whose overlay each runtime
-// names last in PI_CONFIG_FILES (runtime.SpawnSpec.Variants). The control is a prober of no model,
-// which launches on the default model (a spec's Model "", which each runtime passes as
+// A role of the issue's plan launches with both its own model and the experiment arm drawn for it:
+// an issue whose plan defines prober on model m-plan, drawn into an arm of an experiment that names
+// no roles, launches prober as the plan's role with the model m-plan and with the arm, whose
+// overlay each runtime names last in PI_CONFIG_FILES (runtime.SpawnSpec.Variants). A prober of no
+// model launches on the default model (a spec's Model "", which each runtime passes as
 // `--model @default`) with the same arm.
-func TestAPlanRolesModelWinsOverAnExperimentArmThatStillReachesIt(t *testing.T) {
+func TestAPlanRolesModelAndAnExperimentArmBothReachItsLaunch(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -28,7 +28,7 @@ func TestAPlanRolesModelWinsOverAnExperimentArmThatStillReachesIt(t *testing.T) 
 	arm := runtime.Variant{Experiment: "tone", Name: "terse", ConfigFiles: []string{"/state/experiments/tone/terse.yml"}}
 	for _, tc := range []struct{ name, model string }{
 		{"a prober that names m-plan", "m-plan"},
-		{"the control: a prober that names no model", ""},
+		{"a prober that names no model", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,

@@ -421,6 +421,45 @@ func TestALaunchOfARoleOfThePlanIntoAKeptPodNeedsItsSlotAlone(t *testing.T) {
 	}
 }
 
+// A launch of a role of the plan into a kept pod built without the slot it runs in waits for that
+// pod's update round, as any launch whose slot the pod lacks does, and its wait names that slot:
+// the plan's coder, keyed with a second implementer, runs in the slot implementer-2, which the pod
+// was built without. The pod is judged by that slot alone (runtime.JudgedRole), so what it lacks
+// is the slot of the claim's agent, and the wait names implementer-2 as such and never coder as
+// the role of its step, since no pod has a slot named for a role of the plan and no round gives it
+// one. The launch writes nothing and keeps the pod, naming it by the locator the launch's process
+// in it would have had (runtime.AwaitingPodRound). The launch runs under refusalBound.
+//
+// The fault it guards: the wait names coder, the role of its step, which the pod is never built
+// with, in place of implementer-2, the slot its round gives it.
+func TestALaunchOfARoleOfThePlanIntoAKeptPodWithoutItsSlotNamesTheSlot(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, planOfTheRigsIssue))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	g.clearActions()
+	spec := testSpec(t, secondImplementer, "coder", testTree)
+	spec.PlanRole = true
+
+	_, err := g.r.Spawn(refusalContext(t, g), spec)
+	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+		t.Fatalf("the launch of the plan's coder in the slot implementer-2 = %v, want an error that is runtime.ErrAwaitsPodUpdate", err)
+	}
+	if text := err.Error(); !strings.Contains(text, "implementer-2, the slot of the claim's agent") || strings.Contains(text, "the role of its step") {
+		t.Errorf("the refusal = %v, want it to name implementer-2, the slot of the claim's agent, and no role of its step", err)
+	}
+	var refusal *runtime.AwaitingPodRound
+	if !errors.As(err, &refusal) || refusal.Pod.Claim != secondImplementer || refusal.Pod.Sandbox == nil ||
+		refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Sandbox.Name != loc.Sandbox.Name {
+		t.Errorf("the launch of the plan's coder names the pod %+v, want implementer-2's locator in the live pod %s of %s", err, loc.Sandbox.PodUID, loc.Sandbox.Name)
+	}
+	if writes := g.writes(); len(writes) > 0 {
+		t.Errorf("the launch of the plan's coder wrote %v, want nothing written", writes)
+	}
+	if pod := g.pod(loc.Sandbox.Name); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		t.Errorf("the issue's pod is %v, want the pod %s kept", pod, loc.Sandbox.PodUID)
+	}
+}
+
 // The gh refresh of a pod built before a role of the deployment reads the Secrets of the roles the
 // pod was built with, its own --role values, and never the Secret the pod has no role of: that
 // read would fail at every tick and log a failed refresh for a role no process of the pod runs.

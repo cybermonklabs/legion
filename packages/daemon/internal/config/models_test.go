@@ -63,6 +63,52 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 	}
 }
 
+// A token pasted into `models` is refused as any other value the key cannot take, by the daemon's
+// load and the check's alike, and the refusal names its place, never its text: a scalar by its kind,
+// an entry that holds white space or that a launch cannot pass after `--model` by its index, and a
+// model named twice by the index of each of its two entries, the index counted from 0 as for every
+// refusal of the key. Some forms hold the token inside a longer value (`m-one,<token>`,
+// `m-two <token>`, `--model=<token>`, `anthropic/<token>`), whose run the refusal finds wherever it
+// stands. The rule is the token rule of the daemon's printing (tokenShaped), so of fakeTokens each
+// that holds a run (holdsFakeRun, read in lower case) is tried, and the base64 one, whose runs are
+// too short and hold no digit, is not: no reader of that rule withholds it. A value that holds no
+// token's run is quoted as written (TestTheModelsKeyIsReadAndRefused).
+//
+// It reads the refusal's text for each 8-character piece of the token, as
+// TestATokenThatFitsTheRoleGrammarIsNeverPrinted does.
+func TestAModelsValueThatHoldsATokenIsRefusedByItsPlace(t *testing.T) {
+	tried := 0
+	for _, token := range fakeTokens() {
+		if !holdsFakeRun(strings.ToLower(token.text)) {
+			continue
+		}
+		tried++
+		for name, form := range map[string]struct{ key, place string }{
+			"a scalar":                        {"models: \"" + token.text + "\"\n", "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got a scalar that holds a token's run"},
+			"a scalar beside a model":         {"models: \"m-one," + token.text + "\"\n", "models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got a scalar that holds a token's run"},
+			"an entry that holds white space": {"models: [m-one, \"m-two " + token.text + "\"]\n", "models[1] is a name that holds a token's run, which holds white space: a model's name is one word"},
+			"an entry that reads as an option": {"models: [\"--model=" + token.text + "\"]\n",
+				"models[0] is a name that holds a token's run, which a launch cannot pass as the one argument after --model: a model's name does not begin with \"-\" and holds no control or format character"},
+			"a model named twice":         {"models: [\"" + token.text + "\", m-one, \"" + token.text + "\"]\n", "models[2] names the model models[0] names"},
+			"a model inside a name twice": {"models: [\"anthropic/" + token.text + "\", \"anthropic/" + token.text + "\"]\n", "models[1] names the model models[0] names"},
+		} {
+			t.Run(name+"/"+token.shape, func(t *testing.T) {
+				path := writeConfigFile(t, form.key+minimalFile)
+				for loader, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
+					_, err := load(path, noEnv)
+					if err == nil || !strings.Contains(err.Error(), form.place) {
+						t.Fatalf("%s = %v, want a refusal naming %q", loader, err, form.place)
+					}
+					holdsNoPiece(t, err, token.text)
+				}
+			})
+		}
+	}
+	if tried == 0 {
+		t.Fatal("no fake token holds a token's run, so no row tries one")
+	}
+}
+
 // The deployment a plan is judged against lists its models, `models` then each model a role of
 // `roles` names that `models` lacks, so a deployment that set a role's model before `models`
 // existed lists that model; it gives each role the harness `worker_backends` names, Oh My Pi where

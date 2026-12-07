@@ -440,8 +440,8 @@ export function legionToolDescription(host: {
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect), `verdict` pass|fail on a phase completion from the tester and from a step of a role of the deployment or of the issue's plan, " +
-    "each of which gives one (the daemon refuses a verdict from any other role there: only a tester or a role of the deployment reports a verdict, " +
-    "and a role of the issue's plan counts as one) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
+    "each of which gives one (the daemon refuses a verdict from any other role there: only a tester, a role of the deployment or a role of the issue's plan " +
+    "reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
     "A fail of the tester or of such a role may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed. Only a completion with the verdict " +

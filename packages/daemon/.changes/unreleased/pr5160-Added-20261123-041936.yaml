@@ -13,10 +13,19 @@ body: |-
   a model the deployment does not list, and a key whose steps name roles of two models or two
   harnesses.
 
+  A step of a role outside Legion's six, a role of the deployment or of the issue's plan, completes
+  with the verdict pass or fail and the commit it read: `handoff_complete` refuses such a
+  completion without a verdict (`STEP_VERDICT_REQUIRED`) or without a commit (`MISSING_FIELD`),
+  and refuses a verdict from any role but the tester and such a role (`VERDICT_ROLE_FORBIDDEN`).
+
   The new top-level `legion.yaml` key `models` lists the models a role of a plan may name; the
-  model of each role of `roles` is listed after them. The loader refuses a value of `models` that
-  is not a list, and an entry that is not one model's name, as a missing comma makes, or that
-  names a model again. A model taken out of `models` stops, at the next boot, each task whose
+  model of each role of `roles` is listed after them. `legion config check` prints the listed
+  models on one line after the project lines (`models: <m1>, <m2>`, or `models: none`), and the
+  served settings carry them as `settings.models`, absent where none is listed; each shows a model
+  that holds a token's run by its key (`models entry <n>` or `roles.<name>.model`). The loader
+  refuses a value of `models` that is not a list, and an entry that is not one model's name, as a
+  missing comma makes, or that names a model again, and names a value that holds a token's run by
+  its place alone. A model taken out of `models` stops, at the next boot, each task whose
   remaining steps name a role of the issue's plan on that model, with a `task-stopped` notice
   whose reason names the model.
 

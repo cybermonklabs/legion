@@ -30,7 +30,7 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 ## The roles and their order
 
 Name the steps in `steps` in the order they run.
-A step names one of Legion's roles in the table below, or a role your plan defines (its rules and refusals: `skill://legion-architect/references/plan-roles.md`).
+A step names one of Legion's roles in the table below, a role the deployment defines, or a role your plan defines (its rules and refusals: `skill://legion-architect/references/plan-roles.md`).
 A `planner` step may stand at any place, and `implementer` stands before each `tester`, `reviewer` and `acceptance:owner` step of its task, since each of them reads the pull request the implementer opens: a plan that names one of them before its task's `implementer` step is refused with a reason that ends `This release of Legion does not carry it out yet.`
 A role your plan defines runs at the phase `step` and reports pass or fail with the commit it read, as a role of the deployment does.
 It reads no pull request, so it may stand anywhere too, but a role of the type implementation stands before every `implementer` step.
