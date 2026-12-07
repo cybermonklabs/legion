@@ -55,11 +55,13 @@ type intakeTuning struct {
 	// real clock or a fake (INFRA-3149's ruling,
 	// dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192).
 	callClock intakeClock
-	// headWriteMaxDeliveries is how many deliveries an envelope whose head row could not be stored
-	// gets before deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
+	// headWriteMaxDeliveries is how many deliveries an envelope whose head row, or whose merge group
+	// event's record for the merge-group cancel, could not be stored gets before deliver
+	// acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
 	headWriteMaxDeliveries uint64
 	// headWriteRedeliverAfter is how long the server waits before it delivers again an envelope
-	// whose head row could not be stored, which deliver hands back with that delay
+	// whose head row, or whose merge group event's record for the merge-group cancel, could not be
+	// stored, which deliver hands back with that delay
 	// (intakeDelivery.handBackOwn): headWriteRedeliverAfter. It is the server's own span (a delayed
 	// negative acknowledgement), which no clock of this module reaches, so a row that waits for the
 	// hand-back's redelivery sets it short, where no verdict of the row reads its length.

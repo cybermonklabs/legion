@@ -259,7 +259,7 @@ type bootConfig struct {
 	ProofOrigins []string
 	// ServedOrigins is DISPATCH_SERVED_ORIGINS, the other addresses the server serves beside the
 	// canonical origin, and FormerOrigins is DISPATCH_FORMER_ORIGINS, the addresses it served
-	// before, each entry as weborigin.Parse returns it; nil for none (parseAddressLists,
+	// before, each entry as weborigin.Parse returns it; nil for none (parseOriginList,
 	// checkServedOrigins). The router answers by both (routes.AppContextOptions), every reader of a
 	// dashboard link reads a link at either as a reference (text.ServerOrigins: the document
 	// service, the API, the form of The Spec, rebuild-refs and the backfill commands), and the

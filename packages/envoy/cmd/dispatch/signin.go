@@ -183,8 +183,8 @@ func parseOriginList(name, value string) ([]string, error) {
 }
 
 // parseAddressLists reads DISPATCH_SERVED_ORIGINS and DISPATCH_FORMER_ORIGINS from env, each list
-// as parseOriginList reads it, for main's boot (resolveBootConfig) and rebuild-refs
-// (rebuildRefsOrigins) alike.
+// as parseOriginList reads it, for rebuild-refs (rebuildRefsOrigins); the boot reads each list
+// beside the other settings (collectBootFeatures).
 func parseAddressLists(env settingValues) (served, former []string, err error) {
 	if served, err = parseOriginList("DISPATCH_SERVED_ORIGINS", env.get("DISPATCH_SERVED_ORIGINS")); err != nil {
 		return nil, nil, err

@@ -55,7 +55,7 @@ func prepareStartup() (prepared *startupState) {
 		serverURL = envoyConfig.Dispatch.ServerURL
 	}
 	// The served and the former addresses are beside the canonical origin: their own spellings
-	// were judged with the rest of the settings (parseAddressLists), and their hosts against the
+	// were judged with the rest of the settings (collectBootFeatures), and their hosts against the
 	// canonical origin's, the proof origins' and each other's only now that the canonical origin
 	// is read; so are the sites that may frame the conversation page (checkAddresses).
 	if err := checkAddresses(boot, serverURL); err != nil {
