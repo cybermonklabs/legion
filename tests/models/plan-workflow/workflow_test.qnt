@@ -46,12 +46,12 @@ module workflow_test {
   import workflow(PLANS = examplePlans, TEXTS = Set("approved"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wc from "./workflow"
-  // Variant2: the variant's rules and the candidate rules for findings 1, 2 and 6 (README.md, "The four texts").
+  // Variant2: the variant's rules and the candidate rules for findings 1, 2 and 6 (README.md, "The five texts").
   import workflow(PLANS = examplePlans, TEXTS = Set("variant2"), SETUPS = List(), DROP = "", FOCUS = "", REDUCE = false,
     REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as v2 from "./workflow"
   // Variant2, unreduced and reduced, and variant3, the second with its own rule v3-return-together in place of
-  // v2-return-earlier (README.md, "The four texts"), on plan p6031 of the family ci_shape_1232 (examples.qnt,
+  // v2-return-earlier (README.md, "The five texts"), on plan p6031 of the family ci_shape_1232 (examples.qnt,
   // `returnsTogether`, finding 8).
   import workflow(PLANS = [returnsTogether], TEXTS = Set("variant2"), SETUPS = List(), DROP = "", FOCUS = "",
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
@@ -62,6 +62,11 @@ module workflow_test {
   import workflow(PLANS = [returnsTogether], TEXTS = Set("variant3"), SETUPS = List(), DROP = "", FOCUS = "",
     REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
     VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as v3 from "./workflow"
+  // Variant4: variant3 with its own rule v4-return-ends-replay (README.md, "The five texts"), on plan p6031 of the
+  // family ci_shape_1232 (examples.qnt, `returnsTogether`, finding 9).
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant4"), SETUPS = List(), DROP = "", FOCUS = "",
+    REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1,
+    VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as v4 from "./workflow"
 
   pure def accepts(p) = w::accepts(p, "approved")
   pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle") and accepts(shared))
@@ -88,6 +93,9 @@ module workflow_test {
   // Variant3 refuses what the variant refuses.
   pure val variant3RefusalsTest = assert(examplePlans.concat([returnsTogether]).foldl(true, (ok, p) =>
     ok and refusals(p, "variant3") == refusals(p, "variant")))
+  // Variant4 refuses what the variant refuses.
+  pure val variant4RefusalsTest = assert(examplePlans.concat([returnsTogether]).foldl(true, (ok, p) =>
+    ok and refusals(p, "variant4") == refusals(p, "variant")))
   pure val targetsTest = assert(and {
     targets(fiveTasks, 0) == Set(), targets(fiveTasks, 7) == Set(3), targets(fiveTasks, 8) == Set(3),
     targets(attestation, 2) == Set(0, 1), targets(mergeCycle, 2) == Set(0),
@@ -453,7 +461,7 @@ module workflow_test {
     .then(vr::ciReport(2, "pass")).then(vr::lastDone(2)).then(vr::merge(2))
     .expect(vr::state.head.get(1).contains(11) and not(vr::state.mainSet.contains(11)) and vr::viol == Set())
 
-  // Variant2's candidate rules (README.md, "The four texts"), each by the acts of its finding above.
+  // Variant2's candidate rules (README.md, "The five texts"), each by the acts of its finding above.
   // v2-return-earlier: the failed test before the implementation step returns nothing, and the task goes on to the
   // implementation; the test runs again on it (`confirm`), and the task merges with that pass.
   run variant2ReturnEarlierTest = v2::initPlan(stale).then(v2::startTask(0)).then(v2::acquire(0))
@@ -522,4 +530,36 @@ module workflow_test {
     .then(v3::settle(0)).then(v3::settle(1)).then(v3::tellAttested(1)).then(v3::ciReport(1, "pass"))
     .then(v3::lastDone(1)).then(v3::ciReport(0, "pass")).then(v3::lastDone(0)).then(v3::merge(0))
     .expect(v3::didMerge and v3::viol == Set())
+  // v4-return-ends-replay (finding 9, README.md, "Findings"): the acts of TLC's counterexample of completion in
+  // variant3 on plan p6031, with the CI passes that reduction R1 gave there as CI's reports. Task 0's tester fails task
+  // 1 while a replay of task 1's tester is open (`confirm`), and the settle that returns task 1 to its last
+  // implementation step ends the replay: the replayed tester goes back to its report, with its old pass. Once task 1
+  // passes its last step again, that stale pass makes the tester run again (`staleStep`, `confirm`) at the head that
+  // holds the rework; task 0's tester reads task 1 again (`rejoin`), both tasks are done and the issue closes.
+  run variant4ReturnEndsReplayTest = v4::initPlan(returnsTogether).then(v4::startTask(1)).then(v4::startTask(2))
+    .then(v4::acquire(1)).then(v4::acquire(4)).then(v4::pass(1, true)).then(v4::settle(1)).then(v4::pass(4, false))
+    .then(v4::settle(2)).then(v4::ciReport(2, "pass")).then(v4::acquire(2)).then(v4::lastDone(2))
+    .then(v4::pass(2, false)).then(v4::settle(1)).then(v4::acquire(3)).then(v4::pass(3, true)).then(v4::settle(1))
+    .then(v4::startTask(0)).then(v4::confirm(1, 1)).then(v4::acquire(2)).then(v4::reportFailure(2, Set(1), -1))
+    .then(v4::settle(1)).then(v4::acquire(1)).then(v4::pass(1, true)).then(v4::settle(1)).then(v4::acquire(2))
+    .then(v4::pass(2, false)).then(v4::settle(1)).then(v4::acquire(3)).then(v4::acquire(0)).then(v4::pass(3, true))
+    .then(v4::settle(1)).then(v4::confirm(1, 1)).then(v4::reportFailure(0, Set(1), -1)).then(v4::settle(0))
+    .expect(v4::state.pos.get(1) == 2 and v4::state.probe.get(1) == Set() and v4::state.sst.get(3) == v4::Ready and
+      v4::state.sst.get(2) == v4::Reported and v4::state.rep.get(2).ok and
+      v4::state.rep.get(2).rd == Set(11, 12, 31) and
+      v4::state.passes.contains({ step: 2, target: 1, rd: Set(11, 12, 31), agent: 3 }) and
+      v4::state.waitOn.get(0) == Set(1) and v4::viol == Set())
+    .then(v4::acquire(3)).then(v4::pass(3, true)).then(v4::settle(1))
+    .expect(v4::state.phase.get(1) == v4::Last and v4::staleSteps(v4::state, 1) == Set(2) and
+      v4::canConfirm(v4::state, 1, 1))
+    .then(v4::confirm(1, 1))
+    .expect(v4::state.probe.get(1) == Set(2) and v4::state.sst.get(2) == v4::Ready and
+      v4::state.head.get(1) == Set(11, 12, 31, 32, 33) and v4::state.base.get(1) == v4::state.head.get(1))
+    .then(v4::acquire(2)).then(v4::pass(2, false))
+    .expect(v4::state.passes.contains({ step: 2, target: 1, rd: Set(11, 12, 31, 32, 33), agent: 3 }))
+    .then(v4::settle(1)).then(v4::rejoin(0)).then(v4::acquire(0)).then(v4::pass(0, false)).then(v4::settle(0))
+    .then(v4::tellAttested(1)).then(v4::ciReport(1, "pass")).then(v4::lastDone(1)).then(v4::ciReport(0, "pass"))
+    .then(v4::lastDone(0)).then(v4::merge(0)).then(v4::close)
+    .expect(v4::completion and v4::state.closed and v4::state.phase.get(0) == v4::Done and
+      v4::state.phase.get(1) == v4::Done and v4::viol == Set())
 }

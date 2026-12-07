@@ -406,7 +406,7 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
   expect(sizes.reduce((a, b) => a + b)).toBe(16_377);
 
   // The files of `families.ts shards ci_shape_1232 16 3`, whose hash is that of
-  // `cat approved_3.qnt plans_3.qnt variant3_3.qnt | sha256sum` in the directory it writes.
+  // `cat approved_3.qnt plans_3.qnt variant4_3.qnt | sha256sum` in the directory it writes.
   const args = ["shards", "ci_shape_1232", "16", "3"];
   expect(parseArgs(args)).toEqual({
     command: "shards",
@@ -423,11 +423,11 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
     renderShard("ci_shape_1232", FAMILIES.ci_shape_1232, 16, 3, plans, writeCommand(args))
   );
   const files = (await readdir(out)).sort();
-  expect(files).toEqual(["approved_3.qnt", "plans_3.qnt", "variant3_3.qnt"]);
+  expect(files).toEqual(["approved_3.qnt", "plans_3.qnt", "variant4_3.qnt"]);
   const hash = createHash("sha256");
   for (const file of files) hash.update(await readFile(join(out, file)));
   expect(hash.digest("hex")).toBe(
-    "88e9a8dddc300f10cdaf419f70eeab7500748cb1982204067412f3fc0e4573a4"
+    "0d024c00d45ffb8e568ac4066fd54836fbf550c7949ee4460c5f8bcd571997f8"
   );
   // Each main module declares each `hold` property of README.md's table of properties (its Kind
   // column), which the deeper run's TLC checks on a shard.
@@ -614,13 +614,13 @@ test("plan refuses a plan id that is not p<n> or has no committed shape, a text 
       "ci_shape_1232",
       "16",
       "p6031",
-      "variant3",
+      "variant4",
       "--out",
       "elsewhere",
       "--shapes",
       "shapes.json",
     ])
-  ).toMatchObject({ text: "variant3", outDir: "elsewhere", shapesFile: "shapes.json" });
+  ).toMatchObject({ text: "variant4", outDir: "elsewhere", shapesFile: "shapes.json" });
   expect(() => parseArgs(["plan", "ci_shape_1232", "16", "p6031"])).toThrow(
     "usage: families.ts plan <family> <count> <plan id> <text>"
   );
@@ -635,10 +635,10 @@ test("plan refuses a plan id that is not p<n> or has no committed shape, a text 
       `the plan id must be p<n>, the plan's place in the family, got "${id}"`
     );
   }
-  expect(TEXTS).toEqual(["approved", "variant", "variant2", "variant3"]);
-  for (const text of ["variant4", "Approved", ""]) {
+  expect(TEXTS).toEqual(["approved", "variant", "variant2", "variant3", "variant4"]);
+  for (const text of ["variant5", "Approved", ""]) {
     expect(() => parseArgs(["plan", "ci_shape_1232", "16", "p6031", text])).toThrow(
-      `unknown text "${text}" (known: approved, variant, variant2, variant3)`
+      `unknown text "${text}" (known: approved, variant, variant2, variant3, variant4)`
     );
   }
   expect(() =>

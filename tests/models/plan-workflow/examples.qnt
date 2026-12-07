@@ -121,11 +121,12 @@ module examples {
     Map(0 -> td(Set()).with("sub", true).with("subAgent", 7),
         1 -> td(Set()).with("parent", 0), 2 -> td(Set()).with("parent", 0)),
     Map(0 -> sd(1, 0, Impl, 1), 1 -> sd(1, 1, Review, 2), 2 -> sd(2, 0, Other, 1)))
-  // Plan p6031 of the family ci_shape_1232 (README.md, "Findings", 8), by hand: a tester alone (task 0) that needs
-  // tasks 1 and 2, and so attests task 1; task 1 an implementer, a tester and a second implementer; task 2 one step
-  // of the owner. Once task 1's tester runs again on the second implementer's commit, it and task 0's tester both
-  // fail task 1, and one settle decides both returns (variant3's rule v3-return-together). It is kept out of
-  // examplePlans, which sim_deep.qnt runs under each text, so that no run of another text changes.
+  // Plan p6031 of the family ci_shape_1232 (README.md, "Findings", 8 and 9), by hand: a tester alone (task 0) that
+  // needs tasks 1 and 2, and so attests task 1; task 1 an implementer, a tester and a second implementer; task 2 one
+  // step of the owner. Once task 1's tester runs again on the second implementer's commit, it and task 0's tester both
+  // fail task 1, and one settle decides both returns (variant3's rule v3-return-together); task 0's tester fails task
+  // 1 while that replay is open (variant4's rule v4-return-ends-replay). It is kept out of examplePlans, which
+  // sim_deep.qnt runs under each text, so that no run of another text changes.
   pure val returnsTogether = example("returns-together",
     Map(0 -> td(Set(1, 2)), 1 -> td(Set()), 2 -> td(Set())),
     Map(0 -> sd(0, 0, Test, 1), 1 -> sd(1, 0, Impl, 2), 2 -> sd(1, 1, Test, 3), 3 -> sd(1, 2, Impl, 4),
@@ -237,6 +238,10 @@ module examples {
     // with the family's bounds, one failed report for each step.
     fixture("returns-together-variant3", returnsTogether, "variant3", noBounds.with("k", 1),
       Set("onlyAllowedStarts")),
+    // v4-return-ends-replay: finding 9 (README.md, "Findings") in variant4, on plan p6031 of the family ci_shape_1232
+    // with the family's bounds, one failed report for each step: a return lands on task 1 while a replay of its
+    // tester is open.
+    fixture("returns-together-variant4", returnsTogether, "variant4", noBounds.with("k", 1), Set("completion")),
     // refuse-cycle
     fixture("plain-cycle", plainCycle, "approved", noBounds, Set("completion")),
     // refuse-needs-part

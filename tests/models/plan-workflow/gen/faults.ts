@@ -18,7 +18,7 @@ export const MODEL_DIR = join(import.meta.dir, "..");
 interface Fault {
   /** The name of the rule, refusal or action, as workflow.qnt spells it. */
   name: string;
-  /** The requirements of the root spec that the rule states, the variant's finding, or (variant2, variant3) the model's. */
+  /** The requirements of the root spec that the rule states, the variant's finding, or (variant2 to variant4) the model's. */
   cites: string;
   /** What the rule requires; the fault drops it. */
   rule: string;
@@ -343,6 +343,13 @@ export const FAULTS: Fault[] = [
     rule: "returns that land on one task are decided together: a failed attestation names the last implementation step at or before the failed step, the task goes back to the earliest step that any of them names, and every later step of the task is reset",
     breaks: "onlyAllowedStartsOnFixtures",
     fixture: "returns-together-variant3",
+  },
+  {
+    name: "v4-return-ends-replay",
+    cites: "R7, R24, finding 9, INFRA-6542 R5, variant4",
+    rule: "a return that lands on a task while a replay of its stale passes is open ends that replay: each replayed step that has not reported goes back to the report it had before, and runs again at the head that holds the rework once the task has passed its last step again",
+    breaks: "completionOnFixtures",
+    fixture: "returns-together-variant4",
   },
   {
     name: "refuse-cycle",

@@ -6,7 +6,7 @@
 // `deep_fault` binds `workflow.qnt` with deep.qnt's constants (`REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED`,
 // `WITNESS_FLAGS = true`, etc.), `DROP = FAULT`, `FOCUS = FIXTURE`, and `SETUPS = ONE` holding that one fixture
 // alone so `wf::initSetup(ONE[0])` runs the initial state and admission check (`wf::admits`) that deep.qnt runs
-// from that fixture, with the fault dropped, without re-checking the other 35 fixtures on every sample.
+// from that fixture, with the fault dropped, without re-checking the other 36 fixtures on every sample.
 // `repeat-attestation` and `take-offer` have no fixture (`FIXTURE = ""`) and start from `early`, one of
 // deep.qnt's own setups. Every act goes through `act`, which refuses any move that `enabledWork` does not
 // offer under `chains+uncoded`, so a test fails whenever a fault's fixture hides its break under the deeper
@@ -21,7 +21,7 @@ module deep_fault {
   pure val START: str = if (FIXTURE != "") FIXTURE else "early"
   pure val ONE: List[Setup] = FIXTURES.select(r => r.name == START)
 
-  import workflow(PLANS = [], TEXTS = Set("approved", "variant", "variant2", "variant3"), SETUPS = ONE,
+  import workflow(PLANS = [], TEXTS = Set("approved", "variant", "variant2", "variant3", "variant4"), SETUPS = ONE,
     DROP = FAULT, FOCUS = FIXTURE, REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0, VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
 
@@ -148,6 +148,9 @@ module faults_deep_test {
 
   // Variant3 candidate rule.
   import deep_fault(FAULT = "v3-return-together", FIXTURE = "returns-together-variant3") as vrt
+
+  // Variant4 candidate rule.
+  import deep_fault(FAULT = "v4-return-ends-replay", FIXTURE = "returns-together-variant4") as vre
 
   // Refusals and action fault.
   import deep_fault(FAULT = "refuse-cycle", FIXTURE = "plain-cycle") as rc
@@ -356,6 +359,24 @@ module faults_deep_test {
     .then(vrt::startTask(0)).then(vrt::confirm(1, 1)).then(vrt::acquire(0)).then(vrt::reportFailure(0, Set(1), -1))
     .then(vrt::acquire(2)).then(vrt::reportFailure(2, Set(1), -1)).then(vrt::settle(0))
     .expect(not(vrt::onlyAllowedStartsOnFixtures))
+
+  // Variant4 candidate rule: the acts of TLC's 41-state counterexample of completion in variant3 on plan p6031, under
+  // the reduction it was found in (finding 9, README.md, "Findings"), with the CI passes that reduction R1 gave. Task
+  // 1's tester runs again on the second implementer's commit (`confirm`), and task 0's tester, which read the old
+  // head, fails task 1 while that replay is open: with the rule dropped, the return leaves the replayed tester Ready
+  // in task 1's second group, and once task 1's last step passes again nothing can happen.
+  run v4ReturnEndsReplayDeepTest = vre::init.then(vre::startTask(1)).then(vre::startTask(2))
+    .then(vre::acquire(1)).then(vre::acquire(4)).then(vre::pass(1, true)).then(vre::settle(1))
+    .then(vre::pass(4, false)).then(vre::settle(2)).then(vre::ciPassed(2)).then(vre::acquire(2))
+    .then(vre::lastDone(2)).then(vre::pass(2, false)).then(vre::settle(1)).then(vre::acquire(3))
+    .then(vre::pass(3, true)).then(vre::settle(1)).then(vre::startTask(0)).then(vre::confirm(1, 1))
+    .then(vre::acquire(2)).then(vre::reportFailure(2, Set(1), -1)).then(vre::settle(1)).then(vre::acquire(1))
+    .then(vre::pass(1, true)).then(vre::settle(1)).then(vre::acquire(2)).then(vre::pass(2, false))
+    .then(vre::settle(1)).then(vre::acquire(3)).then(vre::acquire(0)).then(vre::pass(3, true)).then(vre::settle(1))
+    .then(vre::confirm(1, 1)).then(vre::reportFailure(0, Set(1), -1)).then(vre::settle(0)).then(vre::acquire(3))
+    .then(vre::pass(3, true)).then(vre::settle(1)).then(vre::rejoin(0)).then(vre::ciPassed(1)).then(vre::acquire(0))
+    .then(vre::pass(0, false)).then(vre::settle(0)).then(vre::ciPassed(0))
+    .expect(not(vre::completionOnFixtures))
 
   // Refusals and action fault.
   run refuseCycleDeepTest = rc::init.expect(not(rc::completionOnFixtures))

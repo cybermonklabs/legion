@@ -70,7 +70,7 @@ test("the module without the move, R1 and R2 off, the sample of INFRA-1232 norma
   );
 });
 
-test("each of the 32 modules has its own name, its text and its mode's DROP and WITNESS_FLAGS", async () => {
+test("each of the 40 modules has its own name, its text and its mode's DROP and WITNESS_FLAGS", async () => {
   const names = new Set<string>();
   for (const [config, [imp]] of Object.entries(CONFIGS)) {
     for (const text of TEXTS) {
@@ -87,7 +87,7 @@ test("each of the 32 modules has its own name, its text and its mode's DROP and 
       }
     }
   }
-  expect(names.size).toBe(32);
+  expect(names.size).toBe(40);
   // Each plans module that a set of plans imports is a committed file.
   expect(await readdir(join(MODEL_DIR, "plans"))).toContain("ci_shape_1232_sample.qnt");
   expect(await readdir(CORPUS_DIR)).toContain("INFRA-1232-normal.qnt");

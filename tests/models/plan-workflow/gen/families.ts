@@ -10,7 +10,7 @@
  *   bun tests/models/plan-workflow/gen/families.ts shards <family> <count> <shard> [--out <dir>]
  *     writes shard <shard> of <count> of a named family into shards/: the plans i of the family
  *     with i mod <count> == <shard>, in order, in plans_<shard>.qnt, and the main modules
- *     approved_<shard>.qnt and variant3_<shard>.qnt, which check them under one text each as the
+ *     approved_<shard>.qnt and variant4_<shard>.qnt, which check them under one text each as the
  *     deeper run checks a plan family; refusing any shard of more than 2,000 plans. The deeper
  *     run writes the shard it checks at run time: no shard is committed (README.md, "Files").
  *   bun tests/models/plan-workflow/gen/families.ts plan <family> <count> <plan id> <text>
@@ -2816,14 +2816,14 @@ function renderFamilyModule(
 // ---------------------------------------------------------------------------
 
 /**
- * The model's texts (README.md, "The four texts"), each the text of a main module: `plan` writes a plan's
+ * The model's texts (README.md, "The five texts"), each the text of a main module: `plan` writes a plan's
  * module under any of them, and gen/deadends.ts counts under each.
  */
-export const TEXTS = ["approved", "variant", "variant2", "variant3"] as const;
+export const TEXTS = ["approved", "variant", "variant2", "variant3", "variant4"] as const;
 export type ModelText = (typeof TEXTS)[number];
 
 /** The texts of a shard's main modules, one module each: the deeper run checks a shard under these. */
-const SHARD_TEXTS = ["approved", "variant3"] as const satisfies readonly ModelText[];
+const SHARD_TEXTS = ["approved", "variant4"] as const satisfies readonly ModelText[];
 type ShardText = (typeof SHARD_TEXTS)[number];
 
 /**
@@ -2855,15 +2855,21 @@ export const SHARD_HOLDS = [
  * SHARD_HOLDS, each by its name: those that no plan of the family breaks at the family's bounds. The approved text's
  * list is measured: its 16 shards held it with the `hold` properties in TLC (build Jobs from commit 55d12270), and
  * `onlyAllowedStarts` breaks on the family's plan p662, `noSilentStuck` on p6406 (README.md, "The deep run's parts").
- * `variant3`'s is not measured yet: it is the list that the 16 shards of `variant2` held in TLC (build Jobs from
- * commit c148bbc1), and the shards' build Jobs measure `variant3`'s. The deeper run's TLC checks each of them on every
- * shard of the text in its one run with the `hold` properties, whose step passes every property the module declares,
- * so this is the one place that says which. A change here changes the shard modules' text, which families.test.ts
- * pins by its hash.
+ * `variant4`'s is not measured yet: it is all five `violate` properties, until the shards' build Jobs measure which
+ * of them every shard of `variant4` keeps and the implementer's measurement sets the list here. The deeper run's TLC
+ * checks each of them on every shard of the text in its one run with the `hold` properties, whose step passes every
+ * property the module declares, so this is the one place that says which. A change here changes the shard modules'
+ * text, which families.test.ts pins by its hash.
  */
 export const SHARD_KEEPS: Readonly<Record<ShardText, readonly string[]>> = {
   approved: ["attestedMerge", "oneRetroPerMerge"],
-  variant3: ["attestedMerge", "oneRetroPerMerge", "noSilentStuck"],
+  variant4: [
+    "attestedMerge",
+    "onlyAllowedStarts",
+    "oneRetroPerMerge",
+    "completion",
+    "noSilentStuck",
+  ],
 };
 
 /**

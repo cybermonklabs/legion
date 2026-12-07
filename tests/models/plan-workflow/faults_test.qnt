@@ -101,6 +101,16 @@ module faults_test {
   import workflow(PLANS = [returnsTogether], TEXTS = Set("variant3"), SETUPS = List(), DROP = "v3-return-together",
     FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
     STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrtr from "./workflow"
+  // v4-return-ends-replay runs plan p6031 too: workflow.qnt bound as fault_basis binds it, on that plan, unreduced,
+  // and reduced under the scope `chains+uncoded`, the deeper run's, in which TLC found the break (finding 9). Under
+  // `all`, where `acquire` runs to quiescence, the replayed tester starts as soon as its replay opens, before task 0's
+  // failure can return task 1, so these acts are not open to that scope.
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant4"), SETUPS = List(), DROP = "v4-return-ends-replay",
+    FOCUS = "", REDUCE = false, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1,
+    STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vre from "./workflow"
+  import workflow(PLANS = [returnsTogether], TEXTS = Set("variant4"), SETUPS = List(), DROP = "v4-return-ends-replay",
+    FOCUS = "", REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 1, CLEANUPS = 1,
+    MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as vrec from "./workflow"
   import fault_basis(POLICY = "approved", FAULT = "refuse-cycle", REDUCED = false, CI_FAILURES = 1) as rc from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-cycle", REDUCED = true, CI_FAILURES = 1) as rcr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "refuse-needs-part", REDUCED = false, CI_FAILURES = 1) as rp from "./faults"
@@ -485,6 +495,37 @@ module faults_test {
     .then(vrtr::startTask(0)).then(vrtr::confirm(1, 1)).then(vrtr::acquire(0)).then(vrtr::acquire(2))
     .then(vrtr::reportFailure(0, Set(1), -1)).then(vrtr::reportFailure(2, Set(1), -1)).then(vrtr::settle(0))
     .expect(vrtr::viol.contains("onlyAllowedStarts"))
+
+  // Finding 9: variant3's break of completion over the family, on plan p6031, by the acts of TLC's counterexample,
+  // with the CI passes that reduction R1 gave there as CI's reports, and the owner's stop and later version and a
+  // defect spent. Task 0's tester fails task 1 while a replay of task 1's tester is open (`confirm`): the return sends
+  // task 1 to its last implementation step and leaves the replayed tester Ready in its second group, and once task
+  // 1's last step passes again nothing can happen.
+  run returnEndsReplayTest = vre::initPlan(returnsTogether).then(vre::startTask(1)).then(vre::startTask(2))
+    .then(vre::stop(0)).then(vre::restart(0)).then(vre::acquire(1)).then(vre::acquire(4)).then(vre::pass(1, true))
+    .then(vre::settle(1)).then(vre::pass(4, false)).then(vre::settle(2)).then(vre::ciReport(2, "pass"))
+    .then(vre::acquire(2)).then(vre::lastDone(2)).then(vre::reportDefect(2)).then(vre::pass(2, false))
+    .then(vre::settle(1)).then(vre::acquire(3)).then(vre::pass(3, true)).then(vre::settle(1)).then(vre::startTask(0))
+    .then(vre::confirm(1, 1)).then(vre::acquire(2)).then(vre::reportFailure(2, Set(1), -1)).then(vre::settle(1))
+    .then(vre::acquire(1)).then(vre::pass(1, true)).then(vre::settle(1)).then(vre::acquire(2)).then(vre::pass(2, false))
+    .then(vre::settle(1)).then(vre::acquire(3)).then(vre::acquire(0)).then(vre::pass(3, true)).then(vre::settle(1))
+    .then(vre::confirm(1, 1)).then(vre::reportFailure(0, Set(1), -1)).then(vre::settle(0)).then(vre::acquire(3))
+    .then(vre::pass(3, true)).then(vre::settle(1)).then(vre::rejoin(0)).then(vre::ciReport(1, "pass"))
+    .then(vre::acquire(0)).then(vre::pass(0, false)).then(vre::settle(0)).then(vre::ciReport(0, "pass"))
+    .expect(not(vre::completion))
+  run returnEndsReplayReducedTest = vrec::initPlan(returnsTogether).then(vrec::startTask(1)).then(vrec::startTask(2))
+    .then(vrec::stop(0)).then(vrec::restart(0)).then(vrec::acquire(1)).then(vrec::acquire(4))
+    .then(vrec::pass(1, true)).then(vrec::settle(1)).then(vrec::pass(4, false)).then(vrec::settle(2))
+    .then(vrec::ciReport(2, "pass")).then(vrec::acquire(2)).then(vrec::lastDone(2)).then(vrec::reportDefect(2))
+    .then(vrec::pass(2, false)).then(vrec::settle(1)).then(vrec::acquire(3)).then(vrec::pass(3, true))
+    .then(vrec::settle(1)).then(vrec::startTask(0)).then(vrec::confirm(1, 1)).then(vrec::acquire(2))
+    .then(vrec::reportFailure(2, Set(1), -1)).then(vrec::settle(1)).then(vrec::acquire(1)).then(vrec::pass(1, true))
+    .then(vrec::settle(1)).then(vrec::acquire(2)).then(vrec::pass(2, false)).then(vrec::settle(1))
+    .then(vrec::acquire(3)).then(vrec::acquire(0)).then(vrec::pass(3, true)).then(vrec::settle(1))
+    .then(vrec::confirm(1, 1)).then(vrec::reportFailure(0, Set(1), -1)).then(vrec::settle(0)).then(vrec::acquire(3))
+    .then(vrec::pass(3, true)).then(vrec::settle(1)).then(vrec::rejoin(0)).then(vrec::ciReport(1, "pass"))
+    .then(vrec::acquire(0)).then(vrec::pass(0, false)).then(vrec::settle(0)).then(vrec::ciReport(0, "pass"))
+    .expect(not(vrec::completion))
 
   run refuseCycleTest = rc::initPlan(plainCycle).then(rc::stop(0)).then(rc::restart(0)).expect(not(rc::completion))
   run refuseCycleReducedTest = rcr::initPlan(plainCycle).then(rcr::stop(0)).then(rcr::restart(0)).expect(not(rcr::completion))
