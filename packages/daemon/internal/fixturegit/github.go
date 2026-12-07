@@ -116,15 +116,7 @@ func NewGitHubStandIn(tb testing.TB, remote string, http2 bool, token string, fa
 		backend.ServeHTTP(w, r)
 	}))
 	server.EnableHTTP2 = http2
-	ca, leaf := gitHubCertificate(tb)
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
-	server.StartTLS()
-	tb.Cleanup(server.Close)
-	caFile := filepath.Join(tb.TempDir(), "ca.pem")
-	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca}), 0o600); err != nil {
-		tb.Fatal(err)
-	}
-	s.Env = []string{"GIT_SSL_CAINFO=" + caFile, "https_proxy=http://" + connectProxy(tb, server.Listener.Addr().String()), "no_proxy=", "NO_PROXY="}
+	s.Env = startBehindProxy(tb, server, "github.com")
 	return s
 }
 
@@ -172,8 +164,25 @@ func failPack(tb testing.TB, w http.ResponseWriter, r *http.Request, backend htt
 	_ = conn.Close()
 }
 
-// gitHubCertificate is a CA's certificate, DER, and a certificate for github.com it signed.
-func gitHubCertificate(tb testing.TB) ([]byte, tls.Certificate) {
+// startBehindProxy starts server over TLS with a certificate for host, which a CA of its own
+// signed, stops it when the test ends, and answers what a git's environment needs to reach it as
+// host: that CA as GIT_SSL_CAINFO, and a CONNECT proxy to it (connectProxy) as https_proxy, with
+// no host left out of it.
+func startBehindProxy(tb testing.TB, server *httptest.Server, host string) []string {
+	tb.Helper()
+	ca, leaf := hostCertificate(tb, host)
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
+	server.StartTLS()
+	tb.Cleanup(server.Close)
+	caFile := filepath.Join(tb.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca}), 0o600); err != nil {
+		tb.Fatal(err)
+	}
+	return []string{"GIT_SSL_CAINFO=" + caFile, "https_proxy=http://" + connectProxy(tb, server.Listener.Addr().String()), "no_proxy=", "NO_PROXY="}
+}
+
+// hostCertificate is a CA's certificate, DER, and a certificate for host it signed.
+func hostCertificate(tb testing.TB, host string) ([]byte, tls.Certificate) {
 	tb.Helper()
 	key := func() *ecdsa.PrivateKey {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -190,7 +199,7 @@ func gitHubCertificate(tb testing.TB) ([]byte, tls.Certificate) {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	leafTemplate := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "github.com"}, DNSNames: []string{"github.com"},
+	leafTemplate := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
 		NotBefore: valid.Add(-time.Hour), NotAfter: valid.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leaf, err := x509.CreateCertificate(rand.Reader, leafTemplate, caTemplate, &leafKey.PublicKey, caKey)
 	if err != nil {

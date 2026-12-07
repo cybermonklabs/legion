@@ -5,9 +5,12 @@
 # step's script takes PREPUSH_DIR and the eight Git context variables out of a task's environment
 # and nothing else, so a variable the push carries reaches the task.
 #
-# Each run writes, in a directory of its own, its arguments ($0 first) and its environment, each
-# entry ended by a NUL byte, its working directory, and the commit of its worktree, and then
-# appends that directory to PREPUSH_STANDIN_LOG/runs, one line a run, in the order the runs came.
+# Each run first writes the sentinel PREPUSH_STANDIN_LOG/sentinel, which a push the step must not
+# check leaves absent. It then writes, in a directory of its own, its arguments ($0 first) and its
+# environment, each entry ended by a NUL byte, its working directory, the commit of its worktree,
+# and its process: its pid, its process group and its session, the fifth and sixth fields of its
+# /proc stat. It then appends that directory to PREPUSH_STANDIN_LOG/runs, one line a run, in the
+# order the runs came.
 #
 # Then, for a tree that holds:
 #   - PUSHLOCAL, it makes a repository whose every remote is local, the bare repository that
@@ -17,14 +20,29 @@
 #     PUSHLOCAL, so a push step that ran for that push would record one more run and no more. What
 #     the push printed goes to nested.out in the run's directory, and a push that failed fails the
 #     run;
-#   - STALL, it sleeps 300 s;
+#   - STUBBORN, it starts a child that ignores SIGTERM, in this task's process group, which sleeps
+#     300 s, and writes its pid to stubborn in the run's directory;
+#   - SIGNALME, it writes signal-me in the run's directory and waits 300 s for a signal of the
+#     test's, which the test sends to the process group "process" names;
+#   - EXIT, it exits with the status the file holds;
+#   - HOLD, it waits for the file PREPUSH_STANDIN_RELEASE names to be there;
+#   - STALL, it sleeps 300 s, ignoring SIGTERM where the tree also holds IGNORETERM and otherwise
+#     ending at once on it;
 #   - FAIL, it exits 1, and otherwise 0.
 set -u
+: >"$PREPUSH_STANDIN_LOG/sentinel"
 run=$(mktemp -d "$PREPUSH_STANDIN_LOG/run.XXXXXX") || exit 97
 printf '%s\0' "$0" "$@" >"$run/args"
 env -0 >"$run/env"
 pwd >"$run/pwd"
 git rev-parse HEAD >"$run/head" 2>&1
+group() {
+  echo "$3 $4"
+}
+stat=$(cat /proc/$$/stat)
+fields=${stat##*)}
+# shellcheck disable=SC2086 # the stat's fields after the command's name, one word each
+echo "$$ $(group $fields)" >"$run/process"
 echo "$run" >>"$PREPUSH_STANDIN_LOG/runs"
 
 if [ -e PUSHLOCAL ]; then
@@ -62,7 +80,29 @@ if [ -e PUSHLOCAL ]; then
   ) >"$run/nested.out" 2>&1 || exit 1
 fi
 
+if [ -e STUBBORN ]; then
+  (
+    trap '' TERM
+    exec sleep 300
+  ) &
+  echo "$!" >"$run/stubborn"
+fi
+if [ -e SIGNALME ]; then
+  : >"$run/signal-me"
+  exec sleep 300
+fi
+if [ -e EXIT ]; then
+  exit "$(cat EXIT)"
+fi
+if [ -e HOLD ]; then
+  while [ ! -e "$PREPUSH_STANDIN_RELEASE" ]; do
+    sleep 0.2
+  done
+fi
 if [ -e STALL ]; then
+  if [ -e IGNORETERM ]; then
+    trap '' TERM
+  fi
   sleep 300
 fi
 test ! -e FAIL
