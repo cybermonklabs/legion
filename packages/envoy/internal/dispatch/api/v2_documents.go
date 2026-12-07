@@ -639,7 +639,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, s.requestReader(r), rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
