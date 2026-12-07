@@ -68,14 +68,17 @@ const CUT_NOTE = HUMAN_EDIT_DIFF_CUT_NOTE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 /** The one trailer `renderInbound` writes after a card's TOON block, from its line break on: a
  *  blank line, then the diff of a person's edit as `humanEditDiffBlock` (`./human-edit`) returns
- *  it, a fenced `diff` block and the cut note where the diff was cut, or the cut note alone. */
+ *  it, a fenced `diff` block and the cut note where the diff was cut, or the cut note alone. Its
+ *  first group is the fence, its second the diff between the fences. */
 const DIFF_TRAILER = new RegExp(
-  `^\\n\\n(?:${CUT_NOTE}|(\`{3,})diff\\n[\\s\\S]*?\\n\\1(?:\\n${CUT_NOTE})?)$`
+  `^\\n\\n(?:${CUT_NOTE}|(\`{3,})diff\\n([\\s\\S]*?)\\n\\1(?:\\n${CUT_NOTE})?)$`
 );
 
 /**
  * Whether `text` is one whole card as `renderInbound` writes it: a card's TOON block alone, or
- * that block and the diff of a person's edit it writes after it (`DIFF_TRAILER`). Text that goes
+ * that block and the diff of a person's edit it writes after it (`DIFF_TRAILER`). A fenced diff
+ * counts only when it holds no run of backticks as long as its fence: `humanEditDiffBlock` makes
+ * the fence longer than any run of backticks in the diff. Text that goes
  * on past them is no whole card, whatever it starts with: a card a person pasted above their own
  * words is their message. Nor is a card a host added a line to, such as the line a card stored
  * while the session was away ends with (`storedText`), or a picture's placeholder.
@@ -83,7 +86,12 @@ const DIFF_TRAILER = new RegExp(
  */
 export function isWholeInboundCard(text: string): boolean {
   const end = toonBlockEnd(text);
-  return end !== undefined && (end === text.length || DIFF_TRAILER.test(text.slice(end)));
+  if (end === undefined) return false;
+  if (end === text.length) return true;
+  const trailer = DIFF_TRAILER.exec(text.slice(end));
+  if (trailer === null) return false;
+  const [, fence, diff] = trailer;
+  return fence === undefined || (diff !== undefined && !diff.includes(fence));
 }
 
 /**

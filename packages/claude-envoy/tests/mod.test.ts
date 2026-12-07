@@ -1363,7 +1363,11 @@ test.each(literalBodies)(
       async (e) => ({ message: e.message, uuid: e.uuid }),
     )
     expect(await pending).toEqual({ kind: "prompt", uuid })
-    expect(await rowReported(uuid)).toMatchObject({ dispatchMessageId: MESSAGE, wrote: "message" })
+    expect(await rowReported(uuid)).toMatchObject({
+      at: expect.any(Number),
+      dispatchMessageId: MESSAGE,
+      wrote: "message",
+    })
     expect(draft).toEqual(saved)
     expect(
       await promptSubmit(engine, input, async () => {

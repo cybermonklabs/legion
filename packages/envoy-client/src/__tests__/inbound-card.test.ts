@@ -314,6 +314,30 @@ describe("isWholeInboundCard", () => {
     expect(isWholeInboundCard(text)).toBe(false);
   });
 
+  // `humanEditDiffBlock` fences a diff one way: after a blank line, in a fence longer than any
+  // run of backticks in the diff, closed by a fence of the same length. A diff fenced any other
+  // way after a card's TOON block is no trailer `renderInbound` wrote.
+  const edit = editCard(DIFF, false);
+  const fenced = `\n\n\`\`\`diff\n${DIFF}\`\`\``;
+  const block = edit.slice(0, -fenced.length);
+  const misfenced = [
+    ["one line break, then its fenced diff", `${block}\n\`\`\`diff\n${DIFF}\`\`\``],
+    [
+      "a blank line, then a diff fenced with four backticks and closed with three",
+      `${block}\n\n\`\`\`\`diff\n${DIFF}\`\`\``,
+    ],
+    [
+      "a blank line, then a fence of three backticks whose diff holds a line of three and words",
+      `${block}\n\n\`\`\`diff\n${DIFF}\`\`\`\nWhy?\n\`\`\``,
+    ],
+  ] as const;
+  test.each(misfenced)("reads a card followed by %s as no whole card", (_label, text) => {
+    expect(edit).toEndWith(fenced);
+    expect(isWholeInboundCard(`${block}${fenced}`)).toBe(true);
+
+    expect(isWholeInboundCard(text)).toBe(false);
+  });
+
   test("reads text that does not open with a card's head as no whole card", () => {
     expect(isWholeInboundCard("Unsubscribed from ACME-1 by alice")).toBe(false);
     expect(isWholeInboundCard("notice:\n  from: alice\n  message: deploy failed")).toBe(false);
@@ -340,5 +364,13 @@ describe("isInboundCardStart", () => {
     const start = `envoy:\n  from: bob\n  message: build broke\n\nThe log:\n${"line\n".repeat(800)}`;
 
     expect(isInboundCardStart(start)).toBe(false);
+  });
+
+  // A cut keeps at most the first space of the next line's indent, so a line one space in that
+  // goes on with a word is no line of the card's block.
+  test("reads a card's block then a line of one space and a word as no card's start", () => {
+    expect(isInboundCardStart(`${text}\n `)).toBe(true);
+
+    expect(isInboundCardStart(`${text}\n x`)).toBe(false);
   });
 });

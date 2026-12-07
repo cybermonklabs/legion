@@ -812,7 +812,13 @@ function createLink(): SessionLink {
       Date.now() < armed.deadline
     ) {
       armed.uuid = arrived.uuid
-      send({ kind: "append", ...arrived, wrote: "message", dispatchMessageId: recovery.messageId })
+      send({
+        kind: "append",
+        at: Date.now(),
+        ...arrived,
+        wrote: "message",
+        dispatchMessageId: recovery.messageId,
+      })
       const engine = host
       const recorded =
         engine === undefined || recovery.eventId === undefined
