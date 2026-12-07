@@ -11,7 +11,7 @@ import (
 )
 
 func TestGrantLogUsesWorkCapacityAndNeverFallsBackToRequests(t *testing.T) {
-	// Serial: this test deliberately expires a wall-clock database-acquire deadline.
+	// Not parallel: its 100 ms request deadline (context.WithTimeout below) must expire only on the held work pool, and a test beside it can slow the request past that deadline before the pool.
 	ts, bearer, _ := newGrantLogServer(t)
 	period := grantLogPeriod{since: time.Now().Add(-72 * time.Hour), until: time.Now().Add(-48 * time.Hour)}
 	if status, body := ts.grantLog(t, bearer, period.params()); status != http.StatusOK {
