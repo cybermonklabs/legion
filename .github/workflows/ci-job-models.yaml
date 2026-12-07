@@ -52,6 +52,10 @@ on:
           exactly refs/heads/main, the one run whose fuzz part saves its corpus.
         type: string
         default: ''
+    secrets:
+      dispatch_results:
+        description: ci.yaml's DISPATCH_RESULTS, the config of .github/actions/dispatch-results.
+        required: false
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -507,7 +511,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: &dr ${{ secrets.dispatch_results }}
           outcomes: |
             typecheck-plan-workflow=${{ steps.typecheck-plan-workflow.outcome }}
             typecheck-deep=${{ steps.typecheck-deep.outcome }}
@@ -521,7 +525,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             hold-approved=${{ steps.hold-approved.outcome }}
             violate-approved-attestedMerge=${{ steps.violate-approved-attestedMerge.outcome }}
@@ -534,7 +538,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             hold-variant=${{ steps.hold-variant.outcome }}
             violate-variant-oneRetroPerMerge=${{ steps.violate-variant-oneRetroPerMerge.outcome }}
@@ -544,7 +548,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             hold-variant2=${{ steps.hold-variant2.outcome }}
       - name: Report the witnesses leg to Dispatch
@@ -552,7 +556,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             witness-didMerge=${{ steps.witness-didMerge.outcome }}
             witness-didReturnAfterAttestation=${{ steps.witness-didReturnAfterAttestation.outcome }}
@@ -582,7 +586,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             test-gen=${{ steps.test-gen.outcome }}
             typecheck-gen=${{ steps.typecheck-gen.outcome }}
@@ -903,7 +907,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             deep-hold-approved=${{ steps.deep-hold.outcome }}
             deep-violate-approved-attestedMerge=${{ steps.deep-violate-attestedMerge.outcome }}
@@ -917,7 +921,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             deep-hold-variant=${{ steps.deep-hold.outcome }}
             deep-violate-variant-oneRetroPerMerge=${{ steps.deep-violate-oneRetroPerMerge.outcome }}
@@ -927,7 +931,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             deep-hold-variant2=${{ steps.deep-hold.outcome }}
             family-hold-variant2=${{ steps.family-hold.outcome }}
@@ -935,21 +939,21 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             shard-${{ env.TEXT }}-${{ env.SHARD }}=${{ steps.shard.outcome }}
       - if: ${{ !cancelled() && startsWith(matrix.part, 'plan-workflow-corpus-') }}
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             corpus-${{ env.PLAN }}-${{ env.TEXT }}=${{ steps.corpus.outcome }}
       - if: ${{ !cancelled() && matrix.part == 'plan-workflow-simulator-approved' }}
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             sim-hold-approved=${{ steps.sim-hold.outcome }}
             sim-violate-approved-attestedMerge=${{ steps.sim-violate-attestedMerge.outcome }}
@@ -961,7 +965,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             sim-hold-variant=${{ steps.sim-hold.outcome }}
             sim-violate-variant-onlyAllowedStarts=${{ steps.sim-violate-onlyAllowedStarts.outcome }}
@@ -971,6 +975,6 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/dispatch-results
         with:
-          project: INFRA
+          config: *dr
           outcomes: |
             sim-hold-variant2=${{ steps.sim-hold.outcome }}

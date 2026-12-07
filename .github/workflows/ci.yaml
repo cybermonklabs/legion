@@ -868,6 +868,7 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-models.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: formal-models-deep
@@ -883,6 +884,7 @@ jobs:
       checks: write
       id-token: write
     uses: ./.github/workflows/ci-job-models.yaml
+    secrets: *dispatch_results_secret
     with:
       job: model-plan-workflow
       ci-ok-changes: ${{ toJSON(needs.changes) }}
