@@ -1,6 +1,6 @@
 package plan
 
-//ci:reads packages/pi-legion/scripts/skill-scenarios/testdata/whole-plan-refusals.json TestFromBlocksHoldsTheRigsPlanRefusals os.ReadFile (rigRefusalsPath, ../../../pi-legion/scripts/skill-scenarios/testdata)
+//ci:reads packages/contracts/fixtures/whole-plan-refusals.json TestFromBlocksHoldsTheRigsPlanRefusals os.ReadFile (rigRefusalsPath, ../../../contracts/fixtures)
 
 import (
 	"bytes"
@@ -19,7 +19,7 @@ import (
 // repository are. Its other reader is plan-refusal.test.ts, which holds the rig's copy of FromBlocks
 // (packages/pi-legion/scripts/skill-scenarios/plan-refusal.ts) to the same table: the owner-cases
 // scorer counts a run whose plan that copy refuses as a run that wrote no plan.
-const rigRefusalsPath = "../../../pi-legion/scripts/skill-scenarios/testdata/whole-plan-refusals.json"
+const rigRefusalsPath = "../../../contracts/fixtures/whole-plan-refusals.json"
 
 // rigRefusalMarks is, for each cause the table names, words of the error FromBlocks gives for that
 // cause and no other.
@@ -52,11 +52,14 @@ type rigRefusalTable struct {
 // TestFromBlocksHoldsTheRigsPlanRefusals reads each plan of the rig's table with FromBlocks and
 // holds the answer to the table: a plan it names no cause for is taken, and a plan it names a
 // cause for is refused with the error of that cause alone (rigRefusalMarks). Each cause has plans
-// of the table that hold it and plans with it undone, which FromBlocks takes, so a cause FromBlocks
-// stops refusing, or one it refuses another plan for, fails here, and the table and the rig's copy
-// change with it. The test also counts the returns of FromBlocks's own body that refuse a plan and
-// holds the causes the table names to that count: a refusal FromBlocks gains is one the table and
-// the rig's copy do not know, and this test fails until both name it.
+// of the table that hold it and plans with it undone, which FromBlocks takes, so FromBlocks taking
+// a plan of the table the table says it refuses, refusing one the table says it takes, or refusing
+// one for another cause fails here, and the table and the rig's copy change with it. The test also
+// counts the returns of FromBlocks's own body that refuse a plan and holds the causes the table
+// names to that count, so a refusing return that body gains fails here until the table and the
+// rig's copy name its cause. A refusal gained inside a function FromBlocks calls, ParentOf,
+// ParseSteps (through taskOf) or Places, leaves through a return the count already holds, and fails
+// here only where a plan of the table holds it.
 func TestFromBlocksHoldsTheRigsPlanRefusals(t *testing.T) {
 	raw, err := os.ReadFile(rigRefusalsPath)
 	if err != nil {

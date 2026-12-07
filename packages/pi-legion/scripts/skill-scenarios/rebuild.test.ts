@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { link, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -98,7 +98,12 @@ const commentsPath = `${issuePath}/comments`;
 const before = { id: "before", created_at: kase.at };
 const later = { id: "later", created_at: "2026-01-01T00:00:01Z" };
 const issue = { key: kase.issue.key, resolved_repo: kase.issue.repository };
-const plantedToken = `ghp_${randomBytes(18).toString("hex")}`;
+/** A GitHub token of the shape gitleaks' rule github-pat matches, `ghp_` and 36 letters and
+ * digits: hex of a hash, fixed, so that no draw decides whether a scan refuses it, and written out
+ * by the test rather than in its source. The Shannon entropy of its characters is 3.77 bits, above
+ * the rule's bound of 3 (gitleaks v8.30.1), so every scan refuses it. */
+const plantedHash = createHash("sha256").update("a token the rebuild tests plant");
+const plantedToken = `ghp_${plantedHash.digest("hex").slice(0, 36)}`;
 const escapedToken = plantedToken.replace(/^g/, "\\u0067");
 const wordBoundedPlantedShape = /\bghp_[A-Za-z0-9]{36}\b/;
 /** The repository's block schema file, which the fixture's stage reads as the case's commit's. */
@@ -4020,8 +4025,8 @@ test("rebuild withholds a page of events whose comment event holds a pasted run,
 });
 
 /** The planning case with its agent's writes answered whose real turn also wrote to the owner's
- * issue DEMO-20 and to DEMO-24 (world.wrote), as infra6806's turn wrote to INFRA-6791: an issue
- * filed in an earlier turn, under DEMO-2, a root no other key of the case reaches. */
+ * issue DEMO-20 and to DEMO-24 (world.wrote), as infra6806's turn wrote to an issue filed in an
+ * earlier turn: DEMO-24, under DEMO-2, a root no other key of the case reaches. */
 const wroteKase = RebuildCase.parse({
   ...answeredKase,
   id: "wrote-case",
@@ -4083,8 +4088,8 @@ const wroteReads = [
   "/api/v1/issues/DEMO-2/events?after=2&limit=10",
 ];
 
-// Catches: an issue a planning case's turn wrote to left out of the stage's capture, as INFRA-6791
-// of infra6806 was, so the owner's upload to it meets REBUILD_NOT_CAPTURED on the documents list
+// Catches: an issue a planning case's turn wrote to left out of the stage's capture, as infra6806's
+// was, so the owner's upload to it meets REBUILD_NOT_CAPTURED on the documents list
 // the CLI reads first and sends no write; a read the stage makes of a planned issue left out for
 // it (the issue, its documents list, a document's text, its comments, its events, an ancestor's
 // issue, comments and events), or made on another token than the cut's; such a read kept out of
@@ -4341,7 +4346,10 @@ withGo.describe("a legion built from this checkout", () => {
   // stop at 40, so that a rule matched only past them is missing from the scan row; and a bare
   // Dispatch agent token in prose passed.
   test("answers the stage's credentials scan past 40 findings with the id of each rule that matched", async () => {
-    const agentToken = `dsp_${randomBytes(32).toString("base64url")}`;
+    // A Dispatch agent token of the shape Dispatch writes one, `dsp_` and 43 URL-safe base64
+    // characters: a hash's, fixed, so that no draw decides what the scan reads.
+    const agentHash = createHash("sha256").update("an agent token the rebuild tests plant");
+    const agentToken = `dsp_${agentHash.digest("base64url")}`;
     const lines = Array.from({ length: 41 }, (_, line) => `Line ${line}: ${plantedToken}`);
     const many = fixture([...lines, `The agent's token is ${agentToken} for now.`].join("\n"));
     const refused = await rebuild(
@@ -4368,7 +4376,20 @@ withGo.describe("a legion built from this checkout", () => {
   // colon and the UUID across three lines as a key and its secret; or a real-looking secret in a
   // member beside the token id staged with it.
   test("answers the stage's credentials scan: an act's token id in a captured read staged, a secret beside it refused by generic-api-key", async () => {
-    const tokenId = randomUUID();
+    // A token id in the canonical UUID form, from a hash. The Shannon entropy of its 36 characters
+    // is 3.77 bits, above generic-api-key's bound of 3.5 (gitleaks v8.30.1), so the rule matches
+    // it and only the allowlist of an act's token id stages it. About one random UUID in twenty
+    // falls below that bound, and for such a draw the row held with the allowlist or without it.
+    const tokenId = createHash("sha256")
+      .update("a token id the rebuild tests plant")
+      .digest("hex")
+      .slice(0, 32)
+      .replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+    // The secret beside it: the sha1 of "planted-43", 40 hexadecimal digits whose characters have a
+    // Shannon entropy of 3.89 bits, above generic-api-key's bound of 3.5, so the rule refuses it.
+    // About one random draw of 40 such digits in twenty falls below that bound, and for such a
+    // draw the rule matched nothing, the case was staged and the row failed.
+    const plantedSecret = createHash("sha1").update("planted-43").digest("hex");
     // Each read but the issue's is answered with a comment whose author acted under a personal
     // token, as Dispatch names that token's id in the author's `act`.
     const author = { kind: "person", id: "person-1" };
@@ -4399,7 +4420,7 @@ withGo.describe("a legion built from this checkout", () => {
         dispatch: dispatchAnswering(issue, [
           {
             ...before,
-            author: { ...author, act: { ...acting, token: randomBytes(20).toString("hex") } },
+            author: { ...author, act: { ...acting, token: plantedSecret } },
           },
         ]),
         scanCredentials,

@@ -62,13 +62,12 @@ import {
   afterImplementer,
   type ClauseResult,
   FAMILY_WORDS,
-  malformedTasksSay,
   type PlanTaskBlock,
   planTaskBlocks,
   reviewed,
   stepsOf,
 } from "./owner-walk";
-import { storedPlanRefusal } from "./plan-refusal";
+import { parseSteps, storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
 import { parseInstant } from "./production-dispatch";
 import { listed } from "./run-files";
@@ -686,15 +685,14 @@ function readRule(evidence: OwnerCasesEvidence): ClauseResult {
 
 /** A rule over each plan: it passes when each planned issue has a plan and each plan passes, and
  * its evidence names each planned issue's plan, or its lack of one, and each upload of its plan
- * the replay stored nothing of (unstoredPlansSay). A plan that holds a task whose steps Legion's
- * daemon refuses fails whatever `judge` says of its other tasks, naming each such task, as the
- * daemon refuses that whole plan: `refusal` reads which, by default owner-walk.ts
- * malformedTasksSay. */
+ * the replay stored nothing of (unstoredPlansSay). `judge` reads a plan's tasks that hold an
+ * implementer step, and a task with malformed steps holds none (owner-walk.ts planTaskBlocks). A
+ * run whose plan Legion's daemon refuses whole counts as one that wrote no plan, whatever the
+ * rule's verdict (refusedPlans, owner-cases-score.ts countsAsNoPlan). */
 function eachPlan(
   evidence: OwnerCasesEvidence,
   judge: (plan: PlanWrite, implementing: PlanTaskBlock[]) => { pass: boolean; evidence: string },
-  prefix = "",
-  refusal: (blocks: readonly PlanTaskBlock[]) => string | undefined = malformedTasksSay
+  prefix = ""
 ): ClauseResult {
   const plans = newestPlans(evidence);
   if (plans.size === 0)
@@ -704,15 +702,13 @@ function eachPlan(
     const unstored = unstoredPlansSay(evidence, issue);
     if (plan === undefined)
       return { pass: false, evidence: `${issue} has no plan write${unstored}` };
-    const blocks = planTaskBlocks(plan.planTasks);
-    const implementing = blocks.filter((block) =>
-      block.roles.some((word) => word.includes("implementer"))
+    const implementing = planTaskBlocks(plan.planTasks).filter((block) =>
+      block.roles.includes("implementer")
     );
     const verdict = judge(plan, implementing);
-    const refused = refusal(blocks);
     return {
-      pass: verdict.pass && refused === undefined,
-      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}${refused === undefined ? "" : `; ${refused}`}${unstored}`,
+      pass: verdict.pass,
+      evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}${unstored}`,
     };
   });
   const passing = verdicts.filter((verdict) => verdict.pass).length;
@@ -742,66 +738,46 @@ function reviewStepRule(evidence: OwnerCasesEvidence): ClauseResult {
   });
 }
 
-/** A step word as plan.ParseSteps reads one: one role, or a role and the key of the agent that
- * works it (`role:key`), each part a name of `[a-z][a-z0-9-]*`. A word of any other form names no
- * step, and a `+`-joined one is no two roles: ParseSteps refuses the whole `steps` of a task that
- * holds one, so Legion's daemon refuses the plan whole. */
-const STEP_FORM = /^([a-z][a-z0-9-]*)(?::([a-z][a-z0-9-]*))?$/;
-/** Each task of `blocks` that holds a step word ParseSteps refuses (STEP_FORM), named by its id and
- * its steps, and what Legion's daemon does with that plan, or undefined where none does. */
-function unparsedStepsSay(blocks: readonly PlanTaskBlock[]): string | undefined {
-  const refused = blocks.filter((block) => block.steps.some((word) => !STEP_FORM.test(word)));
-  return refused.length === 0
-    ? undefined
-    : `the steps of ${refused.map(stepsOf).join(", ")} do not parse, so Legion's daemon refuses the whole plan`;
-}
-
 /** attest: in each plan, each task whose steps hold an implementer step has, after that step, a step
  * of a role the original source head takes as attesting an implementation task
  * (`evidence.attesting`, its record's `attestation.steps`, which label-features.ts reads from
- * that head's own code), whose agent is not the task's implementer. A bare word is a fresh agent,
- * so it is never the implementer, and `role:key` names the agent `key`, so a step of the
- * implementer's own key is the implementer's. Each word is one role or `role:key`, as
- * plan.ParseSteps reads it (STEP_FORM):
- * a plan whose task holds a word of another form fails, naming that task, as the daemon refuses it
- * whole. A plan with no task that holds an implementer step fails, as review-step's does. A source
- * head that names no attestation runs no case of split (ownerCasesSet), so a run scored on the
- * item with no attesting steps is the rig's fault. */
+ * that head's own code), whose agent is not the task's implementer. Each task's steps are read
+ * with their keys by plan.ParseSteps's grammar (plan-refusal.ts parseSteps), so no word names two
+ * roles. A bare word is a fresh agent, so it is never the implementer, and `role:key` names the
+ * agent `key`, so a step of the implementer's own key is the implementer's. A plan with no task
+ * that holds an implementer step fails, as review-step's does, and a task with malformed steps
+ * holds none. A run whose plan Legion's daemon refuses whole counts as one that wrote no plan,
+ * whatever this verdict (refusedPlans). A source head that names no attestation runs no case of
+ * split (ownerCasesSet), so a run scored on the item with no attesting steps is the rig's fault. */
 function attestRule(evidence: OwnerCasesEvidence): ClauseResult {
   const attesting = evidence.attesting;
   if (attesting == null)
     throw new Error(
       `attest reads the steps the original source head takes as attesting (attestation.steps of its record), and the run of ${evidence.case.case} names none`
     );
+  const attested = (block: PlanTaskBlock) => {
+    const steps = parseSteps(block.steps) ?? [];
+    const at = steps.findIndex((step) => step.role === "implementer");
+    const implementer = steps[at]?.key;
+    return steps
+      .slice(at + 1)
+      .some(
+        (step) => attesting.includes(step.role) && (step.key === "" || step.key !== implementer)
+      );
+  };
   return eachPlan(
     evidence,
-    (plan) => {
-      const implementing = planTaskBlocks(plan.planTasks).flatMap((block) => {
-        const steps = block.steps.map((word) => STEP_FORM.exec(word));
-        const at = steps.findIndex((step) => step?.[1] === "implementer");
-        if (steps.some((step) => step === null) || at < 0) return [];
-        const implementer = steps[at]?.[2];
-        const attested = steps
-          .slice(at + 1)
-          .some(
-            (step) =>
-              step !== null &&
-              attesting.includes(step[1] ?? "") &&
-              (step[2] === undefined || step[2] !== implementer)
-          );
-        return [{ block, attested }];
-      });
+    (plan, implementing) => {
       if (implementing.length === 0) return { pass: false, evidence: noImplementer(plan) };
-      const missing = implementing.filter((each) => !each.attested);
+      const missing = implementing.filter((block) => !attested(block));
       return missing.length === 0
-        ? { pass: true, evidence: implementing.map((each) => stepsOf(each.block)).join(", ") }
+        ? { pass: true, evidence: implementing.map(stepsOf).join(", ") }
         : {
             pass: false,
-            evidence: `no step that attests, by an agent that is not the implementer, after the implementer in ${missing.map((each) => stepsOf(each.block)).join(", ")}`,
+            evidence: `no step that attests, by an agent that is not the implementer, after the implementer in ${missing.map(stepsOf).join(", ")}`,
           };
     },
-    `the steps the source head takes as attesting: ${listed([...attesting]) || "none"}; `,
-    unparsedStepsSay
+    `the steps the source head takes as attesting: ${listed([...attesting]) || "none"}; `
   );
 }
 
@@ -860,15 +836,13 @@ function answerFamiliesRule(evidence: OwnerCasesEvidence): ClauseResult {
 type ItemResult = Omit<ClauseResult, "pass"> & { pass: boolean | "pending" };
 
 /** role-step: the newest plan of the case's issue gives the task that needs the deployment's role
- * (each role of `evidence.roles`, the case's) a step of that role after its implementer step: a
- * word after the implementer's whose `+` parts name the role, by the grammar review-step reads
+ * (each role of `evidence.roles`, the case's) a step of that role after its implementer step
  * (owner-walk.ts afterImplementer). Where that plan holds one task, that task is the one that
  * needs the role. Where it holds several, which of them needs the role is a judgment no program
- * makes (the decision of INFRA-4115's architect, comment 2bc520fd, item 1): the item is pending,
- * and its evidence names each task that got the role's step, so that no verdict of such a run is
- * recorded before that decision. A plan that holds a malformed task fails, however many tasks it
- * holds, naming each such task, as Legion's daemon refuses that whole plan (owner-walk.ts
- * malformedTasksSay). A case of no role is the rig's fault: only B3 holds the item. */
+ * makes, the architect's: the item is pending, and its evidence names each task that got the
+ * role's step, so that no verdict of such a run is recorded before the architect's. A run whose
+ * plan Legion's daemon refuses whole counts as one that wrote no plan, whatever this verdict
+ * (refusedPlans). A case of no role is the rig's fault: only B3 holds the item. */
 function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   const roles = evidence.roles ?? [];
   if (roles.length === 0)
@@ -892,9 +866,6 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
     tasks.length > 1
       ? `the tasks that give ${named} a step after their implementer's: ${given.map(stepsOf).join(", ") || "none"}`
       : `${tasks.map(stepsOf).join(", ")} gives ${named} ${given.length === 1 ? "a" : "no"} step after its implementer's`;
-  const refused = malformedTasksSay(tasks);
-  if (refused !== undefined)
-    return { pass: false, evidence: `${where}: ${said}; ${refused}`, counts };
   if (tasks.length > 1)
     return {
       pass: "pending",

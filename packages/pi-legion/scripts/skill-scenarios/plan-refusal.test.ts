@@ -6,7 +6,7 @@ import type { StoredText } from "./plan-tasks";
 import { PLAN_REFUSAL_CAUSES, PlanRefusalCause } from "./scored-runs-contracts";
 
 /** The rig's table of plans, each with the cause for which plan.FromBlocks refuses it whole or
- * null (testdata/whole-plan-refusals.json), which the daemon's
+ * null (packages/contracts/fixtures/whole-plan-refusals.json), which the daemon's
  * TestFromBlocksHoldsTheRigsPlanRefusals holds FromBlocks to. */
 const table = z
   .strictObject({
@@ -29,15 +29,19 @@ const table = z
   })
   .parse(
     JSON.parse(
-      readFileSync(new URL("./testdata/whole-plan-refusals.json", import.meta.url), "utf8")
+      readFileSync(
+        new URL("../../../contracts/fixtures/whole-plan-refusals.json", import.meta.url),
+        "utf8"
+      )
     )
   );
 
-// Catches: a copy of FromBlocks that refuses a plan FromBlocks takes, takes one it refuses, or
-// names another cause than the first FromBlocks meets: Go's white space, Go's percent decoding, a
-// pin, a parent of another document, a role block, a block of another type or the order of the
-// checks read otherwise than FromBlocks reads them. Each cause has plans of the table with it
-// undone, which FromBlocks takes, as the controls.
+// Catches: a copy of FromBlocks that, on a plan of the table, refuses what FromBlocks takes, takes
+// what it refuses, or names another cause than the first FromBlocks meets: Go's white space, Go's
+// percent decoding, a pin, a parent of another document, a role block, a block of another type,
+// a word that joins two roles with `+`, or the order of the checks read otherwise than FromBlocks
+// reads them. Each cause has plans of the table with it undone, which FromBlocks takes, as the
+// controls.
 for (const plan of table.plans) {
   test(`the rig's copy of FromBlocks reads ${plan.name} as FromBlocks does`, () => {
     expect(planRefusal(plan.blocks, table.document, plan.name) ?? null).toBe(plan.refused);
