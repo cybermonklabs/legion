@@ -25,6 +25,16 @@ listener in.
 180 s per attempt, as ci-budgets.md's Retries note derives. No cache is restored in this job (the
 comment on its setup-go step says why), so every run makes this download.
 
+This step, and the go_work_sum step's check-go-work-sum.sh, carry a limit of their own so that a
+download that runs out fails the step by name, rather than the job's limit cutting it part way.
+
+## The Bun installs' retry
+
+Each `bun install --frozen-lockfile` of the test and tooling-checks jobs is retried like every
+install in this workflow (ci-budgets.md's Retries note), at 180 s per attempt, the bound every Bun
+install of this repository's CI carries (dispatch://INFRA-1545). This install measured 20.70 s cold
+on a pod, against at most 11 s over 180 observations in CI.
+
 ## The download retry helper's test
 
 `.github/scripts/ci-retry.test.sh` measures the floor the rule sets rather than reading it off the
