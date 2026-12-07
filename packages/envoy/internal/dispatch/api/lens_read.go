@@ -98,31 +98,46 @@ type lensFindingRead struct {
 	Visibility string            `json:"visibility" enum:"project,author"`
 }
 
-// riskRead is one risk under a pre-mortem: its address, `dispatch://risk/<uuid>`, its attributes,
-// and the address of each check its prevented_by tuples point at, in the order they were written,
-// empty where no check prevents it. Its three texts are markdown - the pre-mortem conversion fills
-// them from the document's own sections - and each carries its display tree beside it for a
-// caller that sent `Dispatch-Trees: 1` (riskRead.shape), and none otherwise: every tree field is
-// omitempty, so an answer without the header keeps its bytes.
+// riskRead is one risk under a pre-mortem: its address, `dispatch://risk/<uuid>`, its three texts
+// with their trees (riskTexts), and the address of each check its prevented_by tuples point at,
+// in the order they were written, empty where no check prevents it.
 type riskRead struct {
-	Address          string            `json:"address"`
+	Address string `json:"address"`
+	riskTexts
+	PreventedBy []string `json:"prevented_by"`
+	State       string   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility  string   `json:"visibility" enum:"project,author"`
+}
+
+// riskTexts is a risk's three texts - the failure it names, the sign it is seen coming by and
+// what keeps it from happening - which are markdown (the pre-mortem conversion fills them from
+// the document's own sections), each with its display tree beside it for a caller that sent
+// `Dispatch-Trees: 1` and none otherwise: every tree field is omitempty, so an answer without the
+// header keeps its bytes. Every answer that holds a risk embeds it - the lens read's (riskRead),
+// the risk write's (riskWritten) and the pre-mortem conversion's (PremortemRisk) - and
+// encoding/json writes an embedded struct's fields where the struct stands, so each answer's keys
+// keep the order they had as fields of its own.
+type riskTexts struct {
 	Heading          string            `json:"heading"`
 	HeadingTree      model.DisplayTree `json:"heading_tree,omitempty"`
 	EarlyWarning     string            `json:"early_warning"`
 	EarlyWarningTree model.DisplayTree `json:"early_warning_tree,omitempty"`
 	Prevention       string            `json:"prevention"`
 	PreventionTree   model.DisplayTree `json:"prevention_tree,omitempty"`
-	PreventedBy      []string          `json:"prevented_by"`
-	State            string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility       string            `json:"visibility" enum:"project,author"`
 }
 
-// shape registers the risk's three texts with the request's reader, each against the tree field
-// beside it, in the latest mode a stored text that is no body is read in (readDisplayTrees).
-func (risk *riskRead) shape(reader *displayTreeReader) {
-	reader.text(&risk.HeadingTree, risk.Heading)
-	reader.text(&risk.EarlyWarningTree, risk.EarlyWarning)
-	reader.text(&risk.PreventionTree, risk.Prevention)
+// texts walks the risk's three texts, each beside its tree field (textVisit): the one list every
+// answer that holds a risk registers, and the one a write of a risk stores.
+func (risk *riskTexts) texts(visit textVisit) {
+	visitTreeText(visit, &risk.HeadingTree, risk.Heading)
+	visitTreeText(visit, &risk.EarlyWarningTree, risk.EarlyWarning)
+	visitTreeText(visit, &risk.PreventionTree, risk.Prevention)
+}
+
+// shape registers the risk's three texts (texts) with reader, in the latest mode a stored text
+// that is no body is read in (readDisplayTrees).
+func (risk *riskTexts) shape(reader *displayTreeReader) {
+	risk.texts(reader.text)
 }
 
 // lensRead is one lens as the lens read answers it, whole. Its verdict, its kind's words, its
@@ -219,8 +234,8 @@ func (answer *nodeLenses) shape(reader *displayTreeReader) {
 
 // shape registers the lens's stored texts with the request's reader, each against the tree field
 // beside it: its verdict, the words of its kind, each finding's text and each risk's three texts
-// (riskRead.shape). A lens that the read answers twice - on the node and in a chain - shares its
-// kind and its findings between the two, so their fields are registered twice and filled once.
+// (riskTexts.shape). A lens that the read answers twice - on the node and in a chain - shares its
+// kind and its findings between the two, so their fields are registered twice and read once.
 func (lens *lensRead) shape(reader *displayTreeReader) {
 	reader.textOf(&lens.VerdictTree, lens.Verdict)
 	if lens.Kind != nil {

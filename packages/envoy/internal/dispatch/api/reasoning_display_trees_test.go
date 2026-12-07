@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -290,14 +289,8 @@ func requireTextTrees(t *testing.T, what string, answer *httptest.ResponseRecord
 		if !held || json.Unmarshal(raw, &markdown) != nil || markdown != text.markdown {
 			t.Fatalf("%s carries %s at %s, want the text written there, %q: %s", what, raw, at+text.field, text.markdown, answer.Body.String())
 		}
-		got, held := valueAt(t, answer, at+text.field+"_tree")
-		if !held {
-			t.Errorf("%s carries no %s: %s", what, at+text.field+"_tree", answer.Body.String())
-			continue
-		}
-		if want := sameShape(t, pmdoc.DisplayJSON(markdown, pmdoc.DisplayLatest)); !bytes.Equal(got, want) {
-			t.Errorf("%s: %s is\n\t%s\nwant ReadForDisplay's tree of %q\n\t%s", what, at+text.field+"_tree", got, markdown, want)
-		}
+		got, _ := valueAt(t, answer, at+text.field+"_tree")
+		requireTreeOf(t, what+": "+at+text.field+"_tree", got, markdown, pmdoc.DisplayLatest)
 	}
 	for _, field := range empty {
 		if raw, _ := valueAt(t, answer, at+field); string(raw) != "null" {

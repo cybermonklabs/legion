@@ -89,9 +89,15 @@ type goingRequest struct {
 	EndsAt    time.Time         `json:"ends_at"`
 }
 
-// shape registers the question's words with reader, against the tree field beside them.
+// texts walks the question's words beside their tree field (textVisit): the one list the POST's
+// answer registers and its write stores.
+func (request *goingRequest) texts(visit textVisit) {
+	visitTreeText(visit, &request.WordsTree, request.Words)
+}
+
+// shape registers the question's words (texts) with reader.
 func (request *goingRequest) shape(reader *displayTreeReader) {
-	reader.text(&request.WordsTree, request.Words)
+	request.texts(reader.text)
 }
 
 // goingEvent is one stored frame of a run's stream: the frame, and the sequence it holds, which

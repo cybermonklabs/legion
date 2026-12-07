@@ -17,18 +17,26 @@
 // pass reads every stored text, so a new display mode raises pmdoc.DisplayTreeVersion: that raise
 // is what gives the texts stored before the mode existed their trees in it.
 //
-// A result's observed text is the one kind that joined the pass after a version's pass had run:
+// A result's observed text was the first kind to join the pass after a version's pass had run:
 // that pass runs once (fillVersion returns at once for a version openCursor reads as done), so a
 // result recorded before its write stored the tree gets one from this pass only once
 // pmdoc.DisplayTreeVersion is raised again. Until then the first results read of its issue reads
-// the text and stores its tree (api/results.go), the fallback above.
+// the text and stores its tree (api/results.go), the fallback above. The node model's texts in
+// graph_nodes - a risk's, a constraint's, a lens's verdict, a finding's, a run's words and a lens
+// kind's words - joined the pass the same way, so one stored without its tree (written before its
+// write stored trees, or by the lens catalogue's migrations or `envoy-dispatch lens-kind-add`,
+// which store none) gets it from the pass of the next display tree version, and until then from
+// its first read with `Dispatch-Trees: 1` (api's lens read, constraint list and block schema
+// read); no read answers a run's words whole, so those wait for that pass.
 //
 // It is a package of its own for the reason texttrees is: the texts it reads back belong to api
-// (comments, messages, broadcasts, asks, reviews and results), to docs (document versions) and to
-// architecture (component prose), and no one of those three can import the other two. It reads
-// the rows directly, which is also the only way to reach the stored texts no API list answers -
-// a broadcast's body and a direct message's are two of them. It imports docs for one constant,
-// docs.ReviewOrder, the order every read of artifact_reviews in this module takes its rows in.
+// (comments, messages, broadcasts, asks, reviews, results and the node model's texts in
+// graph_nodes), to docs (document versions) and to architecture (component prose), and no one of
+// those three can import the other two. It reads the rows directly, which is also the only way to
+// reach the stored texts no API list answers - a broadcast's body and a direct message's are two
+// of them. It imports docs for one constant, docs.ReviewOrder, the order every read of
+// artifact_reviews in this module takes its rows in, and graphstore and refs for the node store's
+// kinds, attributes and its one test of a finding's id.
 package texttreefill
 
 import (
@@ -38,6 +46,7 @@ import (
 	"log/slog"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -45,8 +54,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -92,16 +103,85 @@ var fillBatch = 1000
 // versions (docs/ledger.go), review reasons (api/reviews.go), a result's observed text
 // (api/results.go) and component prose (architecture/importer.go). The first three are bodies,
 // whose trees are stored in the body mode (texttrees.ModeOfKind).
+//
+// The last six are rows of graph_nodes, each named by the kind the graph addresses it by, whose
+// texts are read in the latest mode: a risk, a constraint, a lens, a run of the command bar (an
+// interaction) and a lens kind, each holding its texts in its row's attributes
+// (nodeTextAttributes; api/reasoning_routes.go, api/constraint_routes.go, api/going.go, and the
+// lens catalogue's migrations and graphstore.AddLensKind), and a finding of a lens, whose text is
+// the newest value of its `text` tuple (findingText; api/reasoning_routes.go).
 const (
-	kindComment   = "comment"
-	kindMessage   = "message"
-	kindBroadcast = "broadcast"
-	kindAsk       = "ask"
-	kindVersion   = "version"
-	kindReview    = "review"
-	kindResult    = "result"
-	kindComponent = "component"
+	kindComment     = "comment"
+	kindMessage     = "message"
+	kindBroadcast   = "broadcast"
+	kindAsk         = "ask"
+	kindVersion     = "version"
+	kindReview      = "review"
+	kindResult      = "result"
+	kindComponent   = "component"
+	kindRisk        = graphstore.KindRisk
+	kindConstraint  = graphstore.KindConstraint
+	kindLens        = graphstore.KindLens
+	kindInteraction = graphstore.KindInteraction
+	kindLensKind    = graphstore.KindLensKind
+	kindFinding     = graphstore.KindLensBlock
 )
+
+// nodeTextAttributes is, for each kind of graph_nodes row that holds stored texts in its
+// attributes, the attributes that hold them: a risk's heading, early warning and prevention, a
+// constraint's standard and reference or its measurement, value and where it was taken (a
+// constraint of the lens catalogue holds its kind's source and that source's reference so), a
+// lens's verdict, and the words of a run and of a lens kind. Each is a text api answers with its
+// tree under `Dispatch-Trees: 1`.
+var nodeTextAttributes = map[string][]string{
+	kindRisk: {graphstore.AttributeHeading, graphstore.AttributeEarlyWarning, graphstore.AttributePrevention},
+	kindConstraint: {
+		graphstore.AttributeStandard, graphstore.AttributeReference,
+		graphstore.AttributeMeasurement, graphstore.AttributeValue, graphstore.AttributeTakenWhere,
+	},
+	kindLens:        {graphstore.AttributeVerdict},
+	kindInteraction: {graphstore.AttributeWords},
+	kindLensKind:    {graphstore.AttributeWords},
+}
+
+// nodeTextHeld is the SQL test that the graph_nodes row node is a row of kind holding a text in
+// at least one of the attributes nodeTextAttributes names for kind: a row holding none, a lens
+// with no verdict among them, is left out as an empty text of any other kind is (storedTexts).
+func nodeTextHeld(kind string) string {
+	held := make([]string, 0, len(nodeTextAttributes[kind]))
+	for _, attribute := range nodeTextAttributes[kind] {
+		held = append(held, `node.attributes->>'`+attribute+`' <> ''`)
+	}
+	return `node.kind = '` + kind + `' and (` + strings.Join(held, ` or `) + `)`
+}
+
+// findingText is the SQL of the text of the finding whose graph_nodes row is node: the newest
+// value of its `text` tuple, and null where that tuple was retracted, as refs' standingText reads
+// a finding's text. The text is a value tuple of the finding's block node and no attribute of its
+// row (graphstore.AttributeText).
+const findingText = `(select case when said.asserted then said.to_id end
+		  from graph_tuples said
+		 where said.from_kind = node.kind and said.from_id = node.id
+		   and said.kind = '` + graphstore.AttributeText + `' and said.to_kind = '` + graphstore.KindValue + `'
+		 order by said.seq desc
+		 limit 1)`
+
+// findingTextHeld is the SQL test that the graph_nodes row node is a finding of a lens - a block
+// node whose id names its lens (graphstore.FindingIDSQL) - whose text holds something.
+var findingTextHeld = `node.kind = '` + refs.BlockNodeKind + `' and ` + graphstore.FindingIDSQL("node.id") +
+	` and ` + findingText + ` <> ''`
+
+// nodeRows is storedTexts' rows of graph_nodes that held tests true of, as the kind of row kind
+// names, each keyed by its id and dated by its made_at, the moment its row was first written.
+func nodeRows(kind, held string) string {
+	return `select node.made_at, '` + kind + `', '', node.id from graph_nodes node where ` + held
+}
+
+// nodeHead is the head (headOfKind) of the graph_nodes rows that held tests true of.
+func nodeHead(held string) string {
+	return `select node.made_at from graph_nodes node
+		 where ` + held + ` and node.made_at < $1 order by node.made_at desc limit $2`
+}
 
 // storedTexts lists every row that holds a stored text as the kind of row it is and the key that
 // reads it back, inside a time range its caller names. It never projects the text itself: the
@@ -111,13 +191,14 @@ const (
 // (headOfKind is where a moment is read).
 //
 // A row whose text is empty is left out: an empty text has no tree and no row to fill
-// (pmdoc.DisplayJSON), so counting it would leave every pass with work it can never finish.
-// Components carry no time of their own - an import replaces a project's whole set - so they are
-// ordered by the import that wrote them, and their key is a pair.
+// (pmdoc.DisplayJSON), so counting it would leave every pass with work it can never finish; a row
+// of graph_nodes is left out where none of its texts holds anything (nodeTextHeld,
+// findingTextHeld). Components carry no time of their own - an import replaces a project's whole
+// set - so they are ordered by the import that wrote them, and their key is a pair.
 //
 // It orders nothing. wholeBatch and restOfBatch are its two uses: the whole of a time range,
 // which a batch takes as it finds it.
-const storedTexts = `
+var storedTexts = `
 	select kind, owner, id from (
 		select created_at, '` + kindComment + `', '', id::text from comments where body <> ''
 		union all
@@ -139,17 +220,29 @@ const storedTexts = `
 		  from components component
 		  join architecture_snapshots snapshot on snapshot.id = component.snapshot_id
 		 where component.prose <> ''
+		union all
+		` + nodeRows(kindRisk, nodeTextHeld(kindRisk)) + `
+		union all
+		` + nodeRows(kindConstraint, nodeTextHeld(kindConstraint)) + `
+		union all
+		` + nodeRows(kindLens, nodeTextHeld(kindLens)) + `
+		union all
+		` + nodeRows(kindInteraction, nodeTextHeld(kindInteraction)) + `
+		union all
+		` + nodeRows(kindLensKind, nodeTextHeld(kindLensKind)) + `
+		union all
+		` + nodeRows(kindFinding, findingTextHeld) + `
 	) stored (created_at, kind, owner, id)
 `
 
 // headOfKind is the moment each of the newest fillBatch stored texts of one kind written before
 // the cursor was written. The moment is all it answers: the keys of the rows a batch takes come
-// from wholeBatch, so a key read here would be a key read twice and eight batches of them sorted
-// for nothing. One statement a kind rather than one over the union above, for two reasons: a
-// kind's newest-first key is its own - the reviews' is docs.ReviewOrder, the order their events
+// from wholeBatch, so a key read here would be a key read twice and fourteen batches of them
+// sorted for nothing. One statement a kind rather than one over the union above, for two reasons:
+// a kind's newest-first key is its own - the reviews' is docs.ReviewOrder, the order their events
 // committed, because artifact_reviews.created_at is its transaction's start and its id is random
 // (api's TestEveryReviewReadOrdersByReviewOrder holds every read of that table in the module to
-// it) - and each statement then sorts one table's rows rather than an eight-way union's.
+// it) - and each statement then sorts one kind's rows rather than a fourteen-way union's.
 //
 // What the heads decide is only where to cut. The batch itself is wholeBatch, every stored text
 // in the range the cut opens, so a kind whose head is ordered by something other than time
@@ -176,6 +269,12 @@ var headOfKind = map[string]string{
 		  join architecture_snapshots snapshot on snapshot.id = component.snapshot_id
 		 where component.prose <> '' and snapshot.imported_at < $1
 		 order by snapshot.imported_at desc limit $2`,
+	kindRisk:        nodeHead(nodeTextHeld(kindRisk)),
+	kindConstraint:  nodeHead(nodeTextHeld(kindConstraint)),
+	kindLens:        nodeHead(nodeTextHeld(kindLens)),
+	kindInteraction: nodeHead(nodeTextHeld(kindInteraction)),
+	kindLensKind:    nodeHead(nodeTextHeld(kindLensKind)),
+	kindFinding:     nodeHead(findingTextHeld),
 }
 
 // wholeBatch is every stored text from the batch's cut moment up to the cursor. It and the heads
@@ -184,11 +283,11 @@ var headOfKind = map[string]string{
 // included, so the cursor can move past that moment knowing nothing at it was left behind. A
 // cursor that moved to a moment it had only half covered would strand the other half, and one
 // that stopped short of a moment whose rows fill a whole batch would never move at all.
-const wholeBatch = storedTexts + ` where created_at < $1 and created_at >= $2`
+var wholeBatch = storedTexts + ` where created_at < $1 and created_at >= $2`
 
 // restOfBatch is wholeBatch with no moment to cut at: every stored text left under the cursor,
 // which is what the last batch takes once every kind's head came back shorter than a batch.
-const restOfBatch = storedTexts + ` where created_at < $1`
+var restOfBatch = storedTexts + ` where created_at < $1`
 
 // Run fills the display trees of the stored texts that have none at this build's display parser
 // version, and keeps the table to the two newest versions, once an aligned hour across every
@@ -451,7 +550,9 @@ func textsOf(ctx context.Context, fill *store.Pool, found []candidate) ([]texttr
 }
 
 // textsOfKind reads back the stored texts of one kind of row by key. A row a delete took between
-// the batch's listing and this read is simply absent, and so is the text it held.
+// the batch's listing and this read is simply absent, and so is the text it held. A row of
+// graph_nodes answers each of its texts that holds something: each attribute nodeTextAttributes
+// names for its kind, or a finding's text (findingText).
 func textsOfKind(ctx context.Context, fill *store.Pool, kind string, owners, ids []string) ([]string, error) {
 	switch kind {
 	case kindComment:
@@ -473,6 +574,20 @@ func textsOfKind(ctx context.Context, fill *store.Pool, kind string, owners, ids
 		`, owners, ids)
 	case kindAsk:
 		return askTexts(ctx, fill, ids)
+	case kindRisk, kindConstraint, kindLens, kindInteraction, kindLensKind:
+		return textColumn(ctx, fill, kind, `
+			select held.value from graph_nodes node
+			 cross join lateral jsonb_each_text(node.attributes) held
+			 where node.kind = $1 and node.id = any($2::text[]) and held.key = any($3::text[]) and held.value <> ''
+		`, kind, ids, nodeTextAttributes[kind])
+	case kindFinding:
+		return textColumn(ctx, fill, kind, `
+			select finding.said from (
+				select `+findingText+` as said from graph_nodes node
+				 where node.kind = '`+refs.BlockNodeKind+`' and node.id = any($1::text[])
+			) finding
+			 where finding.said <> ''
+		`, ids)
 	}
 	return nil, fmt.Errorf("read the stored texts of %q: no such kind of row", kind)
 }

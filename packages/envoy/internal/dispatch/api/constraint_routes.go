@@ -97,30 +97,22 @@ type constraintRead struct {
 	Visibility      string            `json:"visibility" enum:"project,author"`
 }
 
-// shape registers each field of its shape the constraint holds with reader - the request's own
-// for the list, one that reads each text where it stands for the write's answer (shapeBuilt) -
-// each against the tree field beside it, in the latest mode a stored text that is no body is read
-// in. A field it holds none of, null, registers nothing and carries no tree.
-func (constraint *constraintRead) shape(reader *displayTreeReader) {
-	reader.textOf(&constraint.StandardTree, constraint.Standard)
-	reader.textOf(&constraint.ReferenceTree, constraint.Reference)
-	reader.textOf(&constraint.MeasurementTree, constraint.Measurement)
-	reader.textOf(&constraint.ValueTree, constraint.Value)
-	reader.textOf(&constraint.TakenWhereTree, constraint.TakenWhere)
+// texts walks each field of its shape the constraint holds, each beside its tree field, in the
+// order the shape names them (textVisit): the one list its shape registers and its write stores.
+// A field it holds none of, null, is visited nowhere and carries no tree.
+func (constraint *constraintRead) texts(visit textVisit) {
+	visitTreeTextOf(visit, &constraint.StandardTree, constraint.Standard)
+	visitTreeTextOf(visit, &constraint.ReferenceTree, constraint.Reference)
+	visitTreeTextOf(visit, &constraint.MeasurementTree, constraint.Measurement)
+	visitTreeTextOf(visit, &constraint.ValueTree, constraint.Value)
+	visitTreeTextOf(visit, &constraint.TakenWhereTree, constraint.TakenWhere)
 }
 
-// writtenTexts is each field of its shape the constraint holds, in the order the shape names
-// them: the texts its write stores the trees of. A shape holds three fields at most.
-func (constraint *constraintRead) writtenTexts() []string {
-	texts := make([]string, 0, 3)
-	for _, field := range [...]*string{
-		constraint.Standard, constraint.Reference, constraint.Measurement, constraint.Value, constraint.TakenWhere,
-	} {
-		if field != nil {
-			texts = append(texts, *field)
-		}
-	}
-	return texts
+// shape registers each text the constraint holds (texts) with reader - the request's own for the
+// list, one that reads each text where it stands for the write's answer (shapeBuilt) - in the
+// latest mode a stored text that is no body is read in.
+func (constraint *constraintRead) shape(reader *displayTreeReader) {
+	constraint.texts(reader.text)
 }
 
 // issueConstraints is the constraints under one issue, in the order they were written there.
@@ -219,9 +211,10 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	}
 	// The answer reads its texts where they stand, as a write's own answer does, before the write
 	// stores their trees behind its commit, so for a caller that asked for the trees the store
-	// finds those readings in the process's cache (priorityAnswer).
+	// finds those readings in the process's cache (priorityAnswer). Both take the texts from the
+	// one walk of the answer (constraintRead.texts).
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
-	s.storeDisplayTrees(ctx, id, answer.writtenTexts()...)
+	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }
 

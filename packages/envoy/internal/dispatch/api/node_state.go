@@ -580,25 +580,22 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
-	for _, target := range targets {
-		// A node its loader answers none of - a block no version holds now - is no node of the
-		// graph, and the read leaves it out as every read of the graph does.
-		if node, found := resolved[target]; found {
-			proposed := proposedNode{Node: node.Node}
-			if node.Excerpt != nil {
-				proposed.Excerpt = &graphExcerptRead{GraphExcerpt: *node.Excerpt}
-			}
-			read.Nodes = append(read.Nodes, proposed)
-		}
-	}
 	// An excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
 	// where it stands (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an
-	// issue's references read reads a row's name (referenceLinkReads).
-	shapeBuilt(wantsDisplayTrees(r), func(trees *displayTreeReader) {
-		for _, proposed := range read.Nodes {
-			if excerpt := proposed.Excerpt; excerpt != nil {
-				trees.textIn(graphTextMode(proposed.Node), &excerpt.TextTree, excerpt.Text)
+	// issue's references read reads a row's name (referenceLinkReads). Each excerpt stands on the
+	// heap, so its field stays where it is registered however the list grows after it.
+	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
+	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+		for _, target := range targets {
+			// A node its loader answers none of - a block no version holds now - is no node of the
+			// graph, and the read leaves it out as every read of the graph does.
+			if node, found := resolved[target]; found {
+				proposed := proposedNode{Node: node.Node}
+				if node.Excerpt != nil {
+					proposed.Excerpt = &graphExcerptRead{GraphExcerpt: *node.Excerpt}
+					reader.textIn(graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text)
+				}
+				read.Nodes = append(read.Nodes, proposed)
 			}
 		}
 	})

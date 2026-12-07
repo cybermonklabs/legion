@@ -97,48 +97,33 @@ type PremortemLens struct {
 }
 
 // PremortemRisk is one risk a conversion writes under the lens: its number in the document, its
-// address (null on a dry run), its heading, early warning and prevention word for word, the
-// addresses of the checks its prevented_by tuples point at, and the reason its entry gave. Each of
-// its three texts carries its display tree beside it for a caller of the route that sent
-// `Dispatch-Trees: 1` (PremortemReport.shape), and none otherwise: every tree field is omitempty,
-// so a report without the header, the command's among them, keeps its bytes.
+// address (null on a dry run), its heading, early warning and prevention word for word, each with
+// its display tree for a caller of the route that sent `Dispatch-Trees: 1` (riskTexts,
+// PremortemReport.shape), the addresses of the checks its prevented_by tuples point at, and the
+// reason its entry gave. A report without the header, the command's among them, keeps its bytes.
 type PremortemRisk struct {
-	Number           int               `json:"number"`
-	Address          *string           `json:"address"`
-	Heading          string            `json:"heading"`
-	HeadingTree      model.DisplayTree `json:"heading_tree,omitempty"`
-	EarlyWarning     string            `json:"early_warning"`
-	EarlyWarningTree model.DisplayTree `json:"early_warning_tree,omitempty"`
-	Prevention       string            `json:"prevention"`
-	PreventionTree   model.DisplayTree `json:"prevention_tree,omitempty"`
-	PreventedBy      []string          `json:"prevented_by"`
-	Reason           string            `json:"reason"`
+	Number  int     `json:"number"`
+	Address *string `json:"address"`
+	riskTexts
+	PreventedBy []string `json:"prevented_by"`
+	Reason      string   `json:"reason"`
 }
 
-// shape registers the lens's verdict and the three texts of each risk of the report with reader,
-// each against the tree field beside it, as the lens read registers a lens's own (lensRead.shape).
-func (report *PremortemReport) shape(reader *displayTreeReader) {
-	reader.textOf(&report.Lens.VerdictTree, report.Lens.Verdict)
+// texts walks the lens's verdict, where the report holds one, and the three texts of each risk of
+// the report (riskTexts.texts), each beside its tree field, in the report's order (textVisit):
+// the one list its shape registers and a conversion that committed its writes stores
+// (convertPremortemRoute).
+func (report *PremortemReport) texts(visit textVisit) {
+	visitTreeTextOf(visit, &report.Lens.VerdictTree, report.Lens.Verdict)
 	for index := range report.Risks {
-		risk := &report.Risks[index]
-		reader.text(&risk.HeadingTree, risk.Heading)
-		reader.text(&risk.EarlyWarningTree, risk.EarlyWarning)
-		reader.text(&risk.PreventionTree, risk.Prevention)
+		report.Risks[index].texts(visit)
 	}
 }
 
-// writtenTexts is the lens's verdict, where the report holds one, and each text of each risk of
-// the report, in the report's order: the texts a conversion that committed its writes stores the
-// trees of (convertPremortemRoute).
-func (report *PremortemReport) writtenTexts() []string {
-	texts := make([]string, 0, 1+3*len(report.Risks))
-	if report.Lens.Verdict != nil {
-		texts = append(texts, *report.Lens.Verdict)
-	}
-	for _, risk := range report.Risks {
-		texts = append(texts, risk.Heading, risk.EarlyWarning, risk.Prevention)
-	}
-	return texts
+// shape registers the report's texts (texts) with reader, as the lens read registers a lens's own
+// (lensRead.shape).
+func (report *PremortemReport) shape(reader *displayTreeReader) {
+	report.texts(reader.text)
 }
 
 // PremortemMapError is a map the conversion refuses, naming the entry: its position in the map,
@@ -717,7 +702,8 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	for _, risk := range document.risks {
 		id, prevention := uuid.NewString(), preventions[risk.number]
 		written := PremortemRisk{
-			Number: risk.number, Heading: risk.heading, EarlyWarning: risk.earlyWarning, Prevention: risk.prevention,
+			Number:      risk.number,
+			riskTexts:   riskTexts{Heading: risk.heading, EarlyWarning: risk.earlyWarning, Prevention: risk.prevention},
 			PreventedBy: make([]string, 0, len(prevention.checks)), Reason: prevention.entry.Reason,
 		}
 		checks := make([]storedEnd, len(prevention.checks))
@@ -955,11 +941,12 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	// The report reads its lens's verdict and its risks' texts where they stand, as a write's own
 	// answer does. A conversion that wrote them then stores their trees behind its commit, so for a
 	// caller that asked for the trees the store finds those readings in the process's cache
-	// (priorityAnswer). A dry run rolled its writes back, and a document converted already wrote
-	// nothing and answers no verdict and no risk, so neither stores a tree.
+	// (priorityAnswer); both take the texts from the one walk of the report (PremortemReport.texts).
+	// A dry run rolled its writes back, and a document converted already wrote nothing and answers
+	// no verdict and no risk, so neither stores a tree.
 	shapeBuilt(wantsDisplayTrees(r), report.shape)
 	if !report.DryRun {
-		s.storeDisplayTrees(ctx, r.PathValue("key"), report.writtenTexts()...)
+		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)
 	}
 	WriteJSON(w, http.StatusOK, report)
 }

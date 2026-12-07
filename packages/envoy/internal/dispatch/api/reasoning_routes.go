@@ -288,9 +288,14 @@ type lensFinding struct {
 	Visibility string            `json:"visibility" enum:"project,author"`
 }
 
-// shape registers the finding's text with reader, against the tree field beside it.
+// texts walks the finding's text beside its tree field (textVisit).
+func (finding *lensFinding) texts(visit textVisit) {
+	visitTreeText(visit, &finding.TextTree, finding.Text)
+}
+
+// shape registers the finding's text (texts) with reader.
 func (finding *lensFinding) shape(reader *displayTreeReader) {
-	reader.text(&finding.TextTree, finding.Text)
+	finding.texts(reader.text)
 }
 
 // lensInvoked is the lens a write invoked: its address, `dispatch://lens/<uuid>`, its kind, the
@@ -312,26 +317,19 @@ type lensInvoked struct {
 	Findings    []lensFinding     `json:"findings"`
 }
 
-// shape registers the lens's verdict and each finding's text with reader, each against the tree
-// field beside it.
-func (lens *lensInvoked) shape(reader *displayTreeReader) {
-	reader.textOf(&lens.VerdictTree, lens.Verdict)
+// texts walks the lens's verdict, where it holds one, and each finding's text (lensFinding.texts),
+// each beside its tree field, in order (textVisit): the one list its shape registers and its write
+// stores.
+func (lens *lensInvoked) texts(visit textVisit) {
+	visitTreeTextOf(visit, &lens.VerdictTree, lens.Verdict)
 	for index := range lens.Findings {
-		lens.Findings[index].shape(reader)
+		lens.Findings[index].texts(visit)
 	}
 }
 
-// writtenTexts is the lens's verdict, where it holds one, and each finding's text, in order: the
-// texts its write stores the trees of.
-func (lens *lensInvoked) writtenTexts() []string {
-	texts := make([]string, 0, 1+len(lens.Findings))
-	if lens.Verdict != nil {
-		texts = append(texts, *lens.Verdict)
-	}
-	for _, finding := range lens.Findings {
-		texts = append(texts, finding.Text)
-	}
-	return texts
+// shape registers the lens's texts (texts) with reader.
+func (lens *lensInvoked) shape(reader *displayTreeReader) {
+	lens.texts(reader.text)
 }
 
 // newLens is the lens id of the catalogue kind whose id is kind, invoked on the node on, at the
@@ -531,9 +529,10 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 	}
 	// The answer reads its texts where they stand, as a write's own answer does, before the write
 	// stores their trees behind its commit, so for a caller that asked for the trees the store
-	// finds those readings in the process's cache (priorityAnswer).
+	// finds those readings in the process's cache (priorityAnswer). Both take the texts from the
+	// one walk of the answer (lensInvoked.texts).
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
-	s.storeDisplayTrees(ctx, id, answer.writtenTexts()...)
+	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
@@ -617,9 +616,9 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := findingWritten(written[0], input.Text)
 	// The answer reads its text where it stands before the write stores its tree behind its
-	// commit, as invokeLens does.
+	// commit, both from the one walk of the answer (lensFinding.texts), as invokeLens does.
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
-	s.storeDisplayTrees(ctx, answer.ID, input.Text)
+	s.storeDisplayTrees(ctx, answer.ID, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
@@ -646,33 +645,18 @@ type riskInput struct {
 }
 
 // riskWritten is the risk a write wrote: its address, `dispatch://risk/<uuid>`, the lens it
-// stands under, its attributes, and the checks that prevent it, by address. Each of its three
-// texts carries its display tree beside it for a caller that sent `Dispatch-Trees: 1`
-// (riskWritten.shape), and none otherwise: every tree field is omitempty, so an answer without the
-// header keeps its bytes.
+// stands under, its three texts with their trees (riskTexts), and the checks that prevent it, by
+// address.
 type riskWritten struct {
-	Address          string            `json:"address"`
-	ID               string            `json:"id"`
-	Lens             string            `json:"lens"`
-	Heading          string            `json:"heading"`
-	HeadingTree      model.DisplayTree `json:"heading_tree,omitempty"`
-	EarlyWarning     string            `json:"early_warning"`
-	EarlyWarningTree model.DisplayTree `json:"early_warning_tree,omitempty"`
-	Prevention       string            `json:"prevention"`
-	PreventionTree   model.DisplayTree `json:"prevention_tree,omitempty"`
-	PreventedBy      []string          `json:"prevented_by"`
-	Author           *reasoningAuthor  `json:"author"`
-	CreatedAt        time.Time         `json:"created_at"`
-	State            string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility       string            `json:"visibility" enum:"project,author"`
-}
-
-// shape registers the risk's three texts with reader, each against the tree field beside it, as
-// a risk the lens read answers registers its own (riskRead.shape).
-func (risk *riskWritten) shape(reader *displayTreeReader) {
-	reader.text(&risk.HeadingTree, risk.Heading)
-	reader.text(&risk.EarlyWarningTree, risk.EarlyWarning)
-	reader.text(&risk.PreventionTree, risk.Prevention)
+	Address string `json:"address"`
+	ID      string `json:"id"`
+	Lens    string `json:"lens"`
+	riskTexts
+	PreventedBy []string         `json:"prevented_by"`
+	Author      *reasoningAuthor `json:"author"`
+	CreatedAt   time.Time        `json:"created_at"`
+	State       string           `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility  string           `json:"visibility" enum:"project,author"`
 }
 
 // writeRisk is POST /api/v1/issues/{key}/risks: one risk under a lens of the issue, with its
@@ -765,14 +749,15 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	node := written[0]
 	answer := riskWritten{
 		Address: refs.StoreRef(graphstore.KindRisk, id), ID: id, Lens: cmp.Or(lens.Ref, input.Lens),
-		Heading: input.Heading, EarlyWarning: input.EarlyWarning, Prevention: input.Prevention,
+		riskTexts:   riskTexts{Heading: input.Heading, EarlyWarning: input.EarlyWarning, Prevention: input.Prevention},
 		PreventedBy: preventedBy, Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
 	// The answer reads its texts where they stand, as a write's own answer does, before the write
 	// stores their trees behind its commit, so for a caller that asked for the trees the store
-	// finds those readings in the process's cache (priorityAnswer).
+	// finds those readings in the process's cache (priorityAnswer). Both take the texts from the
+	// one walk of a risk's texts (riskTexts.texts).
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
-	s.storeDisplayTrees(ctx, id, input.Heading, input.EarlyWarning, input.Prevention)
+	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }

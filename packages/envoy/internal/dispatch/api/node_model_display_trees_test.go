@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -14,9 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// nodeModelNodes is one node of each kind the node model added, written as alice through the
-// routes, each holding markdown in its text, beside one comment of hers: a lens with a verdict and
-// a finding, a pre-mortem with a risk under it, a constraint and a run of the command bar.
+// nodeModelNodes is a lens with a verdict and a finding, a pre-mortem with a risk under it, a
+// constraint and a run of the command bar, written as alice through the routes, each holding
+// markdown in its text, beside one comment of hers whose first line holds an HTML comment, which
+// the body mode a comment is read in draws as nothing and the latest mode keeps.
 type nodeModelNodes struct {
 	comment         model.Comment
 	lens, premortem lensInvoked
@@ -31,7 +31,7 @@ func writeNodeModelNodes(t *testing.T, rig reasoningRig) nodeModelNodes {
 	t.Helper()
 	linked := "dispatch://" + rig.issue
 	var nodes nodeModelNodes
-	nodes.comment = createThreadComment(t, rig.handler, rig.issue, map[string]any{"body": "Check **this** first, as " + linked + " says."}, "alice")
+	nodes.comment = createThreadComment(t, rig.handler, rig.issue, map[string]any{"body": "Check **this** <!-- aside --> first, as " + linked + " says."}, "alice")
 	nodes.lens = rig.invoke(rig.spec, "trade-off", "alice", map[string]any{
 		"verdict": "Keep **one** region.", "findings": []string{"A second region *doubles* the cost."},
 	})
@@ -110,11 +110,12 @@ func TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	requireTreeInAnswerSchema(t, document, "/api/v1/people/{login}/nodes", "rows.0.title_tree")
 }
 
-// The batched reference read names a node of each kind the node model added by the head of its
-// stored text - a lens's verdict, a risk's heading, a constraint's standard, a run's words - or a
-// lens kind by its words. Both versions answer each such name beside its display tree when, and
-// only when, the request holds `Dispatch-Trees: 1`, under an ETag of its own; a finding, a member
-// of kind block, carries the tree of its whole text instead and none of its name. The emitted
+// The batched reference read names a lens, a risk, a constraint and a run of the command bar by
+// the head of its stored text - a lens's verdict, a risk's heading, a constraint's standard, a
+// run's words - and a lens kind by its words (nameTreeKinds). Both versions answer each such name
+// beside its display tree when, and only when, the request holds `Dispatch-Trees: 1`, and a read
+// of those members alone is answered an ETag of its own with the trees; a finding, a member of
+// kind block, carries the tree of its whole text instead and none of its name. The emitted
 // document declares the name's tree.
 func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
@@ -124,20 +125,12 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 		nodes.lens.Address, nodes.risk.Address, nodes.constraint.Address,
 		"dispatch://" + graphstore.KindInteraction + "/" + nodes.run.ID, "dispatch://" + graphstore.KindLensKind + "/trade-off",
 	}
-	v1 := referenceTargetsOf(append(slices.Clone(named), nodes.finding.Address)...)
-	v2 := strings.Replace(v1, "/api/v1/reference-targets", "/api/v2/reference-targets", 1)
-	for _, target := range []string{v1, v2} {
-		carrying := treesRequest(t, rig.handler, target, true)
-		var read struct {
-			Targets []model.ReferenceTarget `json:"targets"`
-			Items   []model.ReferenceTarget `json:"items"`
-		}
-		if err := json.Unmarshal(carrying.Body.Bytes(), &read); err != nil {
-			t.Fatalf("decode GET %s: %v", target, err)
-		}
-		members := slices.Concat(read.Targets, read.Items)
-		if len(members) != len(named)+1 {
-			t.Fatalf("GET %s answers %d members, want %d: %s", target, len(members), len(named)+1, carrying.Body.String())
+	references := append(slices.Clone(named), nodes.finding.Address)
+	for _, route := range referenceTargetsRoutes {
+		target := route.target(references...)
+		carrying, members, _ := route.read(t, rig.handler, references, listReadOptions{trees: true})
+		if carrying.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, carrying.Code, carrying.Body.String())
 		}
 		for index, member := range members[:len(named)] {
 			if member.Gone {
@@ -149,10 +142,14 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 		if finding := members[len(named)]; finding.Gone || len(finding.TextTree) == 0 || len(finding.NameTree) != 0 {
 			t.Errorf("GET %s answers the finding %s as %+v, want its text_tree and no name_tree", target, nodes.finding.Address, finding)
 		}
-		bare := treesRequest(t, rig.handler, target, false)
-		requireNoTrees(t, "GET "+target, bare)
-		if tag := carrying.Header().Get("ETag"); tag == "" || tag == bare.Header().Get("ETag") {
-			t.Errorf("GET %s answers the ETag %q with the trees and %q without them, want two tags", target, tag, bare.Header().Get("ETag"))
+		requireNoTrees(t, "GET "+target, treesRequest(t, rig.handler, target, false))
+		// The finding's text_tree alone sets apart the tags of a read that names it, so the name's
+		// tree is what must set apart the tags of a read of the named members alone.
+		alone := route.target(named...)
+		withTrees := treesRequest(t, rig.handler, alone, true).Header().Get("ETag")
+		withoutTrees := treesRequest(t, rig.handler, alone, false).Header().Get("ETag")
+		if withTrees == "" || withoutTrees == "" || withTrees == withoutTrees {
+			t.Errorf("GET %s answers the ETag %q with the trees and %q without them, want two tags", alone, withTrees, withoutTrees)
 		}
 	}
 
