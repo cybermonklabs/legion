@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The check's migration a, 20261207091011_check_a, adds the table check_a.
+time: 2026-12-07T09:10:17Z
+custom:
+    Issue: INFRA-4116
