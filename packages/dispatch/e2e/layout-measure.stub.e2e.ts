@@ -798,18 +798,19 @@ const redrawingRoute: LayoutRoute = {
 };
 
 // `checkLayout` reads a `reuseWide` route at 1440 and 1920 px by resizing the page it read at the
-// width before, and waits for the page to settle again before it reads (`waitForRouteSettled`).
-// This row holds that wait. Its page's size observer redraws after a resize, and each resized
-// reading must report what it drew, a page `REDRAWN_PAST_PX` wider than the viewport, while no
-// width loaded fresh reports it. A reading taken without the wait reads the page as it was before
-// the redraw, and reports nothing.
+// width before, and before it reads a resized width it waits for the page to settle again
+// (`waitForRouteSettled`) and then for the Inbox number's quiet window (`waitForInboxCountQuiet`),
+// which is the time the page has to redraw for the new width. This row holds that wait. Its
+// page's size observer redraws after a resize, and each resized reading must report what it drew,
+// a page `REDRAWN_PAST_PX` wider than the viewport, while no width loaded fresh reports it. A
+// reading taken without the wait reads the page as it was before the redraw, and reports nothing.
 //
-// The delay. The wait holds the Inbox number's quiet window, 500 ms, before it lets the reading
-// be taken (`waitForRouteSettled`); the page's observer runs in the first frame drawn at the new
+// The delay. `waitForInboxCountQuiet` holds the Inbox number's quiet window, 500 ms, before it
+// lets the reading be taken; the page's observer runs in the first frame drawn at the new
 // width, and the redraw comes 250 ms after it, in an animation frame. So a reading taken after
 // the wait comes about 250 ms after the redraw, and one taken without it - three evaluations
 // after the resize, tens of milliseconds on a quiet runner - about 250 ms before it.
-// SLOW(>=2s): five readings, each after the settle wait's 500 ms window.
+// SLOW(>=2s): five readings, two of them after `waitForInboxCountQuiet`'s 500 ms window.
 test("checkLayout reads a resized width only once the page has redrawn for it @pr", async ({
   page,
 }) => {

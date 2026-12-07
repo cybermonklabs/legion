@@ -420,18 +420,15 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
     const resized = route.reuseWide === true && RESIZED_WIDTHS.has(width) && readItsWidth;
     await page.setViewportSize({ height: HEIGHT, width });
     if (resized) {
-      // The wait a load gets, the route's ready locators on the screen and the Inbox number
-      // unmarked, and then the Inbox number holding one value for its whole window, at least
-      // 500 ms (`waitForInboxCountQuiet`), which a load of a page answered from routes no longer
-      // waits for. That window is the time a page that redraws for the new width - in a size
-      // observer or a `resize` listener - has to draw before the reading. Not `resizeSettled` of
-      // `e2e/frames.ts`, which waits out the new issue page's resize, nor any wait on animation
-      // frames: under the clock pinned above (`setFixedTime`), the page's `requestAnimationFrame`
-      // is Playwright's own timer, which fires every 16 ms, so a frame wait counts its ticks and
-      // no frame the browser draws. The row "checkLayout reads a resized width only once the page
-      // has redrawn for it" of `e2e/layout-measure.stub.e2e.ts` holds this wait: its page's size
-      // observer redraws 250 ms after a resize, and with this wait taken out the row reads each
-      // resized width before that redraw and fails.
+      // `waitForInboxCountQuiet`'s window of at least 500 ms is the time a page that redraws for
+      // the new width - in a size observer or a `resize` listener - has to draw before the
+      // reading. Not `resizeSettled` of `e2e/frames.ts`, which waits out the new issue page's
+      // resize, nor any wait on animation frames: under the clock pinned above (`setFixedTime`),
+      // the page's `requestAnimationFrame` is Playwright's own timer, which fires every 16 ms, so
+      // a frame wait counts its ticks and no frame the browser draws. The row "checkLayout reads
+      // a resized width only once the page has redrawn for it" of `e2e/layout-measure.stub.e2e.ts`
+      // holds this wait: its page's size observer redraws 250 ms after a resize, and with this
+      // wait taken out the row reads each resized width before that redraw and fails.
       await waitForRouteSettled(page, route, requests);
       await waitForInboxCountQuiet(page, requests.inFlight);
     } else {
