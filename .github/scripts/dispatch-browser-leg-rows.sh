@@ -3,7 +3,8 @@
 # that sees every full-lane target's uploaded row lists. It places the target's pinned Bun first
 # on PATH through //bazel/tools:with_tools, as e2e_report_merge does, then runs
 # `packages/dispatch/e2e/tools/leg-rows.ts#usage` over <rows-dir> and <leg>..., unchanged. The tool
-# imports only its own module and Bun's built-ins, so this target needs no workspace install.
+# imports only its own modules, e2e/leg-rows.ts and e2e/tools/workflow-command.ts, and Bun's
+# built-ins, so this target needs no workspace install.
 set -euo pipefail
 
 runfiles=${RUNFILES_DIR:-$0.runfiles}

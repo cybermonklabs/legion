@@ -80,9 +80,15 @@ export function legRowFaults(
       );
     }
   }
+  // The legs that ran each row, and each row a leg ran more than once, with that leg.
   const ranOn = new Map<string, string[]>();
+  const repeatedOnOne: [string, string][] = [];
   for (const leg of legs) {
-    for (const row of new Set(leg.ran)) ranOn.set(row, [...(ranOn.get(row) ?? []), leg.leg]);
+    const seen = new Set<string>();
+    const repeated = new Set<string>();
+    for (const row of leg.ran) (seen.has(row) ? repeated : seen).add(row);
+    for (const row of seen) ranOn.set(row, [...(ranOn.get(row) ?? []), leg.leg]);
+    for (const row of repeated) repeatedOnOne.push([row, leg.leg]);
   }
   const onNoLeg = [...selection].filter((row) => !ranOn.has(row)).sort();
   if (onNoLeg.length > 0) {
@@ -99,16 +105,9 @@ export function legRowFaults(
   }
   // The checks above read each leg's list as a set, so a row one leg lists twice, and no other
   // leg lists, passes them: this one names it with that leg.
-  const repeatedOnOne = legs
-    .flatMap(({ leg, ran }) => {
-      const seen = new Set<string>();
-      const repeated = new Set<string>();
-      for (const row of ran) (seen.has(row) ? repeated : seen).add(row);
-      return [...repeated].map((row): [string, string] => [row, leg]);
-    })
-    .sort(([rowA, legA], [rowB, legB]) =>
-      rowA === rowB ? (legA < legB ? -1 : 1) : rowA < rowB ? -1 : 1
-    );
+  repeatedOnOne.sort(([rowA, legA], [rowB, legB]) =>
+    rowA === rowB ? (legA < legB ? -1 : 1) : rowA < rowB ? -1 : 1
+  );
   if (repeatedOnOne.length > 0) {
     faults.push(
       `${repeatedOnOne.length} rows ran more than once on one leg: ` +

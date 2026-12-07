@@ -110,6 +110,30 @@ test(
   rowLimit("short")
 );
 
+test(
+  "a fault's %, CR and LF are escaped in its ::error line, and the step summary keeps them as they are",
+  async () => {
+    const dir = lists();
+    const odd = JSON.stringify(["chromium", "odd.spec.ts", "100% done\r\nnext line"]);
+    writeFileSync(join(dir, "shard-2.ran.jsonl"), `${selection[1]}\n${odd}\n`);
+    const summary = join(dir, "summary.md");
+    const result = await runBounded({
+      argv: [process.execPath, tool, dir, "shard-1", "shard-2"],
+      env: { GITHUB_STEP_SUMMARY: summary },
+      bound: "short",
+      from: import.meta.url,
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe("");
+    const fault = "1 rows ran that the selection does not hold: [chromium] › odd.spec.ts › ";
+    expect(result.stdout).toBe(
+      `::error title=dispatch-browser leg rows::${fault}100%25 done%0D%0Anext line\n`
+    );
+    expect(readFileSync(summary, "utf8")).toBe(`${fault}100% done\r\nnext line\n\n`);
+  },
+  rowLimit("short")
+);
+
 for (const kind of ["absent", "directory"] as const) {
   test(
     `a ${kind} row list is named instead of comparing a subset`,

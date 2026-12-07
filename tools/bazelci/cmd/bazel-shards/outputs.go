@@ -39,7 +39,7 @@ func plannedJobs(p *shardPlan, run runMode) []plannedJob {
 		})
 	})
 	priority, title := true, true
-	if run.dispatch {
+	if run.mode != "" {
 		switch run.mode {
 		case "all":
 		case "release":
@@ -75,10 +75,7 @@ func plannedJobs(p *shardPlan, run runMode) []plannedJob {
 // (refusal), each empty where there is none.
 func publish(path string, p *shardPlan, run runMode, refusal string) error {
 	var b strings.Builder
-	for _, matrix := range []struct {
-		name    string
-		entries []entry
-	}{{"shard", p.Shard}, {"browser", p.Browser}, {"lint", p.Lint}} {
+	for _, matrix := range p.matrices() {
 		items := []matrixItem{}
 		for _, e := range matrix.entries {
 			items = append(items, matrixItem{Entry: e.Entry, Architecture: e.Architecture, RunsOn: e.RunsOn})
@@ -87,7 +84,7 @@ func publish(path string, p *shardPlan, run runMode, refusal string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(&b, "%s=%s\n", matrix.name, raw)
+		fmt.Fprintf(&b, "%s=%s\n", matrix.job, raw)
 	}
 	for _, job := range plannedJobs(p, run) {
 		fmt.Fprintf(&b, "%s_planned=%t\n", job.output, job.planned)

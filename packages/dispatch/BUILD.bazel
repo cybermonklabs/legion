@@ -722,6 +722,7 @@ sh_binary(
     data = [
         "e2e/leg-rows.ts",
         "e2e/tools/leg-rows.ts",
+        "e2e/tools/workflow-command.ts",
         "//:bazel_pins",
         "//bazel/tools:with_tools",
     ] + _LEG_ROWS_TOOLS.data,

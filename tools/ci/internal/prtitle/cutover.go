@@ -89,10 +89,10 @@ func (r *Repairer) openPulls(ctx context.Context) ([]pullRequest, error) {
 	}
 }
 
-// unanswered names, for an Incomplete line, an outcome whose request GitHub did not answer: an
-// error, or a stop at the budget's floor.
+// unanswered names, for an Incomplete line, an outcome whose request GitHub did not answer
+// (Outcome.Unanswered).
 func unanswered(out Outcome) (string, bool) {
-	if out.Result != Error && out.Result != Budget {
+	if !out.Unanswered() {
 		return "", false
 	}
 	return fmt.Sprintf("#%d: %s: %s", out.PullRequest, out.Result, out.Reason), true

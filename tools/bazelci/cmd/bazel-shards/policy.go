@@ -42,18 +42,16 @@ func readRunPolicy(name, path string) (runPolicy, error) {
 		return runPolicy{}, nil
 	case "workflow_dispatch":
 		return readDispatchPolicy(path)
-	case "pull_request":
-		if _, err := readPullRequestEvent(name, path); err != nil {
-			return runPolicy{}, err
-		}
-		return runPolicy{pullRequest: true, holdBack: true}, nil
-	case "pull_request_review":
+	case "pull_request", "pull_request_review":
 	default:
 		return runPolicy{}, fmt.Errorf("unsupported run policy event %q", name)
 	}
 	event, err := readPullRequestEvent(name, path)
 	if err != nil {
 		return runPolicy{}, err
+	}
+	if name == "pull_request" {
+		return runPolicy{pullRequest: true, holdBack: true}, nil
 	}
 	large := false
 	for _, label := range event.PullRequest.Labels {
@@ -142,11 +140,17 @@ var releaseSources = []string{"dispatch-two-builds", "lint"}
 // normalized mode the changes job's admission (.github/scripts/ci-request.sh) or replacement
 // selector (.github/scripts/ci-replacement.sh) published, which is all, request, release,
 // replacement, deep or refused, and the job it names: the source job in a request or an off-main
-// deep request, no job on main's deep dispatch, and the lost unit in a replacement.
+// deep request, no job on main's deep dispatch, and the lost unit in a replacement. Off a
+// workflow_dispatch both are empty, and on one the mode never is.
 type runMode struct {
-	dispatch bool
-	mode     string
-	job      string
+	mode string
+	job  string
+}
+
+// replays says whether the run is a replacement of a unit but changes, which replays the replaced
+// run's plan (--replaces-plan) for its unit; a replacement of changes plans the whole run again.
+func (r runMode) replays() bool {
+	return r.mode == "replacement" && r.job != "changes"
 }
 
 // readRunMode checks the dispatch flags against the event, before any query: --dispatch-mode is
@@ -165,25 +169,19 @@ func readRunMode(event, mode, job, replaces, previous string) (runMode, error) {
 	if replaces != "" && mode != "replacement" {
 		return runMode{}, fmt.Errorf("--replaces-plan is a replacement's, and the dispatch's mode is %q", mode)
 	}
+	if err := checkDispatchMode(mode, job); err != nil {
+		return runMode{}, err
+	}
 	switch mode {
-	case "all", "release":
-		if job != "" {
-			return runMode{}, fmt.Errorf("a dispatch of %s names no job, and --requested-job is %q", mode, job)
-		}
-		if mode == "release" && previous == "" {
+	case "release":
+		if previous == "" {
 			return runMode{}, fmt.Errorf("the release comparison takes the previous build as --two-builds-previous")
 		}
 	case "request":
-		if job == "" {
-			return runMode{}, fmt.Errorf("a request takes its source job as --requested-job")
-		}
 		if previous != "" {
 			return runMode{}, fmt.Errorf("a request of %s takes no --two-builds-previous: the release comparison names no job", job)
 		}
 	case "replacement":
-		if !replacementUnit(job) {
-			return runMode{}, fmt.Errorf("a replacement takes its lost unit as --requested-job: shard:<entry>, browser:<entry>, lint:<entry>, browser-report, priority-conflicts or changes, not %q", job)
-		}
 		if job == "changes" && replaces != "" {
 			return runMode{}, fmt.Errorf("a replacement of changes plans the whole run again, and takes no --replaces-plan")
 		}
@@ -193,11 +191,33 @@ func readRunMode(event, mode, job, replaces, previous string) (runMode, error) {
 		if previous != "" {
 			return runMode{}, fmt.Errorf("a replacement takes no --two-builds-previous: it replays the replaced run's")
 		}
+	}
+	return runMode{mode: mode, job: job}, nil
+}
+
+// checkDispatchMode checks a workflow_dispatch's mode and the job it names, as plan and
+// report-skips both read them: all and release name no job, a request names its source job, a
+// replacement its lost unit (replacementUnit), and deep and refused are taken with or without a
+// job; any other mode is refused. Each reader then checks its own flags against the mode.
+func checkDispatchMode(mode, job string) error {
+	switch mode {
+	case "all", "release":
+		if job != "" {
+			return fmt.Errorf("a dispatch of %s names no job, and --requested-job is %q", mode, job)
+		}
+	case "request":
+		if job == "" {
+			return fmt.Errorf("a request takes its source job as --requested-job")
+		}
+	case "replacement":
+		if !replacementUnit(job) {
+			return fmt.Errorf("a replacement takes its lost unit as --requested-job: shard:<entry>, browser:<entry>, lint:<entry>, browser-report, priority-conflicts or changes, not %q", job)
+		}
 	case "deep", "refused":
 	default:
-		return runMode{}, fmt.Errorf("a workflow_dispatch takes --dispatch-mode all, request, release, replacement, deep or refused, not %q", mode)
+		return fmt.Errorf("a workflow_dispatch takes --dispatch-mode all, request, release, replacement, deep or refused, not %q", mode)
 	}
-	return runMode{dispatch: true, mode: mode, job: job}, nil
+	return nil
 }
 
 // replacementUnit says whether unit names a unit a replacement replays: an entry of a matrix as
@@ -215,10 +235,10 @@ func replacementUnit(unit string) bool {
 // source job's pattern sets, the release comparison only those of dispatch-two-builds and lint,
 // and every other mode the event's policy.
 func (r runMode) policy(event runPolicy) runPolicy {
-	switch {
-	case r.dispatch && r.mode == "request":
+	switch r.mode {
+	case "request":
 		event.sources = []string{r.job}
-	case r.dispatch && r.mode == "release":
+	case "release":
 		event.sources = releaseSources
 	}
 	return event

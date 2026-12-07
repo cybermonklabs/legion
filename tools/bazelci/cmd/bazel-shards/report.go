@@ -83,7 +83,8 @@ type skipReport struct {
 	event string
 	run   runMode
 
-	// family says the reports read a replacement's family of runs (readFamily).
+	// family says the run is a replacement of a unit but changes (run.replays), whose reports read
+	// its family of runs (readFamily).
 	family bool
 
 	// runs are the runs whose results the reports read: this run first, then, in a family, the
@@ -110,9 +111,6 @@ type resultsRun struct {
 	// until it is read).
 	id int64
 
-	// own says the run is this one.
-	own bool
-
 	// event is the event each of its invocations must name in a family: merge_group for the
 	// replaced run and workflow_dispatch for each replacement; "" outside a family.
 	event string
@@ -132,6 +130,12 @@ type placedGroup struct {
 	entry string
 	group group
 }
+
+// job is the shard job that runs the group, as its results artifact names it.
+func (pg placedGroup) job() string { return "shard-" + pg.entry }
+
+// token is the directory bazel-shards run collects the group's invocation into.
+func (pg placedGroup) token() string { return pg.group.Configuration + "-0000" }
 
 // source is the invocation of one owed group that one run holds complete.
 type source struct {
@@ -188,8 +192,8 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "bazel-shards report-skips: %v\n", err)
 		return 2
 	}
-	r := &skipReport{file: file, event: *eventName, run: run, family: *replacesPlan != "", stdout: stdout, stderr: stderr}
-	own := &resultsRun{own: true}
+	r := &skipReport{file: file, event: *eventName, run: run, family: run.replays(), stdout: stdout, stderr: stderr}
+	own := &resultsRun{}
 	r.runs = []*resultsRun{own}
 	r.plan, err = readPlan(fromWorkingDirectory(*planPath))
 	if err == nil {
@@ -238,33 +242,20 @@ func readReportMode(event, mode, job, replacesPlan string, replacesRun int64, so
 		}
 		return runMode{}, nil
 	}
-	switch mode {
-	case "all", "release":
-		if job != "" {
-			return runMode{}, fmt.Errorf("a dispatch of %s names no job, and --requested-job is %q", mode, job)
+	if err := checkDispatchMode(mode, job); err != nil {
+		return runMode{}, err
+	}
+	run := runMode{mode: mode, job: job}
+	if run.replays() {
+		if replacesPlan == "" || replacesRun <= 0 || !slices.ContainsFunc(sources, func(s familyRun) bool { return s.id == replacesRun }) {
+			return runMode{}, fmt.Errorf("a replacement of %s reads the work its replaced run owes: it takes that run's plan as --replaces-plan, its id as --replaces-run and its results as --source %d=<dir>", job, replacesRun)
 		}
-	case "request":
-		if job == "" {
-			return runMode{}, fmt.Errorf("a request takes its source job as --requested-job")
-		}
-	case "replacement":
-		if !replacementUnit(job) {
-			return runMode{}, fmt.Errorf("a replacement takes its lost unit as --requested-job: shard:<entry>, browser:<entry>, lint:<entry>, browser-report, priority-conflicts or changes, not %q", job)
-		}
-		if job != "changes" {
-			if replacesPlan == "" || replacesRun <= 0 || !slices.ContainsFunc(sources, func(s familyRun) bool { return s.id == replacesRun }) {
-				return runMode{}, fmt.Errorf("a replacement of %s reads the work its replaced run owes: it takes that run's plan as --replaces-plan, its id as --replaces-run and its results as --source %d=<dir>", job, replacesRun)
-			}
-			return runMode{dispatch: true, mode: mode, job: job}, nil
-		}
-	case "deep", "refused":
-	default:
-		return runMode{}, fmt.Errorf("a workflow_dispatch takes --dispatch-mode all, request, release, replacement, deep or refused, not %q", mode)
+		return run, nil
 	}
 	if family {
 		return runMode{}, fmt.Errorf("--replaces-plan, --replaces-run and --source are a replacement's of a unit but changes, and this dispatch is of mode %s, job %q", mode, job)
 	}
-	return runMode{dispatch: true, mode: mode, job: job}, nil
+	return run, nil
 }
 
 // readFamily reads a replacement's family of runs (Decision 36): the replaced run, and every
@@ -319,20 +310,18 @@ func replayOf(own, replaced *shardPlan, unit string) error {
 			own.Head, own.CIBaseSHA, own.RegistryMode, replaced.Head, replaced.CIBaseSHA, replaced.RegistryMode)
 	}
 	job, name, matrix := strings.Cut(unit, ":")
-	for _, m := range []struct {
-		job       string
-		own, want []entry
-	}{{"shard", own.Shard, nil}, {"browser", own.Browser, nil}, {"lint", own.Lint, nil}} {
+	for _, m := range own.matrices() {
+		var want []entry
 		if matrix && m.job == job {
 			e, ok := replaced.entry(job, name)
 			if !ok {
 				return fmt.Errorf("the replaced run's plan holds no %s entry %s, which this run replaces", job, name)
 			}
-			m.want = []entry{e}
+			want = []entry{e}
 		}
-		if !slices.EqualFunc(m.own, m.want, sameWork) {
+		if !slices.EqualFunc(m.entries, want, sameWork) {
 			return fmt.Errorf("this run's plan runs %s entries %s, and the replay of the replaced run's plan for %s runs %s: a replacement runs the lost entry alone, as the replaced run had it",
-				m.job, entryNames(m.own), unit, entryNames(m.want))
+				m.job, entryNames(m.entries), unit, entryNames(want))
 		}
 	}
 	return nil
@@ -469,10 +458,10 @@ func (r *skipReport) report(s skipSuite) error {
 // plan, so a configuration it leaves out is missing evidence.
 func (r *skipReport) absent(s skipSuite) error {
 	switch {
-	case r.run.dispatch && r.run.mode == "request":
+	case r.run.mode == "request":
 		fmt.Fprintf(r.stdout, "bazel-shards report-skips: %s (%s): the request of %s plans no group of it, so it ran no test in this run and has no skip to count\n", s.name, s.configuration, r.run.job)
 		return nil
-	case r.run.dispatch && slices.Contains([]string{"release", "deep", "refused"}, r.run.mode):
+	case slices.Contains([]string{"release", "deep", "refused"}, r.run.mode):
 		fmt.Fprintf(r.stdout, "bazel-shards report-skips: %s (%s): a dispatch of mode %s plans no group of it, so it ran no test in this run and has no skip to count\n", s.name, s.configuration, r.run.mode)
 		return nil
 	case r.family:
@@ -485,7 +474,7 @@ func (r *skipReport) absent(s skipSuite) error {
 
 // describe names the run's event and mode, as a refusal names them.
 func (r *skipReport) describe() string {
-	if r.run.dispatch {
+	if r.run.mode != "" {
 		return fmt.Sprintf("%s (mode %s)", r.event, r.run.mode)
 	}
 	return r.event
@@ -506,7 +495,7 @@ func (r *skipReport) heldBack(s skipSuite) error {
 		return fmt.Errorf("the configuration file runs %s in the %s job, and this report reads the shard jobs' results", c.Name, c.Job)
 	}
 	for _, set := range c.PatternSets {
-		job, _, _ := strings.Cut(set.From, "/")
+		job := sourceJob(set)
 		if r.file.HeldBackSuites[job] == "" {
 			return fmt.Errorf("the plan runs no group of it, and no lane holds back its pattern set from %s, so the plan does not show it held back", set.From)
 		}
@@ -530,8 +519,7 @@ func (r *skipReport) heldBack(s skipSuite) error {
 // or whose build events end before Bazel's last message or on its interruption, holds it
 // incomplete: neither is evidence, and a group that no run holds complete is missing.
 func (r *skipReport) sources(pg placedGroup) ([]source, error) {
-	job := "shard-" + pg.entry
-	token := pg.group.Configuration + "-0000"
+	job, token := pg.job(), pg.token()
 	var found []source
 	var incomplete []string
 	for _, run := range r.runs {
@@ -540,14 +528,14 @@ func (r *skipReport) sources(pg placedGroup) ([]source, error) {
 			continue
 		}
 		dir := filepath.Join(artifact.dir, token)
-		if r.family {
-			if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
-				incomplete = append(incomplete, fmt.Sprintf("%s holds no invocation %s", filepath.Base(artifact.dir), token))
-				continue
-			}
-		}
 		a, err := bep.ReadArtifact(dir)
 		if err != nil {
+			if r.family {
+				if _, statErr := os.Stat(dir); errors.Is(statErr, fs.ErrNotExist) {
+					incomplete = append(incomplete, fmt.Sprintf("%s holds no invocation %s", filepath.Base(artifact.dir), token))
+					continue
+				}
+			}
 			return nil, fmt.Errorf("%s, the newest attempt's results of %s, holds no invocation %s the reader takes: %w", filepath.Base(artifact.dir), job, token, err)
 		}
 		if err := r.validate(run, pg, artifact, a); err != nil {
@@ -584,8 +572,7 @@ func (r *skipReport) sources(pg placedGroup) ([]source, error) {
 // validate holds one run's invocation of the group to its provenance (sources says what each
 // check is for), and learns this run's id from the first invocation of it read.
 func (r *skipReport) validate(run *resultsRun, pg placedGroup, artifact resultsArtifact, a *bep.Artifact) error {
-	job := "shard-" + pg.entry
-	token := pg.group.Configuration + "-0000"
+	job, token := pg.job(), pg.token()
 	o := a.Manifest.Origin
 	if o.Job != job || o.Attempt != artifact.attempt || o.Invocation != token || o.HeadSHA != r.plan.Head || o.Command != pg.group.Command {
 		return fmt.Errorf("%s: its origin is job %s, attempt %d, invocation %s, head %s and command %s, where its artifact and the plan say job %s, attempt %d, invocation %s, head %s and command %s",
@@ -599,7 +586,7 @@ func (r *skipReport) validate(run *resultsRun, pg placedGroup, artifact resultsA
 	if !r.family {
 		return nil
 	}
-	if run.own && run.id == 0 {
+	if run == r.runs[0] && run.id == 0 {
 		for _, other := range r.runs[1:] {
 			if other.id == o.RunID {
 				return fmt.Errorf("%s: this run's results are of run %d, which --source names as another run of the family", a.Dir, o.RunID)

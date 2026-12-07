@@ -94,6 +94,12 @@ func (o Outcome) with(result Result, reason string) Outcome {
 	return o
 }
 
+// Unanswered says whether GitHub did not answer the outcome's request: an error, or a stop at the
+// budget's floor.
+func (o Outcome) Unanswered() bool {
+	return o.Result == Error || o.Result == Budget
+}
+
 func (o *Outcome) read(run workflowRun) {
 	started := run.RunStartedAt
 	o.Run, o.Attempt, o.Status, o.Conclusion, o.AttemptStartedAt = run.ID, run.RunAttempt, run.Status, run.Conclusion, &started

@@ -1108,7 +1108,7 @@ async function stoppedLeg(
   const rows = join(directory, "e2e", "__tests__");
   mkdirSync(tools, { recursive: true });
   mkdirSync(rows, { recursive: true });
-  for (const name of ["unit-repeat.ts", "unit-repeat-progress.ts"]) {
+  for (const name of ["unit-repeat.ts", "unit-repeat-progress.ts", "workflow-command.ts"]) {
     copyFileSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(tools, name));
   }
   await Bun.write(
@@ -1530,7 +1530,7 @@ driverRow(
     const tools = join(directory, "e2e", "tools");
     mkdirSync(tools, { recursive: true });
     mkdirSync(rows, { recursive: true });
-    for (const name of ["unit-repeat.ts", "unit-repeat-progress.ts"]) {
+    for (const name of ["unit-repeat.ts", "unit-repeat-progress.ts", "workflow-command.ts"]) {
       copyFileSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(tools, name));
     }
     const { scripts } = JSON.parse(

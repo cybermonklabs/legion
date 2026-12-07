@@ -164,7 +164,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	switch {
 	case run.mode == "deep" || run.mode == "refused":
 		p, err = emptyPlan(*root, *base, *registryMode)
-	case run.mode == "replacement" && run.job != "changes":
+	case run.replays():
 		p, err = replay(fromWorkingDirectory(*replacesPlan), run.job, opts)
 		if err == nil {
 			costReplayed(p, file, costs)
@@ -372,10 +372,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		return nil, fmt.Errorf("the pattern sets of %s give no target to run", strings.Join(opts.policy.sources, " and "))
 	}
 
-	byName := map[string]configurations.Configuration{}
-	for _, c := range file.Configurations {
-		byName[c.Name] = c
-	}
+	byName := configurationsByName(file)
 	groupOf := func(name string, labels []string) group {
 		c := byName[name]
 		return group{
@@ -389,22 +386,19 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		}
 	}
 
-	// Each label's cold seconds, and how many labels have no row of their own.
-	costOf := func(c configurations.Configuration, label string) float64 {
-		seconds, listed := opts.cold.cost(c, label)
-		p.LabelCount++
-		if !listed {
-			p.Unlisted++
-		}
-		return seconds
-	}
-
 	if opts.request != "" {
 		// A request's entries: each configuration's own sorted labels, a shard configuration's in
 		// contiguous runs over its architecture's shard entries (share, not place: no label's cold
 		// seconds move another label), each run an entry named after the requested job, the
 		// configuration and the run's number, and a browser or lint configuration whole as run 1.
 		// No other configuration, source, head or run moves a name.
+		requested := func(c configurations.Configuration, n int, labels []string) entry {
+			e := entry{Entry: requestedEntry(opts.request, c.Name, n), Architecture: c.Architecture, RunsOn: runners[c.Architecture], Groups: []group{groupOf(c.Name, labels)}}
+			for _, label := range labels {
+				e.ColdSeconds += p.cost(opts.cold, c, label)
+			}
+			return e
+		}
 		names := sortedKeys(labelsOf)
 		for _, arch := range architectures {
 			for _, name := range names {
@@ -414,11 +408,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 				}
 				for n := 1; n <= opts.shards[arch]; n++ {
 					if mine := share(labelsOf[name], opts.shards[arch], n); len(mine) != 0 {
-						e := entry{Entry: requestedEntry(opts.request, name, n), Architecture: arch, RunsOn: runners[arch], Groups: []group{groupOf(name, mine)}}
-						for _, label := range mine {
-							e.ColdSeconds += costOf(c, label)
-						}
-						p.Shard = append(p.Shard, e)
+						p.Shard = append(p.Shard, requested(c, n, mine))
 					}
 				}
 			}
@@ -429,10 +419,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 				if c.Job == "shard" || jobEntry(c) != job {
 					continue
 				}
-				e := entry{Entry: requestedEntry(opts.request, name, 1), Architecture: c.Architecture, RunsOn: runners[c.Architecture], Groups: []group{groupOf(name, labelsOf[name])}}
-				for _, label := range labelsOf[name] {
-					e.ColdSeconds += costOf(c, label)
-				}
+				e := requested(c, 1, labelsOf[name])
 				if job == "lint" {
 					p.Lint = append(p.Lint, e)
 				} else {
@@ -448,7 +435,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			for _, c := range file.Configurations {
 				if c.Job == "shard" && c.Architecture == arch {
 					for _, label := range labelsOf[c.Name] {
-						items = append(items, item{label: label, configuration: c.Name, seconds: costOf(c, label)})
+						items = append(items, item{label: label, configuration: c.Name, seconds: p.cost(opts.cold, c, label)})
 					}
 				}
 			}
@@ -493,7 +480,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			for _, name := range names {
 				e.Groups = append(e.Groups, groupOf(name, labelsOf[name]))
 				for _, label := range labelsOf[name] {
-					e.ColdSeconds += costOf(byName[name], label)
+					e.ColdSeconds += p.cost(opts.cold, byName[name], label)
 				}
 			}
 			if job == "lint" {
@@ -579,41 +566,53 @@ func replay(replaced, unit string, opts planOptions) (*shardPlan, error) {
 // its label counts, as plan gives the entries it places, so the log and the summary predict a
 // replacement's entry as they do any other. It moves no label.
 func costReplayed(p *shardPlan, file *configurations.File, costs *coldSeconds) {
-	byName := map[string]configurations.Configuration{}
-	for _, c := range file.Configurations {
-		byName[c.Name] = c
-	}
-	for _, entries := range [][]entry{p.Shard, p.Browser, p.Lint} {
-		for i := range entries {
-			for _, g := range entries[i].Groups {
+	byName := configurationsByName(file)
+	for _, m := range p.matrices() {
+		for i := range m.entries {
+			for _, g := range m.entries[i].Groups {
 				for _, label := range g.Labels {
-					seconds, listed := costs.cost(byName[g.Configuration], label)
-					entries[i].ColdSeconds += seconds
-					p.LabelCount++
-					if !listed {
-						p.Unlisted++
-					}
+					m.entries[i].ColdSeconds += p.cost(costs, byName[g.Configuration], label)
 				}
 			}
 		}
 	}
 }
 
+// cost is a label's cold seconds in configuration c, which it counts in the plan's LabelCount,
+// and in its Unlisted where the cold-seconds file has no row of the label.
+func (p *shardPlan) cost(costs *coldSeconds, c configurations.Configuration, label string) float64 {
+	seconds, listed := costs.cost(c, label)
+	p.LabelCount++
+	if !listed {
+		p.Unlisted++
+	}
+	return seconds
+}
+
+// configurationsByName is the file's configurations by name.
+func configurationsByName(file *configurations.File) map[string]configurations.Configuration {
+	byName := map[string]configurations.Configuration{}
+	for _, c := range file.Configurations {
+		byName[c.Name] = c
+	}
+	return byName
+}
+
 // share is entry n (from 1) of the given number of contiguous runs of equal count, the first ones
 // one longer, as bazel/bazel-select.sh's share splits a unit's labels over its legs. A request's
 // shard entries take it, so that no label's cold seconds move another into another entry.
-func share[T any](items []T, entries, n int) []T {
-	used := min(entries, len(items))
+func share(labels []string, entries, n int) []string {
+	used := min(entries, len(labels))
 	if n > used {
 		return nil
 	}
-	base, extra := len(items)/used, len(items)%used
+	base, extra := len(labels)/used, len(labels)%used
 	start := (n-1)*base + min(n-1, extra)
 	length := base
 	if n <= extra {
 		length++
 	}
-	return items[start : start+length]
+	return labels[start : start+length]
 }
 
 // item is one label of one configuration, with its cold seconds.
@@ -795,6 +794,19 @@ func sortedKeys(m map[string][]string) []string {
 // entries is every entry of the plan: the shards, the browser jobs, lint.
 func (p *shardPlan) entries() []entry {
 	return append(append(slices.Clone(p.Shard), p.Browser...), p.Lint...)
+}
+
+// planMatrix is one of a plan's three matrices: the job of ci.yaml whose matrix it is, and its
+// entries.
+type planMatrix struct {
+	job     string
+	entries []entry
+}
+
+// matrices is the plan's three matrices, in the order its outputs and refusals name them: shard,
+// browser, lint.
+func (p *shardPlan) matrices() []planMatrix {
+	return []planMatrix{{"shard", p.Shard}, {"browser", p.Browser}, {"lint", p.Lint}}
 }
 
 // labelsDirectory is the directory of a plan's label files, relative to the plan's directory.

@@ -186,6 +186,33 @@ function callsStatusFunction(expression: string): boolean {
   );
 }
 
+/** The condition GitHub evaluates for an if:: success() where it has none, the if: as written
+ * where it calls a status function, and `success() && (...)` around any other. */
+function effectiveCondition(raw: unknown): string {
+  const condition = conditionExpression(raw);
+  return condition === ""
+    ? "success()"
+    : callsStatusFunction(condition)
+      ? condition
+      : `success() && (${condition})`;
+}
+
+/** The status function `name`, which answers `value`. */
+function statusFunction(name: string, value: boolean): FunctionDefinition {
+  return { name, minArgs: 0, maxArgs: 0, call: () => new data.BooleanData(value) };
+}
+
+/** The four status functions of a job or a step whose earlier work succeeded as `success` says
+ * and failed as `failure` says. */
+function statusFunctions(success: boolean, failure = !success): FunctionDefinition[] {
+  return [
+    statusFunction("success", success),
+    statusFunction("failure", failure),
+    statusFunction("cancelled", false),
+    statusFunction("always", true),
+  ];
+}
+
 interface Need {
   result: "success" | "failure" | "cancelled" | "skipped";
   outputs: Obj;
@@ -203,32 +230,42 @@ function starts(job: Obj, contexts: Obj, ended: Record<string, Need>): boolean {
   const needed = needsOf(job);
   const needs = Object.fromEntries(needed.map((name) => [name, ended[name] ?? null]));
   const results = needed.map((name) => ended[name]?.result);
-  const status = (name: string, value: boolean): FunctionDefinition => ({
-    name,
-    minArgs: 0,
-    maxArgs: 0,
-    call: () => new data.BooleanData(value),
-  });
-  const functions = [
-    status(
-      "success",
-      results.every((result) => result === "success")
-    ),
-    status(
-      "failure",
-      results.some((result) => result === "failure")
-    ),
-    status("cancelled", false),
-    status("always", true),
-  ];
-  const condition = conditionExpression(job.if);
-  const effective =
-    condition === ""
-      ? "success()"
-      : callsStatusFunction(condition)
-        ? condition
-        : `success() && (${condition})`;
-  return truthy(evaluate(effective, { ...contexts, needs }, JOB_IF, functions));
+  const functions = statusFunctions(
+    results.every((result) => result === "success"),
+    results.some((result) => result === "failure")
+  );
+  return truthy(evaluate(effectiveCondition(job.if), { ...contexts, needs }, JOB_IF, functions));
+}
+
+/** The jobs of `jobs` GitHub starts in a run of `contexts`, and how each ended: each job once
+ * every job it needs has ended, when its if: holds, ending as `endOf` says, and a job that does not
+ * start ending skipped. `stuck` is the error of the jobs left when none of them can start. */
+function scheduleJobs(
+  jobs: Obj,
+  contexts: Obj,
+  endOf: (name: string, job: Obj, ended: Record<string, Need>) => Need,
+  stuck: (left: string[]) => string
+): { started: string[]; ended: Record<string, Need> } {
+  const ended: Record<string, Need> = {};
+  const started: string[] = [];
+  let left = Object.keys(jobs);
+  while (left.length > 0) {
+    const ready = left.filter((name) =>
+      needsOf(obj(jobs[name])).every((need) => Object.hasOwn(ended, need))
+    );
+    if (ready.length === 0) throw new Error(stuck(left));
+    for (const name of ready) {
+      const job = obj(jobs[name]);
+      if (starts(job, contexts, ended)) {
+        started.push(name);
+        ended[name] = endOf(name, job, ended);
+      } else {
+        ended[name] = { result: "skipped", outputs: {} };
+      }
+    }
+    left = left.filter((name) => !ready.includes(name));
+  }
+  return { started, ended };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -575,11 +612,10 @@ function withPrTitle(files: Files, needs: string | undefined, condition: string)
   return copy;
 }
 
-function row(
-  name: string,
-  check: (files: Files) => string[],
-  controls: [string, (files: Files) => Files][] = []
-) {
+/** A negative control: its name, and the copy of the files it runs a row over. */
+type Control = [string, (files: Files) => Files];
+
+function row(name: string, check: (files: Files) => string[], controls: Control[] = []) {
   test(name, () => {
     expect(findings(check, REAL)).toEqual([]);
   });
@@ -595,7 +631,7 @@ function row(
 
 describe("R2: the groups of dispatches and of the other events", () => {
   const REQUEST_RUNS = ["49000000101", "49000000102"];
-  const REQUEST_GROUP_IS_REF: [string, (files: Files) => Files] = [
+  const REQUEST_GROUP_IS_REF: Control = [
     "a copy whose request group is the ref",
     (files) =>
       withWorkflowGroup(
@@ -635,7 +671,7 @@ describe("R2: the groups of dispatches and of the other events", () => {
       const refusals = [
         {
           label: "the same inputs once the head moved on",
-          run: dispatchRun(files, BRANCH, HEAD_A, "49000000112", REQUEST),
+          run: dispatchRun(files, BRANCH, HEAD_B, "49000000112", REQUEST),
         },
         {
           label: "a job that names no source job",
@@ -1178,27 +1214,10 @@ function pullRequestTypes(files: Files): string[] {
  * and a skipped one writing none; and the job's outputs over those steps. */
 function changesRun(files: Files, contexts: Obj, written: Record<string, Obj>) {
   const job = obj(obj(files.ci.jobs).changes);
-  const status = (name: string, value: boolean): FunctionDefinition => ({
-    name,
-    minArgs: 0,
-    maxArgs: 0,
-    call: () => new data.BooleanData(value),
-  });
-  const functions = [
-    status("success", true),
-    status("failure", false),
-    status("cancelled", false),
-    status("always", true),
-  ];
+  const functions = statusFunctions(true);
   const steps: Record<string, Obj> = {};
   for (const step of Array.isArray(job.steps) ? job.steps.map(obj) : []) {
-    const condition = conditionExpression(step.if);
-    const effective =
-      condition === ""
-        ? "success()"
-        : callsStatusFunction(condition)
-          ? condition
-          : `success() && (${condition})`;
+    const effective = effectiveCondition(step.if);
     const runs = truthy(evaluate(effective, { ...contexts, steps }, STEP_IF, functions));
     if (typeof step.id !== "string") continue;
     steps[step.id] = runs
@@ -1215,26 +1234,12 @@ function changesRun(files: Files, contexts: Obj, written: Record<string, Obj>) {
 /** The jobs GitHub starts in a run of `contexts` whose changes job wrote `outputs`: each job once
  * every job it needs has ended, when its if: holds; a job that starts succeeds. */
 function startedJobs(files: Files, contexts: Obj, outputs: Obj): string[] {
-  const jobs = obj(files.ci.jobs);
-  const ended: Record<string, Need> = {};
-  const started: string[] = [];
-  let left = Object.keys(jobs);
-  while (left.length > 0) {
-    const ready = left.filter((name) =>
-      needsOf(obj(jobs[name])).every((need) => Object.hasOwn(ended, need))
-    );
-    if (ready.length === 0) throw new Error(`ci.yaml's jobs ${left.join(", ")} never start`);
-    for (const name of ready) {
-      const runs = starts(obj(jobs[name]), contexts, ended);
-      if (runs) started.push(name);
-      ended[name] = {
-        result: runs ? "success" : "skipped",
-        outputs: name === "changes" && runs ? outputs : {},
-      };
-    }
-    left = left.filter((name) => !ready.includes(name));
-  }
-  return started;
+  return scheduleJobs(
+    obj(files.ci.jobs),
+    contexts,
+    (name) => ({ result: "success", outputs: name === "changes" ? outputs : {} }),
+    (left) => `ci.yaml's jobs ${left.join(", ")} never start`
+  ).started;
 }
 
 function withChangesStepIf(files: Files, id: string, condition: string): Files {
@@ -1449,28 +1454,12 @@ describe("Decision 28: the deep request reaches only the supplied model work", (
    * stands in as succeeding and publishing one model, so the row holds a leg to starting too. */
   const modelsStarted = (files: Files, run: Run, changes: Need): string[] => {
     if (!starts(deepJob(files), run.contexts, { changes })) return [];
-    const contexts = deepCall(files, run, changes);
-    const jobs = obj(files.models.jobs);
-    const ended: Record<string, Need> = {};
-    const started: string[] = [];
-    let left = Object.keys(jobs);
-    while (left.length > 0) {
-      const ready = left.filter((name) =>
-        needsOf(obj(jobs[name])).every((need) => Object.hasOwn(ended, need))
-      );
-      if (ready.length === 0) throw new Error("the model workflow's jobs never reach their needs");
-      for (const name of ready) {
-        const job = obj(jobs[name]);
-        const runs = starts(job, contexts, ended);
-        if (runs) started.push(name);
-        ended[name] = {
-          result: runs ? "success" : "skipped",
-          outputs: runs ? { models: JSON.stringify([{ id: "fixture" }]) } : {},
-        };
-      }
-      left = left.filter((name) => !ready.includes(name));
-    }
-    return started;
+    return scheduleJobs(
+      obj(files.models.jobs),
+      deepCall(files, run, changes),
+      () => ({ result: "success", outputs: { models: JSON.stringify([{ id: "fixture" }]) } }),
+      () => "the model workflow's jobs never reach their needs"
+    ).started;
   };
 
   row(
@@ -1639,7 +1628,7 @@ describe("Decision 28: the deep request reaches only the supplied model work", (
           if (
             truthy(
               evaluate(conditionExpression(reconcile.if), contexts, STEP_IF, [
-                { name: "always", minArgs: 0, maxArgs: 0, call: () => new data.BooleanData(true) },
+                statusFunction("always", true),
               ])
             )
           ) {
@@ -1867,21 +1856,6 @@ function otherJobs(files: Files): string[] {
   return others;
 }
 
-function statusFunctions(succeeded: boolean): FunctionDefinition[] {
-  const status = (name: string, value: boolean): FunctionDefinition => ({
-    name,
-    minArgs: 0,
-    maxArgs: 0,
-    call: () => new data.BooleanData(value),
-  });
-  return [
-    status("success", succeeded),
-    status("failure", !succeeded),
-    status("cancelled", false),
-    status("always", true),
-  ];
-}
-
 // The command the runner runs a step's script with, by the step's shell (GitHub's workflow syntax,
 // `jobs.<job_id>.steps[*].shell`); "" is a step, job and workflow that name none.
 const SHELLS: Record<string, string[]> = {
@@ -1972,6 +1946,60 @@ interface GuardRun extends Need {
   warnings: string[];
 }
 
+/** What a step runStep ran did: its outcome, by its exit status, what it printed on stdout and
+ * stderr, and what it wrote to $GITHUB_OUTPUT. */
+interface StepRun {
+  outcome: "success" | "failure";
+  stdout: string;
+  output: string;
+  stderr: string;
+}
+
+/** Step `at` of job `jobName` of `workflow`, run through its shell as the runner runs it: the
+ * step's shell, else its job's default, else its workflow's; with `env` and then the workflow's,
+ * the job's and the step's env:, each evaluated over `contexts`; in `cwd` where one is given. */
+function runStep(
+  workflow: Obj,
+  jobName: string,
+  job: Obj,
+  step: Obj,
+  at: number,
+  contexts: Obj,
+  env: Record<string, string>,
+  cwd?: string
+): StepRun {
+  const shell = String(
+    step.shell ?? obj(obj(job.defaults).run).shell ?? obj(obj(workflow.defaults).run).shell ?? ""
+  );
+  if (!Object.hasOwn(SHELLS, shell))
+    throw new Error(`step ${at + 1} of ${jobName} runs in the shell ${shell}, which no row runs`);
+  const variables = { ...env };
+  for (const scope of [workflow.env, job.env, step.env]) {
+    for (const [key, value] of Object.entries(obj(scope))) {
+      variables[key] = field(value, contexts, STEP_IF);
+    }
+  }
+  const ran = spawnSync("bash", ["-eu", "-c", STEP_RUNNER, "step-runner", ...SHELLS[shell]], {
+    input: String(step.run ?? ""),
+    env: variables,
+    cwd,
+    encoding: "utf8",
+  });
+  if (ran.status !== 0)
+    throw new Error(
+      `the runner of step ${at + 1} of ${jobName} exited ${ran.status}: ${ran.stderr}`
+    );
+  const [exit, ...parts] = ran.stdout.split("\n");
+  const [stdout, output, stderr] = parts.map((part) =>
+    Buffer.from(part, "base64").toString("utf8")
+  );
+  return { outcome: exit === "0" ? "success" : "failure", stdout, output, stderr };
+}
+
+/** Each guard run, by its files, its contexts, and its job and needs: a guard's steps read nothing
+ * else, so a second run of one is the first run again, and takes the first run's answer. */
+const guardRuns = new WeakMap<Files, WeakMap<Obj, Map<string, GuardRun>>>();
+
 /** Guard job `name` in a run of `contexts` whose jobs it needs ended as `needs` says: each step's
  * if: over the steps before it, each step that runs run through its shell, and the job's outputs
  * over its steps. A step that uses an action is one these rows cannot run, and is refused. */
@@ -1981,6 +2009,19 @@ function runGuard(
   contexts: Obj,
   needs: Record<string, Need>
 ): GuardRun {
+  const runKey = `${name}\0${JSON.stringify(needs)}`;
+  let byContexts = guardRuns.get(files);
+  if (byContexts === undefined) {
+    byContexts = new WeakMap();
+    guardRuns.set(files, byContexts);
+  }
+  let runs = byContexts.get(contexts);
+  if (runs === undefined) {
+    runs = new Map();
+    byContexts.set(contexts, runs);
+  }
+  const known = runs.get(runKey);
+  if (known !== undefined) return known;
   const job = obj(nightlyJobs(files)[name]);
   const steps: Record<string, Obj> = {};
   const warnings: string[] = [];
@@ -1999,52 +2040,22 @@ function runGuard(
   for (const [at, step] of (Array.isArray(job.steps) ? job.steps.map(obj) : []).entries()) {
     if (step.uses !== undefined)
       throw new Error(`step ${at + 1} of ${name} uses ${String(step.uses)}, an action`);
-    const condition = conditionExpression(step.if);
-    const effective =
-      condition === ""
-        ? "success()"
-        : callsStatusFunction(condition)
-          ? condition
-          : `success() && (${condition})`;
+    const effective = effectiveCondition(step.if);
     if (!truthy(evaluate(effective, stepContexts(), STEP_IF, statusFunctions(!failed)))) {
       if (typeof step.id === "string")
         steps[step.id] = { outputs: {}, outcome: "skipped", conclusion: "skipped" };
       continue;
     }
-    const shell = String(
-      step.shell ??
-        obj(obj(job.defaults).run).shell ??
-        obj(obj(files.nightly.defaults).run).shell ??
-        ""
-    );
-    if (!Object.hasOwn(SHELLS, shell))
-      throw new Error(`step ${at + 1} of ${name} runs in the shell ${shell}, which no row runs`);
     const env = runnerVariables(obj(contexts.github), name);
-    for (const scope of [files.nightly.env, job.env, step.env]) {
-      for (const [key, value] of Object.entries(obj(scope))) {
-        env[key] = field(value, stepContexts(), STEP_IF);
-      }
-    }
-    const ran = spawnSync("bash", ["-eu", "-c", STEP_RUNNER, "step-runner", ...SHELLS[shell]], {
-      input: String(step.run ?? ""),
-      env,
-      encoding: "utf8",
-    });
-    if (ran.status !== 0)
-      throw new Error(
-        `the runner of step ${at + 1} of ${name} exited ${ran.status}: ${ran.stderr}`
-      );
-    const [status, ...parts] = ran.stdout.split("\n");
-    const [stdout, output] = parts.map((part) => Buffer.from(part, "base64").toString("utf8"));
-    warnings.push(...warningsOf(stdout));
-    const outcome = status === "0" ? "success" : "failure";
+    const ran = runStep(files.nightly, name, job, step, at, stepContexts(), env);
+    warnings.push(...warningsOf(ran.stdout));
     const continues = String(step["continue-on-error"]) === "true";
-    if (outcome === "failure" && !continues) failed = true;
+    if (ran.outcome === "failure" && !continues) failed = true;
     if (typeof step.id === "string") {
       steps[step.id] = {
-        outputs: stepOutputs(output),
-        outcome,
-        conclusion: continues ? "success" : outcome,
+        outputs: stepOutputs(ran.output),
+        outcome: ran.outcome,
+        conclusion: continues ? "success" : ran.outcome,
       };
     }
   }
@@ -2052,7 +2063,9 @@ function runGuard(
   for (const [key, value] of Object.entries(obj(job.outputs))) {
     outputs[key] = field(value, stepContexts(), STEP_IF);
   }
-  return { result: failed ? "failure" : "success", outputs, warnings };
+  const run: GuardRun = { result: failed ? "failure" : "success", outputs, warnings };
+  runs.set(runKey, run);
+  return run;
 }
 
 interface NightlyRun {
@@ -2075,35 +2088,21 @@ function runNightly(
   const jobs = nightlyJobs(files);
   const lanes = laneJobs(files);
   const guards = guardJobs(files);
-  const ended: Record<string, Need> = {};
-  const started: string[] = [];
   const warnings: string[] = [];
-  let left = Object.keys(jobs);
-  while (left.length > 0) {
-    const ready = left.filter((name) =>
-      needsOf(obj(jobs[name])).every((need) => Object.hasOwn(ended, need))
-    );
-    if (ready.length === 0) throw new Error(`${NIGHTLY}'s jobs ${left.join(", ")} never start`);
-    for (const name of ready) {
-      const job = obj(jobs[name]);
-      if (!starts(job, contexts, ended)) {
-        ended[name] = { result: "skipped", outputs: {} };
-        continue;
-      }
-      started.push(name);
-      if (guards.includes(name) && guard) {
-        ended[name] = guard;
-      } else if (guards.includes(name)) {
-        const needs = Object.fromEntries(needsOf(job).map((need) => [need, ended[need]]));
-        const run = runGuard(files, name, contexts, needs);
-        warnings.push(...run.warnings);
-        ended[name] = { result: run.result, outputs: run.outputs };
-      } else {
-        ended[name] = { result: lanes.includes(name) ? "success" : others, outputs: {} };
-      }
-    }
-    left = left.filter((name) => !ready.includes(name));
-  }
+  const { started, ended } = scheduleJobs(
+    jobs,
+    contexts,
+    (name, job, earlier) => {
+      if (!guards.includes(name))
+        return { result: lanes.includes(name) ? "success" : others, outputs: {} };
+      if (guard) return guard;
+      const needs = Object.fromEntries(needsOf(job).map((need) => [need, earlier[need]]));
+      const run = runGuard(files, name, contexts, needs);
+      warnings.push(...run.warnings);
+      return { result: run.result, outputs: run.outputs };
+    },
+    (left) => `${NIGHTLY}'s jobs ${left.join(", ")} never start`
+  );
   const failed = Object.values(ended).some((need) => need.result === "failure");
   return { started, ended, warnings, conclusion: failed ? "failure" : "success" };
 }
@@ -2138,8 +2137,6 @@ function heldProblems(files: Files, label: string, contexts: Obj, main: boolean)
   }
   return problems;
 }
-
-type Control = [string, (files: Files) => Files];
 
 /** A copy whose guard's step scripts have `from` replaced by `to`. A guard that holds no `from` is
  * one the control would leave as it is, and is refused. */
@@ -2668,13 +2665,7 @@ function runShard(files: Files, temp: string, uploaded: string): ShardRun {
     steps,
   });
   for (const [at, step] of (Array.isArray(job.steps) ? job.steps.map(obj) : []).entries()) {
-    const condition = conditionExpression(step.if);
-    const effective =
-      condition === ""
-        ? "success()"
-        : callsStatusFunction(condition)
-          ? condition
-          : `success() && (${condition})`;
+    const effective = effectiveCondition(step.if);
     if (!truthy(evaluate(effective, stepContexts(), STEP_IF, statusFunctions(!failed)))) {
       if (typeof step.id === "string")
         steps[step.id] = { outputs: {}, outcome: "skipped", conclusion: "skipped" };
@@ -2689,37 +2680,11 @@ function runShard(files: Files, temp: string, uploaded: string): ShardRun {
     if (uses.startsWith("actions/upload-artifact@")) {
       if (!uploadStandIn(obj(step.with), stepContexts(), uploaded)) outcome = "failure";
     } else if (runsHere) {
-      const shell = String(
-        step.shell ??
-          obj(obj(job.defaults).run).shell ??
-          obj(obj(files.ci.defaults).run).shell ??
-          ""
-      );
-      if (!Object.hasOwn(SHELLS, shell))
-        throw new Error(`step ${at + 1} of shard runs in the shell ${shell}, which no row runs`);
       const env = { ...runnerVariables(github, "shard"), RUNNER_TEMP: temp };
-      for (const scope of [files.ci.env, job.env, step.env]) {
-        for (const [key, value] of Object.entries(obj(scope))) {
-          env[key] = field(value, stepContexts(), STEP_IF);
-        }
-      }
-      const ran = spawnSync("bash", ["-eu", "-c", STEP_RUNNER, "step-runner", ...SHELLS[shell]], {
-        input: script,
-        env,
-        cwd: ROOT,
-        encoding: "utf8",
-      });
-      if (ran.status !== 0)
-        throw new Error(
-          `the runner of step ${at + 1} of shard exited ${ran.status}: ${ran.stderr}`
-        );
-      const [status, ...parts] = ran.stdout.split("\n");
-      const [stdout, output, stderr] = parts.map((part) =>
-        Buffer.from(part, "base64").toString("utf8")
-      );
-      printed += stdout + stderr;
-      outcome = status === "0" ? "success" : "failure";
-      outputs = stepOutputs(output);
+      const ran = runStep(files.ci, "shard", job, step, at, stepContexts(), env, ROOT);
+      printed += ran.stdout + ran.stderr;
+      outcome = ran.outcome;
+      outputs = stepOutputs(ran.output);
     } else if (uses.startsWith("./.github/actions/setup-bazel")) {
       outputs = {
         "aws-access-key-id": IDENTITY.AWS_ACCESS_KEY_ID,

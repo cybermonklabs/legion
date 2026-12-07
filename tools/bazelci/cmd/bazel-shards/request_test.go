@@ -421,15 +421,9 @@ func split(labels []string, entries int) [][]string {
 // browser or lint configuration is one entry, 1.
 func checkRequestedPlan(t *testing.T, file *configurations.File, job string, p *shardPlan, want map[string][]string, filters map[string]string, shards map[string]int) {
 	t.Helper()
-	byName := map[string]configurations.Configuration{}
-	for _, c := range file.Configurations {
-		byName[c.Name] = c
-	}
+	byName := configurationsByName(file)
 	got := map[string]map[int][]string{}
-	for _, matrix := range []struct {
-		job     string
-		entries []entry
-	}{{"shard", p.Shard}, {"browser", p.Browser}, {"lint", p.Lint}} {
+	for _, matrix := range p.matrices() {
 		for _, e := range matrix.entries {
 			rest, ok := strings.CutPrefix(e.Entry, "request_"+job+"_")
 			at := strings.LastIndex(rest, "_")
@@ -516,6 +510,7 @@ func requestedLabels(p *shardPlan) map[string][]string {
 func TestEveryConfiguredSourceRequest(t *testing.T) {
 	file, configs := readRepositoryConfigurations(t)
 	root, commits, filters := planCheckout(t, file, "base", "head")
+	cold := evenColdSeconds(t, *file)
 	var suite []string
 	for _, c := range file.Configurations {
 		if len(restrict(c, only("dispatch-two-builds")).PatternSets) > 0 {
@@ -529,7 +524,7 @@ func TestEveryConfiguredSourceRequest(t *testing.T) {
 	for _, job := range sources {
 		t.Run(job, func(t *testing.T) {
 			q := newSetQuery(file)
-			r := runPlanCommand(t, planArgs{root: root, configs: configs, base: commits[0], flags: requestFlags(job)}, deps{query: q.query, inputs: noInputs})
+			r := runPlanCommand(t, planArgs{root: root, configs: configs, base: commits[0], cold: cold, flags: requestFlags(job)}, deps{query: q.query, inputs: noInputs})
 			if r.status != 0 {
 				t.Fatalf("a request of %s: %s", job, r)
 			}
@@ -754,9 +749,9 @@ func TestRequestRefusesNoRunnableTargets(t *testing.T) {
 func checkNames(t *testing.T, p *shardPlan, want []string) {
 	t.Helper()
 	var got []string
-	for job, entries := range map[string][]entry{"shard": p.Shard, "browser": p.Browser, "lint": p.Lint} {
-		for _, e := range entries {
-			got = append(got, job+" ("+e.Entry+")")
+	for _, matrix := range p.matrices() {
+		for _, e := range matrix.entries {
+			got = append(got, matrix.job+" ("+e.Entry+")")
 		}
 	}
 	slices.Sort(got)
@@ -792,8 +787,9 @@ func TestRequestPlansTheFullBrowserLane(t *testing.T) {
 	})
 	checkRequestedPlan(t, file, "dispatch-browser", r.plan, q.wantLabels(file, only("dispatch-browser")), filters, map[string]int{"x86-64": 6, "arm64": 4})
 	full := q.wantPairs(file, only("dispatch-browser"))
+	planned := plannedPairs(r.plan)
 	for pair := range q.wantPairs(file, only("dispatch-browser-pr")) {
-		if !full[pair] && plannedPairs(r.plan)[pair] {
+		if !full[pair] && planned[pair] {
 			t.Errorf("the request of the full lane plans %s of %s, which only the preview's pattern set names", pair[1], pair[0])
 		}
 	}
@@ -828,10 +824,11 @@ func TestRequestPlansOnlyThePreview(t *testing.T) {
 func TestRequestReportNeed(t *testing.T) {
 	file, configs := readRepositoryConfigurations(t)
 	root, commits, _ := planCheckout(t, file, "base", "head")
+	cold := evenColdSeconds(t, *file)
 	for job, want := range map[string]string{"envoy-go": "true", "envoy-go-race-api": "true", "dispatch-browser": "true", "dispatch-browser-pr": "true", "text-checks": "false"} {
 		t.Run(job, func(t *testing.T) {
 			q := newSetQuery(file)
-			r := runPlanCommand(t, planArgs{root: root, configs: configs, base: commits[0], outputs: true, flags: requestFlags(job)}, deps{query: q.query, inputs: noInputs})
+			r := runPlanCommand(t, planArgs{root: root, configs: configs, base: commits[0], cold: cold, outputs: true, flags: requestFlags(job)}, deps{query: q.query, inputs: noInputs})
 			if r.status != 0 {
 				t.Fatalf("a request of %s: %s", job, r)
 			}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -311,7 +312,7 @@ func TestRepairHeadChanged(t *testing.T) {
 	t.Run("an inventory tuple whose head moved before the apply", func(t *testing.T) {
 		f := newFake(t)
 		stale4843(f)
-		f.open = []object{{"number": json.Number("4843"), "state": "OPEN", "baseRefName": "main", "headRefOid": head4843}}
+		f.open = []object{openNode(pull4843, "main", head4843)}
 		inventory := f.repairer(false, -1).Inventory(t.Context(), *at(t, "2026-12-06T00:00:00Z"))
 		f.pulls[pull4843]["head"].(object)["sha"] = head7313
 		applied, err := f.repairer(true, -1).ApplyInventory(t.Context(), inventory)
@@ -501,7 +502,7 @@ func TestRepairDoesNotRetryCurrentText(t *testing.T) {
 		f := newFake(t)
 		stale4843(f)
 		f.setEdits(pull4843, "2026-11-22T02:15:44Z", "")
-		f.open = []object{{"number": json.Number("4843"), "state": "OPEN", "baseRefName": "main", "headRefOid": head4843}}
+		f.open = []object{openNode(pull4843, "main", head4843)}
 		inventory := f.repairer(false, -1).Inventory(t.Context(), *at(t, "2026-12-06T00:00:00Z"))
 		if len(inventory.Outcomes) != 1 {
 			t.Fatalf("outcomes %+v", inventory.Outcomes)
@@ -590,7 +591,7 @@ func TestRepairConcurrentRequests(t *testing.T) {
 	t.Run("a resumed cutover makes no second request for a tuple", func(t *testing.T) {
 		f := newFake(t)
 		stale4843(f)
-		f.open = []object{{"number": json.Number("4843"), "state": "OPEN", "baseRefName": "main", "headRefOid": head4843}}
+		f.open = []object{openNode(pull4843, "main", head4843)}
 		inventory := f.repairer(false, -1).Inventory(t.Context(), *at(t, "2026-12-06T00:00:00Z"))
 		for round, wanted := range []Result{Repaired, AlreadyHandled, AlreadyHandled} {
 			if round == 2 {
@@ -707,8 +708,8 @@ func TestRepairBudgetFloor(t *testing.T) {
 		stale4843(f)
 		passed7313(f)
 		f.open = []object{
-			{"number": json.Number("4843"), "state": "OPEN", "baseRefName": "main", "headRefOid": head4843},
-			{"number": json.Number("7313"), "state": "OPEN", "baseRefName": "main", "headRefOid": head7313},
+			openNode(pull4843, "main", head4843),
+			openNode(pull7313, "main", head7313),
 		}
 		f.remaining = 101
 		inventory := f.repairer(false, 100).Inventory(t.Context(), *at(t, "2026-12-06T00:00:00Z"))
@@ -734,10 +735,10 @@ func TestCutoverAllBases(t *testing.T) {
 		f.open = append(f.open, node.(object))
 	}
 	f.open = append(f.open,
-		object{"number": json.Number("4843"), "state": "OPEN", "baseRefName": "main", "headRefOid": head4843},
-		object{"number": json.Number("7358"), "state": "OPEN", "baseRefName": "scratch/infra-7988/r1-main", "headRefOid": head7358},
-		object{"number": json.Number("7313"), "state": "OPEN", "baseRefName": "main", "headRefOid": head7313},
-		object{"number": json.Number("2653"), "state": "OPEN", "baseRefName": "main", "headRefOid": head2653},
+		openNode(pull4843, "main", head4843),
+		openNode(pull7358, "scratch/infra-7988/r1-main", head7358),
+		openNode(pull7313, "main", head7313),
+		openNode(pull2653, "main", head2653),
 	)
 	f.openPage = 2
 	mergedAt := *at(t, "2026-12-05T22:30:00Z")
@@ -791,7 +792,7 @@ func TestCutoverAllBases(t *testing.T) {
 	t.Run("a pre-merge run still pending leaves the inventory incomplete", func(t *testing.T) {
 		f := newFake(t)
 		title7358(f, true)
-		f.open = []object{{"number": json.Number("7358"), "state": "OPEN", "baseRefName": "scratch/infra-7988/r1-main", "headRefOid": head7358}}
+		f.open = []object{openNode(pull7358, "scratch/infra-7988/r1-main", head7358)}
 		inventory := f.repairer(false, -1).Inventory(t.Context(), mergedAt)
 		expect(t, inventory.Outcomes[0], want{result: Deferred, run: queued7358})
 		if inventory.Complete || len(inventory.Incomplete) != 1 {
@@ -833,7 +834,7 @@ func TestCutoverCancelledWithoutNewEdit(t *testing.T) {
 		f.run(run4843)["conclusion"] = "cancelled"
 		f.row(head4843, row4843)["conclusion"] = "cancelled"
 		f.setEdits(pull4843, "2026-11-22T02:15:44Z", "")
-		f.open = []object{{"number": json.Number("4843"), "state": "OPEN", "baseRefName": "main", "headRefOid": head4843}}
+		f.open = []object{openNode(pull4843, "main", head4843)}
 		return f
 	}
 
@@ -880,4 +881,10 @@ func TestCutoverCancelledWithoutNewEdit(t *testing.T) {
 func isBudget(err error) bool {
 	_, ok := err.(*BudgetError)
 	return ok
+}
+
+// openNode is the GraphQL node of an open pull request, as the open-pull-requests query answers
+// it.
+func openNode(number int, base, head string) object {
+	return object{"number": json.Number(strconv.Itoa(number)), "state": "OPEN", "baseRefName": base, "headRefOid": head}
 }

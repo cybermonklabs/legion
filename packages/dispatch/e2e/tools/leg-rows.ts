@@ -17,13 +17,15 @@
  * named here whose two lists are not both in the directory is a fault too, since a leg that wrote
  * nothing has shown nothing, and so is a list it cannot read (a directory in its place, a read
  * that throws), named with its leg and its file. With no fault it prints one `::notice::` line
- * with the count and exits 0. Each line also goes to $GITHUB_STEP_SUMMARY where the runner sets
- * it.
+ * with the count and exits 0. Each line's message is escaped as a workflow command's
+ * (e2e/tools/workflow-command.ts), and also goes, as it is, to $GITHUB_STEP_SUMMARY where the
+ * runner sets it.
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type LegRows, legRowFaults, shownRow } from "../leg-rows";
+import { workflowCommand } from "./workflow-command";
 
 const usage =
   "usage: bun packages/dispatch/e2e/tools/leg-rows.ts <rows-dir> <leg>...\n" +
@@ -38,49 +40,54 @@ if (import.meta.main) {
   }
   const faults: string[] = [];
   const legs: LegRows[] = [];
-  // One list's rows; or, where it cannot be read (a directory in its place, any read that
-  // throws), a fault naming the leg and the file, and no rows.
-  const read = (leg: string, path: string): string[] | undefined => {
-    try {
-      return readFileSync(path, "utf8")
-        .split("\n")
-        .filter((line) => line !== "");
-    } catch (error) {
-      faults.push(
-        `${leg} could not read row list ${path}: ${error instanceof Error ? error.message : String(error)}`
-      );
-      return undefined;
-    }
-  };
   for (const leg of names) {
-    const selection = join(dir, `${leg}.selection.jsonl`);
-    const ran = join(dir, `${leg}.ran.jsonl`);
-    const absent = [selection, ran].filter((path) => !existsSync(path));
+    // A list that cannot be read is absent where nothing is at its path, and otherwise unreadable
+    // (a directory in its place, any read that throws): a fault naming the leg and the file.
+    const absent: string[] = [];
+    const unreadable: string[] = [];
+    const [selectionRows, ranRows] = [`${leg}.selection.jsonl`, `${leg}.ran.jsonl`].map((name) => {
+      const path = join(dir, name);
+      try {
+        return readFileSync(path, "utf8")
+          .split("\n")
+          .filter((line) => line !== "");
+      } catch (error) {
+        if (!existsSync(path)) {
+          absent.push(path);
+        } else {
+          unreadable.push(
+            `${leg} could not read row list ${path}: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+        return undefined;
+      }
+    });
     if (absent.length > 0) {
       faults.push(
         `${leg} wrote no row list (${absent.join(", ")} absent), so what it ran cannot be read`
       );
-      continue;
+    } else if (selectionRows && ranRows) {
+      legs.push({ leg, ran: ranRows, selection: selectionRows });
+    } else {
+      faults.push(...unreadable);
     }
-    const selectionRows = read(leg, selection);
-    const ranRows = read(leg, ran);
-    if (selectionRows && ranRows) legs.push({ leg, ran: ranRows, selection: selectionRows });
   }
   // A leg whose lists are absent or unreadable leaves the others unjudgeable as a whole: its rows
   // would read as run on no leg. So the cross-check runs only over a complete set.
   if (faults.length === 0) faults.push(...legRowFaults(legs, shownRow));
   const summary = process.env.GITHUB_STEP_SUMMARY;
-  const say = (line: string) => {
-    console.log(line);
-    if (summary) appendFileSync(summary, `${line.replace(/^::[^:]*::/, "")}\n\n`);
+  const say = (command: "error" | "notice", message: string) => {
+    console.log(workflowCommand(command, { title: "dispatch-browser leg rows" }, message));
+    if (summary) appendFileSync(summary, `${message}\n\n`);
   };
   if (faults.length > 0) {
-    for (const fault of faults) say(`::error title=dispatch-browser leg rows::${fault}`);
+    for (const fault of faults) say("error", fault);
     process.exit(1);
   }
   const rows = new Set(legs[0]?.selection ?? []).size;
   say(
-    `::notice title=dispatch-browser leg rows::the ${legs.length} shard legs read one selection of ` +
-      `${rows} rows and ran each of them on exactly one leg`
+    "notice",
+    `the ${legs.length} shard legs read one selection of ${rows} rows and ran each of them on ` +
+      "exactly one leg"
   );
 }

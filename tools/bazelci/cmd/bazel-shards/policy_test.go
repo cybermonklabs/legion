@@ -275,10 +275,7 @@ func TestPlanRunPolicy(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got := map[[2]string]bool{}
-				for _, placed := range everyPlaced(p) {
-					got[[2]string{placed.configuration, placed.label}] = true
-				}
+				got := plannedPairs(p)
 				want := map[[2]string]bool{}
 				for pair := range requestedBy {
 					if wanted(pair, false, false) {
@@ -375,11 +372,11 @@ func TestPlanKeepsTaggedFilterAcrossPolicy(t *testing.T) {
 // full-ci and with large-pr, browser-embedder, whose full-lane and preview sets share
 // e2e_embedder, plans nothing, and the rest of the plan is every set of a source no hold names,
 // but the worker image's, which no pull request's plan requests. A merge group plans both of the
-// embedder's sets. It replaces TestPlanKeepsTheFastEmbedderOnAPullRequest, which kept the preview
-// set on a pull request: R3 removes it from the ordinary push.
+// embedder's sets.
 func TestPlanHoldsTheEmbedderOnAPullRequest(t *testing.T) {
 	file, configs := readRepositoryConfigurations(t)
 	root, commits, _ := planCheckout(t, file, "base", "head")
+	cold := evenColdSeconds(t, *file)
 	embedder := slices.IndexFunc(file.Configurations, func(c configurations.Configuration) bool { return c.Name == "browser-embedder" })
 	if embedder < 0 {
 		t.Fatalf("%s holds no browser-embedder", repositoryConfigurations)
@@ -396,7 +393,7 @@ func TestPlanHoldsTheEmbedderOnAPullRequest(t *testing.T) {
 		}
 		payload := filepath.Join(t.TempDir(), "event.json")
 		writeJSON(t, payload, map[string]any{"pull_request": map[string]any{"labels": labels}})
-		r := runPlanCommand(t, planArgs{root: root, configs: configs, base: commits[0], flags: []string{"--event-name", event, "--event-path", payload}}, deps{query: newSetQuery(file).query, inputs: noInputs})
+		r := runPlanCommand(t, planArgs{root: root, configs: configs, base: commits[0], cold: cold, flags: []string{"--event-name", event, "--event-path", payload}}, deps{query: newSetQuery(file).query, inputs: noInputs})
 		if r.status != 0 {
 			t.Fatalf("%s with labels %q: %s", event, labelNames, r)
 		}

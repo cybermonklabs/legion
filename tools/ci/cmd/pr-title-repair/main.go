@@ -189,7 +189,7 @@ var workflowData = strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A")
 // fails. Edit exits 0: its job reports the required pr-title, and private-names-sweep.sh reads the
 // document only on exit 0. Every other result has no annotation and exit status 0.
 func annotate(out prtitle.Outcome) (annotation string, status int) {
-	if out.Result != prtitle.Error && out.Result != prtitle.Budget {
+	if !out.Unanswered() {
 		return "", 0
 	}
 	subject := out.Mode

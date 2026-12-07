@@ -101,6 +101,8 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { workflowCommand } from "./workflow-command";
+
 export type Lane = "web" | "web-cold" | "harness";
 
 interface LaneScript {
@@ -1401,27 +1403,6 @@ export function markdown(report: Report): string {
     );
   }
   return lines.join("\n");
-}
-
-/** GitHub's escaping of a workflow command's message. */
-function escapeData(text: string): string {
-  return text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-}
-
-/** GitHub's escaping of a workflow command's property. */
-function escapeProperty(text: string): string {
-  return escapeData(text).replaceAll(":", "%3A").replaceAll(",", "%2C");
-}
-
-function workflowCommand(
-  command: "error" | "notice",
-  properties: Readonly<Record<string, string>>,
-  message: string
-): string {
-  const list = Object.entries(properties)
-    .map(([name, value]) => `${name}=${escapeProperty(value)}`)
-    .join(",");
-  return `::${command} ${list}::${escapeData(message)}`;
 }
 
 /** The GitHub Actions annotations of the report: one `::error` per failure that belongs to no

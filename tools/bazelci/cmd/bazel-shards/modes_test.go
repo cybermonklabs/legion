@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
@@ -29,12 +30,13 @@ var quietSet = configurations.PatternSet{From: "quiet/unit", Patterns: []string{
 // and dispatch-two-builds are held back. With two shards an architecture, a full plan's arm64-1
 // holds arm64-envoy's labels and arm64-2 arm64's. The checkout's commits are older, floor
 // (legion-envoy-v30.11.0), previous (legion-envoy-v30.12.0) and head; a server stands in for
-// GitHub's archives.
+// GitHub's archives. cold is the file's evenColdSeconds, which every run of configs takes.
 type modesFixture struct {
 	root    string
 	commits []string
 	file    configurations.File
 	configs string
+	cold    string
 	server  *httptest.Server
 }
 
@@ -66,6 +68,7 @@ func newModesFixture(t *testing.T) *modesFixture {
 		},
 	}
 	writeJSON(t, f.configs, f.file)
+	f.cold = evenColdSeconds(t, f.file)
 	f.server = httptest.NewServer(&archiveServer{hits: map[string]int{}, bodyf: func(commit string) string { return "the archive of " + commit + "\n" }})
 	t.Cleanup(f.server.Close)
 	return f
@@ -96,9 +99,15 @@ func (f *modesFixture) run(t *testing.T, q *setQuery, outputs bool, flags ...str
 	return f.runFile(t, f.configs, q, outputs, flags...)
 }
 
+// runFile is run over the configuration file configs: with the fixture's cold seconds where
+// configs is the fixture's file, and with runPlanCommand's evenColdSeconds of configs elsewhere.
 func (f *modesFixture) runFile(t *testing.T, configs string, q *setQuery, outputs bool, flags ...string) planRun {
 	t.Helper()
-	return runPlanCommand(t, planArgs{root: f.root, configs: configs, base: f.commits[0], x64: 2, arm64: 2, outputs: outputs, flags: flags}, f.deps(q))
+	cold := ""
+	if configs == f.configs {
+		cold = f.cold
+	}
+	return runPlanCommand(t, planArgs{root: f.root, configs: configs, base: f.commits[0], cold: cold, x64: 2, arm64: 2, outputs: outputs, flags: flags}, f.deps(q))
 }
 
 // dispatch is the flags of a workflow_dispatch in the given mode, then the others.
@@ -118,12 +127,11 @@ func replacement(unit, original string) []string {
 // entryOf is the entry of a plan's matrix the given name names.
 func entryOf(t *testing.T, p *shardPlan, job, name string) entry {
 	t.Helper()
-	list := map[string][]entry{"shard": p.Shard, "browser": p.Browser, "lint": p.Lint}[job]
-	i := slices.IndexFunc(list, func(e entry) bool { return e.Entry == name })
-	if i < 0 {
+	e, ok := p.entry(job, name)
+	if !ok {
 		t.Fatalf("the plan holds no %s entry %s", job, name)
 	}
-	return list[i]
+	return e
 }
 
 // sameEntry says whether a replayed entry is the original's: its name, runner and groups, each
@@ -386,19 +394,13 @@ func wantPlanned(p *shardPlan, kind runKind) map[string]bool {
 // true or false as wantPlanned reads the plan.
 func outputProblems(outputs map[string]string, p *shardPlan, kind runKind) []string {
 	var problems []string
-	for _, matrix := range []struct {
-		name    string
-		entries []entry
-	}{{"shard", p.Shard}, {"browser", p.Browser}, {"lint", p.Lint}} {
-		want := []matrixEntry{}
-		for _, e := range matrix.entries {
-			want = append(want, matrixEntry{e.Entry, e.Architecture, e.RunsOn})
-		}
+	for _, matrix := range p.matrices() {
+		want := matrixEntries(matrix.entries)
 		var got []matrixEntry
-		if err := json.Unmarshal([]byte(outputs[matrix.name]), &got); err != nil || got == nil {
-			problems = append(problems, fmt.Sprintf("%s=%q is no JSON array of entries", matrix.name, outputs[matrix.name]))
+		if err := json.Unmarshal([]byte(outputs[matrix.job]), &got); err != nil || got == nil {
+			problems = append(problems, fmt.Sprintf("%s=%q is no JSON array of entries", matrix.job, outputs[matrix.job]))
 		} else if !slices.Equal(got, want) {
-			problems = append(problems, fmt.Sprintf("%s=%s, and the plan's %s matrix is %v", matrix.name, outputs[matrix.name], matrix.name, want))
+			problems = append(problems, fmt.Sprintf("%s=%s, and the plan's %s matrix is %v", matrix.job, outputs[matrix.job], matrix.job, want))
 		}
 	}
 	planned := wantPlanned(p, kind)
@@ -416,17 +418,11 @@ func outputProblems(outputs map[string]string, p *shardPlan, kind runKind) []str
 func mutants(outputs map[string]string, p *shardPlan) map[string]map[string]string {
 	out := map[string]map[string]string{}
 	for _, name := range plannedOutputs {
-		m := make(map[string]string, len(outputs))
-		for k, v := range outputs {
-			m[k] = v
-		}
+		m := maps.Clone(outputs)
 		m[name] = strconv.FormatBool(m[name] != "true")
 		out[name+" flipped"] = m
 	}
-	m := make(map[string]string, len(outputs))
-	for k, v := range outputs {
-		m[k] = v
-	}
+	m := maps.Clone(outputs)
 	switch {
 	case len(p.Shard) > 0:
 		m["shard"] = matrixJSON(p.Shard[:len(p.Shard)-1])
@@ -441,12 +437,17 @@ func mutants(outputs map[string]string, p *shardPlan) map[string]map[string]stri
 	return out
 }
 
-func matrixJSON(entries []entry) string {
+// matrixEntries is a matrix output's elements of the entries, in their order, [] for none.
+func matrixEntries(entries []entry) []matrixEntry {
 	list := []matrixEntry{}
 	for _, e := range entries {
 		list = append(list, matrixEntry{e.Entry, e.Architecture, e.RunsOn})
 	}
-	raw, _ := json.Marshal(list)
+	return list
+}
+
+func matrixJSON(entries []entry) string {
+	raw, _ := json.Marshal(matrixEntries(entries))
 	return string(raw)
 }
 
@@ -484,6 +485,16 @@ func TestSchedulingOutputsMatchPlan(t *testing.T) {
 	noLint.Configurations = slices.DeleteFunc(slices.Clone(f.file.Configurations), func(c configurations.Configuration) bool { return c.Job == "lint" })
 	noLintConfigs := filepath.Join(t.TempDir(), "configurations.json")
 	writeJSON(t, noLintConfigs, noLint)
+	// replays is the check of a replacement of the entry name of the job's matrix: the plan holds
+	// that entry alone, as the replaced run had it.
+	replays := func(job, name string) func(*testing.T, *shardPlan) {
+		return func(t *testing.T, p *shardPlan) {
+			e, ok := p.entry(job, name)
+			if !ok || len(p.entries()) != 1 || !sameEntry(e, entryOf(t, original.plan, job, name)) {
+				t.Errorf("the replacement plans %+v; want %s of the replaced run alone", p.entries(), name)
+			}
+		}
+	}
 
 	rows := []struct {
 		name    string
@@ -501,29 +512,13 @@ func TestSchedulingOutputsMatchPlan(t *testing.T) {
 			}},
 		{name: "the release comparison", kind: runKind{"workflow_dispatch", "release", ""}, flags: dispatch("release", "--two-builds-previous", "legion-envoy-v30.12.0")},
 		{name: "a replacement of shard:arm64-1", kind: runKind{"workflow_dispatch", "replacement", "shard:arm64-1"}, flags: replacement("shard:arm64-1", original.out),
-			check: func(t *testing.T, p *shardPlan) {
-				if len(p.Shard) != 1 || !sameEntry(p.Shard[0], entryOf(t, original.plan, "shard", "arm64-1")) || len(p.Browser)+len(p.Lint) != 0 {
-					t.Errorf("the replacement plans %+v; want arm64-1 of the replaced run alone", p.entries())
-				}
-			}},
+			check: replays("shard", "arm64-1")},
 		{name: "a replacement of shard:arm64-2", kind: runKind{"workflow_dispatch", "replacement", "shard:arm64-2"}, flags: replacement("shard:arm64-2", original.out),
-			check: func(t *testing.T, p *shardPlan) {
-				if len(p.Shard) != 1 || !sameEntry(p.Shard[0], entryOf(t, original.plan, "shard", "arm64-2")) || len(p.Browser)+len(p.Lint) != 0 {
-					t.Errorf("the replacement plans %+v; want arm64-2 of the replaced run alone", p.entries())
-				}
-			}},
+			check: replays("shard", "arm64-2")},
 		{name: "a replacement of browser:alone", kind: runKind{"workflow_dispatch", "replacement", "browser:alone"}, flags: replacement("browser:alone", original.out),
-			check: func(t *testing.T, p *shardPlan) {
-				if len(p.Browser) != 1 || !sameEntry(p.Browser[0], entryOf(t, original.plan, "browser", "alone")) || len(p.Shard)+len(p.Lint) != 0 {
-					t.Errorf("the replacement plans %+v; want alone of the replaced run alone", p.entries())
-				}
-			}},
+			check: replays("browser", "alone")},
 		{name: "a replacement of lint:lint", kind: runKind{"workflow_dispatch", "replacement", "lint:lint"}, flags: replacement("lint:lint", original.out),
-			check: func(t *testing.T, p *shardPlan) {
-				if len(p.Lint) != 1 || !sameEntry(p.Lint[0], entryOf(t, original.plan, "lint", "lint")) || len(p.Shard)+len(p.Browser) != 0 {
-					t.Errorf("the replacement plans %+v; want lint of the replaced run alone", p.entries())
-				}
-			}},
+			check: replays("lint", "lint")},
 		{name: "a replacement of browser-report", kind: runKind{"workflow_dispatch", "replacement", "browser-report"}, flags: replacement("browser-report", original.out)},
 		{name: "a reconcile replacement of browser-report", kind: runKind{"workflow_dispatch", "replacement", "browser-report"}, flags: replacement("browser-report", original.out)},
 		{name: "a replacement of priority-conflicts", kind: runKind{"workflow_dispatch", "replacement", "priority-conflicts"}, flags: replacement("priority-conflicts", original.out)},
@@ -568,9 +563,10 @@ func TestSchedulingOutputsMatchPlan(t *testing.T) {
 	t.Run("a request of each source job", func(t *testing.T) {
 		file, configs := readRepositoryConfigurations(t)
 		root, commits, _ := planCheckout(t, file, "base", "head")
+		cold := evenColdSeconds(t, *file)
 		for _, job := range sourcesOf(file) {
 			t.Run(job, func(t *testing.T) {
-				r := runPlanCommand(t, planArgs{root: root, configs: configs, base: commits[0], outputs: true, flags: requestFlags(job)}, deps{query: newSetQuery(file).query, inputs: noInputs})
+				r := runPlanCommand(t, planArgs{root: root, configs: configs, base: commits[0], cold: cold, outputs: true, flags: requestFlags(job)}, deps{query: newSetQuery(file).query, inputs: noInputs})
 				if r.status != 0 {
 					t.Fatalf("a request of %s: %s", job, r)
 				}

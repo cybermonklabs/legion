@@ -167,11 +167,9 @@ func (f *fake) addRuns(name string) {
 // addRun adds one run's own answer, or replaces the run of its id that a list added.
 func (f *fake) addRun(name string) object {
 	run := loadObject(f.t, name)
-	for i, have := range f.runs {
-		if number(have["id"]) == number(run["id"]) {
-			f.runs[i] = run
-			return run
-		}
+	if i := f.runIndex(number(run["id"])); i >= 0 {
+		f.runs[i] = run
+		return run
 	}
 	f.runs = append(f.runs, run)
 	return run
@@ -189,22 +187,23 @@ func (f *fake) addEdits(pull int64, name string) object {
 	return answer
 }
 
+// runIndex is the index in f.runs of the run of that id, or -1 where no run has it.
+func (f *fake) runIndex(id int64) int {
+	return slices.IndexFunc(f.runs, func(run object) bool { return number(run["id"]) == id })
+}
+
 func (f *fake) run(id int64) object {
-	for _, run := range f.runs {
-		if number(run["id"]) == id {
-			return run
-		}
+	if i := f.runIndex(id); i >= 0 {
+		return f.runs[i]
 	}
 	f.t.Fatalf("no run %d in the fake", id)
 	return nil
 }
 
 func (f *fake) dropRun(id int64) {
-	for i, run := range f.runs {
-		if number(run["id"]) == id {
-			f.runs = append(f.runs[:i], f.runs[i+1:]...)
-			return
-		}
+	if i := f.runIndex(id); i >= 0 {
+		f.runs = append(f.runs[:i], f.runs[i+1:]...)
+		return
 	}
 	f.t.Fatalf("no run %d in the fake", id)
 }
@@ -321,10 +320,8 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && runPath.MatchString(path):
 		id, _ := strconv.ParseInt(runPath.FindStringSubmatch(path)[1], 10, 64)
 		f.answer(w, func() (int, any) {
-			for _, run := range f.runs {
-				if number(run["id"]) == id {
-					return http.StatusOK, run
-				}
+			if i := f.runIndex(id); i >= 0 {
+				return http.StatusOK, f.runs[i]
 			}
 			return http.StatusNotFound, notFound
 		})
@@ -403,21 +400,20 @@ func (f *fake) workflowRuns(w http.ResponseWriter, query url.Values) {
 // a run whose attempt has not completed is refused. The refusal's wording is the fake's own: no
 // write was captured, and the code reads no wording.
 func (f *fake) rerun(id int64) (int, any) {
-	for _, run := range f.runs {
-		if number(run["id"]) != id {
-			continue
-		}
-		if run["status"] != "completed" {
-			return http.StatusForbidden, object{"message": "This workflow is already running", "status": "403"}
-		}
-		run["run_attempt"] = json.Number(strconv.FormatInt(number(run["run_attempt"])+1, 10))
-		run["status"] = "queued"
-		run["conclusion"] = nil
-		run["run_started_at"] = "2026-12-06T09:00:00Z"
-		f.reruns = append(f.reruns, id)
-		return http.StatusCreated, object{}
+	i := f.runIndex(id)
+	if i < 0 {
+		return http.StatusNotFound, notFound
 	}
-	return http.StatusNotFound, notFound
+	run := f.runs[i]
+	if run["status"] != "completed" {
+		return http.StatusForbidden, object{"message": "This workflow is already running", "status": "403"}
+	}
+	run["run_attempt"] = json.Number(strconv.FormatInt(number(run["run_attempt"])+1, 10))
+	run["status"] = "queued"
+	run["conclusion"] = nil
+	run["run_started_at"] = "2026-12-06T09:00:00Z"
+	f.reruns = append(f.reruns, id)
+	return http.StatusCreated, object{}
 }
 
 func (f *fake) graphql(w http.ResponseWriter, r *http.Request) {
@@ -526,7 +522,8 @@ func stamp(value *time.Time) string {
 	return value.UTC().Format(time.RFC3339)
 }
 
-// expect fails the test naming each field of an outcome that differs from the wanted one.
+// want is the outcome a row expects: result and newAttempt are always compared, every other field
+// only where it is set.
 type want struct {
 	result     Result
 	pull       int
@@ -537,6 +534,7 @@ type want struct {
 	source     string
 }
 
+// expect fails the test naming each field of an outcome that differs from the wanted one.
 func expect(t *testing.T, got Outcome, w want) {
 	t.Helper()
 	if got.Result != w.result {
