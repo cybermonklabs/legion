@@ -52,12 +52,13 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// page's and the store forms' (refs.settleRelayedFormsStatement, kept for one release). Each of
 	// the three writes also runs the supertag check of the graph nodes it writes (graphstore's
 	// supertag_check.go), and the Send writes its request key to a table of its own
-	// (message_send_request_keys).
+	// (message_send_request_keys). The answer, by the person it records as answering, also
+	// dismisses that person's own reply thread (ownReplyDismissal).
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":        11,
 		"bearer-get-ask":        9,
 		expertPressColdComments: 5,
-		"cookie-post-answer":    39,
+		"cookie-post-answer":    40,
 		"cookie-post-comment":   36,
 		expertPressSendName:     37,
 	}
