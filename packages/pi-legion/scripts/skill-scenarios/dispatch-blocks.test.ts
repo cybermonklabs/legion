@@ -66,6 +66,12 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // declares writeHandlerError with the request and the four names DOCS_NAMES lists.
 test("a module the program does not build against is a rig error naming the build's error", () => {
   const module = apiModule(WITH_REQUEST);
+  const docs = path.join(module, "internal/dispatch/docs");
+  mkdirSync(docs, { recursive: true });
+  writeFileSync(
+    path.join(docs, "ask.go"),
+    "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\n"
+  );
   const commit = "b".repeat(40);
   expect(() => buildDispatchBlocks(module, commit, path.join(fresh(), "dispatch-blocks"))).toThrow(
     new RegExp(

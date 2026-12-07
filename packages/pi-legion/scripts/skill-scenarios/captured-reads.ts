@@ -5,7 +5,7 @@
  * (`capturedAnchoredComments`), and the blocks of a text as Dispatch's blocks reads list them
  * (`blocksOf`). Each reads only what it is given.
  */
-import { capturedEventObjects } from "./captured-lookups";
+import { capturedAsks, capturedEventObjects } from "./captured-lookups";
 import type { ListedBlock, ParsedText } from "./dispatch-blocks";
 import { isJson, type Json, text, tokenOf } from "./replay-values";
 
@@ -74,25 +74,50 @@ export function capturedAnchoredComments(
   return anchored;
 }
 
+/** Captured ask rows anchored to each block, counted once by ask id, in every state. An inline
+ *  text ask is not an anchor: only the asks table's anchor contributes to blockReferences. */
+export function capturedAnchoredAsks(
+  paths: Iterable<string>,
+  captured: (path: string) => unknown
+): Map<string, Map<string, number>> {
+  const counts = new Map<string, Map<string, number>>();
+  for (const ask of capturedAsks(paths, captured)) {
+    const anchor = isJson(ask.anchor) ? ask.anchor : undefined;
+    const document = text(anchor?.artifact_id);
+    const block = text(anchor?.block_id);
+    if (document === undefined || block === undefined || block === "") continue;
+    let blocks = counts.get(document);
+    if (blocks === undefined) counts.set(document, (blocks = new Map()));
+    blocks.set(block, (blocks.get(block) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /** The blocks of `text` as Dispatch's block reads list them (ArtifactBlock): each block at any
  *  depth, with its id, its type, its UTF-8 range in the text, a typed block's attributes and a
  *  table's rows, as the case's parser gives them (dispatch-blocks.go heldText, Dispatch's own
  *  docs.documentBlocks); the comments of `comments`, the count by block id of those anchored to
  *  each block, anchored to it or, for a table, to a block it holds (api/artifacts.go
- *  describeBlocks); and a token the stand-in makes up from its markdown. Dispatch also counts the
- *  asks anchored to each block, of any state, which the capture does not hold (the issue's read
- *  holds its open asks alone), and names where meaning search stands on it (`embedding`), which
- *  it reads from its index: the stand-in answers no ask and no embedding. */
-export function blocksOf(text: ParsedText, comments: ReadonlyMap<string, number>): Json[] {
-  const anchored = (id: string) => comments.get(id) ?? 0;
+ *  describeBlocks); the asks anchored to each block, from captured ask rows in any state; and a
+ *  token the stand-in makes up from its markdown. The embedding state comes from Dispatch's
+ *  search index, which the stand-in does not hold. */
+export function blocksOf(
+  text: Pick<ParsedText, "blocks">,
+  comments: ReadonlyMap<string, number>,
+  asks: ReadonlyMap<string, number>
+) {
+  const anchored = (counts: ReadonlyMap<string, number>, id: string) => counts.get(id) ?? 0;
   return text.blocks.map((block) => ({
     from: block.from,
     id: block.id,
     references: {
-      asks: 0,
+      asks: (block.descendants ?? []).reduce(
+        (sum, descendant) => sum + anchored(asks, descendant),
+        anchored(asks, block.id)
+      ),
       comments: (block.descendants ?? []).reduce(
-        (sum, descendant) => sum + anchored(descendant),
-        anchored(block.id)
+        (sum, descendant) => sum + anchored(comments, descendant),
+        anchored(comments, block.id)
       ),
     },
     to: block.to,

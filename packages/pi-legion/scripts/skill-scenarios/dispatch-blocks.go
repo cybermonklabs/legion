@@ -21,8 +21,9 @@
 // Every such request names `schema`, the block schema the case's bundle holds (the answer of GET
 // /api/v1/schema/blocks), which is installed first (pmdoc.Install), and a request that names none
 // is refused: dispatch-blocks.ts sends it on every call (DispatchParser), so no call runs under
-// the schema the build embeds for want of one. A document the stand-in holds is `{markdown, ids}`:
-// its text as Dispatch stores it and the id of each of its blocks, in document order (heldTree).
+// the schema the build embeds for want of one. A document the stand-in holds is
+// `{markdown, ids, asks}`: its stored text, its block ids in document order (heldTree), and the
+// captured ask answers that survive its writes.
 // A command answers `{text}`, the document it leaves (heldText): its markdown, its ids, its
 // blocks, each block as GET /api/v1/artifacts/{id}/blocks lists it before it writes onto it what
 // the document's rows say of it (docs.SkillScenariosBlocks), at any depth, with its markdown and,
@@ -30,10 +31,10 @@
 // (pointersOf); or `{refusal}`, the status and the body Dispatch's route answers
 // (api.SkillScenariosRefusal).
 //
-//	blocks   {schema, markdown, ids, listed}: the blocks of markdown, a stored text, read as
+//	blocks   {schema, markdown, ids, listed, asks}: the blocks of markdown, a stored text, read as
 //	         Dispatch reads a stored version (pmdoc.ParseRendering), each block named by ids where
-//	         given, else by the block of listed (a captured read of its blocks) that stands where it
-//	         stands, else by its typed block's id, else by a new id, as a write mints one
+//	         given, else by the block of listed that stands where it stands, else by its typed
+//	         block's id, else by a new id; then asks restored by the checkout's docs glue
 //	seed     {schema, markdown}: a new document's text, a filing's spec or an upload naming a new
 //	         document, as Dispatch seeds it (docs.SkillScenariosSeed)
 //	replace  {schema, document, markdown}: an upload over the held document
@@ -128,6 +129,7 @@ type request struct {
 	Markdown   string                    `json:"markdown"`
 	IDs        []string                  `json:"ids"`
 	Listed     []listedBlock             `json:"listed"`
+	Asks       []docs.SkillScenariosAsk  `json:"asks"`
 	Document   *document                 `json:"document"`
 	Body       string                    `json:"body"`
 	Route      string                    `json:"route"`
@@ -148,11 +150,12 @@ type request struct {
 	Query      string                    `json:"query"`
 }
 
-// document is a document the stand-in holds: its stored text and the id of each of its blocks,
-// in document order.
+// document is a document the stand-in holds: its stored text, its block ids in document order,
+// and its captured ask entries, which an upload's parse does not hold in the new tree.
 type document struct {
 	Markdown string   `json:"markdown"`
 	IDs      []string `json:"ids"`
+	Asks     []docs.SkillScenariosAsk `json:"asks"`
 }
 
 // listedBlock is a block of a captured read of a document's blocks, as far as blocks names it.
@@ -183,6 +186,15 @@ type text struct {
 	IDs      []string  `json:"ids"`
 	Blocks   []block   `json:"blocks"`
 	Pointers []pointer `json:"pointers"`
+	Asks     []docs.SkillScenariosAsk `json:"asks,omitempty"`
+	Read     *rendering `json:"read,omitempty"`
+	SeparateAsks bool `json:"separateAsks,omitempty"`
+}
+
+// rendering is the text route's rendering where it differs from the stored tree.
+type rendering struct {
+	Markdown string  `json:"markdown"`
+	Blocks   []block `json:"blocks"`
 }
 
 // pointer is one block pointer of a text that pmdoc.CheckBlockPointers checks: one
@@ -363,6 +375,22 @@ func heldText(tree *pmdoc.Node) (*text, error) {
 	for index, node := range nodes {
 		ids[index], _ = node.Attrs[pmdoc.BlockIDAttr].(string)
 	}
+	held := &text{
+		Markdown: markdown, IDs: ids, Blocks: renderedBlocks(markdown, listed), Pointers: pointersOf(tree),
+		SeparateAsks: docs.SkillScenariosSeparateAsks,
+	}
+	served, blocks, changed, err := docs.SkillScenariosServedBlocks(tree)
+	if err != nil {
+		return nil, fmt.Errorf("render the served text: %w", err)
+	}
+	if changed {
+		held.Read = &rendering{Markdown: served, Blocks: renderedBlocks(served, blocks)}
+	}
+	return held, nil
+}
+
+// renderedBlocks adds each block's markdown to Dispatch's listing of one rendering.
+func renderedBlocks(markdown string, listed []model.ArtifactBlock) []block {
 	blocks := make([]block, len(listed))
 	for index, entry := range listed {
 		blocks[index] = block{
@@ -371,7 +399,7 @@ func heldText(tree *pmdoc.Node) (*text, error) {
 			Table: entry.Table, Descendants: entry.DescendantIDs,
 		}
 	}
-	return &text{Markdown: markdown, IDs: ids, Blocks: blocks, Pointers: pointersOf(tree)}, nil
+	return blocks
 }
 
 // pointersOf is each block pointer of tree that pmdoc.CheckBlockPointers checks, in document
@@ -417,7 +445,7 @@ func blocks(req request) (answer, error) {
 		if err != nil {
 			return answer{}, err
 		}
-		return textAnswer(tree)
+		return textAnswer(tree, req.Asks)
 	}
 	tree, err := pmdoc.ParseRendering(req.Markdown)
 	if err != nil {
@@ -428,11 +456,12 @@ func blocks(req request) (answer, error) {
 			return refused(err), nil
 		}
 	}
-	return textAnswer(tree)
+	return textAnswer(tree, req.Asks)
 }
 
-// nameListed gives each block of tree that stands where a block of listed stands, of its type,
-// that block's id.
+// nameListed uses document order for a complete listing with the same type at every position:
+// server attributes can change rendered byte ranges without changing that correspondence.
+// A partial or structurally different listing names only exact type-and-range matches.
 func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
 	_, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
@@ -442,6 +471,23 @@ func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
 	for _, node := range blockNodes(tree) {
 		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
 		byID[id] = node
+	}
+	complete := len(listed) == len(offsets)
+	if complete {
+		for index, offset := range offsets {
+			if listed[index].Type != offset.Type {
+				complete = false
+				break
+			}
+		}
+	}
+	if complete {
+		for index, offset := range offsets {
+			if id := listed[index].ID; id != "" {
+				byID[offset.ID].Attrs[pmdoc.BlockIDAttr] = id
+			}
+		}
+		return nil
 	}
 	type place struct {
 		kind     string
@@ -459,10 +505,28 @@ func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
 	return nil
 }
 
-func textAnswer(tree *pmdoc.Node) (answer, error) {
+func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error) {
+	if len(asks) > 0 {
+		var err error
+		tree, err = docs.SkillScenariosCapturedAsks(tree, asks)
+		if err != nil {
+			return answer{}, err
+		}
+	}
 	held, err := heldText(tree)
 	if err != nil {
 		return answer{}, err
+	}
+	if len(asks) > 0 {
+		byID := make(map[string]docs.SkillScenariosAsk, len(asks))
+		for _, ask := range asks {
+			byID[ask.BlockID] = ask
+		}
+		for _, block := range held.Blocks {
+			if ask, ok := byID[block.ID]; ok && block.Type == "ask" {
+				held.Asks = append(held.Asks, ask)
+			}
+		}
 	}
 	return answer{Text: held}, nil
 }
@@ -482,7 +546,7 @@ func storedText(canonical string) (answer, error) {
 	if err != nil {
 		return answer{}, fmt.Errorf("read back the stored text: %w", err)
 	}
-	return textAnswer(tree)
+	return textAnswer(tree, nil)
 }
 
 func replace(req request) (answer, error) {
@@ -501,7 +565,7 @@ func replace(req request) (answer, error) {
 	if err != nil {
 		return refused(err), nil
 	}
-	return textAnswer(tree)
+	return textAnswer(tree, req.Document.Asks)
 }
 
 func kindMismatch(req request) (answer, error) {
@@ -610,7 +674,7 @@ func edit(req request) (answer, error) {
 	if err != nil {
 		return refused(err), nil
 	}
-	result, err := textAnswer(tree)
+	result, err := textAnswer(tree, req.Document.Asks)
 	if err != nil {
 		return answer{}, err
 	}

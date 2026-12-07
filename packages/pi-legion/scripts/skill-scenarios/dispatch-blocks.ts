@@ -216,6 +216,41 @@ export function versionBlocksGlue(
   );
 }
 
+/** The ask-state glue restores the checkout's stored attributes and, where its text route uses
+ *  a different tree, renders that served form through the checkout's own functions. */
+const ASK_GLUE_PLACED = "internal/dispatch/docs/skill_scenarios_asks.go";
+export const ASK_GLUE_SOURCES = {
+  attributes: {
+    source: "dispatch-blocks-docs-with-ask-attributes.go",
+    declarations: [
+      /^func setAskServerAttributes\(\w+ \*pmdoc\.Node, \w+ model\.Ask, \w+ string, \w+ bool\) \(changed, answered bool\)/,
+    ],
+  },
+  nodes: {
+    source: "dispatch-blocks-docs-with-node-asks.go",
+    declarations: [
+      /^func keptAskState\(\w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
+      /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
+    ],
+  },
+} as const;
+
+/** Selects a call by its declaration, never by a commit's date or by the captured answer's state. */
+export function askGlue(module: string, commit: string): string {
+  const docs = path.join(module, "internal", "dispatch", "docs");
+  const declared = goSources(docs).flatMap(
+    (source) => source.match(/^func (?:setAskServerAttributes|keptAskState|servedAskTree)\(.*$/gm) ?? []
+  );
+  const forms = Object.values(ASK_GLUE_SOURCES).filter(({ declarations }) =>
+    declarations.every((declaration) => declared.some((line) => declaration.test(line)))
+  );
+  const [form] = forms;
+  if (form !== undefined && forms.length === 1) return form.source;
+  throw new Error(
+    `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its ask-state glue matches what ${docs} declares: ${declared.join("; ") || "it declares none"}`
+  );
+}
+
 /** The paths of the program's sources in this checkout, each form of its glue, of its docs glue,
  *  of its version-blocks glue and of its role-name glue among them. */
 export const SOURCE_FILES = [
@@ -224,6 +259,7 @@ export const SOURCE_FILES = [
   ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
   ...Object.values(VERSION_BLOCKS_GLUE_SOURCES).map(({ source }) => source),
   ...Object.values(ROLE_NAME_GLUE_SOURCES),
+  ...Object.values(ASK_GLUE_SOURCES).map(({ source }) => source),
 ].map((source) => path.join(import.meta.dir, source));
 
 /** How long a call waits for the build of a kept parser whose lock a live call holds, or a call
@@ -296,14 +332,31 @@ const ParsedPointer = z.strictObject({
 });
 export type ParsedPointer = z.infer<typeof ParsedPointer>;
 
+/** The captured text read's ask entry. It is carried beside the tree even in builds that store
+ *  the answer only on an ask node, so uploads and later text reads keep that answer. */
+export const CapturedAsk = z.looseObject({
+  block_id: z.string(),
+  state: z.string().optional(),
+  answered_by: z.string().optional(),
+  answered_at: z.string().optional(),
+  selected: z.array(z.string()).optional(),
+  answer: z.string().optional(),
+  copied_from: z.string().optional(),
+  copied_from_document: z.string().optional(),
+});
+export type CapturedAsk = z.infer<typeof CapturedAsk>;
+
 /** A document's text as Dispatch stores it: its markdown, the id of each of its blocks in
  *  document order, which the program rebuilds the document's tree from, its blocks and its block
- *  pointers. */
+ *  pointers, its captured ask answers, and the text route's rendering where it differs. */
 const ParsedText = z.strictObject({
   markdown: z.string(),
   ids: z.array(z.string()),
   blocks: z.array(ParsedBlock),
   pointers: z.array(ParsedPointer),
+  asks: z.array(CapturedAsk).optional(),
+  read: z.strictObject({ markdown: z.string(), blocks: z.array(ParsedBlock) }).optional(),
+  separateAsks: z.literal(true).optional(),
 });
 export type ParsedText = z.infer<typeof ParsedText>;
 
@@ -573,6 +626,7 @@ export function buildDispatchBlocks(
       path.join(import.meta.dir, versionBlocksGlue(module, commit)),
     ],
     [path.join(module, ROLE_NAME_GLUE_PLACED), path.join(import.meta.dir, roleNameGlue(declares))],
+    [path.join(module, ASK_GLUE_PLACED), path.join(import.meta.dir, askGlue(module, commit))],
   ]);
   const result = withGoOverlay(
     replace,
@@ -871,10 +925,15 @@ export class DispatchParser {
 
   /** The blocks of `markdown`, a stored text: each named by `held.ids` where given, else by the
    *  block of `held.listed` that stands where it stands, else by its typed block's id, else by a
-   *  new id; or Dispatch's refusal of the text. */
+   *  new id; then `held.asks` restored by the checkout's own writer before rendering, or
+   *  Dispatch's refusal of the text. */
   blocks(
     markdown: string,
-    held: { readonly ids?: readonly string[]; readonly listed?: readonly ListedBlock[] } = {}
+    held: {
+      readonly ids?: readonly string[];
+      readonly listed?: readonly ListedBlock[];
+      readonly asks?: readonly CapturedAsk[];
+    } = {}
   ): ParsedText | ParserRefusal {
     return this.#text(this.#call("blocks", { markdown, ...held }));
   }
@@ -1083,7 +1142,9 @@ export function isRefusal<T extends object>(answer: T | ParserRefusal): answer i
   return "status" in answer && "body" in answer;
 }
 
-/** The document the program rebuilds a held text's tree from: its markdown and its block ids. */
+/** The held tree's stored markdown, block ids and captured ask entries. */
 function held(document: ParsedText | undefined) {
-  return document === undefined ? undefined : { markdown: document.markdown, ids: document.ids };
+  return document === undefined
+    ? undefined
+    : { markdown: document.markdown, ids: document.ids, asks: document.asks };
 }

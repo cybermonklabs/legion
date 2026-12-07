@@ -144,8 +144,8 @@ function capturedAskRows(path: string, captured: CapturedLookup): Json[] {
   return Array.isArray(listed) ? listed.filter(isJson) : [];
 }
 
-/** Captured open approval asks, including events pages. Explicit reads override event history. */
-export function capturedApprovalAsks(paths: Iterable<string>, captured: CapturedLookup): Json[] {
+/** Captured ask rows, including events pages. Explicit reads override event history. */
+export function capturedAsks(paths: Iterable<string>, captured: CapturedLookup): Json[] {
   const all = [...paths];
   const asks = new Map(
     capturedEventObjects(all, captured, "ask").map((ask) => [String(ask.id), ask])
@@ -155,5 +155,12 @@ export function capturedApprovalAsks(paths: Iterable<string>, captured: Captured
       if (typeof ask.id === "string") asks.set(ask.id, ask);
     }
   }
-  return [...asks.values()].filter((ask) => ask.kind === "approval" && ask.state === "open");
+  return [...asks.values()];
+}
+
+/** Captured open approval asks. */
+export function capturedApprovalAsks(paths: Iterable<string>, captured: CapturedLookup): Json[] {
+  return capturedAsks(paths, captured).filter(
+    (ask) => ask.kind === "approval" && ask.state === "open"
+  );
 }

@@ -17,9 +17,15 @@ import {
   capturedAskKnown,
   capturedCommentKnown,
 } from "./captured-lookups";
-import { blocksOf, capturedAnchoredComments, capturedListed } from "./captured-reads";
+import {
+  blocksOf,
+  capturedAnchoredAsks,
+  capturedAnchoredComments,
+  capturedListed,
+} from "./captured-reads";
 import {
   type AnchorPosition,
+  CapturedAsk,
   type DispatchBlocks,
   type DispatchParser,
   isRefusal,
@@ -91,12 +97,20 @@ export type HeldDocument = {
 };
 
 /** What the capture holds of a captured document's live text (`capturedParsed`): its read of the
- *  text, the markdown that read holds, and the case's parser's reading of that markdown or its
- *  refusal; each undefined where the capture holds none. */
+ *  text, its restored stored markdown and parser reading, and captured block metadata by id.
+ *  Text members are undefined where the capture holds none. */
 type CapturedParse = {
   readonly live: Json | undefined;
   readonly markdown: string | undefined;
   readonly text: ParsedText | ParserRefusal | undefined;
+  readonly blockReads: ReadonlyMap<string, CapturedBlockRead>;
+};
+
+/** Captured index metadata, with the original renderings that can still use its embedding. */
+type CapturedBlockRead = {
+  readonly row: Json;
+  stored?: string;
+  served?: string;
 };
 
 /** What the run wrote of one issue: the issue a filing made, the fields its writes set over the
@@ -128,9 +142,8 @@ export class RunMemory {
   /** What the capture holds of each captured document's live text, by artifact id, which the
    *  case's parser reads once (`capturedParsed`). */
   readonly #capturedParses = new Map<string, CapturedParse>();
-  /** The comments the capture holds anchored to each block, by artifact id and then block id
-   *  (`#anchoredComments`). */
-  #anchored: Map<string, Map<string, number>> | undefined;
+  /** Captured reference counts by kind, artifact id and block id (`#anchoredReferences`). */
+  readonly #anchored = new Map<"comments" | "asks", Map<string, Map<string, number>>>();
 
   constructor(reads: readonly CapturedRead[], world: AnsweredWorld, build: DispatchBlocks) {
     this.#byPath = new Map(reads.map((read) => [read.path, read]));
@@ -399,13 +412,37 @@ export class RunMemory {
       const read = this.#captured(`/api/v1/artifacts/${id}/text`) ?? withBlocks;
       const live = isJson(read) ? read : undefined;
       const markdown = text(live?.markdown);
+      const asks = Array.isArray(live?.asks) ? live.asks.map((ask) => CapturedAsk.parse(ask)) : [];
+      const parsed =
+        markdown === undefined
+          ? undefined
+          : this.#parser.blocks(markdown, { listed: capturedListed(markdown, withBlocks), asks });
+      const blockRead = this.#captured(`/api/v1/artifacts/${id}/blocks`);
+      const listed = Array.isArray(blockRead)
+        ? blockRead
+        : isJson(withBlocks) && withBlocks.markdown === markdown && Array.isArray(withBlocks.blocks)
+          ? withBlocks.blocks
+          : [];
+      const blockReads = new Map<string, CapturedBlockRead>(
+        listed.filter(isJson).flatMap((block) =>
+          typeof block.id === "string" ? [[block.id, { row: block }] as const] : []
+        )
+      );
+      if (parsed !== undefined && !isRefusal(parsed)) {
+        for (const block of parsed.blocks) {
+          const previous = blockReads.get(block.id);
+          if (previous !== undefined) previous.stored = block.markdown;
+        }
+        for (const block of parsed.read?.blocks ?? []) {
+          const previous = blockReads.get(block.id);
+          if (previous !== undefined) previous.served = block.markdown;
+        }
+      }
       captured = {
         live,
-        markdown,
-        text:
-          markdown === undefined
-            ? undefined
-            : this.#parser.blocks(markdown, { listed: capturedListed(markdown, withBlocks) }),
+        markdown: parsed === undefined || isRefusal(parsed) ? markdown : parsed.markdown,
+        text: parsed,
+        blockReads,
       };
       this.#capturedParses.set(id, captured);
     }
@@ -906,11 +943,60 @@ export class RunMemory {
     return live === undefined || isRefusal(live) ? {} : this.#parser.position(live, comment.anchor);
   }
 
+  /** A captured text read with ask metadata, rendered by the served parser before any write.
+   *  Other text reads keep their captured answer, including its version and token. */
+  capturedText(pathname: string, query: URLSearchParams): ServedRead | undefined {
+    const segments = goPathSegments(pathname);
+    if (segments === undefined) return undefined;
+    const [api, v1, kind, owner, sub, name, part, ...rest] = segments;
+    if (
+      api !== "api" ||
+      v1 !== "v1" ||
+      owner === undefined ||
+      rest.length > 0 ||
+      [...query.keys()].some((key) => key !== "blocks")
+    )
+      return undefined;
+    let id: string | undefined;
+    if (kind === "artifacts" && sub === "text" && name === undefined) id = owner;
+    else if (kind === "issues" && sub === "artifacts" && name !== undefined && part === "text") {
+      const named = this.#pointedNamed(owner, name);
+      id = text(this.capturedArtifact(named, owner)?.artifact.id);
+    }
+    if (id === undefined || this.#documents.has(id)) return undefined;
+    const read =
+      this.#captured(`/api/v1/artifacts/${id}/text`) ??
+      this.#captured(`/api/v1/artifacts/${id}/text?blocks=true`);
+    if (!isJson(read) || !Array.isArray(read.asks) || read.asks.length === 0) return undefined;
+    const captured = this.capturedParsed(id);
+    const parsed = captured.text;
+    if (
+      captured.live === undefined ||
+      parsed === undefined ||
+      isRefusal(parsed) ||
+      parsed.asks === undefined
+    )
+      return undefined;
+    const rendering = parsed.read ?? parsed;
+    const blocks = query.get("blocks") === "true" ? this.#blocksOf(id, rendering) : undefined;
+    const { blocks: _blocks, asks: _asks, ...live } = captured.live;
+    return {
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ...live,
+        markdown: rendering.markdown,
+        ...(parsed.separateAsks ? { asks: parsed.asks } : {}),
+        ...(blocks === undefined ? {} : { blocks }),
+      }),
+    };
+  }
+
   /**
    * The answer the case's parser gives a read of `pathname` with `query` that reads the blocks of
    * a document the case captured and the run has not written, `GET /api/v1/artifacts/{id}/blocks`,
-   * which the capture holds no answer of: the blocks of the capture's text of it as the case's
-   * parser reads them (`capturedParsed`), listed as a held document's blocks read lists them
+   * rendered from the capture's text as the served build reads it (`capturedParsed`), even where
+   * the capture holds a blocks answer rendered by a newer build. They are listed as held blocks
    * (`#blocksOf`), each by the id the capture's `?blocks=true` read gives it where the capture
    * holds that read, so a later write over the document names the same blocks. Undefined for any
    * other read, for a document the run holds, and where the capture holds no text of the document
@@ -928,8 +1014,7 @@ export class RunMemory {
       sub !== "blocks" ||
       rest.length > 0 ||
       query.size > 0 ||
-      this.#documents.has(id) ||
-      this.#byPath.has(pathname)
+      this.#documents.has(id)
     )
       return undefined;
     const blocks = this.#blocksOf(id, this.capturedParsed(id).text);
@@ -940,29 +1025,61 @@ export class RunMemory {
 
   /** The blocks of document `id`, whose live text the case's parser reads as `text`, as Dispatch's
    *  blocks reads list them (api/artifacts.go getArtifactBlocks, describeBlocks): each block of
-   *  `text` (captured-reads.ts blocksOf), with captured and run-written anchored comments
-   *  (`#anchoredComments`); undefined where the stand-in holds no text of it, or the parser
-   *  refused the captured one. */
-  #blocksOf(id: string, text: ParsedText | ParserRefusal | undefined): Json[] | undefined {
-    return text === undefined || isRefusal(text)
-      ? undefined
-      : blocksOf(text, this.#anchoredComments(id));
+   *  `text` (captured-reads.ts blocksOf), with captured and run-written anchored comments and asks
+   *  (`#anchoredReferences`), or captured reference totals plus run-written anchors where a listing
+   *  already supplies totals, and captured embedding state; undefined where the stand-in holds
+   *  no text of it or the parser refused it. */
+  #blocksOf(
+    id: string,
+    text: Pick<ParsedText, "blocks"> | ParserRefusal | undefined
+  ): Json[] | undefined {
+    if (text === undefined || isRefusal(text)) return undefined;
+    const blocks = blocksOf(
+      text,
+      this.#anchoredReferences(id, "comments"),
+      this.#anchoredReferences(id, "asks")
+    );
+    const captured = this.capturedParsed(id).blockReads;
+    if (captured.size === 0) return blocks;
+    return blocks.map((block, index) => {
+      const previous = captured.get(block.id);
+      if (previous === undefined) return block;
+      const references = { ...block.references };
+      for (const kind of ["comments", "asks"] as const) {
+        const baseline = isJson(previous.row.references) ? previous.row.references[kind] : undefined;
+        if (typeof baseline !== "number") continue;
+        const counts = this.#anchored.get(kind)?.get(id);
+        const known = (text.blocks[index]?.descendants ?? []).reduce(
+          (sum, descendant) => sum + (counts?.get(descendant) ?? 0),
+          counts?.get(block.id) ?? 0
+        );
+        references[kind] = baseline + block.references[kind] - known;
+      }
+      const markdown = text.blocks[index]?.markdown;
+      const unchanged = markdown === previous.stored || markdown === previous.served;
+      return {
+        ...block,
+        references,
+        ...(unchanged && typeof previous.row.embedding === "string"
+          ? { embedding: previous.row.embedding }
+          : {}),
+      };
+    });
   }
 
-  /** How many captured and run-written comments anchor to each block of document `id`, as
-   *  Dispatch's blocks read counts them (api/artifacts.go blockReferences): each comment, of any
-   *  issue, thread or state, whose anchor names the document and a block, counted once however
-   *  many captured reads hold it. The capture is counted once (captured-reads.ts
-   *  capturedAnchoredComments); the run's comments are added on each read, so a blocks read before
-   *  a comment cannot leave its count stale. */
-  #anchoredComments(id: string): ReadonlyMap<string, number> {
-    this.#anchored ??= capturedAnchoredComments(this.#byPath.keys(), (path) =>
-      this.#captured(path)
-    );
-    const counts = new Map(this.#anchored.get(id));
+  /** Anchored rows in any state, counted once by id across captured reads. Run-written rows
+   *  are added at each read so an earlier blocks read cannot leave the count stale. */
+  #anchoredReferences(id: string, kind: "comments" | "asks"): ReadonlyMap<string, number> {
+    let captured = this.#anchored.get(kind);
+    if (captured === undefined) {
+      const read = kind === "comments" ? capturedAnchoredComments : capturedAnchoredAsks;
+      captured = read(this.#byPath.keys(), (path) => this.#captured(path));
+      this.#anchored.set(kind, captured);
+    }
+    const counts = new Map(captured.get(id));
     for (const state of this.#issues.values()) {
-      for (const comment of state.comments) {
-        const anchor = isJson(comment.anchor) ? comment.anchor : undefined;
+      for (const row of state[kind]) {
+        const anchor = isJson(row.anchor) ? row.anchor : undefined;
         const block = text(anchor?.block_id);
         if (anchor?.artifact_id === id && block !== undefined && block !== "")
           counts.set(block, (counts.get(block) ?? 0) + 1);
@@ -1017,14 +1134,17 @@ export class RunMemory {
     if (doc.markdown === undefined || doc.token === undefined) return undefined;
     const blocks = query.get("blocks") === "true";
     if ([...query.keys()].some((key) => key !== "blocks")) return undefined;
-    const listed = blocks ? this.#blocksOf(String(doc.artifact.id), doc.text) : undefined;
+    const parsed = parsedText(doc);
+    const listed = blocks
+      ? this.#blocksOf(String(doc.artifact.id), parsed?.read ?? doc.text)
+      : undefined;
     if (blocks && listed === undefined) return undefined;
     return {
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        asks: [],
-        markdown: doc.markdown,
+        ...(parsed?.separateAsks && parsed.asks?.length ? { asks: parsed.asks } : {}),
+        markdown: parsed?.read?.markdown ?? doc.markdown,
         token: doc.token,
         unsettled: false,
         version: doc.versions.at(-1)?.number ?? null,

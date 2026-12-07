@@ -240,10 +240,9 @@ function ownSessionRead(
   return { status: 200, contentType: "application/json", body: JSON.stringify(body) };
 }
 
-/** A read the run itself answers: from its answered writes, else, for a read of the blocks of a
- * document the case captured and the run has not written, from the case's parser's reading of the
- * captured text (replay-memory.ts capturedBlocks), else of its own session (`ownSessionRead`),
- * with what `dispatch-reads.jsonl` names of it (`marks`). */
+/** A read the run itself answers: from its writes, else from the case's parser for captured
+ * document text and blocks (replay-memory.ts capturedText, capturedBlocks), else from its own
+ * session (`ownSessionRead`), with the source recorded in `dispatch-reads.jsonl` (`marks`). */
 function servedByTheRun(
   replay: DispatchReplay,
   asked: URL,
@@ -258,6 +257,8 @@ function servedByTheRun(
       marks: { from: "writes", ...(approvalPaths.length === 0 ? {} : { approvalPaths }) },
     };
   }
+  const text = memory?.capturedText(asked.pathname, asked.searchParams);
+  if (text !== undefined) return { ...text, marks: { from: "parser" } };
   const parsed = memory?.capturedBlocks(asked.pathname, asked.searchParams);
   if (parsed !== undefined) return { ...parsed, marks: { from: "parser" } };
   const own = ownSessionRead(replay.session, asked.pathname, asked.searchParams, now);
@@ -267,7 +268,7 @@ function servedByTheRun(
 /**
  * The Dispatch replay stand-in of `replay` on loopback, its records in `directory`. It keeps each
  * read in `dispatch-reads.jsonl`: a read the run's writes answer with `from: "writes"`, a read of a
- * captured document's blocks the case's parser answers with `from: "parser"`, a read of the run's
+ * captured document's text or blocks the case's parser answers with `from: "parser"`, a read of the run's
  * own session it answers (`ownSessionRead`) with `from: "session"`, and a read the stage
  * withheld, a page of events among them, which it answers 404 REBUILD_NOT_CAPTURED as any read the
  * capture holds no answer of, with `withheld: true`. A read at no cut is answered at the case's cut
