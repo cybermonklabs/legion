@@ -110,6 +110,9 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 			progress = &checkStatesProgress{after: issue.cursor}
 			w.checkStatesRead[issue.key] = progress
 		}
+		// Planted fault 5 of v-boot-reads-missed-events-ci: each attempt reads on from the durable
+		// cursor, the scan position of the attempt before reset.
+		progress.after = issue.cursor
 		if progress.done {
 			continue
 		}
