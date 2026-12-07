@@ -230,8 +230,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	// The close spares the claims that still work the issue after it: the agent of the retro the
 	// close starts or keeps, the agent of a retro after an earlier close that is still open, and
 	// the claim of the worker on the checking role's step of a merged child whose close opens a
-	// production check or records a wait for one (Engine.workerClaim, the claim the check's close
-	// reaches). A spared retro agent holds the pod. The checking role's claim holds it while the
+	// production check or records a wait for one (stepWorker, which names no worker for a key with
+	// no claim). A spared retro agent holds the pod. The checking role's claim holds it while the
 	// child's check of this generation of any of its merges is still to open or open, or while a
 	// check waits for its base to merge; checks that closed already, as ones that closed while the
 	// child waited in verifying, closed the checking role's claim and deleted nothing of the pod, so
@@ -250,20 +250,24 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err != nil {
 			return err
 		}
-		podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
-		for _, path := range paths {
-			if path.carrier == nil {
-				podFree = podFree && path.waitFor == ""
-				continue
-			}
-			merge := e.carriedMerge(issue, *path.carrier)
-			podFree = podFree && slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
-				return e.checkStands(issue, check, merge)
-			})
-		}
-		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		checking, err := e.stepWorker(ctx, tx, issue, e.checkRole(), nil)
 		if err != nil {
 			return err
+		}
+		// Only a checking claim holds the pod: an issue whose key names no claim has no step
+		// worker (stepWorker), so nothing of it is spared and its pod is free.
+		if checking != "" {
+			podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
+			for _, path := range paths {
+				if path.carrier == nil {
+					podFree = podFree && path.waitFor == ""
+					continue
+				}
+				merge := e.carriedMerge(issue, *path.carrier)
+				podFree = podFree && slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
+					return e.checkStands(issue, check, merge)
+				})
+			}
 		}
 		spared = spareClaim(spared, checking)
 	}

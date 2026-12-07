@@ -39,8 +39,7 @@ import (
 func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error) {
 	var drop map[string]bool
 	dropped := func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		return drop[id]
+		return drop[node.ID()]
 	}
 	err := r.service.applyLive(ctx, r.decisions.id, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 		tree := current.Node()
@@ -167,7 +166,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 		}
 		_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
 			for _, block := range added {
-				id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
+				id := block.ID()
 				if blockIDHeld(live, id) {
 					refused = fmt.Errorf("the spec of %s holds block %s already, which the decisions step writes a block under", r.issue, id)
 					return false
@@ -243,8 +242,7 @@ func (r *issueRestore) creditSectionAuthors(ctx context.Context, document string
 				authors[converted.decisionID] = converted.author
 			}
 		case converted.fate == fateReading && converted.askDocument.id == document:
-			id, _ := converted.reading.Attrs[pmdoc.BlockIDAttr].(string)
-			authors[id] = converted.author
+			authors[converted.reading.ID()] = converted.author
 		}
 	}
 	mergeInto(&write.carriedAskAuthors, authors)
@@ -269,10 +267,10 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 	added := map[string][]string{}
 	written := map[string]bool{}
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if edits != nil {
 			if shaped := edits.shaped[id]; len(shaped) > 0 {
 				held := shapedPointersOf(node)
@@ -283,7 +281,7 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 					}
 				}
 				if len(given) > 0 {
-					node.Attrs[shapedAttribute] = append(held, given...)
+					pmdoc.AskOf(node).SetShaped(append(held, given...))
 					added[id] = given
 					changed = true
 				}
@@ -291,8 +289,7 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 			if readings := edits.readings[id]; len(readings) > 0 {
 				node.Children = append(node.Children, readings...)
 				for _, reading := range readings {
-					readingID, _ := reading.Attrs[pmdoc.BlockIDAttr].(string)
-					written[readingID] = true
+					written[reading.ID()] = true
 				}
 				changed = true
 			}
@@ -325,11 +322,11 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 func withoutAsklessAskAttributes(tree *pmdoc.Node, withAsk map[string]bool) bool {
 	changed := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		// kept for one release: stored-ask-state
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); withAsk[id] {
+		if withAsk[node.ID()] {
 			return true
 		}
 		if withoutStoredAskAttributes(node) {
@@ -353,7 +350,7 @@ func (r *issueRestore) refuseUnwrittenReadings() error {
 		if converted.fate != fateReading || r.restoreOf(converted.ask) != nil {
 			continue
 		}
-		id, _ := converted.reading.Attrs[pmdoc.BlockIDAttr].(string)
+		id := converted.reading.ID()
 		if !r.readingsWritten[converted.askDocument.id][id] {
 			return fmt.Errorf("the decisions step wrote the reading of the section %q of %s into no block: %s holds no ask block %s to take it, so it converts nothing of %s this pass",
 				converted.section.title, r.decisions.address, converted.askDocument.address, converted.askBlock, r.issue)
@@ -413,7 +410,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 func blockIDHeld(tree *pmdoc.Node, id string) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if blockID, _ := node.Attrs[pmdoc.BlockIDAttr].(string); blockID == id {
+		if node.ID() == id {
 			held = true
 		}
 		return !held
@@ -431,7 +428,7 @@ func blockIDHeld(tree *pmdoc.Node, id string) bool {
 func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc.Node) bool) ([]*pmdoc.Node, *pmdoc.Node) {
 	start, end := decisionsPart(&pmdoc.Node{Type: "doc", Children: children})
 	if start < 0 {
-		heading := &pmdoc.Node{Type: "heading", Attrs: pmdoc.Attrs{"level": decisionsPartLevel},
+		heading := &pmdoc.Node{Type: "heading", Attrs: pmdoc.Attrs{Core: pmdoc.HeadingAttrs{Level: pmdoc.Some(float64(decisionsPartLevel))}},
 			Children: []*pmdoc.Node{{Type: "text", Text: decisionsPartTitle}}}
 		return append(append(slices.Clone(children), heading), blocks...), nil
 	}
@@ -468,14 +465,17 @@ func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc
 // kept for one release: decisions-step
 func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]askNodeAnswer) (*pmdoc.Node, error) {
 	decided := model.NewAskEditPrevious(restore.row)
-	attrs := pmdoc.Attrs{pmdoc.BlockIDAttr: restore.id, "urgency": decided.Urgency, "multiple": decided.Multiple}
+	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(restore.id)}
+	values := pmdoc.AskOfValues(&attrs.Block)
+	values.SetUrgency(pmdoc.AskUrgency(decided.Urgency))
+	values.SetMultiple(decided.Multiple)
 	shaped, shape, err := r.restoredPointers(ctx, restore)
 	if err != nil {
 		return nil, err
 	}
 	restore.shape = shape
 	if len(shaped) > 0 {
-		attrs[shapedAttribute] = shaped
+		values.SetShaped(shaped)
 	}
 	var readings []*pmdoc.Node
 	if restore.moved != nil {
@@ -526,7 +526,8 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 // kept for one release: decisions-step
 func askBlockFrom(attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
 	children := append(slices.Clone(content), readings...)
-	block, err := parsedTypedBlock(&pmdoc.Node{Type: "ask", Attrs: maps.Clone(attrs), Children: children}, "ask")
+	attrs.Block = maps.Clone(attrs.Block)
+	block, err := parsedTypedBlock(&pmdoc.Node{Type: "ask", Attrs: attrs, Children: children}, "ask")
 	if err != nil {
 		return nil, false, err
 	}
@@ -698,16 +699,19 @@ func (r *issueRestore) blockPointer(address string) (string, bool) {
 //
 // kept for one release: decisions-step
 func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock) (*pmdoc.Node, error) {
-	node := &pmdoc.Node{Type: "ask", Attrs: maps.Clone(restore.moved.Attrs), Children: restore.moved.Children}
-	node.Attrs[pmdoc.BlockIDAttr] = restore.id
+	attrs := restore.moved.Attrs
+	attrs.Block = maps.Clone(attrs.Block)
+	attrs.BlockID = pmdoc.Some(restore.id)
+	node := &pmdoc.Node{Type: "ask", Attrs: attrs, Children: restore.moved.Children}
 	if held := shapedPointersOf(restore.moved); len(held) > 0 {
 		pointers, err := r.movedPointers(ctx, held)
 		if err != nil {
 			return nil, err
 		}
-		delete(node.Attrs, shapedAttribute)
+		view := pmdoc.AskOf(node)
+		view.ClearShaped()
 		if len(pointers) > 0 {
-			node.Attrs[shapedAttribute] = pointers
+			view.SetShaped(pointers)
 		}
 		// The spec held no block of it: every pointer it carries in is the pass's own.
 		restore.shape = restoredShape{added: pointers}
