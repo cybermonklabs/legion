@@ -17,12 +17,16 @@ body: |-
   /api/v2/artifacts/{id}/approval-requests` answers `spec_form`. The 24 `/api/v2` reads whose
   `/api/v1` rows answer `as_of` answer it too, with `Dispatch-As-Of` and `Dispatch-As-Of-Absent`,
   and both versions answer `400 INVALID_AS_OF` and `409 AS_OF_SEARCH_NOT_FILLED`. A `GET
-  /api/v2/search-results` line in the access log names `search_key` and `search_shape`. Six other
-  post-freeze changes come to `/api/v2` in a later change: the last-activity thread pages, the
-  `scopes` member of an approval, `exclude_types` on the two event logs, `pull_request` on `GET
-  /api/v2/issues/{key}`, `run_reads` on `GET /api/v1/projects/{key}/results`, and
-  `envoy_stored_at` and `plugin_receipt_to_accept_ms` on `POST
-  /api/v1/messages/{id}/deliveries/{attempt}/accept`.
+  /api/v2/search-results` line in the access log names `search_key` and `search_shape`. The
+  descriptions of `GET /api/v2/reference-targets`, `GET /api/v2/issues/{key}/coverage`, `DELETE
+  /api/v2/artifacts/{id}` and `GET /api/v2/issues/{key}/decisions` say what `main`'s #4193 added
+  to their `/api/v1` descriptions. Seven other post-freeze changes come to `/api/v2` in a later
+  change: the last-activity thread pages, the `scopes` member of an approval, `exclude_types` on
+  the two event logs, `pull_request` on `GET /api/v2/issues/{key}`, `run_reads` on `GET
+  /api/v1/projects/{key}/results`, `envoy_stored_at` and `plugin_receipt_to_accept_ms` on `POST
+  /api/v1/messages/{id}/deliveries/{attempt}/accept`, and `store_types` and `lens_kinds` on `GET
+  /api/v1/schema/blocks`, which INFRA-8433 carries with the eleven routes of #4193 that the
+  awaiting list keeps.
 time: 2026-11-30T20:25:20Z
 custom:
     Issue: pr6467

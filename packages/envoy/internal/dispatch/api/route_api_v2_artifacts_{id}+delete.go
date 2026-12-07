@@ -11,6 +11,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodDelete, Pattern: "/artifacts/{id}", Auth: authAny, Versions: onlyV2,
 		Description: "Remove a document of an issue that is still untouched: made by typing a title and never written " +
 			"in (the person scope). It answers 204 and appends artifact.removed on the issue, and it leaves no row behind. " +
+			"Every lens invoked on the document, and all that stands under each at every depth - its findings, its " +
+			"risks and the lenses on those, those the caller may not see included - goes gone in the same transaction, " +
+			"so no read answers one of them live with nothing to stand on. " +
 			"A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, " +
 			"approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, " +
 			"saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no " +

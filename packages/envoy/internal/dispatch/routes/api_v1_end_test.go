@@ -122,9 +122,7 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 // read, a person's results write, 403 RESULTS_SCOPE_REQUIRED since only a CI job's results token
 // writes a result, and a project's spec sources: the list of a project that names none (200), a
 // save sent with no body (415 JSON_CONTENT_TYPE) and the removal of a repository that is no
-// source of the project (404 SOURCE_NOT_FOUND). GET /api/v1/lenses with no ?on=, a row of main's
-// #4193 that the awaiting list holds (api/testdata/v1-awaiting-v2-routes.txt), answers 400
-// INVALID_QUERY with the same Deprecation and links GET /api/v2.
+// source of the project (404 SOURCE_NOT_FOUND).
 func TestAFormerAwaitingRouteCarriesDeprecationAndLinksItsV2Route(t *testing.T) {
 	t.Parallel()
 	handler := storeRouter(t, storetest.Open(t))
@@ -150,7 +148,6 @@ func TestAFormerAwaitingRouteCarriesDeprecationAndLinksItsV2Route(t *testing.T) 
 		{http.MethodGet, "/projects/LINK/spec-sources", http.StatusOK, "", "/projects/LINK/spec-sources"},
 		{http.MethodPut, specSource, http.StatusUnsupportedMediaType, "JSON_CONTENT_TYPE", specSource},
 		{http.MethodDelete, specSource, http.StatusNotFound, "SOURCE_NOT_FOUND", specSource},
-		{http.MethodGet, "/lenses", http.StatusBadRequest, "INVALID_QUERY", ""},
 	} {
 		what := request.method + " /api/v1" + request.path
 		sent := httptest.NewRequest(request.method, "http://dispatch.test/api/v1"+request.path, nil)
@@ -167,6 +164,30 @@ func TestAFormerAwaitingRouteCarriesDeprecationAndLinksItsV2Route(t *testing.T) 
 			t.Errorf("%s answered %d with Deprecation %q, Link %q; want %q and %q",
 				what, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"), deprecation, link)
 		}
+	}
+}
+
+// A route a merge on main added after /api/v2's freeze, which awaits its /api/v2 route
+// (api/testdata/v1-awaiting-v2-routes.txt), answers as /api/v1 routes do - Deprecation, and
+// Sunset while the end is ahead - and links GET /api/v2 on every answer, a refusal the handler
+// writes included: the lens read without its ?on= is 400 INVALID_QUERY. It reaches no store.
+func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
+	t.Parallel()
+	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
+	now := testAPIV1End.Add(-24 * time.Hour)
+	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
+	const path = "/api/v1/lenses"
+	sent := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+	sent.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, sent)
+	requireCodedRefusal(t, http.MethodGet+" "+path, response, http.StatusBadRequest, "INVALID_QUERY")
+	if response.Header().Get("Deprecation") != deprecation ||
+		!slices.Equal(response.Header().Values("Link"), []string{`</api/v2>; rel="successor-version"`}) ||
+		!slices.Equal(response.Header().Values("Sunset"), []string{testSunset}) {
+		t.Errorf("GET %s answered %d with Deprecation %q, Link %q, Sunset %q; want %q, the Link to /api/v2 and %q",
+			path, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"),
+			response.Header().Values("Sunset"), deprecation, testSunset)
 	}
 }
 

@@ -209,9 +209,9 @@ var (
 // route: two changes that add different routes touch no file in common.
 // routeDecl is a /api/v1 route as /api/v2 began, or one another pull request merged into main
 // before /api/v2 merged, each naming the /api/v2 route that answers it (Successor) but a test
-// hook, whose successor is its own /api/v2/_test path (testHookRoutes), and a route of main's
-// #4193, which testdata/v1-awaiting-v2-routes.txt holds: it names none until its /api/v2 route
-// lands (Successor). Add a route as a routeRow in a row file
+// hook, whose successor is its own /api/v2/_test path (testHookRoutes), and a route a merge on
+// main added after /api/v2's freeze, which testdata/v1-awaiting-v2-routes.txt holds: it names
+// none until its /api/v2 route lands (Successor). Add a route as a routeRow in a row file
 // route_api_v2_<path>+<method>.go holding one declareRow, never as a routeDecl file (but a test
 // hook, which is one) and never as a mux.HandleFunc line (routes()).
 type routeDecl struct {
@@ -227,9 +227,9 @@ type routeDecl struct {
 	// where this route is deleted when /api/v1 ends (successorIs, deletedFor): its Link header
 	// names it (linkSuccessor), and the map tests hold every /api/v1 route to one. Every route
 	// file but two kinds states one: a test hook's successor is its own /api/v2/_test path
-	// (testHookRoutes), and a route of main's #4193 names none until its /api/v2 route lands, which
-	// testdata/v1-awaiting-v2-routes.txt holds it to (TestEveryV1RowNamesItsV2Route refuses any
-	// other that names none), and its Link names GET /api/v2. A route added here is served at /api/v1 alone, but a test hook, which is
+	// (testHookRoutes), and a route a merge on main added after /api/v2's freeze names none until
+	// its /api/v2 route lands, which testdata/v1-awaiting-v2-routes.txt holds it to, and its Link
+	// names GET /api/v2. A route added here is served at /api/v1 alone, but a test hook, which is
 	// served at its /api/v1 path and at its /api/v2/_test path (testHookRoutes): a route added for
 	// both versions is a routeRow in a row file route_api_v2_<path>+<method>.go holding one
 	// declareRow (routes()).

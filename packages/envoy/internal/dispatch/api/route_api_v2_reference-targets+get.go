@@ -32,7 +32,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"A caller that sent Dispatch-Trees: 1 is also given text_tree "+
 			"on each member whose kind is block: the block's whole text as the tree a reader is shown, links and references "+
 			"kept and nothing cut, a typed block's being of what stands between its opening line and its closing one, read "+
-			"by the block's kind as GET /api/v1/reference-targets reads it. A document's block that stands in a list item, "+
+			"by the block's kind as GET /api/v1/reference-targets reads it. A finding of a lens is a block too, and is "+
+			"given the tree of its whole text, the text the lens read answers for it, read for the caller through the "+
+			"finding's own visibility, so a finding reserved for an author who is not the caller is answered gone with "+
+			"no tree. A document's block that stands in a list item, "+
 			"a quote or a footnote definition, a list or a quote among them, has its containers' prefix taken off each line "+
 			"after the first, outermost first, the containers read from the block index, so a typed block in a quote is "+
 			"given the tree of its content, as one at the top level is, and a list in a list item the tree of its own "+
@@ -51,7 +54,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"line included, since that fence closes nothing in its text. No ref is 400 INVALID_REFERENCE, as is a "+
 			"reference the grammar cannot read, naming it, and so is a reference to a party (a person, an agent's "+
 			"session or a role), which the grammar reads but the reference graph holds no node for; any other "+
-			"reference that reads but names nothing is answered gone, never refused. An item id or a "+
+			"reference that reads but names nothing is answered gone, never refused. Every target is resolved for the "+
+			"caller: a node reserved for an author who is not the caller, and a node at state gone, are answered gone, "+
+			"as an address nobody holds is, and an id written short is resolved among the items the caller may see. An "+
+			"item id or a "+
 			"block id written short (8 characters or more, never a whole uuid) is resolved in the scope the reference "+
 			"names, as GET /api/v2/references resolves its to=, and ref still echoes it as written: a prefix that nothing "+
 			"carries is answered gone, and a prefix that two or more items carry answers that member gone with ambiguous: "+

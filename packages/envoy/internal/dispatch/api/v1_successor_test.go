@@ -61,10 +61,8 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 // own path values, a refusal the handler writes included: the spec-form read of a document and of
 // an id no artifact holds, a person's follow and leave of a comment thread for a session, the
 // bodies of an issue's handoffs, and the results read with and without its ?commit= and the
-// write's 403 RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results token. GET
-// /api/v1/lenses, a row of main's #4193 that the awaiting list holds, names no Successor and links
-// GET /api/v2, its 400 INVALID_QUERY with no ?on= included (newSuccessorLink). The router adds
-// Deprecation to each (routes/api_v1_end_test.go).
+// write's 403 RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results token. The
+// router adds Deprecation to each (routes/api_v1_end_test.go).
 func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -94,7 +92,6 @@ func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 		{"the results write by a person", http.MethodPost, "/api/v1/projects/FORMER/results",
 			map[string]string{"commit": commit, "check": "p-1", "verdict": "pass"}, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED",
 			"/api/v2/projects/FORMER/spec-check-results"},
-		{"an awaiting row's read with no on", http.MethodGet, "/api/v1/lenses", nil, http.StatusBadRequest, "INVALID_QUERY", "/api/v2"},
 	} {
 		response := dispatchRequest(t, handler, test.method, test.target, test.body, "alice")
 		if refusal := gateRefusalOf(response); response.Code != test.status || refusal.Code != test.code {
@@ -103,6 +100,22 @@ func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 		if got, want := response.Header().Values("Link"), []string{successorLinkOf(test.link)}; !slices.Equal(got, want) {
 			t.Errorf("%s: %s %s answered %d with Link %q, want %q", test.what, test.method, test.target, response.Code, got, want)
 		}
+	}
+}
+
+// A route a merge on main added after /api/v2's freeze, which awaits its /api/v2 route and names
+// no Successor (testdata/v1-awaiting-v2-routes.txt), links GET /api/v2 on every answer: the
+// lens read's 400 INVALID_QUERY with no ?on=, which the handler writes after the Link's wrapper
+// is in place. The router adds Deprecation to it (routes/api_v1_end_test.go).
+func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/lenses", nil, "alice")
+	if refusal := gateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" {
+		t.Errorf("GET /api/v1/lenses answered %d %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
+	}
+	if got, want := response.Header().Values("Link"), []string{successorLinkOf("/api/v2")}; !slices.Equal(got, want) {
+		t.Errorf("GET /api/v1/lenses answered %d with Link %q, want %q", response.Code, got, want)
 	}
 }
 

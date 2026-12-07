@@ -17,7 +17,7 @@ import (
 // holds and how a row is added to it).
 const v1OnlyRoutesList = "testdata/v1-only-routes.txt"
 
-// v1AwaitingV2List is the list of the routes /api/v1 alone serves that main's #4193 added after
+// v1AwaitingV2List is the list of the routes /api/v1 alone serves that a merge on main added after
 // /api/v2's freeze, each awaiting its /api/v2 route and naming no Successor until it lands (its
 // header says what it holds).
 const v1AwaitingV2List = "testdata/v1-awaiting-v2-routes.txt"
@@ -171,9 +171,8 @@ func awaitingV2Mismatches(rows []routeDecl, awaiting []string) []string {
 
 // TestAwaitingV2RoutesMatchTheAwaitingList: the routes /api/v1 alone serves that name no
 // Successor are exactly the routes the awaiting list holds (testdata/v1-awaiting-v2-routes.txt):
-// the post-freeze /api/v1 routes that await their /api/v2 route (item 2 of
-// dispatch://INFRA-4071/comment/42979845-8100-4685-96b7-062c1094cc45). Each is on the frozen list
-// too, as a row other work added, and the list is sorted by path and then method. A synthetic
+// the post-freeze /api/v1 routes that await their /api/v2 route. Each is on the frozen list too,
+// as a row other work added, and the list is sorted by path and then method. A synthetic
 // /api/v1 row that names no Successor and is not on the list is refused, and so is a line of the
 // list that matches no successor-less /api/v1 row: one no route file declares, or one whose route
 // file names a Successor.
@@ -259,9 +258,9 @@ func wildcardsOf(pattern string) []string {
 
 // TestEveryV1RowNamesItsV2Route holds the map the table records of each v1 row to its /api/v2
 // route (R2): every row /api/v1 alone serves names the /api/v2 route that answers it, or its
-// deletion with the route that answers for it, and a row that names neither fails it, but a row
-// of main's #4193 the awaiting list holds, which names none and links GET /api/v2 until its route
-// lands (TestAwaitingV2RoutesMatchTheAwaitingList); the rows marked OfINFRA979 are served in both
+// deletion with the route that answers for it, but a post-freeze row the awaiting list holds,
+// which names none and links GET /api/v2 until its route lands
+// (TestAwaitingV2RoutesMatchTheAwaitingList); the rows marked OfINFRA979 are served in both
 // versions instead; every value the successor's path needs is one the v1 request or its handler
 // gives; the rows of c8a44f97 name at most 137 distinct /api/v2 routes, which a table that names
 // 138 fails; and every successor is a route /api/v2 serves, GET /api/v2 for an awaiting row
