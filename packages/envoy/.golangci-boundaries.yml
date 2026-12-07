@@ -2521,9 +2521,6 @@ linters:
         path: ^internal/dispatch/textversions/textversionstest/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-search'
       - linters: [depguard]
-        path: ^internal/dispatch/versions/[^/]+\.go$
-        text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-platform'
-      - linters: [depguard]
         path: ^internal/dispatch/workflowstore/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-graph'
       - linters: [depguard]

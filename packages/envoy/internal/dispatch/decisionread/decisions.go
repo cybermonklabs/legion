@@ -658,21 +658,28 @@ type versionRead struct {
 }
 
 // version is version number of document artifactID, read once through the accessor
-// (versions.Version).
+// (versions.Version). The walk reads no author of the version, but decodes its authors as every
+// read of a version does, so a version whose authors decode to no list of actors fails the walk.
 func (w *walker) version(ctx context.Context, artifactID string, number int) versionRead {
 	key := versionKey{artifactID: artifactID, number: number}
 	if read, held := w.versions[key]; held || w.err != nil {
 		return read
 	}
 	read := versionRead{}
-	version, stored, err := versions.Version(ctx, w.q, artifactID, number)
+	metadata, stored, err := versions.Version(ctx, w.q, artifactID, number)
+	if err == nil {
+		var authors []model.Actor
+		if decodeErr := json.Unmarshal(metadata.Authors, &authors); decodeErr != nil {
+			err = fmt.Errorf("decode version authors: %w", decodeErr)
+		}
+	}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		w.err = fmt.Errorf("read version %d of %s: %w", number, artifactID, err)
 		return read
 	default:
-		read.at = &version.CreatedAt
+		read.at = &metadata.CreatedAt
 		if !stored.File {
 			if tree, err := stored.Tree(); err == nil {
 				read.tree = tree

@@ -82,7 +82,6 @@ internal/dispatch/texttreefill internal/dispatch/model dispatch-module-order-doc
 internal/dispatch/texttrees internal/dispatch/model dispatch-module-order-documents INFRA-7501
 internal/dispatch/textversions internal/dispatch/sessionanswers dispatch-module-order-search INFRA-7510
 internal/dispatch/textversions/textversionstest internal/dispatch/model dispatch-module-order-search INFRA-7510
-internal/dispatch/versions internal/dispatch/model dispatch-module-order-platform INFRA-7476
 internal/dispatch/workflowstore internal/dispatch/model dispatch-module-order-graph INFRA-7499
 loadtest internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724
 loadtest internal/dispatch/model dispatch-module-order-loadtest INFRA-7512

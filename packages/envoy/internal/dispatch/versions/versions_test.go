@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -82,6 +81,17 @@ func insertWholeVersion(t *testing.T, db *store.Store, artifactID string, number
 		t.Fatalf("insert whole version %d: %v", number, err)
 	}
 	return id
+}
+
+// storedAuthors is the JSON the authors column of version number of artifactID stores, as
+// Postgres writes it out.
+func storedAuthors(t *testing.T, db *store.Store, artifactID string, number int) string {
+	t.Helper()
+	var authors string
+	if err := db.Pool.QueryRow(context.Background(), `select authors::text from artifact_versions where artifact_id = $1::uuid and number = $2`, artifactID, number).Scan(&authors); err != nil {
+		t.Fatalf("read the authors of version %d: %v", number, err)
+	}
+	return authors
 }
 
 // plantDeltaSQL is the statement that turns whole version $2 of document $1 into a delta row: its
@@ -685,9 +695,10 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 	}
 }
 
-// Version answers the version as a read of it answers, its authors decoded and its size the length
-// of the text read, beside its Stored. A file version's size is no part of that read, and authors
-// that decode to no list of actors are an error.
+// Version answers the version's Metadata, its authors the JSON the row stores, undecoded, and its
+// size the length of the text read, beside its Stored. A file version's size is no part of that
+// read, and authors that decode to no list of actors are answered as the row stores them, for the
+// caller that decodes them to refuse.
 func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -709,15 +720,15 @@ func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, stmt, args...); err != nil {
 		t.Fatalf("exec Insert: %v", err)
 	}
-	version, stored, err := versions.Version(ctx, db.Pool, artifactID, 1)
+	metadata, stored, err := versions.Version(ctx, db.Pool, artifactID, 1)
 	if err != nil {
 		t.Fatalf("Version 1: %v", err)
 	}
-	if version.Number != 1 || !version.Named || version.Summary == nil || *version.Summary != summary ||
-		len(version.Authors) != 1 || version.Authors[0].Kind != "user" || version.Authors[0].ID != "alice" ||
-		version.Size == nil || *version.Size != len(text) || version.MIME != nil || version.SHA256 != nil ||
+	if metadata.Number != 1 || !metadata.Named || metadata.Summary == nil || *metadata.Summary != summary ||
+		string(metadata.Authors) != storedAuthors(t, db, artifactID, 1) ||
+		metadata.Size == nil || *metadata.Size != len(text) || metadata.MIME != nil || metadata.SHA256 != nil ||
 		stored.Number != 1 || stored.Text != text || stored.File || stored.SchemaVersion != 2 {
-		t.Errorf("Version 1 = %+v, %+v, want the named version by alice holding %q", version, stored, text)
+		t.Errorf("Version 1 = %+v (authors %s), %+v, want the named version by alice holding %q", metadata, metadata.Authors, stored, text)
 	}
 
 	if _, err := db.Pool.Exec(ctx, `
@@ -726,21 +737,21 @@ func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {
 	`, artifactID); err != nil {
 		t.Fatalf("store a file version: %v", err)
 	}
-	version, stored, err = versions.Version(ctx, db.Pool, artifactID, 2)
+	metadata, stored, err = versions.Version(ctx, db.Pool, artifactID, 2)
 	if err != nil {
 		t.Fatalf("Version 2: %v", err)
 	}
-	if version.Number != 2 || version.Size != nil || version.MIME == nil || *version.MIME != "image/png" ||
-		version.Authors == nil || !stored.File || stored.Text != "" {
-		t.Errorf("Version 2 = %+v, %+v, want a file version of no size and no text", version, stored)
+	if metadata.Number != 2 || metadata.Size != nil || metadata.MIME == nil || *metadata.MIME != "image/png" ||
+		string(metadata.Authors) != "[]" || !stored.File || stored.Text != "" {
+		t.Errorf("Version 2 = %+v (authors %s), %+v, want a file version of no size and no text", metadata, metadata.Authors, stored)
 	}
 
 	insertWholeVersion(t, db, artifactID, 3, "third\n", 1)
 	if _, err := db.Pool.Exec(ctx, `update artifact_versions set authors = '{"kind":"user"}' where artifact_id = $1::uuid and number = 3`, artifactID); err != nil {
 		t.Fatalf("store authors that are no list: %v", err)
 	}
-	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 3); err == nil || !strings.Contains(err.Error(), "decode version authors: ") {
-		t.Errorf("Version 3 err = %v, want the authors' decode error", err)
+	if metadata, _, err := versions.Version(ctx, db.Pool, artifactID, 3); err != nil || string(metadata.Authors) != storedAuthors(t, db, artifactID, 3) {
+		t.Errorf("Version 3 = authors %s, %v, want the authors that are no list as the row stores them", metadata.Authors, err)
 	}
 
 	if _, _, err := versions.Version(ctx, db.Pool, artifactID, 4); !errors.Is(err, pgx.ErrNoRows) {
@@ -779,7 +790,7 @@ func TestNewestAndSQLFragments(t *testing.T) {
 	}
 	if got.Number != 1 || stored.Number != 1 || stored.Text != "first body\n" || stored.File || stored.SchemaVersion != 5 ||
 		!got.Named || got.Summary == nil || *got.Summary != summary || !got.CreatedAt.Equal(createdAt) ||
-		len(got.Authors) != 1 || got.Authors[0] != (model.Actor{Kind: "user", ID: "alice"}) ||
+		string(got.Authors) != storedAuthors(t, db, artifactID, 1) ||
 		got.Size == nil || *got.Size != len("first body\n") ||
 		docUpdateVersion != 7 ||
 		stored.RendererVersion == nil || *stored.RendererVersion != renderer {

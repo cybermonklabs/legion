@@ -13,9 +13,10 @@
 // table artifact_version_forms, in SQL. Callers either compose the SQL fragments this package
 // returns or use its typed read and write helpers.
 //
-// This package does not import store, docs or api, so store's own fills can compose its SQL
-// fragments with no import cycle; it imports model, which imports none of them. Its database
-// helpers accept a minimal Querier interface satisfied by *store.Pool and pgx.Tx alike.
+// This package does not import store, docs, api or model, so store's own fills can compose its
+// SQL fragments with no import cycle, and a read of a version answers Metadata, from which its
+// caller builds the model's version. Its database helpers accept a minimal Querier interface
+// satisfied by *store.Pool and pgx.Tx alike.
 package versions
 
 import (
@@ -31,7 +32,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -414,6 +414,20 @@ func (f Form) storedColumns() string {
 // of the version answers beside its text, in the order scanVersion reads it.
 var versionColumns = storedColumns + `, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256`
 
+// Metadata is what a read of a version row answers beside its text: its number, whether it is
+// named, its summary, its authors as the JSON the row stores, undecoded, when it was written, and
+// its MIME type, SHA-256 and size. A caller decodes Authors into its own type of actor.
+type Metadata struct {
+	Number    int
+	Named     bool
+	Summary   *string
+	Authors   json.RawMessage
+	CreatedAt time.Time
+	MIME      *string
+	SHA256    *string
+	Size      *int
+}
+
 // scanStored reads storedColumns from row; extra receives the columns after them.
 func scanStored(row pgx.Row, extra ...any) (Stored, error) {
 	var stored Stored
@@ -430,23 +444,19 @@ func scanStored(row pgx.Row, extra ...any) (Stored, error) {
 	return stored, nil
 }
 
-// scanVersion reads versionColumns from row: the version as a read of it answers, its authors
-// decoded and its Size left nil, and its Stored. extra receives the columns after them.
-func scanVersion(row pgx.Row, extra ...any) (model.Version, Stored, error) {
-	var version model.Version
-	var authors []byte
+// scanVersion reads versionColumns from row: the version's Metadata, its authors undecoded and its
+// Size left nil, and its Stored. extra receives the columns after them.
+func scanVersion(row pgx.Row, extra ...any) (Metadata, Stored, error) {
+	var metadata Metadata
 	targets := make([]any, 0, 6+len(extra))
-	targets = append(targets, &version.Named, &version.Summary, &authors, &version.CreatedAt, &version.MIME, &version.SHA256)
+	targets = append(targets, &metadata.Named, &metadata.Summary, (*[]byte)(&metadata.Authors), &metadata.CreatedAt, &metadata.MIME, &metadata.SHA256)
 	targets = append(targets, extra...)
 	stored, err := scanStored(row, targets...)
 	if err != nil {
-		return model.Version{}, Stored{}, err
+		return Metadata{}, Stored{}, err
 	}
-	if err := json.Unmarshal(authors, &version.Authors); err != nil {
-		return model.Version{}, Stored{}, fmt.Errorf("decode version authors: %w", err)
-	}
-	version.Number = stored.Number
-	return version, stored, nil
+	metadata.Number = stored.Number
+	return metadata, stored, nil
 }
 
 func wrapReadError(err error) error {
@@ -470,25 +480,24 @@ func Text(ctx context.Context, q Querier, artifactID string, number int) (Stored
 	`, artifactID, number))
 }
 
-// Version reads version number of artifactID in one statement: the version as a read of it
-// answers, with its metadata, and its Stored. The version's Size is the length of the text read,
-// which is what a document version stores, and nil for a file version, whose bytes this read does
-// not answer. It returns pgx.ErrNoRows when no such row exists, and wraps SQLSTATE XX001 in
-// ErrCorruptVersion.
-func Version(ctx context.Context, q Querier, artifactID string, number int) (model.Version, Stored, error) {
-	version, stored, err := scanVersion(q.QueryRow(ctx, `
+// Version reads version number of artifactID in one statement: the version's Metadata and its
+// Stored. The Metadata's Size is the length of the text read, which is what a document version
+// stores, and nil for a file version, whose bytes this read does not answer. It returns
+// pgx.ErrNoRows when no such row exists, and wraps SQLSTATE XX001 in ErrCorruptVersion.
+func Version(ctx context.Context, q Querier, artifactID string, number int) (Metadata, Stored, error) {
+	metadata, stored, err := scanVersion(q.QueryRow(ctx, `
 		select `+versionColumns+`
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid and v.number = $2
 	`, artifactID, number))
 	if err != nil {
-		return model.Version{}, Stored{}, err
+		return Metadata{}, Stored{}, err
 	}
 	if !stored.File {
 		size := len(stored.Text)
-		version.Size = &size
+		metadata.Size = &size
 	}
-	return version, stored, nil
+	return metadata, stored, nil
 }
 
 // headTextsQuery and baseTextsQuery are the statement of Form.Texts on the head schema and on the
@@ -579,12 +588,11 @@ func TextsByID(ctx context.Context, q Querier, ids []string) (map[string]Stored,
 	return out, nil
 }
 
-// Newest reads the highest-numbered version row of artifactID in one statement: the version as a
-// read of it answers, with its metadata and its stored size (SizeOf), its Stored, and its
-// doc_update_version.
-func Newest(ctx context.Context, q Querier, artifactID string) (version model.Version, stored Stored, docUpdateVersion int64, err error) {
+// Newest reads the highest-numbered version row of artifactID in one statement: the version's
+// Metadata, with its stored size (SizeOf), its Stored, and its doc_update_version.
+func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadata, stored Stored, docUpdateVersion int64, err error) {
 	var size *int
-	version, stored, err = scanVersion(q.QueryRow(ctx, `
+	metadata, stored, err = scanVersion(q.QueryRow(ctx, `
 		select `+versionColumns+`, `+SizeOf("v")+`, v.doc_update_version
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid
@@ -592,10 +600,10 @@ func Newest(ctx context.Context, q Querier, artifactID string) (version model.Ve
 		 limit 1
 	`, artifactID), &size, &docUpdateVersion)
 	if err != nil {
-		return model.Version{}, Stored{}, 0, err
+		return Metadata{}, Stored{}, 0, err
 	}
-	version.Size = size
-	return version, stored, docUpdateVersion, nil
+	metadata.Size = size
+	return metadata, stored, docUpdateVersion, nil
 }
 
 // Match reads, in one statement and so of one snapshot, the highest version number of artifactID

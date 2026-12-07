@@ -3044,19 +3044,43 @@ func (v latestVersionRow) stored() versions.Stored {
 	return versions.Stored{Number: v.Number, Text: v.markdown, RendererVersion: v.rendererVersion, SchemaVersion: v.schemaVersion}
 }
 
+// VersionOf is the version a read of it answers, built from the Metadata the accessor reads of its
+// row (versions.Version, versions.Newest), since the accessor imports no model: its authors are
+// decoded from the JSON the row stores, and authors that decode to no list of actors are an error.
+// latestVersion and api's read of one document version (loadVersion) build theirs here.
+func VersionOf(metadata versions.Metadata) (model.Version, error) {
+	version := model.Version{
+		Number:    metadata.Number,
+		Named:     metadata.Named,
+		Summary:   metadata.Summary,
+		CreatedAt: metadata.CreatedAt,
+		Size:      metadata.Size,
+		MIME:      metadata.MIME,
+		SHA256:    metadata.SHA256,
+	}
+	if err := json.Unmarshal(metadata.Authors, &version.Authors); err != nil {
+		return model.Version{}, fmt.Errorf("decode version authors: %w", err)
+	}
+	return version, nil
+}
+
 // latestVersion is artifactID's latest version as tx sees it: the last one this transaction has
 // queued and not yet written, when it has one (writeVersionTx), else the stored one, read through
-// the accessor (versions.Newest). A queued version carries the renderer version its row stores,
-// nil where its write stored no render stamp (queueVersionInsert), so it reads as that row will
-// once written. A document's latest version holds document text: one that stores a file is an
-// error.
+// the accessor (versions.Newest) and built from what it reads (VersionOf). A queued version
+// carries the renderer version its row stores, nil where its write stored no render stamp
+// (queueVersionInsert), so it reads as that row will once written. A document's latest version
+// holds document text: one that stores a file is an error.
 func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVersionRow, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if pending, queued := ledger.latest[artifactID]; queued {
 			return pending, nil
 		}
 	}
-	version, stored, docUpdateVersion, err := versions.Newest(ctx, tx, artifactID)
+	metadata, stored, docUpdateVersion, err := versions.Newest(ctx, tx, artifactID)
+	if err != nil {
+		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
+	}
+	version, err := VersionOf(metadata)
 	if err != nil {
 		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
 	}
