@@ -30,7 +30,6 @@ import { inboxList, inboxRow, readingViewOf, selectRow } from "./inbox-pane";
 import { isThreadRow, seedCommentThread } from "./inbox-threads";
 import { isPhone } from "./reading-pane";
 import { expandedState, settledState } from "./settled";
-import type { CoverageSpot } from "./table-controls-coverage";
 import { assertPageFits } from "./unclipped";
 
 /** The ten pages R8 names, spelled as a failure spells them. */
@@ -283,9 +282,6 @@ export interface Surface {
   readonly head: Locator;
   /** Puts one narrowing on, leaving no panel open. */
   readonly narrow: () => Promise<void>;
-  /** What `narrow` puts on, in the words a row's coverage names the state by
-   *  (`table-controls-coverage.ts`), so two narrowings of one page are two states. */
-  readonly narrowing: string;
   /** Opens the panel that holds the row's first line - the Inbox's Inbox options on a phone -
    *  or undefined where the row's first line stands in the page. */
   readonly openOptions?: () => Promise<void>;
@@ -796,7 +792,7 @@ export async function straysBetween(root: Locator, top: number, bottom: number):
  *  the question it leaves open is which box took the room. A box whose parent is already
  *  wholly inside the gap is left out, so the answer is one line per thing in the gap rather
  *  than one per node. */
-async function gapBoxes(root: Locator, top: number, bottom: number): Promise<string[]> {
+export async function gapBoxes(root: Locator, top: number, bottom: number): Promise<string[]> {
   return root.evaluate(
     (node, [from, to]) => {
       const inside = (element: Element): boolean => {
@@ -894,7 +890,6 @@ async function openInbox(page: Page): Promise<Surface> {
       await pickInboxField(page, "project", /^CORE,/);
       await hidePhoneOptions(page);
     },
-    narrowing: "the project CORE picked",
     openOptions: phone ? () => showPhoneOptions(page) : undefined,
     shutOptions: phone ? () => hidePhoneOptions(page) : undefined,
     panel: async () => {
@@ -959,7 +954,6 @@ async function openInboxDrawer(page: Page, scene: SurfaceScene): Promise<Surface
     // No title of its own, so the drawer is measured from its own top.
     head: root,
     narrow: () => pickInboxField(page, "project", /^CORE,/, root),
-    narrowing: "the project CORE picked",
     panel: async () => {
       await openFilterPanel(page, root);
     },
@@ -988,7 +982,6 @@ async function openProjectList(page: Page, scene: SurfaceScene): Promise<Surface
     // Every seeded issue holds an open ask, so this narrowing keeps every row and the list
     // still has a first row to measure to.
     narrow: () => pickIssueFlag(page, "Needs you"),
-    narrowing: "Needs you picked",
     panel: async () => {
       await openFilterPanel(page, root);
     },
@@ -1015,7 +1008,6 @@ async function openProjectBoard(page: Page, scene: SurfaceScene): Promise<Surfac
     firstRow,
     head: root.getByRole("heading", { level: 1 }),
     narrow: () => pickIssueFlag(page, "Needs you"),
-    narrowing: "Needs you picked",
     panel: async () => {
       await openFilterPanel(page, root);
     },
@@ -1046,7 +1038,6 @@ async function openAgentsPage(page: Page): Promise<Surface> {
       await trigger.click();
       await closeControlPanel(root);
     },
-    narrowing: "one machine picked",
     panel: async () => {
       await openFilterPanel(page, root);
     },
@@ -1079,7 +1070,6 @@ async function openDeliveryPage(page: Page, scene: SurfaceScene): Promise<Surfac
       await trigger.click();
       await closeControlPanel(root);
     },
-    narrowing: "one repository picked",
     panel: async () => {
       await openFilterPanel(page, root);
     },
@@ -1151,7 +1141,6 @@ async function openSearchBar(page: Page, phone: boolean, term: string): Promise<
         .click();
       await closeControlPanel(root);
     },
-    narrowing: "the status Todo picked",
     panel: async () => {
       await openFilterPanel(page, root);
     },
@@ -1175,7 +1164,6 @@ async function openArtifactsTab(page: Page, scene: SurfaceScene): Promise<Surfac
     narrow: async () => {
       await control(controlRow(root), CONTROL.searchBox).fill("a");
     },
-    narrowing: "a word typed",
   };
 }
 
@@ -1201,7 +1189,6 @@ async function openPrioritiesPage(page: Page): Promise<Surface> {
       await page.goto("/priorities?p.f.owner=alice");
       await expect(control(controlRow(table), CONTROL.chip).first()).toBeVisible();
     },
-    narrowing: "the owner alice in the address",
     display: async () => {
       await openDisplayMenu(page, "View", table);
     },
@@ -1227,7 +1214,6 @@ async function openPriorityPage(page: Page, scene: SurfaceScene): Promise<Surfac
     narrow: async () => {
       await control(controlRow(root), CONTROL.searchBox).fill(SURFACE_PRIORITY_WORK.word);
     },
-    narrowing: `the word ${SURFACE_PRIORITY_WORK.word} searched`,
     panel: async () => {
       await openFilterPanel(page, root);
     },
@@ -1312,13 +1298,9 @@ const PRIORITY_FAULTS = [
   },
 ] as const;
 
-/** One of the two fault tabs, open with its issues table drawn, read as the project List is.
- *  `spot`, which stands under the tab's label, records its checks: on the tab as it opens, and
- *  under its one narrowing. */
 async function openPriorityFault(
   page: Page,
-  fault: (typeof PRIORITY_FAULTS)[number],
-  spot: CoverageSpot | undefined
+  fault: (typeof PRIORITY_FAULTS)[number]
 ): Promise<Surface> {
   const address = `/priorities?tab=${fault.tab}`;
   await page.goto(address);
@@ -1327,9 +1309,7 @@ async function openPriorityFault(
   const firstRow = root.locator("[data-issue-row]").first();
   await expect(firstRow).toBeVisible();
   await expect(controlRow(main), `${fault.label}: only the active tab draws a bar`).toHaveCount(1);
-  spot?.ran("only the active tab draws a bar", "no narrowing on");
   const bar = controlRow(root);
-  const narrowing = "its status in the address";
   return {
     name: "project List",
     root,
@@ -1338,16 +1318,8 @@ async function openPriorityFault(
     head: main.getByRole("heading", { level: 1, name: "Priorities" }),
     narrow: async () => {
       await page.goto(`${address}&${fault.key}.status=${fault.status}`);
-      await settledBar(
-        page,
-        "project List",
-        bar,
-        1,
-        `${fault.label}, one narrowing on`,
-        spot?.under(narrowing)
-      );
+      await settledBar(page, "project List", bar, 1, `${fault.label}, one narrowing on`);
     },
-    narrowing,
     panel: async () => {
       await openFilterPanel(page, root);
     },
@@ -1445,7 +1417,7 @@ const BAR_NARROWINGS: Partial<Record<SurfaceName, readonly string[]>> = {
 };
 
 /** The Inbox's six, as a reader picks them from its Filter panel: a field, and its option. */
-const INBOX_PICKS: readonly (readonly [string, RegExp])[] = [
+export const INBOX_PICKS: readonly (readonly [string, RegExp])[] = [
   ["type", /^Question,/],
   ["type", /^Reply,/],
   ["type", /^Decision,/],
@@ -1457,7 +1429,7 @@ const INBOX_PICKS: readonly (readonly [string, RegExp])[] = [
 /** The page `name` with its first `count` narrowings on. The Inbox and the Agents page write
  *  each field's values as one comma list (`group=active,idle`), and the Delivery page is opened
  *  on its list over the scene's window, as `openSurface` opens it. */
-function narrowedAddress(name: SurfaceName, scene: SurfaceScene, count: number): string {
+export function narrowedAddress(name: SurfaceName, scene: SurfaceScene, count: number): string {
   const picked = (BAR_NARROWINGS[name] ?? []).slice(0, count);
   if (name === "Inbox" || name === "Agents page") {
     const lists = new Map<string, string[]>();
@@ -1554,15 +1526,13 @@ async function expectChipsStandFor(bar: Locator, count: number, where: string): 
  *  or - on the priorities table's bar, which has no trigger - its chips do, counted with the N of
  *  its `+N more` (`expectChipsStandFor`), so a bar that drew one chip of four never passes for one
  *  that drew all four. The chips line reads its chips' widths after the commit that drew them and
- *  draws again by that reading, so two frames more hold both. `spot`, standing in the state of
- *  those narrowings, records that the bar stands for them. */
+ *  draws again by that reading, so two frames more hold both. */
 export async function settledBar(
   page: Page,
   name: SurfaceName,
   bar: Locator,
   count: number,
-  where: string,
-  spot?: CoverageSpot
+  where: string
 ) {
   if (name === "priorities page") await expectChipsStandFor(bar, count, where);
   else {
@@ -1573,7 +1543,6 @@ export async function settledBar(
   }
   await nextFrames(page);
   await nextFrames(page);
-  spot?.ran("the bar stands for the narrowings");
 }
 
 /**
@@ -1582,8 +1551,7 @@ export async function settledBar(
  * on the pages that keep their narrowings there; on the Inbox drawer and the search bar, which
  * keep them in their own state, the search bar offering four, by picks in the Filter panel; and
  * on an issue's Artifacts tab, which has no trigger and no chip, by one word typed in its search
- * box, which no count stands for. Hands back what is on, in the words a failure names it by, and
- * `spot` records the bar's count in that state.
+ * box, which no count stands for. Hands back what is on, in the words a failure names it by.
  */
 async function narrowBar(
   page: Page,
@@ -1592,13 +1560,12 @@ async function narrowBar(
   surface: Surface,
   count: number,
   phone: boolean,
-  where: string,
-  spot: CoverageSpot | undefined
+  where: string
 ): Promise<string> {
   if (name === "Artifacts tab") {
     await surface.narrow();
     await nextFrames(page);
-    return surface.narrowing;
+    return "a word typed";
   }
   if (name === "Inbox drawer" || name === "search bar") {
     // The picks go on a bar that stands for no narrowing: the one the caller holds, as on its
@@ -1624,12 +1591,12 @@ async function narrowBar(
       await closeControlPanel(surface.root);
     }
     const on = `${picked} narrowings on`;
-    await settledBar(page, name, surface.row, picked, `${where}, ${on}`, spot?.under(on));
+    await settledBar(page, name, surface.row, picked, `${where}, ${on}`);
     return on;
   }
   await page.goto(narrowedAddress(name, scene, count));
   const on = `${count} narrowings on`;
-  await settledBar(page, name, surface.row, count, `${where}, ${on}`, spot?.under(on));
+  await settledBar(page, name, surface.row, count, `${where}, ${on}`);
   return on;
 }
 
@@ -1787,13 +1754,10 @@ export async function readBar(bar: Locator, readTouch = false): Promise<BarReadi
   return { ...line, ...(await placeholderRoom(bar)) };
 }
 
-/** Each of `controls` at the pointer's drawn height, and on a phone with a 44x44 px target; `spot`,
- *  standing in the state they were read in, records both checks. */
 export function expectControlSizes(
   controls: readonly BarControl[],
   where: string,
-  phone: boolean,
-  spot?: CoverageSpot
+  phone: boolean
 ): void {
   const height = phone ? 36 : 28;
   const drawn = (one: BarControl) => `${one.control} "${one.name}": ${one.height}px`;
@@ -1801,7 +1765,6 @@ export function expectControlSizes(
   expect(off, `${where}: drawn control height should be ${height}px; ${off.join(", ")}`).toEqual(
     []
   );
-  spot?.ran("the controls are drawn at the pointer's height");
   if (phone) {
     const missed = controls
       .filter((one) => one.missedTouchPoints.length > 0)
@@ -1809,7 +1772,6 @@ export function expectControlSizes(
     expect(missed, `${where}: controls without a 44×44px touch area; ${missed.join(", ")}`).toEqual(
       []
     );
-    spot?.ran("the controls hold a 44x44 px touch area");
   }
 }
 
@@ -1822,36 +1784,26 @@ function saidOf(reading: BarReading): string {
 
 /** The chips a wide bar stands for: the ones its line draws, then the ones its `+N more` lists in
  *  the panel it opens, read once the line and `N` add up to `count`; `N` itself is read against
- *  the panel. `spot`, standing in the state the bar is read in, records each check and whether the
- *  line drew a `+N more`. */
+ *  the panel. */
 async function chipsOfBar(
   page: Page,
   bar: Locator,
   count: number,
-  where: string,
-  spot: CoverageSpot | undefined
+  where: string
 ): Promise<{ line: string[]; listed: string[] }> {
   const { line, more } = barChips(bar);
   const n = await expectChipsStandFor(bar, count, where);
-  spot?.ran("the chips stand for the narrowings");
   const names = (chips: Locator) =>
     chips.evaluateAll((all) => all.map((chip) => chip.getAttribute("aria-label") ?? ""));
   const drawn = await names(line);
-  if (n === 0) {
-    spot?.ran("the line draws no +N more");
-    return { line: drawn, listed: [] };
-  }
-  spot?.ran("the line draws a +N more");
+  if (n === 0) return { line: drawn, listed: [] };
   await more.click();
   const panel = page.getByRole("dialog", { name: MORE_CHIPS });
   await expect(panel, `${where}: +N more opened no panel`).toBeVisible();
-  spot?.ran("+N more opens its panel");
   const listed = await names(panel.getByRole("button", { name: REMOVE_CHIP }));
   expect(listed.length, `${where}: +${n} more lists ${listed.join(", ")}`).toBe(n);
-  spot?.ran("+N more's panel lists the chips it holds");
   await page.keyboard.press("Escape");
   await expect(panel, `${where}: Escape left the panel of +N more open`).toHaveCount(0);
-  spot?.ran("Escape shuts +N more's panel");
   return { line: drawn, listed };
 }
 
@@ -1859,14 +1811,12 @@ async function chipsOfBar(
  *  1 px; its first control the search box, with room for its whole placeholder; the page not
  *  scrolled sideways; and in the narrow layout no chip in its line - but the priorities table's one
  *  `+N more` - and **Filters**, the display menu and **More** showing no words but a badge's
- *  number, each with its name. Hands back the bar as it read it. `spot`, standing in the state the
- *  bar is read in, records each check and the layout the bar took. */
+ *  number, each with its name. Hands back the bar as it read it. */
 async function expectOneBar(
   page: Page,
   name: SurfaceName,
   bar: Locator,
-  where: string,
-  spot: CoverageSpot | undefined
+  where: string
 ): Promise<BarReading> {
   // Every caller waited before this for the bar it reads: its page's first row, or the narrowings
   // it stands for and two frames more (`settledBar`), or a word typed and two frames more; and the
@@ -1878,32 +1828,23 @@ async function expectOneBar(
     Math.abs(reading.height - tallest),
     `${where}: ${said}, so it is not one line as tall as its tallest control`
   ).toBeLessThanOrEqual(1);
-  spot?.ran("the bar is one line");
   // The Inbox's bar starts with its switch, its search box standing in the header line.
   expect(reading.controls[0]?.control, `${where}: ${said}, its first control`).toBe(
     INBOXES.includes(name) ? CONTROL.segmentedControl : CONTROL.searchBox
   );
-  spot?.ran("the bar's first control");
   expect(
     reading.placeholderWidth,
     `${where}: the search box has ${Math.round(reading.room)}px for its placeholder "${reading.placeholder}", which takes ${Math.round(reading.placeholderWidth)}px in the box's font`
   ).toBeLessThanOrEqual(reading.room);
-  spot?.ran("the bar's search box shows its whole placeholder");
-  await expectPageFitsAt(page, where, spot);
-  if (reading.width >= NARROW_BELOW) {
-    spot?.ran("the bar takes the wide layout");
-    return reading;
-  }
-  spot?.ran("the bar takes the narrow layout");
+  await expectPageFitsAt(page, where);
+  if (reading.width >= NARROW_BELOW) return reading;
   const chips = reading.controls.filter((one) => one.control === CONTROL.chip);
   const kept = name === "priorities page" ? chips.filter((one) => MORE_CHIPS.test(one.name)) : [];
   expect(
     chips.filter((one) => !kept.includes(one)).map((one) => one.name),
     `${where}: ${said}, chips in the narrow bar's line`
   ).toEqual([]);
-  spot?.ran("the narrow line holds no chip");
   expect(kept.length, `${where}: ${said}, more than one +N more`).toBeLessThanOrEqual(1);
-  spot?.ran("the narrow line holds at most one +N more");
   for (const one of reading.controls) {
     if (one.control === CONTROL.barAction) {
       // The main action, the one action the narrow line keeps, shows its icon alone.
@@ -1923,25 +1864,21 @@ async function expectOneBar(
       one.control === CONTROL.panelTrigger ? /^\d*$/ : /^$/
     );
   }
-  spot?.ran("the narrow line's controls are named and show no words");
   return reading;
 }
 
 /** **New document** and **Upload** are items of **More** in an issue's Artifacts tab's narrow
- *  bar, and buttons of the line in no layout of it but the wide one. `spot`, standing in the state
- *  the bar was read in, records each check. */
+ *  bar, and buttons of the line in no layout of it but the wide one. */
 async function expectActionsInMore(
   page: Page,
   bar: Locator,
   reading: BarReading,
-  where: string,
-  spot: CoverageSpot | undefined
+  where: string
 ): Promise<void> {
   expect(
     reading.controls.filter((one) => one.control === CONTROL.barAction).map((one) => one.name),
     `${where}: ${saidOf(reading)}, actions in the narrow bar's line`
   ).toEqual([]);
-  spot?.ran("the narrow line holds no action");
   await control(bar, CONTROL.moreMenu).click();
   for (const label of ["New document", "Upload"]) {
     await expect(
@@ -1949,38 +1886,28 @@ async function expectActionsInMore(
       `${where}: More holds no ${label}`
     ).toBeVisible();
   }
-  spot?.ran("More holds New document and Upload");
   await page.keyboard.press("Escape");
   await expect(
     page.getByRole("menu", { name: "More" }),
     `${where}: Escape left More open`
   ).toHaveCount(0);
-  spot?.ran("Escape shuts More");
 }
 
 /** `k-one-row` on the page `name` at `size`: exactly one bar above its list or table (one above
  *  each table of the priorities page), nothing between its title - or its own top, for the search
  *  bar - and its first row outside the bar, and the bar one line with its search box first and
  *  its placeholder whole, with no narrowing on and with six, or as many as the page has, each
- *  read on before the bar is measured under them. It reads `options.surface` where the caller hands
- *  it the page, open at `size` with nothing put on it since, and else opens the page itself;
- *  `options.spot` records each check it completes. */
+ *  read on before the bar is measured under them. */
 export async function expectOneBarOn(
   page: Page,
   name: SurfaceName,
   scene: SurfaceScene,
   size: { height: number; width: number },
-  phone: boolean,
-  options: { readonly spot?: CoverageSpot; readonly surface?: Surface } = {}
+  phone: boolean
 ): Promise<void> {
-  const { spot } = options;
-  const surface =
-    options.surface ??
-    (await openSurface(page, name, scene, { phone, searchTerm: SURFACE_SEARCH_TERM }));
+  const surface = await openSurface(page, name, scene, { phone, searchTerm: SURFACE_SEARCH_TERM });
   const where = `${name} at ${size.width}x${size.height}`;
-  const plain = spot?.under("no narrowing on");
   await expect(surface.row, `${where}: not exactly one control bar above its list`).toHaveCount(1);
-  plain?.ran("one control bar");
   // The Inbox and its drawer draw their search box in the header line, beside the title (R8), so
   // there the strays are read from under that line, which holds the page's one search box.
   const headed = INBOXES.includes(name);
@@ -1997,8 +1924,7 @@ export async function expectOneBarOn(
     strays,
     `${where}: ${strays.join("; ")} is drawn between the title and the first row, outside the bar${headed ? " and the header line" : ""}`
   ).toEqual([]);
-  plain?.ran("no stray control outside the bar");
-  const rest = await expectOneBar(page, name, surface.row, `${where}, no narrowing on`, plain);
+  const rest = await expectOneBar(page, name, surface.row, `${where}, no narrowing on`);
   // The drawer is at most 448 px wide from 768 px, and as wide as the window below, so its bar
   // takes the narrow layout at every width a row drives.
   if (name === "Inbox drawer") {
@@ -2006,22 +1932,18 @@ export async function expectOneBarOn(
       rest.width,
       `${where}: the drawer's bar is ${Math.round(rest.width)}px wide`
     ).toBeLessThan(NARROW_BELOW);
-    plain?.ran("the drawer's bar is narrower than 640 px");
   }
-  if (name === "Artifacts tab" && phone) {
-    await expectActionsInMore(page, surface.row, rest, where, plain);
-  }
+  if (name === "Artifacts tab" && phone) await expectActionsInMore(page, surface.row, rest, where);
   // `narrowBar` reads that the bar stands for exactly the narrowings it put on, at this width,
   // before the bar is measured under them: the trigger's count, or - on the priorities table,
   // which has no trigger and filters four columns - its chips, with the N of its `+N more`.
   const wanted = name === "priorities page" ? 4 : 6;
-  const on = await narrowBar(page, name, scene, surface, wanted, phone, where, spot);
-  await expectOneBar(page, name, surface.row, `${where}, ${on}`, spot?.under(on));
+  const on = await narrowBar(page, name, scene, surface, wanted, phone, where);
+  await expectOneBar(page, name, surface.row, `${where}, ${on}`);
   if (phone && name === "priorities page") {
     // A bar with chips and no trigger keeps one `+N more` in its narrow line, which holds them.
-    const two = spot?.under("2 narrowings on");
     await page.goto(narrowedAddress(name, scene, 2));
-    await settledBar(page, name, surface.row, 2, `${where}, two narrowings on`, two);
+    await settledBar(page, name, surface.row, 2, `${where}, two narrowings on`);
     const line = (await readBar(surface.row)).controls.filter(
       (one) => one.control === CONTROL.chip
     );
@@ -2029,34 +1951,19 @@ export async function expectOneBarOn(
       line.map((one) => one.name),
       `${where}, two narrowings on: the narrow bar's chips`
     ).toEqual(["2 more filters"]);
-    two?.ran("the narrow line keeps one +N more for its chips");
   }
   if (name === "priorities page") {
     for (const fault of PRIORITY_FAULTS) {
-      const tabSpot = spot?.under(fault.label);
-      const tab = await openPriorityFault(page, fault, tabSpot);
+      const tab = await openPriorityFault(page, fault);
       const at = `${where}, ${fault.label}`;
-      await expectOneBar(
-        page,
-        tab.name,
-        tab.row,
-        `${at}, no narrowing on`,
-        tabSpot?.under("no narrowing on")
-      );
+      await expectOneBar(page, tab.name, tab.row, `${at}, no narrowing on`);
       await tab.narrow();
-      await expectOneBar(
-        page,
-        tab.name,
-        tab.row,
-        `${at}, one narrowing on`,
-        tabSpot?.under(tab.narrowing)
-      );
+      await expectOneBar(page, tab.name, tab.row, `${at}, one narrowing on`);
       // Six, each one chip, read on by the trigger's count before the bar is measured under them.
       const six = `${at}, six narrowings on`;
-      const sixSpot = tabSpot?.under("6 narrowings on");
       await page.goto(faultAddress(fault, 6));
-      await settledBar(page, tab.name, tab.row, 6, six, sixSpot);
-      await expectOneBar(page, tab.name, tab.row, six, sixSpot);
+      await settledBar(page, tab.name, tab.row, 6, six);
+      await expectOneBar(page, tab.name, tab.row, six);
     }
   }
 }
@@ -2139,8 +2046,7 @@ export function designOf(reading: BarReading): string[] {
  * and its one filled action, its icon alone with its name in the narrow layout; **Mark all read**
  * an item of **More**, with **View** beside it in the narrow layout; at the phone width no item
  * outside the bar's box or over another's; and on the page, an agent narrowing counted by
- * **Filter** and listed at the top of its panel. `spot` records each check, at rest and under that
- * narrowing.
+ * **Filter** and listed at the top of its panel.
  */
 async function expectInboxBar(
   page: Page,
@@ -2148,38 +2054,26 @@ async function expectInboxBar(
   bar: Locator,
   rest: BarReading,
   phone: boolean,
-  where: string,
-  spot: CoverageSpot | undefined
+  where: string
 ): Promise<void> {
-  const resting = spot?.under("at rest");
   const narrow = rest.width < NARROW_BELOW;
   const said = `${where}: ${saidOf(rest)}`;
   const [all, blocked] = rest.controls;
   expect(all?.name, `${said}, the switch's first part`).toBe("All");
-  resting?.ran("the switch's first part is All");
   expect(blocked?.name, `${said}, Blocked on you's name`).toMatch(/^Blocked on you: \d+ items?\b/);
-  resting?.ran("Blocked on you names its count");
   const count = /: (\d+) item/.exec(blocked?.name ?? "")?.[1] ?? "";
   expect([all?.shown, blocked?.shown], `${said}, the switch's words`).toEqual(
     narrow ? ["All", `You · ${count}`] : ["All", `Blocked on you ${count}`]
   );
-  resting?.ran("the switch shows its words for the layout");
   expect(all?.pressed, `${said}, All is not the chosen part`).toBe(true);
-  resting?.ran("All is the chosen part");
   expect(
     [all?.background !== blocked?.background, all?.weight !== blocked?.weight],
     `${said}, the chosen part does not differ in its fill and its weight`
   ).toEqual([true, true]);
-  resting?.ran("the chosen part differs in its fill and its weight");
   const main = rest.controls.at(-1);
   expect(main?.name, `${said}, New message is not the bar's last control`).toBe("New message");
-  resting?.ran("New message is the bar's last control");
   expect(main?.background, `${said}, New message is not filled`).not.toMatch(NO_FILL);
-  resting?.ran("New message is filled");
-  if (narrow) {
-    expect(main?.shown, `${said}, New message shows words`).toBe("");
-    resting?.ran("New message shows no words");
-  }
+  if (narrow) expect(main?.shown, `${said}, New message shows words`).toBe("");
   await control(bar, CONTROL.moreMenu).click();
   const more = page.getByRole("menu", { name: "More" });
   for (const item of narrow ? ["View", "Mark all read"] : ["Mark all read"]) {
@@ -2188,12 +2082,9 @@ async function expectInboxBar(
       `${where}: More holds no ${item}`
     ).toBeVisible();
   }
-  resting?.ran("More holds its items for the layout");
   await expect(more.getByRole("menuitem", { exact: true, name: "New message" })).toHaveCount(0);
-  resting?.ran("More holds no New message");
   await page.keyboard.press("Escape");
   await expect(more, `${where}: Escape left More open`).toHaveCount(0);
-  resting?.ran("Escape shuts More");
   if (phone) {
     // More was waited shut above and nothing since has resized the page, so the bar's box is the
     // one the controls of `rest` were read in.
@@ -2208,43 +2099,35 @@ async function expectInboxBar(
       return [...out, ...over];
     });
     expect(misplaced, `${said}, items outside the bar or over another`).toEqual([]);
-    resting?.ran("no item stands outside the bar or over another");
   }
   if (name !== "Inbox") return;
-  const agent = spot?.under("an agent narrowing on");
   await page.goto(`/?agent=${encodeURIComponent(SURFACE_SESSION.actor.id)}`);
-  await settledBar(page, name, bar, 1, `${where}, an agent narrowing on`, agent);
+  await settledBar(page, name, bar, 1, `${where}, an agent narrowing on`);
   const panel = await openFilterPanel(page, page.getByTestId("main-content"));
   await expect(
     panel.getByRole("button", { name: /^Remove Asks from .+ filter$/ }),
     `${where}: the Filter panel does not list the agent narrowing`
   ).toHaveCount(1);
-  agent?.ran("the Filter panel lists the agent narrowing");
   await closeControlPanel(page.getByTestId("main-content"));
 }
 
-/** Read exactly this bar's controls and their resting paint, in its own layout. `spot`, standing
- *  at rest, records each check and the layout the bar took. */
+/** Read exactly this bar's controls and their resting paint, in its own layout. */
 async function expectRestingBar(
   bar: Locator,
   name: SurfaceName,
   where: string,
-  phone: boolean,
-  spot: CoverageSpot | undefined
+  phone: boolean
 ): Promise<BarReading> {
   await expect(bar, `${where}: no control bar`).toBeVisible();
-  spot?.ran("the bar is drawn");
   // The bar's own width determines the layout, not the viewport width.
   const rest = await readBar(bar, phone);
-  expectControlSizes(rest.controls, where, phone, spot);
+  expectControlSizes(rest.controls, where, phone);
   const narrow = rest.width < NARROW_BELOW;
-  spot?.ran(narrow ? "the bar takes the narrow layout" : "the bar takes the wide layout");
   const said = `${where}: ${saidOf(rest)}`;
   expect(
     designOf(rest),
     `${said}, not its design's controls in the ${narrow ? "narrow" : "wide"} layout`
   ).toEqual(barDesign(name, narrow, phone));
-  spot?.ran("the bar draws its design's controls");
   // The chosen part of the switch and the main action are filled; every other button is quiet.
   const painted = rest.controls.filter(
     (one) =>
@@ -2261,66 +2144,46 @@ async function expectRestingBar(
     painted.map((one) => `${one.control} "${one.name}": ${one.border}px border, ${one.background}`),
     `${said}, buttons with a border or a fill at rest`
   ).toEqual([]);
-  spot?.ran("no button but the chosen part and the main action is painted at rest");
   return rest;
 }
 
-/** A bar above an issues table of the priorities page, or of a priority's own page, under its one
- *  status narrowing: the bar counts it, and its chip is the status `status`, in the Filters panel
- *  in the narrow layout and in the line or behind `+N more` in the wide one. `spot`, standing in
- *  that narrowing's state, records each check and the layout the bar took. */
 async function expectPriorityIssueChips(
   page: Page,
   region: Locator,
   where: string,
-  status: string,
-  spot: CoverageSpot | undefined
+  status: string
 ): Promise<void> {
   const bar = controlRow(region);
-  await settledBar(page, "project List", bar, 1, where, spot);
+  await settledBar(page, "project List", bar, 1, where);
   const chip = `Remove Status: ${status} filter`;
   // settledBar waited for the bar to count its one narrowing, so its width is settled.
   const width = await bar.evaluate((node) => node.getBoundingClientRect().width);
   if (width < NARROW_BELOW) {
-    spot?.ran("the bar takes the narrow layout");
     const panel = await openFilterPanel(page, region);
     await expect(
       control(panel, CONTROL.chip).and(panel.getByRole("button", { exact: true, name: chip })),
       `${where}: Filters lists no ${status} chip`
     ).toBeVisible();
-    spot?.ran("the Filters panel lists the status chip");
     await closeControlPanel(region);
   } else {
-    spot?.ran("the bar takes the wide layout");
-    const { line, listed } = await chipsOfBar(page, bar, 1, where, spot);
+    const { line, listed } = await chipsOfBar(page, bar, 1, where);
     expect([...line, ...listed], `${where}: the bar's ${status} chip`).toEqual([chip]);
-    spot?.ran("the bar's chip is the status chip");
   }
 }
 
 /** `k-bar`'s reading of the List's bar - the project List's, or the one above an issues table of
  *  the priorities page - with one flag and one column filter on, at `address`: **Filters** counts
- *  the two, and its open panel lists `chips`, each with the control that removes it. `spot`
- *  records each check in that state. */
+ *  the two, and its open panel lists `chips`, each with the control that removes it. */
 async function expectFlagAndColumn(
   page: Page,
   bar: Locator,
   root: Locator,
   address: string,
   chips: readonly string[],
-  where: string,
-  spot: CoverageSpot | undefined
+  where: string
 ): Promise<void> {
-  const flagged = spot?.under("a flag and a column on");
   await page.goto(address);
-  await settledBar(
-    page,
-    "project List",
-    bar,
-    chips.length,
-    `${where}, a flag and a column on`,
-    flagged
-  );
+  await settledBar(page, "project List", bar, chips.length, `${where}, a flag and a column on`);
   const panel = await openFilterPanel(page, root);
   for (const chip of chips) {
     await expect(
@@ -2328,7 +2191,6 @@ async function expectFlagAndColumn(
       `${where}: the Filters panel does not list ${chip}`
     ).toHaveCount(1);
   }
-  flagged?.ran("the Filters panel lists each narrowing");
   await closeControlPanel(root);
 }
 
@@ -2336,65 +2198,50 @@ async function expectFlagAndColumn(
  *  the wide layout the chips that do not fit stand behind one `+N more`, each chip once; in the
  *  narrow one none stands in the line, the trigger's badge says their number and no Clear filters
  *  is drawn; at every width the trigger's panel lists them all at its top, each with the control
- *  that removes it. `at` names the page, its width and the narrowings on; `spot`, standing in
- *  their state, records each check and the layout the bar took. */
+ *  that removes it. `at` names the page, its width and the narrowings on. */
 async function expectNarrowingsListed(
   page: Page,
   bar: Locator,
   root: Locator,
   count: number,
-  at: string,
-  spot: CoverageSpot | undefined
+  at: string
 ): Promise<void> {
   const many = await readBar(bar);
   if (many.width < NARROW_BELOW) {
-    spot?.ran("the bar takes the narrow layout");
     expect(
       many.controls.find((each) => each.control === CONTROL.panelTrigger)?.words,
       `${at}: ${saidOf(many)}, its trigger's badge`
     ).toBe(String(count));
-    spot?.ran("the trigger's badge counts the narrowings");
     expect(
       many.controls.filter((each) => each.control === CONTROL.chip || each.control === "clear"),
       `${at}: ${saidOf(many)}, chips or Clear filters in the narrow line`
     ).toEqual([]);
-    spot?.ran("the narrow line holds no chip or Clear filters");
   } else {
-    spot?.ran("the bar takes the wide layout");
-    const { line, listed } = await chipsOfBar(page, bar, count, at, spot);
+    const { line, listed } = await chipsOfBar(page, bar, count, at);
     expect(new Set([...line, ...listed]).size, `${at}: ${count} chips, each once`).toBe(count);
-    spot?.ran("each chip stands once");
   }
   const panel = await openFilterPanel(page, root);
   await expect(
     panel.getByRole("button", { name: REMOVE_CHIP }),
     `${at}: the panel's top does not list every narrowing with its remove control`
   ).toHaveCount(count);
-  spot?.ran("the panel lists every narrowing with its remove control");
   await closeControlPanel(root);
   await expect(control(bar, CONTROL.panelTrigger)).toHaveAttribute("aria-expanded", "false");
-  spot?.ran("the panel shuts");
 }
 
 /** That `reading`, a bar under narrowings, draws **Clear filters** as the control right after its
  *  trigger, in the trigger's group, a button of its own. `at` names the page, its width and what
- *  is on; `spot`, standing in that state, records both checks. */
-function expectClearBesideTrigger(
-  reading: BarReading,
-  at: string,
-  spot: CoverageSpot | undefined
-): void {
+ *  is on. */
+function expectClearBesideTrigger(reading: BarReading, at: string): void {
   const trigger = reading.controls.findIndex((each) => each.control === CONTROL.panelTrigger);
   expect(
     reading.controls[trigger + 1]?.control,
     `${at}: ${saidOf(reading)}, no Clear filters after its trigger`
   ).toBe("clear");
-  spot?.ran("Clear filters is the control after the trigger");
   expect(
     reading.controls.find((each) => each.control === "clear")?.besideTrigger,
     `${at}: Clear filters is not in its trigger's group`
   ).toBe(true);
-  spot?.ran("Clear filters is in the trigger's group");
 }
 
 /** The frames `restingTriggerFill` reads a trigger over before it gives up on its fill holding
@@ -2458,17 +2305,14 @@ async function restingTriggerFill(page: Page, bar: Locator, where: string): Prom
  *  trigger, in the trigger's group, and a press on it takes both off - the trigger counts
  *  nothing, the line draws no chip and no `+N more`, Clear filters goes, and the address holds
  *  neither narrowing's key; in the narrow layout none is drawn. `at` names the page, its width
- *  and the tab; `spot` records each check, with the two on and once Clear filters is pressed, and
- *  the layout the bar took. */
+ *  and the tab. */
 async function expectClearTakesBoth(
   page: Page,
   bar: Locator,
   address: string,
-  at: string,
-  spot: CoverageSpot | undefined
+  at: string
 ): Promise<void> {
   const on = `${at}, a flag and a column on`;
-  const flagged = spot?.under("a flag and a column on");
   // `expectFlagAndColumn` waited until the trigger counted the two, and two frames more, and shut
   // its panel, so the bar read here stands for them. Shutting the panel clicked the trigger and
   // left the pointer on it, so the trigger's fill is read at rest (`restingTriggerFill`).
@@ -2476,67 +2320,47 @@ async function expectClearTakesBoth(
   expect(await restingTriggerFill(page, bar, on), `${on}: its trigger has no fill`).not.toMatch(
     NO_FILL
   );
-  flagged?.ran("the trigger's fill holds still");
-  flagged?.ran("the trigger is drawn on a fill");
   if (two.width < NARROW_BELOW) {
-    flagged?.ran("the bar takes the narrow layout");
     expect(
       two.controls.filter((each) => each.control === "clear").length,
       `${on}: ${saidOf(two)}, a Clear filters`
     ).toBe(0);
-    flagged?.ran("the line draws no Clear filters");
     return;
   }
-  flagged?.ran("the bar takes the wide layout");
-  expectClearBesideTrigger(two, on, flagged);
+  expectClearBesideTrigger(two, on);
   // The narrowings' own keys, which the press takes out of the address. `tab` stays, so the press
   // leads to the tab's unnarrowed address, which the row opened the tab at.
   const keys = [...new URL(address, page.url()).searchParams.keys()].filter((key) => key !== "tab");
   const button = bar.getByRole("button", { exact: true, name: "Clear filters" });
   await button.click();
   const cleared = `${at}, Clear filters pressed`;
-  const pressed = spot?.under("Clear filters pressed");
   await expect(
     control(bar, CONTROL.panelTrigger),
     `${cleared}: its trigger still counts a narrowing`
   ).toHaveAccessibleName(/^Filters?$/);
-  pressed?.ran("the trigger counts no narrowing");
   const { line, more } = barChips(bar);
   await expect(line, `${cleared}: chips left in the line`).toHaveCount(0);
-  pressed?.ran("the line holds no chip");
   await expect(more, `${cleared}: a +N more left in the line`).toHaveCount(0);
-  pressed?.ran("the line holds no +N more");
   await expect(button, `${cleared}: Clear filters is still drawn`).toHaveCount(0);
-  pressed?.ran("Clear filters is gone");
   await expect
     .poll(() => [...new URL(page.url()).searchParams.keys()].filter((key) => keys.includes(key)), {
       message: `${cleared}: the address still holds these of ${keys.join(", ")}`,
     })
     .toEqual([]);
-  pressed?.ran("the address holds no narrowing's key");
 }
 
 /** `k-bar`'s reading of a fault tab's line under six narrowings, made before any panel is
  *  opened: in the wide layout the six do not fit a bar at 1280x800, so one `+N more` holds at
  *  least one of them, and each chip the line draws stands inside the bar, its right edge at most
- *  the bar's within 1 px. The narrow layout draws no chip in the line (`expectNarrowingsListed`).
- *  `spot`, standing in the state of the six, records each check and the layout the bar took. */
-async function expectLineFits(
-  bar: Locator,
-  at: string,
-  spot: CoverageSpot | undefined
-): Promise<void> {
+ *  the bar's within 1 px. The narrow layout draws no chip in the line (`expectNarrowingsListed`). */
+async function expectLineFits(bar: Locator, at: string): Promise<void> {
   // `settledBar` waited until the trigger counted the six, and two frames more, which the line
   // takes to read its chips' widths and draw again by them, so this is the line it settled on.
   const box = await bar.evaluate((node) => {
     const { left, right, width } = node.getBoundingClientRect();
     return { left, right, width };
   });
-  if (box.width < NARROW_BELOW) {
-    spot?.ran("the bar takes the narrow layout");
-    return;
-  }
-  spot?.ran("the bar takes the wide layout");
+  if (box.width < NARROW_BELOW) return;
   const { line, more } = barChips(bar);
   const chips = await line.evaluateAll((all) =>
     all.map((chip) => {
@@ -2552,25 +2376,21 @@ async function expectLineFits(
   );
   const said = `a bar at ${Math.round(box.left)}-${Math.round(box.right)}px whose line draws ${drawn.length === 0 ? "no chip" : drawn.join(", ")}`;
   expect(n, `${at}: ${said}, and no +N more holds the rest`).toBeGreaterThanOrEqual(1);
-  spot?.ran("a +N more holds the chips that do not fit");
   expect(
     chips.filter((chip) => chip.right > box.right + 1).map((chip) => chip.name),
     `${at}: ${said}, so these stand past its right edge`
   ).toEqual([]);
-  spot?.ran("no chip stands past the bar's right edge");
 }
 
 /** `assertPageFits`, its failure naming `at`: one row reads both fault tabs in each layout, so the
- *  page and the tab must be in the failure itself and not only in the line under it. `spot`,
- *  standing in the state the page is read in, records that it does not scroll sideways. */
-async function expectPageFitsAt(page: Page, at: string, spot?: CoverageSpot): Promise<void> {
+ *  page and the tab must be in the failure itself and not only in the line under it. */
+async function expectPageFitsAt(page: Page, at: string): Promise<void> {
   try {
     await assertPageFits(page);
   } catch (cause) {
     const said = cause instanceof Error ? cause.message : String(cause);
     throw new Error(`${at}: ${said}`, { cause });
   }
-  spot?.ran("the page does not scroll sideways");
 }
 
 /** `k-bar` on the page `name` at `size`: its design's controls and no other in the layout its
@@ -2582,20 +2402,17 @@ async function expectPageFitsAt(page: Page, at: string, spot?: CoverageSpot): Pr
  *  each fault tab's issues table, which is the List's, is read as the List's is: under one flag
  *  and one column filter, which **Clear filters** takes off in the wide layout, and under six
  *  narrowings, whose chips stand inside the bar, behind `+N more` in the wide layout, on a page
- *  that does not scroll sideways. `spot` records each check it completes and each layout the bar
- *  took. */
+ *  that does not scroll sideways. */
 export async function expectBarDesign(
   page: Page,
   name: SurfaceName,
   scene: SurfaceScene,
   size: { height: number; width: number },
-  phone: boolean,
-  spot?: CoverageSpot
+  phone: boolean
 ): Promise<void> {
   const where = `${name} at ${size.width}x${size.height}`;
   const surface = await openSurface(page, name, scene, { phone, searchTerm: SURFACE_SEARCH_TERM });
   const bar = surface.row;
-  const plain = spot?.under("no narrowing on");
   expect(
     await page.evaluate(
       (kind) => matchMedia(`(pointer: ${kind})`).matches,
@@ -2603,15 +2420,13 @@ export async function expectBarDesign(
     ),
     `${where}: primary pointer is not ${phone ? "coarse" : "fine"}`
   ).toBe(true);
-  plain?.ran("the primary pointer is the project's kind");
   if (INBOXES.includes(name)) {
     const header = surface.root.locator(HEADER_LINE);
     await expect(control(header, CONTROL.searchBox)).toBeVisible();
-    plain?.ran("the header line draws a search box");
     const search = (await readBar(header, phone)).controls.filter(
       (one) => one.control === CONTROL.searchBox
     );
-    expectControlSizes(search, `${where}, header search`, phone, plain);
+    expectControlSizes(search, `${where}, header search`, phone);
   }
   // At rest: no narrowing, nothing hovered, nothing focused.
   const toRest = async () => {
@@ -2619,8 +2434,7 @@ export async function expectBarDesign(
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   };
   await toRest();
-  const resting = spot?.under("at rest");
-  const rest = await expectRestingBar(bar, name, where, phone, resting);
+  const rest = await expectRestingBar(bar, name, where, phone);
   const narrow = rest.width < NARROW_BELOW;
   if (narrow && name === "priorities page") {
     await control(bar, CONTROL.moreMenu).click();
@@ -2628,31 +2442,27 @@ export async function expectBarDesign(
       page.getByRole("menuitem", { name: "New priority" }),
       `${where}: More holds no New priority`
     ).toBeVisible();
-    resting?.ran("More holds New priority");
     await page.keyboard.press("Escape");
   }
   // No trigger and no chip: its actions, in the line or in More, are the whole bar.
   if (name === "Artifacts tab") {
-    if (narrow) await expectActionsInMore(page, bar, rest, where, resting);
+    if (narrow) await expectActionsInMore(page, bar, rest, where);
     return;
   }
   if (name === "priorities page") {
     // The priorities table's own chips, which have no Filter trigger to stand for them.
-    const fourOn = await narrowBar(page, name, scene, surface, 4, phone, where, spot);
-    const four = spot?.under(fourOn);
+    await narrowBar(page, name, scene, surface, 4, phone, where);
     const at = `${where}, four narrowings on`;
-    expectControlSizes((await readBar(bar, phone)).controls, at, phone, four);
-    const { line, listed } = await chipsOfBar(page, bar, 4, at, four);
+    expectControlSizes((await readBar(bar, phone)).controls, at, phone);
+    const { line, listed } = await chipsOfBar(page, bar, 4, at);
     expect(new Set([...line, ...listed]).size, `${at}: four chips, each once`).toBe(4);
-    four?.ran("each chip stands once");
     for (const fault of PRIORITY_FAULTS) {
-      const tabSpot = spot?.under(fault.label);
-      const tab = await openPriorityFault(page, fault, tabSpot);
+      const tab = await openPriorityFault(page, fault);
       const at = `${where}, ${fault.label}`;
       await toRest();
-      await expectRestingBar(tab.row, tab.name, at, phone, tabSpot?.under("at rest"));
+      await expectRestingBar(tab.row, tab.name, at, phone);
       await tab.narrow();
-      await expectPriorityIssueChips(page, tab.root, at, fault.word, tabSpot?.under(tab.narrowing));
+      await expectPriorityIssueChips(page, tab.root, at, fault.word);
       // The bar above the tab's own issues table is the List's, read as the List's is: one flag
       // and one column filter, which Clear filters takes off in the wide layout, then six
       // narrowings, six at the phone's width too. Their line is read before any panel opens, so a
@@ -2665,47 +2475,36 @@ export async function expectBarDesign(
         tab.root,
         flagAndColumn,
         ["Needs you", `Status: ${fault.word}`],
-        at,
-        tabSpot
+        at
       );
-      await expectClearTakesBoth(page, tab.row, flagAndColumn, at, tabSpot);
+      await expectClearTakesBoth(page, tab.row, flagAndColumn, at);
       const six = `${at}, six narrowings on`;
-      const sixSpot = tabSpot?.under("6 narrowings on");
       await page.goto(faultAddress(fault, 6));
-      await settledBar(page, tab.name, tab.row, 6, six, sixSpot);
+      await settledBar(page, tab.name, tab.row, 6, six);
       if (phone) await closeControlPanel(tab.root);
-      expectControlSizes((await readBar(tab.row, phone)).controls, six, phone, sixSpot);
-      await expectLineFits(tab.row, six, sixSpot);
-      await expectNarrowingsListed(page, tab.row, tab.root, 6, six, sixSpot);
-      await expectPageFitsAt(page, six, sixSpot);
+      expectControlSizes((await readBar(tab.row, phone)).controls, six, phone);
+      await expectLineFits(tab.row, six);
+      await expectNarrowingsListed(page, tab.row, tab.root, 6, six);
+      await expectPageFitsAt(page, six);
     }
     // The work table now lives on the priority's own page. Read its status chip there.
     const work = await openPriorityPage(page, scene);
-    const workSpot = spot?.under("work under the priority");
     await toRest();
-    await expectRestingBar(
-      work.row,
-      work.name,
-      `${where}, work under the priority`,
-      phone,
-      workSpot?.under("at rest")
-    );
+    await expectRestingBar(work.row, work.name, `${where}, work under the priority`, phone);
     await page.goto(`/priorities/${scene.priority}?w.status=in_progress`);
     await expectPriorityIssueChips(
       page,
       work.root,
       `${where}, work under the priority`,
-      "In progress",
-      workSpot?.under("its status in the address")
+      "In progress"
     );
     return;
   }
-  if (INBOXES.includes(name)) await expectInboxBar(page, name, bar, rest, phone, where, spot);
+  if (INBOXES.includes(name)) await expectInboxBar(page, name, bar, rest, phone, where);
 
   // One narrowing: the trigger on a tint, its count in its name, and - on the List's bar in the
   // wide layout - Clear filters beside it in its group, a button of its own.
-  const onceOn = await narrowBar(page, name, scene, surface, 1, phone, where, spot);
-  const once = spot?.under(onceOn);
+  await narrowBar(page, name, scene, surface, 1, phone, where);
   // The Board opens Filters from a narrowed URL. Close the overlay before hit-testing the line.
   if (phone) await closeControlPanel(surface.root);
   // `narrowBar` waited until the trigger counted the one narrowing, and two frames more for the
@@ -2713,19 +2512,16 @@ export async function expectBarDesign(
   // trigger - picks in its panel end on the click that shuts it - so the trigger's fill is read at
   // rest (`restingTriggerFill`).
   const one = await readBar(bar, phone);
-  expectControlSizes(one.controls, `${where}, one narrowing on`, phone, once);
+  expectControlSizes(one.controls, `${where}, one narrowing on`, phone);
   expect(
     await restingTriggerFill(page, bar, `${where}, one narrowing on`),
     `${where}, one narrowing on: its trigger has no fill`
   ).not.toMatch(NO_FILL);
-  once?.ran("the trigger's fill holds still");
-  once?.ran("the trigger is drawn on a fill");
   const clear = one.controls.filter((each) => each.control === "clear");
   if (narrow || !CLEARS.includes(name)) {
     expect(clear.length, `${where}, one narrowing on: ${saidOf(one)}, a Clear filters`).toBe(0);
-    once?.ran("the line draws no Clear filters");
   } else {
-    expectClearBesideTrigger(one, `${where}, one narrowing on`, once);
+    expectClearBesideTrigger(one, `${where}, one narrowing on`);
   }
 
   // The List's flag and column filter: counted as two, each listed at the panel's top with the
@@ -2737,8 +2533,7 @@ export async function expectBarDesign(
       surface.root,
       `/projects/${scene.project}/issues?needs-you=1&label=frontend`,
       ["Needs you", "Label: frontend"],
-      where,
-      spot
+      where
     );
   }
 
@@ -2748,11 +2543,10 @@ export async function expectBarDesign(
   // panel lists them all.
   const wanted = phone ? 3 : 6;
   const count = name === "search bar" ? Math.min(wanted, SEARCH_BAR_PICKS.length) : wanted;
-  const on = await narrowBar(page, name, scene, surface, count, phone, where, spot);
-  const at = `${where}, ${on}`;
+  const at = `${where}, ${await narrowBar(page, name, scene, surface, count, phone, where)}`;
   if (phone) await closeControlPanel(surface.root);
-  expectControlSizes((await readBar(bar, phone)).controls, at, phone, spot?.under(on));
-  await expectNarrowingsListed(page, bar, surface.root, count, at, spot?.under(on));
+  expectControlSizes((await readBar(bar, phone)).controls, at, phone);
+  await expectNarrowingsListed(page, bar, surface.root, count, at);
 }
 
 /**
@@ -2761,70 +2555,35 @@ export async function expectBarDesign(
  * on the Artifacts tab), the filter panel opened, the display menu opened, and a row selected
  * where the page allows it (on the Agents page one row's checkbox, then every matching row) -
  * holds within 1 px.
- *
- * `options.unmoved` reads more on the same visit, as the stubbed row does: the narrowing's failure
- * names the control row's height and the boxes between it and the first row too; after each later
- * act the first row is read against its narrowed top as well; on the phone's Inbox the panel Inbox
- * options is opened and shut on the narrowed page; and the priority page is narrowed by a word in
- * its search box, on the page as it opened, before its Unclaimed flag goes on on the page opened
- * afresh, so neither narrowing is read under the other. `options.spot` records each check it
- * completes.
  */
 export async function expectNoGrowth(
   page: Page,
   name: SurfaceName,
   scene: SurfaceScene,
   size: { height: number; width: number },
-  phone: boolean,
-  options: { readonly spot?: CoverageSpot; readonly unmoved?: boolean } = {}
+  phone: boolean
 ): Promise<void> {
-  const { spot, unmoved = false } = options;
   const surface = await openSurface(page, name, scene, { phone, searchTerm: SURFACE_SEARCH_TERM });
   const at = `${name} at ${size.width}x${size.height}`;
-  if (name === "priority page") {
-    if (unmoved) await expectSurfaceNoGrowth(page, surface, at, surface, true, spot);
-    const flagged = unmoved
-      ? await openSurface(page, name, scene, { phone, searchTerm: SURFACE_SEARCH_TERM })
-      : surface;
-    const unclaimed = {
-      narrow: () => pickIssueFlag(page, "Unclaimed"),
-      narrowing: "the Unclaimed flag picked",
-    };
-    await expectSurfaceNoGrowth(page, flagged, at, unclaimed, false, spot);
-  } else {
-    await expectSurfaceNoGrowth(page, surface, at, surface, unmoved, spot);
-  }
+  await expectSurfaceNoGrowth(
+    page,
+    surface,
+    at,
+    name === "priority page" ? () => pickIssueFlag(page, "Unclaimed") : surface.narrow
+  );
   if (name === "priorities page") {
     for (const fault of PRIORITY_FAULTS) {
-      const faultSpot = spot?.under(fault.label);
-      const tab = await openPriorityFault(page, fault, faultSpot);
-      await expectSurfaceNoGrowth(page, tab, `${at}, ${fault.label}`, tab, false, faultSpot);
+      const tab = await openPriorityFault(page, fault);
+      await expectSurfaceNoGrowth(page, tab, `${at}, ${fault.label}`, tab.narrow);
     }
   }
 }
 
-/** An act after which the first row is read: what it is, what does it (none where the page offers
- *  no such act), and whether the reading of `expectNoGrowth` without `unmoved` reads after it,
- *  which it does after every act but the two of the phone Inbox's options panel. */
-type NoGrowthAct = readonly [act: string, run: (() => Promise<void>) | undefined, grows: boolean];
-
-/** The control row's height, rounded, and the outermost boxes between its bottom and `top`, the
- *  first row's (`gapBoxes`): what a narrowing's failure names beside the two tops, since the
- *  question it leaves open is which box took the room. */
-async function gapOf(surface: Surface, top: number): Promise<{ boxes: string[]; row: number }> {
-  const row = Math.round(await heightOf(surface.row));
-  return { boxes: await gapBoxes(surface.root, (await topOf(surface.row)) + row, top), row };
-}
-
-/** `expectNoGrowth` on the open `surface`, `narrowing` the narrowing its first act puts on and the
- *  state it names; `unmoved` and `spot` as `expectNoGrowth` takes them. */
 async function expectSurfaceNoGrowth(
   page: Page,
   surface: Surface,
   at: string,
-  narrowing: Pick<Surface, "narrow" | "narrowing">,
-  unmoved: boolean,
-  spot: CoverageSpot | undefined
+  narrowing: () => Promise<void>
 ): Promise<void> {
   const { name } = surface;
   // `openSurface` waited for the page's first row, so the bar is laid out, and its width follows
@@ -2833,18 +2592,16 @@ async function expectSurfaceNoGrowth(
   const where = `${at}, its bar ${Math.round(width)}px wide (the ${width < NARROW_BELOW ? "narrow" : "wide"} layout)`;
   await resetScroll(page, surface.firstRow);
   const first = await topOf(surface.firstRow);
-  const gapFirst = unmoved ? await gapOf(surface, first) : undefined;
   // The Agents page marks rows for a broadcast: a checkbox on each row and one over the list for
   // every row the filters match (`features/agents/AgentsPage.tsx`). A mark draws the broadcast
   // composer, which sticks to the bottom of the viewport rather than standing above the rows.
-  const agents: NoGrowthAct[] =
+  const agents =
     name === "Agents page"
-      ? [
+      ? ([
           [
             "one row's checkbox ticked",
             () =>
               surface.firstRow.getByRole("checkbox", { name: /^Select .+ for broadcast$/ }).check(),
-            true,
           ],
           [
             "every matching row selected",
@@ -2852,91 +2609,31 @@ async function expectSurfaceNoGrowth(
               surface.root
                 .getByRole("checkbox", { exact: true, name: "Select all matching agents" })
                 .check(),
-            true,
           ],
-        ]
+        ] as const)
       : [];
-  // On a phone, the Inbox options panel opens over the page (`openInbox`).
-  const options: NoGrowthAct[] = unmoved
-    ? [
-        ["the options panel opened", surface.openOptions, false],
-        ["the options panel shut", surface.shutOptions, false],
-      ]
-    : [];
-  const acts: NoGrowthAct[] = [
-    ["one narrowing applied", narrowing.narrow, true],
-    ...options,
-    ["the filter panel opened", surface.panel, true],
-    ["the display menu opened", surface.display, true],
-    ["a row selected", surface.select, true],
+  for (const [act, run] of [
+    ["one narrowing applied", narrowing],
+    ["the filter panel opened", surface.panel],
+    ["the display menu opened", surface.display],
+    ["a row selected", surface.select],
     ...agents,
-  ];
-  const narrowedSpot = spot?.under(narrowing.narrowing);
-  let narrowed = first;
-  for (const [act, run, grows] of acts) {
+  ] as const) {
     if (run === undefined) continue;
     await run();
-    const narrows = run === narrowing.narrow;
-    const actSpot = narrows ? narrowedSpot : narrowedSpot?.under(act);
-    if (unmoved && narrows) {
-      await expect(surface.firstRow).toBeVisible();
-      actSpot?.ran("the first row is drawn");
-    }
-    if (grows) {
-      await expect(surface.firstRow, `${where}: ${act} left no first row`).toBeVisible();
-      actSpot?.ran("the first row is still drawn, naming the bar's layout");
-    }
+    await expect(surface.firstRow, `${where}: ${act} left no first row`).toBeVisible();
     await resetScroll(page, surface.firstRow);
     const after = await topOf(surface.firstRow);
-    if (gapFirst !== undefined && narrows) {
-      narrowed = after;
-      const gap = await gapOf(surface, narrowed);
-      expect(
-        Math.abs(narrowed - first),
-        `${at}: one narrowing moved the first row from ${Math.round(first)}px to ${Math.round(narrowed)}px, while the control row went from ${gapFirst.row}px to ${gap.row}px; between the row and the first row, before: ${gapFirst.boxes.join("; ") || "nothing"}; after: ${gap.boxes.join("; ") || "nothing"}`
-      ).toBeLessThanOrEqual(1);
-      actSpot?.ran(
-        "the narrowing moves the first row at most 1 px, naming the control row and the gap"
-      );
-    } else if (gapFirst !== undefined) {
-      // Each of the later acts draws over the page rather than in it, so each leaves the top
-      // exactly where the narrowing left it, which is where it was: the bar never grows (R8).
-      expect(
-        after,
-        `${at}: ${act} moved the first row from ${Math.round(narrowed)}px to ${Math.round(after)}px`
-      ).toBeCloseTo(narrowed, 0);
-      actSpot?.ran("the first row stays at its narrowed top");
-      expect(
-        Math.abs(after - first),
-        `${at}: ${act} left the first row at ${Math.round(after)}px against a first reading of ${Math.round(first)}px`
-      ).toBeLessThanOrEqual(1);
-      actSpot?.ran("the first row stays within 1 px of its first top");
-    }
-    if (grows) {
-      expect(
-        Math.abs(after - first),
-        `${where}: ${act} moved the first row from ${Math.round(first)}px to ${Math.round(after)}px`
-      ).toBeLessThanOrEqual(1);
-      actSpot?.ran("the first row stays within 1 px of its first top, naming the bar's layout");
-    }
-    // Shut as a reader shuts it: the panel holds the focus once it opens, and Escape from inside
-    // it closes it. Left open, it covers the display menu's trigger on a phone, and the next act's
-    // press lands on the panel until one of its retries scrolls it away.
+    expect(
+      Math.abs(after - first),
+      `${where}: ${act} moved the first row from ${Math.round(first)}px to ${Math.round(after)}px`
+    ).toBeLessThanOrEqual(1);
     if (run === surface.panel) {
       await page.keyboard.press("Escape");
-      const trigger = control(rowControls(surface.root), CONTROL.panelTrigger);
-      if (unmoved) {
-        await expect(trigger, `${at}: Escape left the filter panel open`).toHaveAttribute(
-          "aria-expanded",
-          "false"
-        );
-        actSpot?.ran("Escape shuts the filter panel");
-      }
-      await expect(trigger, `${where}: Escape left the filter panel open`).toHaveAttribute(
-        "aria-expanded",
-        "false"
-      );
-      actSpot?.ran("Escape shuts the filter panel, naming the bar's layout");
+      await expect(
+        control(rowControls(surface.root), CONTROL.panelTrigger),
+        `${where}: Escape left the filter panel open`
+      ).toHaveAttribute("aria-expanded", "false");
       await surface.shutOptions?.();
     }
     if (run === surface.display) {
