@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -32,42 +33,79 @@ var (
 	errReviewWalkDone       = errors.New("review walk done")
 )
 
-// mergeBase is the verified merge base of left and right.
+// mergeBase is the verified merge base of left and right: their one best common ancestor, or, of
+// several, the one Git chooses. Git's choice is taken only where it is one of the verified best
+// bases, and Git makes it with no commit-graph (reviewGit), from the commit objects themselves; any
+// of those bases is one the verified headers give.
 func (store *reviewObjectStore) mergeBase(ctx context.Context, left, right string) (string, error) {
-	common, err := store.bestCommonAncestors(ctx, left, right)
+	best, err := store.bestCommonAncestors(ctx, left, right)
 	if err != nil {
 		return "", err
 	}
-	switch len(common) {
+	switch len(best) {
 	case 0:
 		return "", fmt.Errorf("no verified common ancestor of %s and %s", left, right)
 	case 1:
-		return common[0], nil
+		return best[0], nil
 	}
-	// Git's single-base choice is valid only if it is among the verified best bases.
 	result, err := store.gitOK(ctx, store.objects, "", "merge-base", left, right)
 	chosen := strings.TrimSpace(result.Stdout)
-	if err != nil || !slices.Contains(common, chosen) {
+	if err != nil || !slices.Contains(best, chosen) {
 		return "", fmt.Errorf("cannot select a verified merge base of %s and %s", left, right)
 	}
 	return chosen, nil
 }
 
-// isAncestor is whether ancestor is head or one of head's verified ancestors: then, and only then,
-// ancestor is the one best common ancestor of the two.
+// isAncestor is whether ancestor is head or one of head's verified ancestors. The walk's common
+// ancestors of the two (commonAncestors) hold ancestor exactly then: each of them is a verified
+// ancestor of both, and they hold every best common ancestor, which ancestor is when it is one of
+// head's.
 func (store *reviewObjectStore) isAncestor(ctx context.Context, ancestor, head string) (bool, error) {
-	common, err := store.bestCommonAncestors(ctx, ancestor, head)
+	common, err := store.commonAncestors(ctx, ancestor, head)
 	if err != nil {
 		return false, err
 	}
-	return len(common) == 1 && common[0] == ancestor, nil
+	return slices.Contains(common, ancestor), nil
 }
 
 // bestCommonAncestors answers the best common ancestors of left and right, none for unrelated
-// histories. Git only orders the walk; only verified commit headers add edges. Parents of a common
-// commit cannot themselves be a best common commit. A walk that lists too few commits to answer is
-// listed again with more, reusing the verified headers from its shorter prefix.
+// histories: the walk's common ancestors (commonAncestors), less each that the verified headers
+// show to be an ancestor of another, which is no best one. A walk in Git's own order holds no such
+// commit, but one over a listing that leaves a commit out or lists it late can.
 func (store *reviewObjectStore) bestCommonAncestors(ctx context.Context, left, right string) ([]string, error) {
+	common, err := store.commonAncestors(ctx, left, right)
+	if err != nil || len(common) < 2 {
+		return common, err
+	}
+	redundant := make([]bool, len(common))
+	for i := range common {
+		for j := i + 1; j < len(common) && !redundant[i]; j++ {
+			if redundant[j] {
+				continue
+			}
+			// The common ancestors of two commits hold one of them exactly when it is an ancestor
+			// of the other (isAncestor).
+			shared, err := store.commonAncestors(ctx, common[i], common[j])
+			if err != nil {
+				return nil, err
+			}
+			redundant[i], redundant[j] = slices.Contains(shared, common[i]), slices.Contains(shared, common[j])
+		}
+	}
+	best := common[:0]
+	for i, oid := range common {
+		if !redundant[i] {
+			best = append(best, oid)
+		}
+	}
+	return best, nil
+}
+
+// commonAncestors is the common ancestors of left and right that one ancestry walk visits (walk):
+// each a verified ancestor of both, and among them every best common ancestor, whichever commits
+// Git lists and in whatever order, or else an error. A walk that lists too few commits to answer
+// is listed again with more, reusing the verified headers from its shorter prefix.
+func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right string) ([]string, error) {
 	if !reviewround.IsHead(left) || !reviewround.IsHead(right) {
 		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
 	}
@@ -82,8 +120,19 @@ func (store *reviewObjectStore) bestCommonAncestors(ctx context.Context, left, r
 	}
 }
 
-// walk is one ancestry walk over at most limit commits in Git's topological order. listed is
-// whether Git listed limit commits and the walk needs more to answer.
+// walk is one ancestry walk over at most limit commits, visited in the order Git lists them
+// (rev-list --topo-order). Git's listing orders the visits and adds no edge: the edges are the
+// verified commit headers alone. A visited commit passes its marks to its parents, and a commit
+// listed after its parent is refused, so each visited commit carries every mark a path of visited
+// commits brings it. A common commit marks its parents dominated: no ancestor of a common commit
+// is a best one. The walk ends once it has visited every marked commit that is not dominated
+// (remaining). No commit on a path from a tip to a best common ancestor is dominated, so common
+// then holds every best common ancestor, and each commit in common is a verified ancestor of both
+// tips. Git's own order lists every commit before its parents, and there common holds no other
+// commit; but where the listing leaves a dominated commit out, or lists it after its parent, the
+// mark does not reach that commit's ancestors, and an ancestor of a best one can join common
+// (bestCommonAncestors drops it). listed is whether Git listed limit commits and the walk needs
+// more to answer.
 func (store *reviewObjectStore) walk(ctx context.Context, left, right string, limit int) (common []string, listed bool, err error) {
 	result, err := store.gitRun(ctx, store.objects, "", "rev-list", "--topo-order", "--max-count="+strconv.Itoa(limit), left, right, "--")
 	if err != nil {
@@ -116,8 +165,8 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 		}
 		for _, parent := range parents {
 			prior := marks[parent]
-			if !reviewround.IsHead(parent) || prior&reviewVisited != 0 {
-				return fmt.Errorf("review commit %s has an invalid or out-of-order parent %q", oid, parent)
+			if prior&reviewVisited != 0 {
+				return fmt.Errorf("review commit %s is listed after its parent %s", oid, parent)
 			}
 			next := prior | mark
 			if prior == 0 && next&reviewDominated == 0 {
@@ -151,7 +200,10 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 			}
 			err := store.readEach(ctx, "commit", window[from:to], false, func(i int, body []byte) error {
 				oid := window[from+i]
-				parents := reviewCommitParents(body)
+				parents, err := reviewCommitParents(oid, body)
+				if err != nil {
+					return err
+				}
 				store.commits[oid] = parents
 				return visit(oid, parents)
 			})
@@ -170,17 +222,30 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 	return nil, false, fmt.Errorf("%w for %s and %s: %s", errIncompleteReviewWalk, left, right, strings.TrimSpace(result.Stderr))
 }
 
-func reviewCommitParents(body []byte) []string {
-	var parents []string
-	for len(body) > 0 {
-		line, rest, _ := bytes.Cut(body, []byte{'\n'})
-		if len(line) == 0 {
-			break
-		}
-		body = rest
-		if parent, ok := bytes.CutPrefix(line, []byte("parent ")); ok {
-			parents = append(parents, string(parent))
-		}
+// reviewCommitParents is the parents of the verified commit oid as Git reads them from its object
+// (parse_commit_buffer in Git's commit.c): the "parent <id>" lines that directly follow its first
+// line, "tree <id>". Git takes no "parent" header that follows another header, and nor does this.
+// A commit Git refuses to parse, whose first line is no tree or whose parent line names no full
+// ID or ends the commit, is refused. Git reads an ID's hex digits in either case.
+func reviewCommitParents(oid string, body []byte) ([]string, error) {
+	const treeLine, parentLine = len("tree ") + 41, len("parent ") + 41
+	var id [20]byte
+	if len(body) <= treeLine || !bytes.HasPrefix(body, []byte("tree ")) || body[treeLine-1] != '\n' || !reviewHexID(&id, body[len("tree "):treeLine-1]) {
+		return nil, fmt.Errorf("review commit %s does not open with its tree", oid)
 	}
-	return parents
+	var parents []string
+	for rest := body[treeLine:]; len(rest) >= parentLine && bytes.HasPrefix(rest, []byte("parent ")); rest = rest[parentLine:] {
+		line := rest[:parentLine]
+		if len(rest) == parentLine || line[parentLine-1] != '\n' || !reviewHexID(&id, line[len("parent "):parentLine-1]) {
+			return nil, fmt.Errorf("review commit %s has the parent line %q, which Git cannot read", oid, line)
+		}
+		parents = append(parents, hex.EncodeToString(id[:]))
+	}
+	return parents, nil
+}
+
+// reviewHexID decodes the 40 hex digits of an object ID into id, and is whether they are that.
+func reviewHexID(id *[20]byte, digits []byte) bool {
+	n, err := hex.Decode(id[:], digits)
+	return err == nil && n == len(id)
 }

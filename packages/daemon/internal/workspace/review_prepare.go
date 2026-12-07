@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
@@ -141,6 +142,10 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 	return err
 }
 
+// fetchCommits fetches ids from origin into the shared object store, through the reader's own Git
+// command line and environment (reviewGit, env) and the read credential's variables, reaching
+// origin by its URL's protocol alone. GIT_CONFIG is no part of that environment: Git reads it in
+// `git config` alone.
 func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewOrigin, ids []string, have string, refetch bool) error {
 	if origin.IsZero() {
 		return fmt.Errorf("review commits %s are missing and no fetch is configured", strings.Join(ids, ", "))
@@ -157,8 +162,8 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	}
 	defer func() { _ = cred.remove() }()
 
-	args := make([]string, 0, len(isolatedGit)+12+len(ids))
-	args = append(args, isolatedGit...)
+	args := make([]string, 0, len(reviewGit)+12+len(ids))
+	args = append(args, reviewGit...)
 	args = append(args, "--git-dir="+store.metadata, "-c", "core.hooksPath="+os.DevNull, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--recurse-submodules=no")
 	if refetch {
 		// These tips exist but their ancestry does not. Do not offer them
@@ -169,13 +174,8 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	}
 	args = append(args, "--", origin.URL)
 	args = append(args, ids...)
-	env := []string{
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG=" + os.DevNull,
-		"GIT_DIR=" + store.metadata, "GIT_COMMON_DIR=" + store.metadata,
-		"GIT_OBJECT_DIRECTORY=" + store.objects, "GIT_NO_REPLACE_OBJECTS=1",
-		"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=" + protocol,
-	}
-	result, err := runCommandTimeout(ctx, store.run, args, append(env, cred.env...), store.metadata, CloneTimeout)
+	env := slices.Concat(store.env(store.objects), []string{"GIT_ALLOW_PROTOCOL=" + protocol}, cred.env)
+	result, err := runCommandTimeout(ctx, store.run, args, env, store.metadata, CloneTimeout)
 	result.Stderr = cred.scrub(result.Stderr)
 	if _, err := checkedResult(args, result, err); err != nil {
 		return fmt.Errorf("fetch pinned review commits: %s", cred.scrub(err.Error()))

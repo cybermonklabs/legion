@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -184,7 +185,11 @@ func (store *reviewObjectStore) own() string {
 
 // env is the Git environment of each command the store runs, over whatever the runner's own
 // environment holds: no system, global or workspace configuration or attributes, the read's own
-// Git directory as both its own and its common directory, and objects from objects alone.
+// Git directory as both its own and its common directory, and objects from objects alone. So the
+// shallow file, the info/grafts and the replace refs Git would take a commit's parents from are
+// the read's own, of which it makes none, and Git takes no replace ref and fetches no missing
+// object from a promisor either. reviewGit says which files of objects Git is kept from reading,
+// and which it still reads.
 func (store *reviewObjectStore) env(objects string) []string {
 	return []string{
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1",
@@ -196,6 +201,23 @@ func (store *reviewObjectStore) env(objects string) []string {
 	}
 }
 
+// reviewGit is the command line every Git of the reader's starts with, before its subcommand:
+// isolatedGit, and the two settings that keep files of the shared object directory, which every
+// role that writes the workspace can replace, from deciding what Git reads.
+// core.commitGraph=false: no commit-graph (objects/info/commit-graph, or the chain under
+// objects/info/commit-graphs), from which Git would take each commit's parents, date and root tree
+// in place of the commit's own object. core.multiPackIndex=false: no multi-pack-index
+// (objects/pack/multi-pack-index), from which Git would take where each object's bytes are. Both
+// reach every object directory objects/info/alternates names too.
+//
+// Git still reads the loose objects, each pack and its index, and objects/info/alternates, which
+// names more object directories it reads the same way; no setting of Git's passes over them. None
+// of them decides what the reader answers: every object the reader uses is one Git hashed to its
+// ID (verifyChunk), Git's listing of commits orders the ancestry walk but adds none of its edges
+// (walk), and Git's choice of a merge base is taken only where it is one the verified headers give
+// (mergeBase). Its capacity is its length, so an append to it copies.
+var reviewGit = slices.Clip(append(slices.Clone(isolatedGit), "-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false"))
+
 // gitRun runs one Git command through the store's runner, reading objects from objects, and
 // answers its result whatever its exit status; err is a command that answered no status.
 func (store *reviewObjectStore) gitRun(ctx context.Context, objects, stdin string, args ...string) (Result, error) {
@@ -203,7 +225,7 @@ func (store *reviewObjectStore) gitRun(ctx context.Context, objects, stdin strin
 }
 
 func (store *reviewObjectStore) gitRunBounded(ctx context.Context, objects, stdin string, stdoutLimit int64, args ...string) (Result, error) {
-	argv := append(isolatedGit, args...)
+	argv := append(reviewGit, args...)
 	result, err := store.run.Run(ctx, Command{Argv: argv, Env: store.env(objects), Dir: store.metadata, Stdin: stdin, Timeout: store.run.Timeout(), stdoutLimit: stdoutLimit})
 	return result, answered(argv, result, err)
 }
@@ -216,7 +238,7 @@ func (store *reviewObjectStore) gitOK(ctx context.Context, objects, stdin string
 func (store *reviewObjectStore) gitOKBounded(ctx context.Context, objects, stdin string, stdoutLimit int64, args ...string) (Result, error) {
 	result, err := store.gitRunBounded(ctx, objects, stdin, stdoutLimit, args...)
 	if err == nil && result.ExitCode != 0 {
-		err = commandFailure(append(isolatedGit, args...), result)
+		err = commandFailure(append(reviewGit, args...), result)
 	}
 	return result, err
 }
