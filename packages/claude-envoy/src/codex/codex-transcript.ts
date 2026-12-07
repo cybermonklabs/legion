@@ -61,8 +61,8 @@ export type CodexTranscriptEvent =
       readonly origin: string
       readonly content?: string
       readonly card?: true
-      /** The local paths this row's message names (`contextPaths`), which the host hides from
-       *  this row on, as it hides the paths of a `paths` event. */
+      /** The local paths this row's message names (`contextPaths`, `permissionsPaths`), which the
+       *  host hides from this row on, as it hides the paths of a `paths` event. */
       readonly paths?: readonly string[]
       readonly at: number
     }
@@ -243,6 +243,9 @@ interface EnvoyCard {
 const DIFF_CUT_NOTE = "\\(diff cut at 4,096 bytes\\)"
 /** How the line `storedText` adds ends, as a pattern. */
 const STORED_LINE_END = STORED_WHILE_AWAY_SUFFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+/** A card's TOON block, its `envoy:` line and every indented line after it (`readInboundCard`),
+ *  as a pattern. */
+const CARD_BLOCK = "envoy:(?:\\n  [^\\n]*)*"
 
 /**
  * One whole Envoy card block: the card's TOON block, its `envoy:` line and every indented line
@@ -260,7 +263,7 @@ const STORED_LINE_END = STORED_WHILE_AWAY_SUFFIX.replace(/[.*+?^${}()|[\]\\]/g, 
  */
 const WHOLE_CARD = new RegExp(
   [
-    "^envoy:(?:\\n  [^\\n]*)*",
+    `^${CARD_BLOCK}`,
     `(?:\\n\\n(?:${DIFF_CUT_NOTE}|(\`{3,})diff\\n[\\s\\S]*?\\n\\1(?:\\n${DIFF_CUT_NOTE})?))?`,
     `(?:\\nPublished at [^\\n]+ ${STORED_LINE_END})?`,
     "(?:\\n\\[picture: [^\\]\\n]+\\])*$",
@@ -279,22 +282,27 @@ function cardEvent(card: EnvoyCard, words: string, id: string, at: number): Code
   return { at, card: true, content: card.content ?? words, id, kind: "event", origin: card.origin }
 }
 
+/** The start `fitArgument` keeps of a card it cut, which lies inside the card's TOON block: the
+ *  card is past `codex queue`'s bound of 96 KiB, and a diff after its block holds at most 4,096
+ *  bytes (`HUMAN_EDIT_DIFF_MAX`, envoy-client/src/human-edit.ts:28). The cut can fall anywhere in
+ *  a line, after its line break, or after the first space of the next line's indent. */
+const CUT_CARD_START = new RegExp(`^${CARD_BLOCK}\\n? ?$`)
+
 /** A card `codex queue` was handed cut (`fitArgument`, which cuts every queued text past its
- *  bound): the card's start, then the line naming the file that holds all of it, `cut`. The row
- *  shows the words of that start where it reads as a card, else the start itself, then the line
- *  with the file, a local path of this plugin's, hidden. */
+ *  bound): `start`, the start it kept (`CUT_CARD_START`), then the line `cut` naming the file that
+ *  holds all of it. The row shows the words of that start where it reads as a card, else the
+ *  start itself, then the line with the file, a local path of this plugin's, hidden. */
 function cutCardEvent(
-  words: string,
+  start: string,
   cut: RegExpExecArray,
   id: string,
   at: number,
 ): CodexTranscriptEvent {
-  const head = words.slice(0, cut.index)
-  const card = envoyCardEvent(head)
+  const card = envoyCardEvent(start)
   return {
     at,
     card: true,
-    content: `${card?.content ?? head}${spilledEnding(Number(cut[1]), "[local path]")}`,
+    content: `${card?.content ?? start}${spilledEnding(Number(cut[1]), "[local path]")}`,
     id,
     kind: "event",
     origin: card?.origin ?? "Envoy message",
@@ -521,6 +529,23 @@ function contextPaths(origin: string, words: string): string[] {
   })
 }
 
+/**
+ * The local paths a developer permissions item names (prompts/src/permissions_instructions.rs),
+ * each as the path itself: its writable roots, ` The writable root is `<root>`.` or ` The
+ * writable roots are `<root>`, `<root>`.` (:328-344), and each path it denies reading, a
+ * `- path `<path>`` line under `## Denied filesystem reads` (:346-366), whose `- glob` lines are
+ * patterns, not paths. Codex writes the permissions before the environment
+ * (core/src/session/world_state.rs:161-241), at a turn's start and in a change mid-turn
+ * (core/src/session/mod.rs:3416-3448), and a root from the configuration is in no other item.
+ */
+function permissionsPaths(words: string): string[] {
+  const roots = / The writable roots? (?:is|are) (`[^`\n]*`(?:, `[^`\n]*`)*)\./.exec(words)?.[1]
+  const named = [...(roots ?? "").matchAll(/`([^`\n]*)`/g)]
+  const denied = words.indexOf("\n## Denied filesystem reads\n")
+  if (denied >= 0) named.push(...words.slice(denied).matchAll(/^- path `([^`\n]*)`$/gm))
+  return named.flatMap(([, path = ""]) => (path === "" ? [] : [path]))
+}
+
 /** A developer or user message's rows: one per content item, in the message's order, each judged
  *  by its own kind. Codex writes one kind per item (core/src/context_manager/updates.rs:12-30) and
  *  puts several items in one message: a full context render writes most of its developer items as
@@ -539,7 +564,8 @@ function contextPaths(origin: string, words: string): string[] {
  *  - A developer item is a hook's context or Codex instructions, split into the plugin's inbox
  *    messages where it holds them. A user item is named by its kind, or, where Codex wrote none or
  *    `unknown` (a hook prompt in 0.154.0), by Codex's own text matchers. Every row of a message
- *    carries the local paths its user items name (`contextPaths`).
+ *    carries the local paths its permissions item (`permissionsPaths`) and its environment and
+ *    AGENTS.md items (`contextPaths`) name.
  *  A message of one item keeps the message's id; a bundle's item is `<id>:<its place>`. */
 function contextEvents(
   role: "developer" | "user",
@@ -568,6 +594,12 @@ function contextEvents(
       return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
     }
     if (role === "developer") {
+      if (
+        kind === "permissions.instructions" ||
+        (kind === undefined && words.trimStart().startsWith("<permissions instructions>"))
+      ) {
+        named.push(...permissionsPaths(words))
+      }
       const origin = kind === "hooks.additional_context" ? "Codex hook" : "Codex instructions"
       return (
         inboxEvents(words, itemId, at) ?? [
@@ -633,17 +665,16 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
           ]
         }
         const cut = SPILLED_ENDING.exec(words)
-        if (cut !== null && words.startsWith("envoy:\n")) {
-          return [cutCardEvent(words, cut, itemId, at)]
-        }
+        const start = cut === null ? words : words.slice(0, cut.index)
+        if (cut !== null && CUT_CARD_START.test(start))
+          return [cutCardEvent(start, cut, itemId, at)]
         const card = wholeCard(words)
         if (card !== undefined) return [cardEvent(card, words, itemId, at)]
-        // `codex queue` is handed a person's long message cut too (`fitArgument`): all of their
-        // words stay theirs, and only the file the last line names, this plugin's own, is hidden.
+        // `codex queue` is handed a person's long message cut too (`fitArgument`), even one that
+        // starts with a card they pasted: all of their words stay theirs, and only the file the
+        // last line names, this plugin's own, is hidden.
         const shown =
-          cut === null
-            ? words
-            : `${words.slice(0, cut.index)}${spilledEnding(Number(cut[1]), "[local path]")}`
+          cut === null ? words : `${start}${spilledEnding(Number(cut[1]), "[local path]")}`
         return [{ at, id: itemId, kind: "user", text: shown, ...userInput(item["content"]) }]
       }
       return []

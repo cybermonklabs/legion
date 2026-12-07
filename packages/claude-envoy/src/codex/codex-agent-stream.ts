@@ -120,7 +120,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return entry?.dispatchMessageId
   }
   const recordEvent = (event: Extract<CodexTranscriptEvent, { kind: "event" }>): void => {
-    // A turn that writes no `turn_context` names its paths only in its context items.
+    // A row outside a turn's opening, such as one of a world-state change Codex writes mid-turn
+    // (core/src/session/mod.rs:3416-3448), may be the first to name a path; so may an opening row
+    // of a turn that writes no `turn_context`.
     if (event.paths !== undefined) learn(event.paths)
     record({
       id: event.id,
@@ -271,8 +273,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     for (const event of later) apply(event)
   }
 
-  /** Applies `event` in its place among the events after a turn's opening, holding a person's
-   *  message that may hold Codex's note for a local file until its UserMessage (`held`). */
+  /** Applies `event` in its place in the rollout, the rows of a turn's opening once they are let
+   *  go among them, holding a person's message that may hold Codex's note for a local file until
+   *  its UserMessage (`held`). */
   const take = (event: CodexTranscriptEvent): void => {
     if (held !== undefined) {
       switch (event.kind) {

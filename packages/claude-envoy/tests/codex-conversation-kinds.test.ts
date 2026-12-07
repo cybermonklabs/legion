@@ -1527,17 +1527,85 @@ test.each(cutCards)(
   },
 )
 
-test("shows a person's message codex queue was handed cut as their own, with the file that holds it hidden", async () => {
-  const words = `Please read this log:\n${"The deploy failed at step four.\n".repeat(4_000)}`
-  const directory = join(spill, "person-messages")
-  const queued = fitArgument(words, directory)
-  const [file] = readdirSync(directory)
-  const frames = await rowsFor([userMessage("long-person", queued)])
-  expect(JSON.stringify(frames)).not.toContain(spill)
-  expect(shownRows(frames)).toEqual([
-    {
-      id: "long-person",
-      parts: [{ type: "text", text: queued.replace(join(directory, file ?? ""), "[local path]") }],
-    },
-  ])
-})
+// A card `codex queue` was handed cut keeps only the start of its TOON block, since a card's diff
+// holds at most 4,096 bytes: words a person wrote after a card they pasted are no card's.
+const longMessages = [
+  [
+    "plain-log",
+    "a person's message",
+    `Please read this log:\n${"The deploy failed at step four.\n".repeat(4_000)}`,
+  ],
+  [
+    "pasted-card",
+    "a person's message that starts with a card they pasted",
+    `envoy:\n  from: bob\n  message: build broke\n\nHere is the whole log:\n${"log line\n".repeat(12_000)}`,
+  ],
+] as const
+test.each(longMessages)(
+  "shows %s: %s codex queue was handed cut as their own, with the file that holds it hidden",
+  async (name, _label, words) => {
+    const directory = join(spill, name)
+    const queued = fitArgument(words, directory)
+    const [file] = readdirSync(directory)
+    const frames = await rowsFor([userMessage(name, queued)])
+    expect(JSON.stringify(frames)).not.toContain(spill)
+    expect(shownRows(frames)).toEqual([
+      {
+        id: name,
+        parts: [
+          { type: "text", text: queued.replace(join(directory, file ?? ""), "[local path]") },
+        ],
+      },
+    ])
+  },
+)
+
+/** Codex's permissions instructions for a workspace-write session with two writable roots and
+ *  a denied path and glob, as prompts/src/permissions_instructions.rs:140-173 and :328-366 write
+ *  them, between the fragment's tags (context-fragments/src/fragment.rs:91-99). */
+const PERMISSIONS = [
+  "<permissions instructions>",
+  "Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `workspace-write`: The sandbox permits reading files, and editing files in `cwd` and `writable_roots`. Editing files in other directories requires approval. Network access is restricted.",
+  "Approval policy is currently never.",
+  " The writable roots are `/home/ada/notes`, `/home/ada/work`.",
+  "## Denied filesystem reads",
+  "The active permission profile denies reading these paths/globs. Do not request escalation or additional permissions to read them; these denials are policy restrictions.",
+  "- path `/home/ada/.ssh`",
+  "- glob `**/*.pem`",
+  "</permissions instructions>",
+].join("\n")
+
+// A world-state change mid-turn writes the permissions before the environment and starts no turn
+// (core/src/session/mod.rs:3416-3448), so the permissions row names its own paths.
+const permissionsKinds = [
+  ["with its kind", ["permissions.instructions"]],
+  ["by its tag on a rollout with no kinds", undefined],
+] as const
+test.each(permissionsKinds)(
+  "hides the writable roots and the denied paths of a permissions item found %s",
+  async (_label, kinds) => {
+    const frames = await rowsFor([
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "permissions",
+          role: "developer",
+          content: [{ type: "input_text", text: PERMISSIONS }],
+          ...(kinds === undefined
+            ? {}
+            : { internal_chat_message_metadata_passthrough: { content_item_kinds: kinds } }),
+        },
+      },
+      developerContext("later", "apps.instructions", "Never open /home/ada/.ssh/id_ed25519."),
+    ])
+    const hidden = PERMISSIONS.replace("`/home/ada/notes`", "`[local path]`")
+      .replace("`/home/ada/work`", "`[local path]`")
+      .replace("`/home/ada/.ssh`", "`[local path]`")
+    expect(hidden).toContain("- glob `**/*.pem`")
+    expect(shownRows(frames).map((row) => [row.id, row.parts[1]])).toEqual([
+      ["e:permissions", { type: "text", text: hidden }],
+      ["e:later", { type: "text", text: "Never open [local path]/id_ed25519." }],
+    ])
+  },
+)
