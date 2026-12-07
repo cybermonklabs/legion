@@ -798,6 +798,10 @@ const LIFETIMES: readonly (readonly [string, readonly Step[]])[] = [
       "mount issue",
     ],
   ],
+  [
+    "a draft whose line is folded while its source changes, then unfolded and closed beside a drawn line",
+    ["mount issue", "mount draft", "fold draft", "source draft", "unfold draft", "unmount draft"],
+  ],
 ];
 
 // The naming lifetime of a page's text names (`useAgentTitles`), step by step: a session a line
