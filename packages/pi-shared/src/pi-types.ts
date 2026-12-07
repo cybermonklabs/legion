@@ -130,6 +130,15 @@ export interface SessionContext {
    * a plain abort, whose queue the next run takes.
    */
   readonly hasPendingMessages?: () => boolean;
+  /**
+   * Removes tagged inputs still waiting for the session's model. Present only where the host
+   * wires the operation (`ExtensionContext`, Oh My Pi v18.18.6-sami.20261204-164134). With
+   * `forInterrupt`, call `abort` in the same synchronous turn. Only the returned tags are read.
+   */
+  readonly withdrawQueued?: (
+    tags: readonly string[],
+    options?: { readonly forInterrupt?: boolean }
+  ) => { readonly withdrawn: readonly { readonly tag: string }[] };
   /** The models the host holds, the one the session runs now, and what one selector such as
    * `anthropic/claude-opus-4-5` resolves to (`ExtensionModelQuery`,
    * `extensibility/extensions/types.ts:584-602` at the pinned tag). */
@@ -764,9 +773,10 @@ export type { ExtensionAgentsApi };
  * (`/new`, `/resume`), and nothing ran; `unavailable` is a host mode that does not wire the method,
  * or a guest in a shared session, and nothing ran. `output` is what a built-in printed, on a
  * `command` or on the `prompt` it then submitted (`/force:<tool> <prompt>`).
+ * A `withdrawn` input was removed while being prepared for a queue and gets no reply.
  */
 export interface UserInputResult {
-  readonly handled: "prompt" | "command" | "skill" | "terminal-only" | "unavailable";
+  readonly handled: "prompt" | "command" | "skill" | "terminal-only" | "unavailable" | "withdrawn";
   readonly output?: string;
   readonly agentInvoked?: boolean;
 }
