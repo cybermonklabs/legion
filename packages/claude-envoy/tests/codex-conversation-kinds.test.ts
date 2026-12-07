@@ -211,6 +211,14 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   "context-compaction": [{ origin: "Codex compaction", text: "" }],
   configuration_update: [{ origin: "Codex configuration update", text: "Reasoning effort: high" }],
   final: [{ role: "assistant", text: "Finished the three turns." }],
+  "user-bundle": [
+    { id: "user-bundle:0", origin: "Codex AGENTS.md instructions", item: 0 },
+    { id: "user-bundle:1", origin: "Codex environment", item: 1 },
+  ],
+  "image-error-input": [{ id: "image-error-input:1", origin: "Codex context", item: 1 }],
+  "image-error": [{ role: "user", text: "Describe this picture." }],
+  "audio-error-input": [{ id: "audio-error-input:1", origin: "Codex context", item: 1 }],
+  "audio-error": [{ role: "user", text: "Transcribe this recording." }],
 }
 
 const cases = rollout.map((line, index) => {
@@ -383,6 +391,8 @@ describe("the Codex conversation while a viewer watches", () => {
         "ENCRYPTED_PRIVATE",
         "PICTURE_BYTES_FAKE",
         "data:image",
+        "AUDIO_BYTES_FAKE",
+        "data:audio",
         "/work/proj",
         "/work/extra",
         "/work/new-extra",
@@ -497,6 +507,46 @@ test("shows no row for an older rollout's unannotated words a person typed: its 
     },
   ])
   expect(frames).toEqual([])
+})
+
+test("shows each item of an older rollout's unannotated user context message that bundles AGENTS.md and the environment under the sender its own words name", async () => {
+  const agents = "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nguide\n</INSTRUCTIONS>"
+  const environment = "<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>"
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "legacy-bundle",
+        role: "user",
+        content: [
+          { type: "input_text", text: agents },
+          { type: "input_text", text: environment },
+        ],
+      },
+    },
+  ])
+  expect(frames).toHaveLength(2)
+  expect(frames[0]).toMatchObject({
+    message: {
+      id: "e:legacy-bundle:0",
+      role: "user",
+      parts: [
+        { type: "text", text: `Codex AGENTS.md instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: agents },
+      ],
+    },
+  })
+  expect(frames[1]).toMatchObject({
+    message: {
+      id: "e:legacy-bundle:1",
+      role: "user",
+      parts: [
+        { type: "text", text: `Codex environment${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: environment },
+      ],
+    },
+  })
 })
 
 test("shows an older rollout's compaction_summary item as a compaction", async () => {

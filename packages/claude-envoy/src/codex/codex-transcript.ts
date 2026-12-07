@@ -109,7 +109,7 @@ function contentKinds(payload: Json): string[] | undefined {
     : undefined
 }
 
-function contextOrigin(kind: string | undefined): string {
+function contextOrigin(kind: string): string {
   switch (kind) {
     case "environments.environment_context":
       return "Codex environment"
@@ -214,7 +214,7 @@ function inboxEvents(words: string, id: string, at: number): CodexTranscriptEven
   })
 }
 
-/** Whether a developer item holds the model's base or personality prompt: by its own kind, or, on
+/** Whether a context item holds the model's base or personality prompt: by its own kind, or, on
  *  a rollout with no kinds, by the tag Codex renders it in. */
 function holdsPrompt(words: string, kind: string | undefined): boolean {
   const start = words.trimStart()
@@ -227,33 +227,55 @@ function holdsPrompt(words: string, kind: string | undefined): boolean {
   )
 }
 
-/** A developer message's rows. Codex bundles several instruction items into one message, one kind
- *  per item (core/src/context_manager/updates.rs), so each item is its own row, in the message's
- *  order and under its own kind, and only an item that holds a prompt loses its words. A message
- *  of one item keeps the message's id; a bundle's item is `<id>:<its place>`. */
-function developerEvents(
+/** A developer or user message's rows: one per content item, in the message's order, each judged
+ *  by its own kind. Codex writes one kind per item (core/src/context_manager/updates.rs:12-30) and
+ *  puts several items in one message: a full context render writes all its developer items as one
+ *  message and all its user items as another (core/src/session/mod.rs:4114-4138), and a turn's
+ *  world-state changes merge each run of items of one role into one message (updates.rs:32-60).
+ *  - A `user.` item is the person's own input, as Codex itself reads it
+ *    (core/src/context_manager/history_user_authorization.rs:69-73), and its completed
+ *    UserMessage is its row. Only the text Codex puts in place of audio it could not prepare keeps
+ *    `user.audio` (utils/audio/src/lib.rs:90-101), and it shows as Codex context.
+ *  - An item that holds a prompt shows only its heading.
+ *  - A developer item is a hook's context or Codex instructions, split into the plugin's inbox
+ *    messages where it holds them. A user item is named by its kind, or, where Codex wrote none or
+ *    `unknown` (a hook prompt in 0.154.0), by Codex's own text matchers.
+ *  A message of one item keeps the message's id; a bundle's item is `<id>:<its place>`. */
+function contextEvents(
+  role: "developer" | "user",
   content: unknown,
   kinds: readonly string[] | undefined,
   id: string,
   at: number,
 ): CodexTranscriptEvent[] {
-  const parts =
+  const items: readonly unknown[] =
     typeof content === "string"
-      ? [content]
+      ? [{ text: content, type: "input_text" }]
       : Array.isArray(content)
-        ? content.map((part) => text(record(part)?.["text"]))
+        ? content
         : []
-  return parts.flatMap((words, index): CodexTranscriptEvent[] => {
-    if (words === undefined) return []
+  return items.flatMap((item, index): CodexTranscriptEvent[] => {
+    const part = record(item)
     const kind = kinds?.[index]
-    const itemId = parts.length === 1 ? id : `${id}:${index}`
+    const audioPlaceholder = kind === "user.audio" && part?.["type"] === "input_text"
+    if (kind?.startsWith("user.") && !audioPlaceholder) return []
+    const words = text(part?.["text"])
+    if (words === undefined) return []
+    const itemId = items.length === 1 ? id : `${id}:${index}`
     if (holdsPrompt(words, kind)) {
       return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
     }
-    const origin = kind === "hooks.additional_context" ? "Codex hook" : "Codex instructions"
-    return (
-      inboxEvents(words, itemId, at) ?? [{ at, content: words, id: itemId, kind: "event", origin }]
-    )
+    if (role === "developer") {
+      const origin = kind === "hooks.additional_context" ? "Codex hook" : "Codex instructions"
+      return (
+        inboxEvents(words, itemId, at) ?? [
+          { at, content: words, id: itemId, kind: "event", origin },
+        ]
+      )
+    }
+    const origin =
+      kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
+    return origin === undefined ? [] : [{ at, content: words, id: itemId, kind: "event", origin }]
   })
 }
 
@@ -329,19 +351,11 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
       if (kind === "message") {
         const kinds = contentKinds(payload)
         const role = payload["role"]
-        if (role === "user" && kinds?.includes("user.text")) return []
-        if (role !== "developer" && role !== "user" && role !== "assistant") return []
-        if (role === "developer") return developerEvents(payload["content"], kinds, id(), at)
-        const words = contentText(payload["content"])
-        if (role === "user") {
-          // Codex records a message with no typed fragment kind as `["unknown"]` (a hook prompt in
-          // 0.154.0), so that tells no more than a message with no kinds: its own matchers do.
-          const origin =
-            kinds === undefined || kinds.every((kind) => kind === "unknown")
-              ? legacyContextOrigin(words)
-              : contextOrigin(kinds[0])
-          return origin === undefined ? [] : event(origin, words)
+        if (role === "developer" || role === "user") {
+          return contextEvents(role, payload["content"], kinds, id(), at)
         }
+        if (role !== "assistant") return []
+        const words = contentText(payload["content"])
         if (
           kinds?.some(
             (kind) =>
