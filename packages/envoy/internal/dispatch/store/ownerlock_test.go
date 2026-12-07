@@ -119,7 +119,7 @@ func TestTheOwnerLockDoesNotTakeTheOwnerRow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			if err := lock.lock(tx); err != nil {
 				t.Fatal(err)
 			}
@@ -144,7 +144,7 @@ func TestTheReadTheOwnerLockGuardsDoesNotWaitOnTheOwnerRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `set local lock_timeout = '1ms'`); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestTryLockOwnersDoesNotSkipAnOwnerWhoseRowIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	taken, err := TryLockOwners(ctx, tx, owners.issueA, owners.issueB, owners.document)
 	if err != nil {
 		t.Fatal(err)

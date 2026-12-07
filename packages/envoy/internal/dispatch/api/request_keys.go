@@ -835,7 +835,7 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 func digestKeyedBody(body io.Reader, digest io.Writer, contentType string, limit int64, keep *bytes.Buffer) (int64, error) {
 	target, flush := bodyDigest(digest, contentType)
 	source := io.TeeReader(io.LimitReader(body, limit+1), target)
-	var sink io.Writer = io.Discard
+	sink := io.Discard
 	if keep != nil {
 		sink = keep
 	}

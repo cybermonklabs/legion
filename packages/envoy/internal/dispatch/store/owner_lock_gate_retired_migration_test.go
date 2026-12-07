@@ -52,7 +52,7 @@ func TestTheGateRetirementRefusesToRunWhileABuildAtProtocolZeroCanComeBack(t *te
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer tx.Rollback(ctx)
+				defer func() { _ = tx.Rollback(ctx) }()
 				if _, err := tx.Exec(ctx, `delete from server_processes where instance = $1`, instance); err != nil {
 					t.Fatalf("prune the old process: %v", err)
 				}

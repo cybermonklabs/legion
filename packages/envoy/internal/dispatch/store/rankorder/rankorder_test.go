@@ -29,7 +29,7 @@ func TestTheAllocatorsLocksKeepTodaysKeys(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			if _, err := rankorder.Lock(ctx, tx, row.collection); err != nil {
 				t.Fatal(err)
 			}
@@ -74,7 +74,7 @@ func TestAllocateTakesNoLockOfItsOwn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			held, err := rankorder.Lock(ctx, tx, row.collection)
 			if err != nil {
 				t.Fatal(err)
@@ -139,7 +139,7 @@ func TestAllocateOnEachCollection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			held, err := rankorder.Lock(ctx, tx, row.collection)
 			if err != nil {
 				t.Fatal(err)

@@ -101,7 +101,7 @@ func TestIssueCreateSpecCitesTheIssueThatCommitsAheadOfIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer gate.Rollback(context.Background())
+	defer func() { _ = gate.Rollback(context.Background()) }()
 	if _, err := rankorder.Lock(ctx, gate, rankorder.Board(project)); err != nil {
 		t.Fatal(err)
 	}

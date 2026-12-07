@@ -104,7 +104,7 @@ func TestTheLastReleasesOwnerLockStatementsRunOnTheNewSchema(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer blocker.Rollback(ctx)
+				defer func() { _ = blocker.Rollback(ctx) }()
 				if _, err := blocker.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2))`, OwnerLockNamespace, keys[1]); err != nil {
 					t.Fatalf("hold the middle key: %v", err)
 				}
@@ -116,7 +116,7 @@ func TestTheLastReleasesOwnerLockStatementsRunOnTheNewSchema(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer tx.Rollback(ctx)
+			defer func() { _ = tx.Rollback(ctx) }()
 			rows, err := tx.Query(ctx, mode.statement, OwnerLockNamespace, keys, 600.0, 3600.0)
 			if err != nil {
 				t.Fatal(err)

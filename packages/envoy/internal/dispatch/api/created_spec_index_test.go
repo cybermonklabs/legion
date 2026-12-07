@@ -217,11 +217,11 @@ func TestCreatedSpecIndexSurvivesAStoppedServer(t *testing.T) {
 	var created model.Issue
 	if response.StatusCode != http.StatusCreated {
 		body, _ := io.ReadAll(response.Body)
-		response.Body.Close()
+		_ = response.Body.Close()
 		t.Fatalf("create before stopping: %s: %s", response.Status, body)
 	}
 	err = json.NewDecoder(response.Body).Decode(&created)
-	response.Body.Close()
+	_ = response.Body.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
