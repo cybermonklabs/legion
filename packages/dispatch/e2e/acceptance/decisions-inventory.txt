@@ -284,11 +284,6 @@ docs/research/temporal-evaluation-2026-11/prototype/internal/restatex/ingress.go
 docs/research/temporal-evaluation-2026-11/prototype/internal/restatex/restatex.go	no
 docs/research/temporal-evaluation-2026-11/prototype/internal/restatex/serve.go	no
 docs/research/temporal-evaluation-2026-11/run.sh	no
-docs/rollbacks/20261202072700_pull_requests_by_task.md	no
-docs/rollbacks/20261202160500_branch_refusals.md	no
-docs/rollbacks/20261203030000_merged_into_issue_base.md	no
-docs/rollbacks/20261203030347_outbox_kinds.md	no
-docs/rollbacks/20261203085337_phase_step_key.md	no
 docs/rollbacks/README.md	no
 docs/site/.gitignore	no
 docs/site/README.md	no
@@ -2012,10 +2007,6 @@ skills/legion-controller/references/watched-workflows.md	no
 skills/legion-worker/references/gh-and-credentials.md	no
 skills/legion-worker/references/github-reads.md	no
 docs/rollbacks/20261203110224_claim_session_agent.md	no
-docs/rollbacks/20261204000100_task_held.md	no
-docs/rollbacks/20261204000200_step_wait.md	no
-docs/rollbacks/20261204000201_waited_starts.md	no
-docs/rollbacks/20261204000300_delivery_branch.md	no
 docs/site/src/content/docs/legion/repository-guides.md	no
 packages/envoy/loadtest/testdata/opendocs/README.md	no
 packages/pi-legion/scripts/skill-scenarios/README.md	no
@@ -2025,11 +2016,8 @@ skills/plain-words/LICENSE	no
 skills/plain-words/references/patterns.md	no
 skills/plain-words/references/terminology.md	no
 docs/rollbacks/20261204000400_tree_run.md	no
-docs/rollbacks/20261204000500_stacked_merge_snapshots.md	no
 packages/daemon/cmd/legion/testdata/gh-relay/README.md	no
 skills/legion-controller/references/held.md	no
 packages/dispatch/e2e/README.md	no
 packages/dispatch/e2e/acceptance/README.md	no
 packages/dispatch/e2e/stub/README.md	no
-docs/rollbacks/20261205174728_release_cyber_policy_holds.md	no
-docs/rollbacks/20261204085751_cap_prompt.md	no

@@ -470,7 +470,7 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // binary ships give (migrations.WaysBackAbove), so a migration that lands above the key by step
 // joins it with no edit here. One whose header says it carries no way back has none to run, and
 // one whose header is missing its way back fails the test by its version and its file. What each
-// way back does is in its migration's header and its rollback file under docs/rollbacks.
+// way back does is in its migration's header.
 //
 // Two exceptions stand, each of a migration that exists. The chain runs no way back of
 // 20261204085751_cap_prompt, which this test has not run since that migration landed: the walk
@@ -500,9 +500,9 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey() {
 
 // rollBackStepKey runs the way back of the key of a phases row by its step (phaseStepKeyMigration)
 // as an operator runs it with the daemon stopped, before the way back of any older release
-// (docs/rollbacks/20261203085337_phase_step_key.md, "Rolling back the release that keys a phases
-// row by its step"): it keeps the row of each role with the highest entry and writes the key
-// (issue, role) again. The step records' way back reads one row of each role (step_run_witness),
+// (the last paragraph of the header of 20261203085337_phase_step_key.up.sql): it keeps the row of
+// each role with the highest entry and writes the key (issue, role) again. The step records' way
+// back reads one row of each role (step_run_witness),
 // and the owner's plan's drops step_task and step_place, and the key by step with them: left
 // recorded, that key's version would keep the roll forward from writing it again, and every later
 // write of a phases row would fail for a conflict target no unique index answers.
@@ -518,7 +518,7 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The way back of the
 // key of a phases row by its step runs before it (rollBackStepKey,
-// docs/rollbacks/20261203085337_phase_step_key.md), since this one drops step_task and step_place,
+// the last paragraph of its migration's header), since this one drops step_task and step_place,
 // and that key with them. The ways back of the later migrations of those tables run too, newest
 // first as their migrations' headers give them, before it, but for those above the key by step,
 // which run before every other way back of the rollback (rollBackAboveTheStepKey). The first of

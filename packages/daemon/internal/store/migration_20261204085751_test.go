@@ -16,10 +16,10 @@ const capPromptRelease = "the release that keeps the cap's prompt for its agent"
 
 // 20261204085751 inserts the outbox kind cap_prompt into outbox_kinds, so the outbox takes a row of
 // it, which the foreign key refused before the migration (23503). Its way back, the migration's
-// header's last paragraph as docs/rollbacks/20261204085751_cap_prompt.md carries it, run on a
+// header's last paragraph, run on a
 // connection of its own over a store that holds a cap_prompt row and a hook_prompt row, deletes the
 // cap_prompt row, keeps the hook_prompt row, deletes the kind's row of outbox_kinds and the
-// migration's version row, so the outbox refuses a cap_prompt row again. The rollback file says
+// migration's version row, so the outbox refuses a cap_prompt row again. The header says
 // each statement runs again with no error, so the block runs a second time and must leave the store
 // as the first run left it. The roll forward applies the migration again, and the outbox takes the
 // kind again.

@@ -19,7 +19,7 @@ const branchRefusalsVersion = 20261202160500
 const branchRefusalsRelease = "the release that ends a branch row GitHub refuses for good"
 
 // The way back of the release that ends a branch row GitHub refuses for good, run as the
-// migration's header and its rollback file, docs/rollbacks/20261202160500_branch_refusals.md, carry
+// last paragraph of the migration's header carries
 // it: one transaction, here on a connection of its own. The store holds, for two projects, a
 // refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
@@ -34,7 +34,7 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // every migration below this one, which is the store that release boots on, but for the order of
 // the outbox's kind check, which the outbox kinds' way back writes from the rows of outbox_kinds in
 // the order of their names (withoutTheKindCheck): that check must admit the kinds the release
-// before's check admits. The rollback file says each statement runs again with no error, so the
+// before's check admits. The header says each statement runs again with no error, so the
 // branch refusals' block runs a second time and must leave the store as the first run left it.
 // The roll forward then applies this migration, 20261203030000 and the outbox kinds' again, and no
 // migration above them, which the store never held: the table comes back, empty, and the schema

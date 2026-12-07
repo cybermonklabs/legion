@@ -38,8 +38,8 @@ function guideFiles() {
 }
 
 /**
- * The directory of the rollback files, which carry on the Kubernetes doc's list of migrations, each
- * with its release's rollback section, beside their README.
+ * The directory of the rollback files, each of which holds what one release asks of a rollback that
+ * no migration file holds, beside their README, which says what a new migration adds.
  */
 const ROLLBACKS = "docs/rollbacks";
 

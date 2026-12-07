@@ -80,8 +80,8 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 	}
 }
 
-// The way back of the release that reads the tree's run, run as the migration's header and its
-// rollback file, docs/rollbacks/20261204000400_tree_run.md, carry it: one transaction, here on a
+// The way back of the release that reads the tree's run, run as the last paragraph of the
+// migration's header carries it: one transaction, here on a
 // connection of its own. The store holds a root on its next change, at generation 4 with its tree's
 // run at 3, a child at work, and for the child a suspension, a release and a workspace check that
 // name the tree's run 3, beside a notice of the release before. The way back gives each of the three

@@ -140,7 +140,7 @@ func (s rollBackStore) recordID(place string) string {
 
 // wayBack runs the way back an operator runs with the daemon stopped. A rollback past the release
 // that keys a phases row by its step runs that migration's way back before this one
-// (docs/rollbacks/20261203085337_phase_step_key.md), and after the way back of each migration
+// (the last paragraph of its header), and after the way back of each migration
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
 // unique index of the newer key answers it. Each migration above the key by step is recorded here

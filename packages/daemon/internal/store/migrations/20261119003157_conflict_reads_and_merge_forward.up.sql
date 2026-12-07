@@ -70,16 +70,8 @@ alter table pull_requests add column conflict_read jsonb, add column merge_forwa
 -- writes (record's pullRequestColumns and PutPullRequest), so it neither reads nor writes these
 -- two, and the check above takes every kind it queues. What it cannot do is run a row of the two
 -- new kinds, which no lane of it takes, or clear the two columns, which it never names. So the way
--- back is the one transaction below, run with this release's daemon stopped and before the release
--- before starts:
---
---   psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   delete from outbox where kind in ('conflict_confirm', 'merge_forward');
---   update pull_requests set conflict_read = null, merge_forward = null
---     where conflict_read is not null or merge_forward is not null;
---   commit;
---   SQL
+-- back, the transaction that closes this file's header (migrations.WayBack), deletes the rows of
+-- both kinds and clears both columns.
 --
 -- The delete costs each first read its second read and each role one message about one merge
 -- forward; the release before reads mergeability its own way and acts on a conflict at its first
