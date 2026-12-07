@@ -220,6 +220,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 68. `src/lib.ts` and `src/lib-headless.ts` import `breakBeforeHtmlHandler` and `htmlAfterBreakHandler` from `./hard-break-before-html` and give them to their markdown writer as its `break` and `html` handlers, beside `proofMark` and `dispatchMark`, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     They write a hard break that stands right before inline HTML as the Go renderer writes it: a backslash, a line ending, then the HTML, four spaces past the paragraph's content where the HTML would open a block of HTML of CommonMark's types 1 to 6 at the start of the line.
     With remark-stringify's own handlers that line ending became a space, and the break read back as a backslash in the text.
+    After text that ends in a backslash they write any hard break as two spaces and a line ending, as the Go renderer writes it: the default's backslash there made `x\\\` and a line ending, which the Go renderer's reader reads back as text and no break.
 
 ## The two micromark copies
 

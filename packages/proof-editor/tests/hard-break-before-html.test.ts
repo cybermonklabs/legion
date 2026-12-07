@@ -3,14 +3,18 @@
  * (`src/hard-break-before-html.ts`): a backslash, a line ending, then the HTML, four spaces in
  * where the HTML would open a block of HTML of types 1 to 6 at the start of the line, as the Go
  * renderer writes it. Before, remark-stringify wrote `x\ <!-- c -->`, which reads back as the text
- * `x\ ` and no break.
+ * `x\ ` and no break. After text that ends in a backslash, the break is two spaces and a line
+ * ending, as the Go renderer writes it, before HTML and before plain text: the default's backslash
+ * there made `x\\\` and a line ending, which Go's reader reads back as text and no break.
  *
  * The trees: a paragraph of the text `x`, a hard break and inline HTML, at the top level, in a
- * bullet list item and in a quote. With `<i>a</i>` (a complete tag, type 7) the tree is what the
- * headless engine reads `x\` and `<i>a</i>` on the next line as; with `<!-- c -->` (type 2) and
- * `<div>` (type 6) it is that tree with its first HTML node's value replaced and the nodes after it
- * removed. Each writer must write exactly the markdown of its row, the two the same bytes, and the
- * headless engine must read that back as the tree. A bullet list writes back with remark's `*`.
+ * bullet list item and in a quote, and of the text `x\`, a hard break and inline HTML or the text
+ * `y`, at the top level. With `<i>a</i>` (a complete tag, type 7) or `y` the tree is what the
+ * headless engine reads the text, its break and `<i>a</i>` or `y` on the next line as; with
+ * `<!-- c -->` (type 2) and `<div>` (type 6) it is the tree with `<i>a</i>` with its first HTML
+ * node's value replaced and the nodes after it removed. Each writer must write exactly the
+ * markdown of its row, the two the same bytes, and the headless engine must read that back as the
+ * tree. A bullet list writes back with remark's `*`.
  */
 
 import { expect, test } from "bun:test";
@@ -49,14 +53,19 @@ function withHtml(node: DocumentJSON, value: string): DocumentJSON {
   };
 }
 
-/** Where the paragraph stands, and the markdown whose reading is its tree with `<i>a</i>`. */
+/** Where the paragraph stands, and whether its text ends in a backslash: the text before the
+ *  break, and the markdown up to the line after it, whose reading with `<i>a</i>` or plain text on
+ *  that line is the paragraph's tree. */
 const containers = {
-  "at the top level": "x\\\n<i>a</i>\n",
-  "in a bullet list item": "- x\\\n  <i>a</i>\n",
-  "in a quote": "> x\\\n> <i>a</i>\n",
+  "at the top level": ["x", "x\\\n"],
+  "in a bullet list item": ["x", "- x\\\n  "],
+  "in a quote": ["x", "> x\\\n> "],
+  "after a backslash at the top level": ["x\\", "x\\  \n"],
 } as const;
 
-const rows: readonly (readonly [html: string, where: keyof typeof containers, written: string])[] =
+/** Each row: the HTML or plain text after the break, where the paragraph stands, and what both
+ *  writers write. */
+const rows: readonly (readonly [after: string, where: keyof typeof containers, written: string])[] =
   [
     ["<i>a</i>", "at the top level", "x\\\n<i>a</i>\n"],
     ["<!-- c -->", "at the top level", "x\\\n    <!-- c -->\n"],
@@ -67,14 +76,26 @@ const rows: readonly (readonly [html: string, where: keyof typeof containers, wr
     ["<i>a</i>", "in a quote", "> x\\\n> <i>a</i>\n"],
     ["<!-- c -->", "in a quote", "> x\\\n>     <!-- c -->\n"],
     ["<div>", "in a quote", "> x\\\n>     <div>\n"],
+    ["<i>a</i>", "after a backslash at the top level", "x\\\\  \n<i>a</i>\n"],
+    ["<!-- c -->", "after a backslash at the top level", "x\\\\  \n    <!-- c -->\n"],
+    ["<div>", "after a backslash at the top level", "x\\\\  \n    <div>\n"],
+    ["y", "after a backslash at the top level", "x\\\\  \ny\n"],
   ];
 
-for (const [html, where, written] of rows) {
-  test(`both writers keep a hard break before ${html} ${where}`, async () => {
+for (const [after, where, written] of rows) {
+  test(`both writers keep a hard break before ${after} ${where}`, async () => {
     const engine = await createHeadlessProof();
-    const read = engine.parseMarkdown(containers[where]).toJSON() as DocumentJSON;
-    expect(inlines(read)).toEqual(["text x", "hardbreak", "html <i>", "text a", "html </i>"]);
-    const tree = html === "<i>a</i>" ? read : withHtml(read, html);
+    const [text, markdown] = containers[where];
+    const html = after.startsWith("<");
+    const read = engine
+      .parseMarkdown(`${markdown}${html ? "<i>a</i>" : after}\n`)
+      .toJSON() as DocumentJSON;
+    expect(inlines(read)).toEqual([
+      `text ${text}`,
+      "hardbreak",
+      ...(html ? ["html <i>", "text a", "html </i>"] : [`text ${after}`]),
+    ]);
+    const tree = html && after !== "<i>a</i>" ? withHtml(read, after) : read;
     const doc = engine.schema.nodeFromJSON(tree);
 
     // The headless engine's writer, then the live editor's.

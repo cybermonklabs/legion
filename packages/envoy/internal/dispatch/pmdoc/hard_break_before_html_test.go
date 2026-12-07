@@ -15,6 +15,12 @@ import "testing"
 // break before any HTML as a space instead (mdast-util-to-markdown's containerPhrasing), which
 // reads back as the text `x\ ` and no break. Both writers now write such HTML four columns past
 // the paragraph's content, where no block opens, so the line stays the paragraph's.
+//
+// The same trees with the text `x\` before the break, and the reading of `x\`, a hard break and the
+// text `y`, stand at the top level too. There the text's backslash is written escaped, and a
+// backslash for the break after it makes `x\\\` and a line ending, which the engine reads back
+// with the break but Go reads as text and no break: so both writers write the break there as two
+// spaces and a line ending, as Render always did, before HTML and before plain text alike.
 func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 	t.Parallel()
 	// markdown is read and html, where it is set, replaces the value of the first html node of the
@@ -29,6 +35,10 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		{"a complete tag in a quote", "> x\\\n> <i>a</i>\n", "", "> x\\\n> <i>a</i>\n", "> x\\\n> <i>a</i>\n"},
 		{"a comment in a quote", "> x\\\n> <i>a</i>\n", "<!-- c -->", "> x\\\n>     <!-- c -->\n", "> x\\\n>     <!-- c -->\n"},
 		{"a block-level tag in a quote", "> x\\\n> <i>a</i>\n", "<div>", "> x\\\n>     <div>\n", "> x\\\n>     <div>\n"},
+		{"a complete tag after a backslash at the top level", "x\\  \n<i>a</i>\n", "", "x\\\\  \n<i>a</i>\n", "x\\\\  \n<i>a</i>\n"},
+		{"a comment after a backslash at the top level", "x\\  \n<i>a</i>\n", "<!-- c -->", "x\\\\  \n    <!-- c -->\n", "x\\\\  \n    <!-- c -->\n"},
+		{"a block-level tag after a backslash at the top level", "x\\  \n<i>a</i>\n", "<div>", "x\\\\  \n    <div>\n", "x\\\\  \n    <div>\n"},
+		{"plain text after a backslash at the top level", "x\\  \ny\n", "", "x\\\\  \ny\n", "x\\\\  \ny\n"},
 	}
 	trees := make([]*Node, len(rows))
 	docs := make([]string, len(rows))
@@ -47,9 +57,13 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 			}
 			return paragraph == nil
 		})
-		if paragraph == nil || len(paragraph.Children) < 3 || paragraph.Children[0].Text != "x" ||
-			paragraph.Children[1].Type != "hardbreak" || paragraph.Children[2].Type != "html" {
-			t.Fatalf("%s: %q does not read as a paragraph holding the text x, a hard break and inline HTML", row.name, row.markdown)
+		// The paragraph holds the text x, or x and a backslash, a hard break, and then inline
+		// HTML, or the text y where no html replaces it.
+		if paragraph == nil || len(paragraph.Children) < 3 ||
+			(paragraph.Children[0].Text != "x" && paragraph.Children[0].Text != "x\\") ||
+			paragraph.Children[1].Type != "hardbreak" ||
+			(paragraph.Children[2].Type != "html" && (row.html != "" || paragraph.Children[2].Text != "y")) {
+			t.Fatalf("%s: %q does not read as a paragraph holding the text x or x\\, a hard break, and inline HTML or the text y", row.name, row.markdown)
 		}
 		if row.html != "" {
 			paragraph.Children[2].Attrs["value"] = row.html

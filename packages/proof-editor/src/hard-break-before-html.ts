@@ -1,12 +1,13 @@
 /**
- * Writes a hard break that stands right before inline HTML as the Go renderer writes it: a
- * backslash, a line ending, then the HTML, so that both readers read the break back.
+ * Writes a hard break as the Go renderer writes it, so that both readers read the break back:
+ * right before inline HTML a backslash, a line ending, then the HTML, and after a backslash two
+ * spaces and a line ending.
  *
  * remark-stringify's own break handler writes a backslash and a line ending. Before an `html`
  * node, `containerPhrasing` in mdast-util-to-markdown then replaces that line ending with a space
  * (syntax-tree/mdast-util-to-markdown#15), lest the HTML at the start of its line open a block of
  * HTML. So the text `x`, a hard break and `<!-- c -->` were written `x\ <!-- c -->`, which reads
- * back as the text `x\ ` and no break. Here the break writes its backslash alone
+ * back as the text `x\ ` and no break. Here the break writes itself without its line ending
  * (`breakBeforeHtmlHandler`) and the HTML opens with the line ending (`htmlAfterBreakHandler`), so
  * `containerPhrasing` finds no line ending to replace.
  *
@@ -15,9 +16,15 @@
  * block-level name such as `<div>`) interrupt a paragraph, and Go's reader refuses such a block.
  * That HTML goes four spaces past the paragraph's content, where no block opens, so the line stays
  * the paragraph's and the spaces are not its text. A complete tag of any other name (type 7)
- * interrupts no paragraph and stands at the start of its line. This is the spelling of the
- * `hardbreak` case of the Go renderer (packages/envoy/internal/dispatch/pmdoc/render_inline.go);
- * a list item or a quote puts its own prefix before the line, as before any line it holds.
+ * interrupts no paragraph and stands at the start of its line. A list item or a quote puts its own
+ * prefix before the line, as before any line it holds.
+ *
+ * Text that ends in a backslash right before a break is written with that backslash escaped
+ * (`x\\`), and the default's break after it makes `x\\\` and a line ending: the browser's reader
+ * reads that back with the break, but Go's reader reads it as text and no break. So after a
+ * backslash the break writes two spaces and a line ending instead, before plain text as before
+ * inline HTML. Both spellings are those of the `hardbreak` case of the Go renderer
+ * (packages/envoy/internal/dispatch/pmdoc/render_inline.go).
  *
  * Where a line ending cannot stand (a table cell, an ATX heading), the default writes a space for
  * the break, and both handlers write as the defaults do. Writer only: a parse runs no handler.
@@ -67,11 +74,12 @@ function indexIn(parent: Parent, node: Break | Html, state: State): number {
 }
 
 /**
- * Whether `parent`'s child at `index` is a hard break that the default handler writes as a
- * backslash and a line ending, and the child after it is inline HTML. Such a break writes its
- * backslash alone, and the HTML after it opens with the line ending. Both handlers ask it, at one
- * point of the writing (the stack and the unsafe patterns the default reads are the same for two
- * siblings), so they cannot disagree.
+ * Whether `parent`'s child at `index` is a hard break that the default handler writes with a line
+ * ending (a backslash and a line ending), and the child after it is inline HTML. Such a break
+ * writes its backslash, or its two spaces after a backslash, without the line ending, and the HTML
+ * after it opens with the line ending. Both handlers ask it, at one point of the writing (the stack
+ * and the unsafe patterns the default reads are the same for two siblings), so they cannot
+ * disagree.
  */
 function breaksLineBeforeHtml(parent: Parent, index: number, state: State, info: Info): boolean {
   const child = parent.children[index];
@@ -82,23 +90,28 @@ function breaksLineBeforeHtml(parent: Parent, index: number, state: State, info:
   );
 }
 
-/** remark-stringify `break` handler: the default, without its line ending before inline HTML
- *  (`breaksLineBeforeHtml`). */
+/** remark-stringify `break` handler: the default, with two spaces for its backslash after a
+ *  backslash, and before inline HTML (`breaksLineBeforeHtml`) without the line ending of either
+ *  spelling, which it leaves to the HTML. */
 export function breakBeforeHtmlHandler(
   node: Break,
   parent: Parent | undefined,
   state: State,
   info: Info
 ): string {
+  const written = defaultHandlers.break(node, parent, state, info);
+  const spelled = written.endsWith("\n") && info.before === "\\" ? "  \n" : written;
   if (
     parent !== undefined &&
     breaksLineBeforeHtml(parent, indexIn(parent, node, state), state, info)
   ) {
-    return "\\";
+    return spelled.slice(0, -1);
   }
-  return defaultHandlers.break(node, parent, state, info);
+  return spelled;
 }
-// What it writes opens with the default's first character, which is all a peek reads.
+// A peek reads the first character alone. The default's is the one this handler writes, except
+// after a backslash, where this handler writes a space: there the peek's backslash is what makes
+// the text before escape its own trailing backslash (`x\\`), which is the Go renderer's spelling.
 breakBeforeHtmlHandler.peek = defaultHandlers.break;
 
 /** remark-stringify `html` handler: the value, after a hard break that left its line ending to it
