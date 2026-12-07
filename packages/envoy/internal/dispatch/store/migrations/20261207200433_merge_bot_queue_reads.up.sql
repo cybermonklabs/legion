@@ -1,0 +1,25 @@
+-- 20261207200433_merge_bot_queue_reads.up.sql
+--
+-- The merge bot's queue reads (mergebot.QueueRead): each read of a repository's merge queue that
+-- the merge window's reconcile made, one row each, with the entries it found by merge group, which
+-- the window's merge_window_queues (one row per repository, overwritten at each read) and
+-- merge_window_merge_groups (no members) do not keep.
+--   repo     the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
+--   read_at  when that read began.
+--   groups   the read's entries by the merge group GitHub builds for them, as a JSON array: each
+--            group's head commit (none for the entries GitHub builds no merge group for) and its
+--            entries, front first, each with the pull request it names, that pull request's head
+--            as it names it, and its place as GitHub numbers it.
+-- The primary key serves a repository's reads of one day (mergebot.Store.DayQueueReads).
+--
+-- No trigger: the queue read writes every read here, and nothing wakes on it.
+--
+-- A new table: nothing existing is read, locked or rewritten, and the release before this one
+-- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
+-- migrations"). The census answers 0.
+create table merge_bot_queue_reads (
+    repo text not null,
+    read_at timestamptz not null,
+    groups jsonb not null,
+    primary key (repo, read_at)
+);
