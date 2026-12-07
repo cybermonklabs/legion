@@ -354,7 +354,9 @@ jobs:
       # steps, after the last pooled command is queued, so they run while the pool works: the
       # admission read (.github/scripts/dispatch-lint-admission.sh) fetches main with --unshallow
       # into this shallow checkout, which no pooled command does, and the check writes the
-      # `squawk` output the Squawk steps read, which a pooled command cannot write.
+      # `squawk` output the Squawk steps read, which a pooled command cannot write. The owner check
+      # of an added Dispatch migration runs it on a scratch Postgres, so the step starts one, of the
+      # services' image, only where the head adds an up migration.
       # why: .github/ci-notes/ci.md#dispatch-ownership-and-squawk-for-added-migrations
       - name: "Check the migrations a change edits and adds: replaces, owner and contract lines"
         id: edited-migrations
@@ -369,8 +371,15 @@ jobs:
             admission=(--admit-pr "$pr" --admit-files "$files")
           fi
           go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
+          postgres=()
+          new=$(git diff --no-renames --name-only --diff-filter=A "$BASE" HEAD -- internal/dispatch/store/migrations)
+          if grep -q '\.up\.sql$' <<<"$new"; then
+            docker run -d --name edited-migrations-postgres -e POSTGRES_PASSWORD=ci -p 127.0.0.1:5434:5432 ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 -c fsync=off -c full_page_writes=off -c synchronous_commit=off
+            for _ in $(seq 1 60); do docker exec edited-migrations-postgres pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
+            postgres=(--postgres 'postgres://postgres:ci@127.0.0.1:5434/postgres?sslmode=disable')
+          fi
           added="$RUNNER_TEMP/added-dispatch-migrations"
-          "$RUNNER_TEMP/edited-migrations" --base "$BASE" --added "$added" "${admission[@]}"
+          "$RUNNER_TEMP/edited-migrations" --base "$BASE" --added "$added" "${admission[@]}" "${postgres[@]}"
           if [[ -s "$added" ]]; then
             echo "squawk=true" >> "$GITHUB_OUTPUT"
           else

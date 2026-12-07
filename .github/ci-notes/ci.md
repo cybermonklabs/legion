@@ -2956,8 +2956,10 @@ The baseline and migration steps find the cutoff at the first registry addition 
 They use `pull-requests: read` to get `created_at` and the paginated file list for the pull request from the event or merge queue branch.
 Each logs the cutoff and the creation time it reads, and grants no allowance when it cannot read the necessary history or pull request data.
 `edited-migrations` logs and omits the qualifying pull request's own added up migrations from owner checks and from its Squawk file list.
+The owner check runs each added migration that it judges on a scratch database, a copy of the base's migrated set on a Postgres whose role is a superuser: `envoy-go-build`'s edited-migrations step starts one, of the image of the services' Postgres, only where the head adds a Dispatch up migration, and `dispatch-two-builds` passes its service's URL to the `--contract-tags` run.
+Each object carries its owner's role as its PostgreSQL owner, each migration runs as its owner's role, one statement at a time, and each rule reads the object a name resolves to, and its owner, in that migration's session.
 The owner check is default-deny: it refuses a statement kind, an `ALTER TABLE` subtype or a call of a volatile built-in that no rule reads, and a `cascade`, `drop owned` and `reassign owned`.
-An added migration may not change, or grant or revoke privileges on, another owner's object.
+An added migration may not change, or grant or revoke privileges on, another owner's object; after each statement the check compares the definition catalogs with their rows before it and refuses a change to another owner's object that no rule admitted.
 Table records, the census and contract tests for named releases still apply.
 `envoy-go-build` installs and runs Squawk only if that file list is nonempty.
 `dispatch-two-builds` reads admission with the job token in a separate step; the two-build test step takes the resulting base commit and tags without receiving the token.
