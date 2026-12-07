@@ -7,7 +7,7 @@
   "config.dispatchWebDist": "/srv/dispatch-web",
   "config.env": "example",
   "config.ephemeral": "false",
-  "config.githubAppClientId": "Iv1example0000000000",
+  "config.githubAppClientId": "Iv23liExample0000000",
   "config.hostname": "dispatch.internal.example",
   "config.protectDispatchRoles": "true",
   "externalSecrets.example/dispatch/agent-token": "arn:aws:test::dispatch-agent-token",
@@ -32,12 +32,14 @@
   "imports.components.identity.model_access.DISPATCH_USERS_COGNITO_GROUP": "dispatch-users",
   "imports.components.identity.model_access.LEGION_SYSTEM_NAMESPACE": "legion-system",
   "imports.components.private_dns.EXAMPLE_PRIVATE_ZONE": "internal.example",
+  "literals.dispatch.backupScheduleBoundaryDescription": "Dedicated boundary for the Dispatch backup schedule role (RunTask + PassRole only); rationale in components/dispatch/backup.py.",
   "literals.dispatch.cognitoClientName": "example-deployment-dispatch-example",
   "literals.dispatch.masterUsername": "exampledb",
   "literals.dispatch.metricNamespaces": [
     "ExampleDeployment/Dispatch",
     "ExampleDeployment/DispatchBackup"
   ],
+  "literals.dispatch.taskSecurityGroupDescription": "Native Dispatch Fargate task",
   "literals.tags.project": "example-deployment",
   "principals.assumed-role/AWSReservedSSO_AdministratorAccess_*/*": "arn:aws:sts::000000000000:assumed-role/AWSReservedSSO_AdministratorAccess_*/*",
   "principals.assumed-role/example-deployment-example-deployer/*": "arn:aws:sts::000000000000:assumed-role/example-deployment-example-deployer/*",
