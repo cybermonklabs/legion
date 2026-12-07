@@ -7,6 +7,7 @@ import type {
   LiveServerFrame,
 } from "@legion/contracts";
 
+import { listViewName } from "../web/src/api/live-socket";
 import type { Ask, Issue } from "../web/src/api/types";
 import { agentIn, writer } from "./agent-name";
 import { boxSession, setLiveSessions } from "./agents";
@@ -35,7 +36,7 @@ import { tmuxPlace } from "./machines";
 import { type BrowserContext, expect, test } from "./test";
 import { asUser } from "./users";
 
-// c-access's callers are synthetic test identities, never a person's login.
+// The callers are synthetic test identities, never a person's login.
 const R = "reader-r@example.com";
 const M = "reader-m@example.com";
 const S = "00000000-7334-4000-8000-000000000001";
@@ -219,8 +220,9 @@ test.describe("access: run 1, with pairs", () => {
     try {
       const reader = await openViews(r);
       const member = await openViews(m);
-      assertReader(reader.frames, setup, false); // c-access step 1.
-      assertReader(member.frames, setup, true); // Step 2: the positive access control.
+      assertReader(reader.frames, setup, false);
+      // The positive access control.
+      assertReader(member.frames, setup, true);
       atLeastOne(reader.texts.length, "R's recorded access frames");
       for (const text of reader.texts) {
         expect(text).not.toContain(S);
@@ -261,7 +263,7 @@ test.describe("access: run 1, with pairs", () => {
         assertAgents(agents(reader.frames, scopes.t), [T], true);
       }
 
-      // Step 4: the real sign-out route revokes the credential of the open socket.
+      // The real sign-out route revokes the credential of the open socket.
       const heard = reader.texts.length;
       const signedOut = Date.now();
       const response = await reader.page.evaluate(() =>
@@ -290,6 +292,9 @@ test.describe("access: run 1, with pairs", () => {
       );
       const closedAt = reader.closed.at(-1);
       if (closedAt === undefined) throw new Error("UNKNOWN: no socket close");
+      // A socket Dispatch closed carries nothing more, and nothing here opens another; a frame
+      // heard after the close could only be one the route took before it, which the route hands
+      // on at once: 1 s holds that many times over.
       await quietFor(
         "step 4: no frame follows the policy close",
         1_000,
@@ -350,7 +355,7 @@ test.describe("access: run 2, with no pairs", () => {
             .at(-1);
           if (taken === undefined || taken.frame.type === "error" || !("query" in taken.view))
             throw new Error("the issue page holds no answer of a scoped view naming T");
-          const name = `agents ${taken.view.query}${taken.view.seen === true ? " seen" : ""}`;
+          const name = listViewName(taken.view);
           return {
             body: agentsBody(taken.body),
             report: (await reportedListViews(page))[name],
@@ -359,8 +364,8 @@ test.describe("access: run 2, with no pairs", () => {
         },
         ({ report, seq }) => report?.seq === seq
       );
-      // Step 5 on the page's own view: it withheld a session and lists none, and the page's body
-      // and the read it projects that body into hold what it lists.
+      // The page's own view withheld a session and lists none, and the page's body and the read it
+      // projects that body into hold what it lists.
       expect(landed.body.complete, "complete, of the issue page's view naming T").toBe(false);
       expect(ids(landed.body), "the sessions the issue page's view naming T lists").toEqual([]);
       expect(landed.report, "what the page reports of its view naming T").toMatchObject({

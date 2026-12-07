@@ -17,7 +17,16 @@ import {
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { inboxRow } from "./inbox-pane";
 import { sidebarInbox } from "./inbox-threads";
-import { atLeastOne, byDeadline, listFrames, quietFor, reportedListViews } from "./list-views";
+import {
+  atLeastOne,
+  byDeadline,
+  isListKind,
+  LIST_KINDS,
+  LIST_ROUTES,
+  listFrames,
+  quietFor,
+  reportedListViews,
+} from "./list-views";
 import { isLiveSocketUrl, watchFrameTexts } from "./live-socket-watch";
 import { tmuxPlace } from "./machines";
 import { pauseClock } from "./page-clock";
@@ -31,7 +40,6 @@ const LOAD_MS = 30_000;
 const AGENTS_MS = 10_000;
 const INBOX_MS = 5_000;
 const BROKER_MS = 20_000;
-const LIST_ROUTES = /^\/api\/(?:v[12]\/(?:agents(?:\/states)?|credential-requests)|v1\/inbox)$/;
 const COUNT_ROUTES =
   /^\/api\/v1\/(?:me\/asks\/(?:waiting-count|by-session)|projects\/[^/]+\/asks\/waiting-count)$/;
 const WINDOW_READS = [
@@ -208,8 +216,8 @@ for (const route of [
       await expect(
         page.getByRole("heading", { level: 1, name: heading, exact: true })
       ).toBeVisible();
-      // These readiness conditions exist before the live-list cutover too, so the base reaches
-      // the request budget and fails on its actual HTTP polls rather than a new test report.
+      // These readiness conditions read only what the page draws, so a build that still polls
+      // reaches the request budget and fails on its HTTP reads rather than on a missing report.
       await expect(sidebarInbox(page)).toHaveText(/^Inbox\s*1$/);
       if (route === "agents") await expect(agentRow(page, initial.session_id)).toBeVisible();
       if (route === "machine")
@@ -233,8 +241,8 @@ for (const route of [
         .filter((url) => COUNT_ROUTES.test(url.pathname))
         .map((url) => url.pathname)
         .sort();
-      // Capture load separately, but assert the head's count routes only after the list budget.
-      // The old build reads Inbox here instead and must fail on its real polls, not readiness.
+      // Capture load separately, but assert the count routes only after the list budget, so a
+      // build that reads the Inbox here fails on its list reads, not on readiness.
       const listAtLoad = requests.filter((url) => LIST_ROUTES.test(url.pathname)).length;
       const reached = await runTimerWindow(page, reads, sockets, 5 * 60_000);
       expect(views.sockets.opened, "the healthy transport must not reconnect").toHaveLength(1);
@@ -499,10 +507,7 @@ test("web: hiding releases every list view after 15 seconds and showing resumes 
     );
     const subscriptions = new Map<string, LiveClientFrame & { type: "subscribe" }>();
     for (const frame of frames.sockets.sent) {
-      if (
-        frame.type === "subscribe" &&
-        ["agents", "credential_requests", "inbox"].includes(frame.view.kind)
-      )
+      if (frame.type === "subscribe" && isListKind(frame.view.kind))
         subscriptions.set(frame.sub, frame);
       if (frame.type === "unsubscribe") subscriptions.delete(frame.sub);
     }
@@ -514,13 +519,21 @@ test("web: hiding releases every list view after 15 seconds and showing resumes 
     const sent = frames.sockets.sent.length;
     await setHidden(page, true);
     await page.clock.fastForward(14_000);
-    expect(
-      frames.sockets.sent
-        .slice(sent)
-        .filter((frame) => frame.type === "unsubscribe" && subscriptions.has(frame.sub))
-    ).toEqual([]);
+    // A frame the page sent during the fast-forward reaches the row as a `framesent` event after
+    // the fast-forward answers, within a round trip of the protocol, which 250 ms holds several
+    // times over. The page's clock runs on at real speed through the window, and the grace ends
+    // 1 s after the 14 s step, so the window closes before a release on time could come.
+    await quietFor(
+      "no list view unsubscribes before its 15 s hidden grace",
+      250,
+      () =>
+        frames.sockets.sent
+          .slice(sent)
+          .filter((frame) => frame.type === "unsubscribe" && subscriptions.has(frame.sub)),
+      (released) => released.length === 0
+    );
     await page.clock.fastForward(6_000);
-    // A tab that keeps its views while hidden breaks both claims of step 3: it sends no
+    // A tab that keeps its views while hidden breaks both claims of this row: it sends no
     // unsubscribe after the grace, and frames of its views reach it while hidden. The first is its
     // own reported check (`expect.soft`), which fails the row without ending it, so the row still
     // makes the moving write below and watches for the frames such a tab takes.
@@ -538,9 +551,7 @@ test("web: hiding releases every list view after 15 seconds and showing resumes 
       (error: unknown) => String(error)
     );
     expect.soft(release, "each list view unsubscribes after its hidden grace").toBe("released");
-    const hidden = ["agents", "credential_requests", "inbox"].map(
-      (kind) => frames.of(kind as "agents" | "credential_requests" | "inbox").length
-    );
+    const hidden = LIST_KINDS.map((kind) => frames.of(kind).length);
     // A visible witness proves a relevant write has actually reached the same Inbox view
     // while this tab is asleep. An empty quiet period alone could miss a live subscription.
     const witness = await context.newPage();
@@ -579,13 +590,13 @@ test("web: hiding releases every list view after 15 seconds and showing resumes 
         }),
       Boolean
     );
+    // The witness's view and this tab's event feed have both taken the write, and one view of a
+    // reader serves each of its subscriptions, so a frame Dispatch sent this tab's view for the
+    // write left with the witness's: 1 s covers its way to the tab, which the witness's frame took.
     await quietFor(
       "no list frame reaches the hidden tab after that moving write",
       1_000,
-      () =>
-        ["agents", "credential_requests", "inbox"].map(
-          (kind) => frames.of(kind as "agents" | "credential_requests" | "inbox").length
-        ),
+      () => LIST_KINDS.map((kind) => frames.of(kind).length),
       (counts) => counts.every((count, index) => count === hidden[index])
     );
     const shown = frames.sockets.sent.length;
@@ -605,7 +616,13 @@ test("web: hiding releases every list view after 15 seconds and showing resumes 
       (sent) => sent.length === subscriptions.size
     );
     for (const resumed of frames.sockets.sent.slice(shown)) {
-      if (resumed.type !== "subscribe" || !heldViews.has(JSON.stringify(resumed.view))) continue;
+      if (
+        resumed.type !== "subscribe" ||
+        !isListKind(resumed.view.kind) ||
+        !heldViews.has(JSON.stringify(resumed.view))
+      )
+        continue;
+      const kind = resumed.view.kind;
       expect(resumed.resume).toHaveProperty("seq");
       expect(resumed.resume).toHaveProperty("revs");
       await byDeadline(
@@ -613,9 +630,7 @@ test("web: hiding releases every list view after 15 seconds and showing resumes 
         shownAt,
         INBOX_MS,
         () =>
-          frames
-            .of(resumed.view.kind as "agents" | "credential_requests" | "inbox")
-            .filter((taken) => taken.at >= shownAt && taken.frame.sub === resumed.sub),
+          frames.of(kind).filter((taken) => taken.at >= shownAt && taken.frame.sub === resumed.sub),
         (taken) => taken.length === 1 && taken[0]?.frame.type === "delta"
       );
     }
@@ -685,11 +700,11 @@ test("web: an older server's scoped agents refusal reads states once, not again 
     await pauseClock(page);
     await reads.settle(WINDOW_READS);
     await runTimerWindow(page, reads, sockets, 60_000);
-    // Plan decision 12 (`refused` in web/src/api/live-socket.ts): each INVALID_FRAME refusal makes
-    // the page close its socket with 4000 and open another after the lost socket's backoff, and
-    // each new socket sends the refused view again, which this route refuses again. So every
-    // socket but the newest was let go by the page, with 4000, after its refusal; the newest may
-    // still be open, or waiting out its backoff after the same close.
+    // `refused` in web/src/api/live-socket.ts: each INVALID_FRAME refusal makes the page close its
+    // socket with 4000 and open another after the lost socket's backoff, and each new socket sends
+    // the refused view again, which this route refuses again. So every socket but the newest was
+    // let go by the page, with 4000, after its refusal; the newest may still be open, or waiting
+    // out its backoff after the same close.
     const closed = sockets.all.map((route) => closes.get(route));
     expect(
       closed.length,
@@ -861,6 +876,9 @@ test("web: a party picked into the issue's draft holds every session's states un
       () => released(pickers.sub),
       Boolean
     );
+    // A release the picker's close set off runs in the commit that unmounts the picker, its
+    // effects and the microtask after them, all within a frame of the picker's own release, which
+    // the row has seen: 1 s holds that and the `framesent` event's way to the row many times over.
     await quietFor(
       "the draft naming the party keeps the composer's view of every session after the picker",
       1_000,

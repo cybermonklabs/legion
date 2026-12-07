@@ -19,7 +19,7 @@ import {
   threadsList,
   threadsPath,
 } from "./issue-page-threads";
-import { byDeadline, listFrames } from "./list-views";
+import { byDeadline, listFrames, listRequests } from "./list-views";
 import { activeRosterViews, rosterBody, rosterSubscribes } from "./poll-cut-views";
 import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
@@ -72,11 +72,7 @@ test("a page holds the full agents view only while New thread's mention options 
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const frames = listFrames(page);
-    const requests: string[] = [];
-    page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (/^\/api\/v[12]\/agents(?:\/states)?$/.test(url.pathname)) requests.push(url.pathname);
-    });
+    const requests = listRequests(page);
     const scopedIds = () =>
       activeRosterViews(frames)
         .flatMap(({ view }) =>

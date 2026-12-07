@@ -129,6 +129,8 @@ test("a page receives only its drawn sessions' states, ignores heartbeats and un
     await setSessionLastSeen(builder.session_id, (builder.last_seen ?? seeded) + HEARTBEAT_MS);
     await setSessionLastSeen(reviewer.session_id, (reviewer.last_seen ?? seeded) + HEARTBEAT_MS);
     await nextRosterRead(source, changed);
+    // A view the refresher's read moved reads again once no mark has come for 250 ms, and sends
+    // its delta then: 1 s holds that wait, the read and the frame's way to the tab.
     await quietFor(
       "a scoped view sends no heartbeat or undrawn-session delta",
       1_000,

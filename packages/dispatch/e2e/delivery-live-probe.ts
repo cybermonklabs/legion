@@ -57,9 +57,10 @@
  *  their last_seen too). An item passes once body and route agree on it, and fails once the
  *  route's answer for it has stood 15 s while the body differs; one whose route never stood 15 s,
  *  or an id the route holds that a body whose `complete` is false lacks, is UNKNOWN, which a
- *  line on stderr names and which fails nothing. A view of every session holds at most its
- *  bound of rows, the first by session id (`agentsInView`), so a route row past that bound is no
- *  item. A Ctrl-C ends the comparison too.
+ *  line on stderr names and which fails nothing. A comparison that judged no item at all, passed
+ *  or failed, compared nothing: a line on stderr names it UNKNOWN, and it fails. A view of every
+ *  session holds at most its bound of rows, the first by session id (`agentsInView`), so a route
+ *  row past that bound is no item. A Ctrl-C ends the comparison too.
  *
  *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
  *      --view '{"kind":"timeline","window":{"preset":28},"query":""}' --minutes 10 --compare
@@ -74,10 +75,10 @@
  *      --view '{"kind":"agents","all":true,"seen":true}' --minutes 10 --compare
  *
  *  It exits 0 when every comparison is equal, no agents item failed, or none was asked for; 1 when
- *  one is not, a read fails or receives nothing for `--read-within`, `--compare` was asked for and
- *  no snapshot arrived to compare or the watch ended before an agents view was compared, the first
- *  connection is refused or does not open within `--open-within`, Dispatch refuses the view, or a
- *  frame breaks the contract; 2 on a usage error. */
+ *  one is not, an agents comparison judged no item, a read fails or receives nothing for
+ *  `--read-within`, `--compare` was asked for and no snapshot arrived to compare or the watch ended
+ *  before an agents view was compared, the first connection is refused or does not open within
+ *  `--open-within`, Dispatch refuses the view, or a frame breaks the contract; 2 on a usage error. */
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
@@ -1365,13 +1366,13 @@ interface AgentsItem {
   verdict: "pass" | "fail" | undefined;
 }
 
-/** An agents view against its route, by c-production's rule. Each item is a session id's
- *  presence, or a field of `fields` of a session both hold (`<session id>.<field>`). Each
- *  observation, at a moment of the caller's clock, judges every item the route or the body names:
- *  an item passes once body and route agree on it, and fails once the route's answer for it has
- *  stood `AGENTS_ROUTE_STOOD_MS` while the body differs; a verdict stands. An id the route holds
- *  that the body lacks while its `complete` is false never fails, since the access rule may have
- *  withheld it. What has no verdict at the end is UNKNOWN. */
+/** An agents view against its route. Each item is a session id's presence, or a field of
+ *  `fields` of a session both hold (`<session id>.<field>`). Each observation, at a moment of the
+ *  caller's clock, judges every item the route or the body names: an item passes once body and
+ *  route agree on it, and fails once the route's answer for it has stood `AGENTS_ROUTE_STOOD_MS`
+ *  while the body differs; a verdict stands. An id the route holds that the body lacks while its
+ *  `complete` is false never fails, since the access rule may have withheld it. What has no
+ *  verdict at the end is UNKNOWN. */
 export class AgentsComparison {
   readonly #fields: readonly string[];
   readonly #items = new Map<string, AgentsItem>();
@@ -1455,8 +1456,9 @@ export class AgentsComparison {
  *  `AGENTS_COMPARE_EVERY_MS` for up to `AGENTS_COMPARE_FOR_MS`, until every item has its verdict,
  *  and judges the body the probe holds at each read (`AgentsComparison`). A view of every session
  *  with `seen` is compared as the full rows it builds; any other as its state rows. It writes the
- *  comparison's line, names each UNKNOWN item on stderr, and answers whether no item failed; a
- *  refused read writes that read's line and answers false. */
+ *  comparison's line, names each UNKNOWN item on stderr, and answers whether no item failed and at
+ *  least one was judged, since a comparison that judged none compared nothing; a refused read
+ *  writes that read's line and answers false. */
 async function compareAgents(
   options: Options,
   token: string,
@@ -1505,10 +1507,12 @@ async function compareAgents(
     await Bun.sleep(AGENTS_COMPARE_EVERY_MS);
   }
   const agents = comparison.result(reads);
+  const judged = agents.passed + agents.failed.length;
+  const equal = judged > 0 && agents.failed.length === 0;
   write({
     agents,
     at: now(),
-    equal: agents.failed.length === 0,
+    equal,
     measures: null,
     prs: null,
     route,
@@ -1523,7 +1527,13 @@ async function compareAgents(
         `${AGENTS_ROUTE_STOOD_MS / 1000} s, or the body is not complete and lacks it`
     );
   }
-  return agents.failed.length === 0;
+  if (judged === 0) {
+    console.error(
+      `delivery-live-probe: UNKNOWN: the agents comparison judged no item over ${reads} ` +
+        `read${reads === 1 ? "" : "s"} of ${route}, so it compared nothing`
+    );
+  }
+  return equal;
 }
 
 async function main(argv: readonly string[]): Promise<number> {

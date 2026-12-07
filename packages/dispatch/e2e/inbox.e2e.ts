@@ -1044,12 +1044,12 @@ test.describe("credential record path", () => {
 // No Dispatch event names a credential request (the broker writes nothing in Dispatch by design;
 // its model judge only reads an issue there), so an Inbox already open can only learn of one, or
 // that one is gone, from the credential_requests view, whose broker reader reads the broker's list
-// every 15 s and sends what moved, and which R3 of INFRA-7334 gives 20 s to reach the page
-// (`credentialBrokerPeriod`, internal/dispatch/api/live_list_credentials.go). That read runs on
-// the server's own clock, so the row waits for it rather than moving the page's. This repeats the
-// test above's setup rather than sharing a helper: this file's own convention is self-contained
-// tests, and the two prove different mechanisms (an initial load via reload vs. a live view that
-// both shows and clears a request with no reload at all).
+// every 15 s and sends what moved, which has 20 s to reach the page (`credentialBrokerPeriod`,
+// internal/dispatch/api/live_list_credentials.go). That read runs on the server's own clock, so
+// the row waits for it rather than moving the page's. This repeats the test above's setup rather
+// than sharing a helper: this file's own convention is self-contained tests, and the two prove
+// different mechanisms (an initial load via reload vs. a live view that both shows and clears a
+// request with no reload at all).
 // SLOW(>=2s): each change waits for the view's next read of the broker, up to 15 s away.
 test("a credential request seeded after the Inbox loads appears, and counts, without a reload; clearing it leaves the same way", async ({
   browser,
@@ -1094,8 +1094,8 @@ test("a credential request seeded after the Inbox loads appears, and counts, wit
 
 // The empty state stays through focus, a gap in the event feed, and leaving the Inbox and coming
 // back. The event resume is rewritten above the head so the feed answers replay_complete:false.
-// List views resume independently: hold the credential view's resume answer, as this row formerly
-// held the second HTTP read, to catch a loading flash while that answer is still out.
+// List views resume independently: hold the credential view's resume answer to catch a loading
+// flash while that answer is still out.
 // SLOW(>=2s): reconnects through an event-feed gap, then visits Settings and returns.
 test("Nothing needs you stays on screen through a focus and a return to the Inbox", async ({
   browser,

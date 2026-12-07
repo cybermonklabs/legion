@@ -1,11 +1,11 @@
 /**
- * What the list views' browser rows read (INFRA-7334, e2e/list-views.e2e.ts): each frame of a list
- * kind that a tab's live socket takes, with the body it leaves once applied as the page applies it
+ * What the list views' browser rows read (e2e/list-views.e2e.ts): each frame of a list kind that a
+ * tab's live socket takes, with the body it leaves once applied as the page applies it
  * (`listFrames`), and the list views' counters on `/metrics` (`listMetrics`), read with a plain
  * fetch. A step waits through `byDeadline` on a frame or a count, with its deadline counted from
  * the write it waits on, never on a fixed time; a step whose claim is that nothing comes watches
- * for its window through `quietFor`. A row that needs a view's answer held back, as rows before the
- * list views held the HTTP read the view replaces, routes the live socket through `gateListFrames`.
+ * for its window through `quietFor`. A row that needs a view's answer held back routes the live
+ * socket through `gateListFrames`.
  */
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -50,14 +50,22 @@ import {
 } from "./live-socket-watch";
 
 /** The three list kinds served beside events and delivery on the live socket. */
-export type ListKind = "agents" | "credential_requests" | "inbox";
-export type ListView = Extract<LiveView, { kind: ListKind }>;
-
-const LIST_KINDS: readonly string[] = [
+export const LIST_KINDS = [
   "agents",
   "credential_requests",
   "inbox",
-] satisfies ListKind[];
+] as const satisfies readonly LiveView["kind"][];
+export type ListKind = (typeof LIST_KINDS)[number];
+export type ListView = Extract<LiveView, { kind: ListKind }>;
+
+/** Whether `kind`, a live view's kind, is a list kind's. */
+export function isListKind(kind: string): kind is ListKind {
+  return (LIST_KINDS as readonly string[]).includes(kind);
+}
+
+/** The paths of the HTTP reads the list views replace, `/api/v1` and `/api/v2` alike: the agents
+ *  list, the states read, the credential requests and the Inbox. */
+export const LIST_ROUTES = /^\/api\/v[12]\/(?:agents(?:\/states)?|credential-requests|inbox)$/;
 
 /** An agents view's scope; omitted, a read includes every subscription of the kind. */
 export interface ListScope {
@@ -131,8 +139,7 @@ export function listFrames(page: Page, onFrame?: (frame: ListFrame) => void): Li
     if (sub === undefined) return undefined;
     for (let index = sockets.sent.length - 1; index >= 0; index -= 1) {
       const sent = sockets.sent[index];
-      if (sent?.type !== "subscribe" || sent.sub !== sub || !LIST_KINDS.includes(sent.view.kind))
-        continue;
+      if (sent?.type !== "subscribe" || sent.sub !== sub || !isListKind(sent.view.kind)) continue;
       const view = sent.view as ListView;
       if (!states.has(sub) && sent.resume !== undefined && "seq" in sent.resume) {
         for (let at = history.length - 1; at >= 0; at -= 1) {
@@ -322,10 +329,6 @@ export const LIST_COUNTERS = {
   reads: "envoy_dispatch_list_view_reads_total",
   /** The same, by `reader` too; only a process with the test hooks counts it. */
   readerReads: "envoy_dispatch_list_view_reader_reads_total",
-  /** Frames the list views sent, by `kind` and `frame` (snapshot or delta). */
-  frames: "envoy_dispatch_list_view_frames_total",
-  frameBytes: "envoy_dispatch_list_view_frame_bytes_total",
-  rowsReadAhead: "envoy_dispatch_list_rows_read_ahead_total",
   readAheadTurns: "envoy_dispatch_list_read_ahead_turns_total",
   readAheadStatements: "envoy_dispatch_list_read_ahead_statements_total",
   marksOrdered: "envoy_dispatch_list_marks_ordered_total",
@@ -401,6 +404,33 @@ export async function listMetrics(process: DispatchProcess = "a"): Promise<ListM
   };
 }
 
+/** The reads of `kind`'s rows from `source` for the views of `login`'s cookie
+ *  (`LIST_COUNTERS.readerReads`): 0 where none is counted yet, as `ListMetrics.count` answers. */
+export async function readerReads(
+  kind: ListKind,
+  source: "broker" | "database",
+  {
+    counted = false,
+    login = "alice",
+    metrics,
+    process = "a",
+  }: {
+    /** Fail with UNKNOWN where none is counted yet (`ListMetrics.counted`): a step whose reader's
+     *  view has read already. */
+    readonly counted?: boolean;
+    readonly login?: string;
+    /** A read of `/metrics` the step's other counts share; a fresh read from `process` without. */
+    readonly metrics?: ListMetrics;
+    readonly process?: DispatchProcess;
+  } = {}
+): Promise<number> {
+  const read = metrics ?? (await listMetrics(process));
+  const labels = { kind, reader: personReader(login), source };
+  return counted
+    ? read.counted(LIST_COUNTERS.readerReads, labels)
+    : read.count(LIST_COUNTERS.readerReads, labels);
+}
+
 /** A count a step needs to be at least one, with what it counts: 0 is UNKNOWN, since a step that
  *  counts nothing where something must come proves nothing. */
 export function atLeastOne(count: number, what: string): number {
@@ -424,9 +454,8 @@ export function reportedListViews(page: Page): Promise<Record<string, LiveListVi
 }
 
 /** A routed live socket that keeps back the frames Dispatch sends one list kind's subscriptions,
- *  as a row before the list views held the HTTP read the view replaces, and hands them on later,
- *  in the order Dispatch sent them. Every other frame, and every frame the page sends, goes
- *  through as it comes, and Dispatch's close code reaches the page. */
+ *  and hands them on later, in the order Dispatch sent them. Every other frame, and every frame
+ *  the page sends, goes through as it comes, and Dispatch's close code reaches the page. */
 export interface ListFrameGate {
   /** From now on, keeps back every frame of the kind's subscriptions. */
   hold(): void;
@@ -530,12 +559,13 @@ export function agentsBody(body: DeliveryLiveBody | undefined): AgentsLiveBody {
   return body;
 }
 
-/** The list routes, including v2 aliases, counted at the browser rather than by fresh helper reads. */
+/** The page's requests on `LIST_ROUTES` from now on, each as its method, path and query: counted
+ *  at the browser rather than by fresh helper reads. */
 export function listRequests(page: Page): string[] {
   const requests: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (/^\/api\/v[12]\/(?:agents(?:\/states)?|credential-requests|inbox)$/.test(url.pathname)) {
+    if (LIST_ROUTES.test(url.pathname)) {
       requests.push(`${request.method()} ${url.pathname}${url.search}`);
     }
   });

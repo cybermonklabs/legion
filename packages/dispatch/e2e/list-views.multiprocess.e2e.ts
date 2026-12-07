@@ -21,6 +21,7 @@ import {
   atLeastOne,
   byDeadline,
   LIST_COUNTERS,
+  LIST_KINDS,
   type ListFrame,
   type ListFrames,
   type ListGapSources,
@@ -31,8 +32,8 @@ import {
   listRequests,
   moveListGapSources,
   pageErrors,
-  personReader,
   quietFor,
+  readerReads,
   reportedListViews,
   seedListGapSources,
   statesRoute,
@@ -44,7 +45,6 @@ import { type Browser, type BrowserContext, expect, type Page, test } from "./te
 import { asUser } from "./users";
 
 const LOAD_MS = 30_000;
-const KINDS = ["agents", "credential_requests", "inbox"] as const;
 const DELAY: Record<ListKind, number> = {
   agents: 10_000,
   credential_requests: 3_000,
@@ -129,7 +129,7 @@ async function changed(
   removed: string
 ) {
   await Promise.all(
-    KINDS.map((kind) =>
+    LIST_KINDS.map((kind) =>
       untilFrame(tab.frames, kind, `${kind} gets the moved row`, from, DELAY[kind], (body) =>
         kind === "agents"
           ? agentsBody(body).agents.some((row) => row.title === title)
@@ -143,7 +143,7 @@ async function changed(
   );
 }
 
-// c-cursor steps 1 and 4: three deltas on A, a closed-socket write on A and one resume delta on B.
+// Three deltas on A, a closed-socket write on A and one resume delta on B.
 // SLOW(>=2s): three observed changes per kind, then a real cross-process rotation.
 test("cursor: resume on the other process", async ({ browser }) => {
   test.setTimeout(110_000);
@@ -155,7 +155,7 @@ test("cursor: resume on the other process", async ({ browser }) => {
     const requests = listRequests(page);
     const wire = await listGapSocket(page, { kind: "legion_issue", issue: sources.issue.key });
     await page.goto("/");
-    for (const kind of KINDS) await snapshot(tab, kind);
+    for (const kind of LIST_KINDS) await snapshot(tab, kind);
     const firstProcess = (await liveSockets())[0]?.upstream;
     expect(firstProcess).toBe("a");
     for (let round = 0; round < 3; round += 1) {
@@ -163,7 +163,7 @@ test("cursor: resume on the other process", async ({ browser }) => {
       const moved = await moveListGapSources(sources, round, "a");
       await changed(tab, sources, from, moved.title, moved.removed);
     }
-    for (const kind of KINDS) {
+    for (const kind of LIST_KINDS) {
       const frames = tab.frames.of(kind);
       expect(frames.filter((frame) => frame.frame.type === "delta").length).toBeGreaterThanOrEqual(
         3
@@ -181,12 +181,12 @@ test("cursor: resume on the other process", async ({ browser }) => {
       Boolean
     );
     const moved = await moveListGapSources(sources, 3, "a");
-    const before = Object.fromEntries(KINDS.map((kind) => [kind, tab.frames.of(kind).length]));
+    const before = Object.fromEntries(LIST_KINDS.map((kind) => [kind, tab.frames.of(kind).length]));
     const resumed = Date.now();
     wire.release();
     await changed(tab, sources, resumed, moved.title, moved.removed);
     expect((await liveSockets()).map((socket) => socket.upstream)).toEqual(["a", "b"]);
-    for (const kind of KINDS) {
+    for (const kind of LIST_KINDS) {
       const subscribe = wire.sent
         .slice(sentBefore)
         .find((frame) => frame.type === "subscribe" && frame.view.kind === kind);
@@ -230,7 +230,7 @@ test("cursor: resume on the other process", async ({ browser }) => {
   }
 });
 
-// c-cursor steps 2 and 4: a second subscriber shares the read, but never the first tab's seq.
+// A second subscriber shares the read, but never the first tab's seq.
 // SLOW(>=2s): three Inbox deltas before the second tab opens, and two more after it subscribes.
 test("cursor: shared view", async ({ browser }) => {
   test.setTimeout(70_000);
@@ -270,7 +270,7 @@ test("cursor: shared view", async ({ browser }) => {
   }
 });
 
-// c-cursor steps 3 and 4: the event has no owner sequence, but still advances the sender's seen map.
+// The event has no owner sequence, but still advances the sender's seen map.
 // SLOW(>=2s): a real session message commits and its last_activity mark reaches the seen view.
 test("cursor: ownerless event", async ({ browser }) => {
   test.setTimeout(55_000);
@@ -337,7 +337,7 @@ test("cursor: ownerless event", async ({ browser }) => {
   }
 });
 
-// c-roster-source step 9: B starts four seconds behind A; each process records the stored answer's age.
+// B starts four seconds behind A; each process records the stored answer's age.
 // SLOW(>=2s): ten state changes at the check's seven-second cadence, with two real server refreshers.
 test("roster: two processes", async ({ browser }) => {
   test.setTimeout(150_000);
@@ -417,7 +417,7 @@ test("roster: two processes", async ({ browser }) => {
   }
 });
 
-// Decision 8 and c-credential-source step 2: A's decision must notify the broker view held on B.
+// A's decision must notify the broker view held on B.
 // SLOW(>=2s): waits for B's periodic broker read before dismissing on A, so a timer cannot pass it.
 test("credentials: decision on the other process", async ({ browser }) => {
   test.setTimeout(65_000);
@@ -425,12 +425,8 @@ test("credentials: decision on the other process", async ({ browser }) => {
   const tab = await openTab(browser, "/", "b");
   try {
     await snapshot(tab, "credential_requests");
-    const count = async () =>
-      (await listMetrics("b")).counted(LIST_COUNTERS.readerReads, {
-        kind: "credential_requests",
-        reader: personReader("alice"),
-        source: "broker",
-      });
+    const count = () =>
+      readerReads("credential_requests", "broker", { counted: true, process: "b" });
     const before = await count();
     const periodic = await byDeadline(
       "B's periodic broker read just ran",

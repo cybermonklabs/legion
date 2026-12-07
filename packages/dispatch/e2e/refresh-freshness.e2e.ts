@@ -34,7 +34,7 @@ import { asUser } from "./users";
 // INFRA-492: what an open page shows must still follow the writes it shows, once an event
 // refreshes only what it can change. Each test writes as another party through the API while
 // alice's page stays open, with no reload. Ordinary refreshes keep the 2 s assertion; the held
-// Inbox answer follows INFRA-7334's 5 s view bound.
+// Inbox answer follows the Inbox view's 5 s bound.
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 const live = { timeout: 2_000 };
 

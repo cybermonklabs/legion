@@ -31,7 +31,7 @@ import { asUser } from "./users";
 // fake's `down` state) is unreachable wording on the same views, never the refilling notice.
 //
 // Open agents views retain their last rows and report the listener's next answer through the
-// body's listener field. There is no page-side poll or retry wait to accelerate.
+// body's listener field, so no page timer decides when a row sees that answer.
 
 const REFILLING = "The agent list is refilling. Try again in a moment.";
 const ROW_RETRY_AFTER_SECONDS = 1;

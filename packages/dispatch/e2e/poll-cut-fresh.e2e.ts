@@ -1,5 +1,5 @@
 /** @stack real listener registrations, broker requests and ask events change while the issue
- *  page is open; routed sockets hold the live answers for the freshness controls */
+ *  page is open, and the live socket brings each change to it */
 import { agentIn, messageTurn, writer } from "./agent-name";
 import { setLiveSessions, setSessionLastSeen, setSessionState } from "./agents";
 import {
@@ -14,22 +14,19 @@ import {
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { drawer } from "./inbox-drawer";
 import { sidebarInbox } from "./inbox-threads";
-import { byDeadline, gateListFrames, listFrames } from "./list-views";
+import { byDeadline, listFrames } from "./list-views";
 import { watchFrameTexts } from "./live-socket-watch";
 import { openInboxDrawer } from "./pick-writes";
 import { type Browser, expect, test } from "./test";
 import { asUser } from "./users";
 
-// c-fresh (INFRA-8052) keeps its 25 s bound. The lists now arrive through views rather than
-// polls. Its negative control holds agents frames at gate.hold(), after the initial snapshot;
-// neither a clock jump nor an obsolete poll seam can stop or release a server-side refresher.
+// Each row's bound: what the write changed shows on the page within 25 s of it.
 const DEADLINE_MS = 25_000;
 
 async function openIssuePage(browser: Browser, path: string) {
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   const frames = listFrames(page);
-  const gate = await gateListFrames(page, "agents");
   await page.goto(path);
   await byDeadline(
     "UNKNOWN: the issue's scoped agents snapshot",
@@ -38,7 +35,7 @@ async function openIssuePage(browser: Browser, path: string) {
     () => frames.of("agents").filter(({ frame }) => frame.type === "snapshot").length,
     (count) => count > 0
   );
-  return { alice, frames, gate, page };
+  return { alice, frames, page };
 }
 
 async function seedClaimed(sessionId: string, title: string) {

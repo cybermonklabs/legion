@@ -102,7 +102,7 @@ In two-process mode it pins the scrape to the named process (A by default).
 A missing counter fails with `UNKNOWN`, not a zero measurement.
 `getListEventMarks` in `e2e/api.ts` reads the test hook's event ids for one reader and kind, including irrelevant events and repeated deliveries.
 The burst row compares that log for two logical Inbox views and counts bounded read-ahead statements and relay turns.
-`gateListFrames` in `e2e/list-views.ts` holds a list view's answers where a row formerly held its HTTP read.
+`gateListFrames` in `e2e/list-views.ts` holds a list view's answers back until the row releases them.
 Install it before navigation.
 The fake broker's `failPendingReads(503)` fixture makes its pending read fail until the fixture is cleared or the row's reset runs.
 The broker-reader rows use the server's real 15 s period, not `page.clock`.

@@ -6809,8 +6809,8 @@ test("with the agent list refused, the project List's header filters draw each c
   const core = await seed("CORE", "Core", ["Harbour crane", "Signal tower", "Ferry ramp"]);
   const held = await seed("HELD", "Held", ["Granite quarry", "Orchard fence", "Lantern repair"]);
   await claimByRunningSession(held.more);
-  // Listener failures now arrive in the agents body's listener field. The request counters
-  // below count view subscribes, not HTTP reads the browser no longer sends.
+  // Listener failures arrive in the agents body's listener field. The request counters below
+  // count view subscribes: the browser sends no HTTP read of the roster.
   const frames = listFrames(page);
   const subscribes = () =>
     frames.sockets.sent.filter(
@@ -7386,10 +7386,10 @@ test("Take out of epic with the row now at the place of the row marked last cut 
 // `registryPending = wantsFree && !registry.known && !registry.isError` (IssuesTable.tsx:505)
 // then hides every column's count, where the registry's first read settled long before. The rows
 // the list holds are the same before and during that read: every claim counts as held while no
-// read has answered. The roster now reaches the List through the agents view, so the row holds a
-// later answer of that view, after a reconnect, where the poll was out (`gateListFrames`). The
-// control: before that held answer, with the view's first answer saying the listener is
-// unreachable, the same filters draw these counts.
+// read has answered. The roster reaches the List through the agents view, so the row holds a
+// later answer of that view, after a reconnect (`gateListFrames`). The control: before that held
+// answer, with the view's first answer saying the listener is unreachable, the same filters draw
+// these counts.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-28 tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): one project on the List, read with the agent list refused, and one later answer of the agents view held.

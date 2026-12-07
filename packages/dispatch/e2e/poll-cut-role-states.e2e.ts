@@ -2,7 +2,7 @@
  *  open page through the scoped agents view that names that role alone */
 import { boxSession, setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
-import { atLeastOne, byDeadline, listFrames } from "./list-views";
+import { atLeastOne, byDeadline, listFrames, listRequests } from "./list-views";
 import { rosterBody, rosterSubscribes } from "./poll-cut-views";
 import { expandedComment, RENDERED_BODY } from "./reference-surfaces";
 import { settledState } from "./settled";
@@ -27,11 +27,7 @@ test("a role reference reads its holder by role through a scoped view, and follo
   try {
     const page = await alice.newPage();
     const frames = listFrames(page);
-    const requests: string[] = [];
-    page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (/^\/api\/v[12]\/agents(?:\/states)?$/.test(url.pathname)) requests.push(url.pathname);
-    });
+    const requests = listRequests(page);
     await page.goto(`/issues/${issue.key}/conversation`);
     const body = (await expandedComment(page, comment.id)).locator(RENDERED_BODY).first();
     const held = body.getByRole("link", { exact: true, name: ROLE });

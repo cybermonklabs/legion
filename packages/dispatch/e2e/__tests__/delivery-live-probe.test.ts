@@ -229,10 +229,10 @@ async function exitAfter(run: Run, signal: NodeJS.Signals): Promise<number> {
   return run.exited();
 }
 
-/** The probe as the eleven rows that wait for its exit alone start it, eight written out and three
- *  from the loop over the flags that set a timer: a bounded child, read whole once it has ended.
- *  They read the exit status and the stderr, which is what the run itself answers with, so this
- *  adds nothing to it. No row drives this one, so its bound stops nothing a row is still using. */
+/** The probe as the rows that wait for its exit alone start it: a bounded child, read whole once
+ *  it has ended. They read the exit status and the stderr, which is what the run itself answers
+ *  with, so this adds nothing to it. No row drives this one, so its bound stops nothing a row is
+ *  still using. */
 function runProbeToEnd(args: readonly string[]) {
   return runBounded({
     argv: [process.execPath, probe, ...args],
@@ -951,11 +951,45 @@ test(
   rowLimit("short", "short", "short", "short")
 );
 
-// An agents view is compared while it goes on (c-production's rule): each item, a session id's
-// presence or a field of a session both hold, passes once body and route agree on it, fails once
-// the route's answer for it stood 15 s while the body differs, and is UNKNOWN where the route
-// never stood 15 s or an incomplete body lacks an id the route holds. The comparison runs on the
-// caller's clock, so this row moves it as a fake: one read every 2 s, as the probe reads the route.
+// A comparison that judged no item, passed or failed, compared nothing. A view of every session
+// whose body and route hold no session has no item, so every item has its verdict at the first
+// read and the comparison ends there; the probe names it UNKNOWN on stderr and fails.
+test(
+  "an agents view's --compare that judges no item prints UNKNOWN and exits 1",
+  async () => {
+    const agentsView = { all: true, kind: "agents" } as const;
+    const empty = snapshotDispatch("/api/v1/agents", [], "agents", "session_id", [], {
+      complete: true,
+      last_activity: {},
+      last_seen: {},
+      listener: "answered",
+      open_asks: {},
+      tmux_place: {},
+      total: 0,
+    });
+    const ended = await runProbeToEnd([
+      ...args(empty, TOKEN, "0.01").map((arg) =>
+        arg === JSON.stringify(view) ? JSON.stringify(agentsView) : arg
+      ),
+      "--compare",
+    ]);
+    expect(ended.code, ended.stderr).toBe(1);
+    expect(empty.reads.map((url) => url.pathname)).toEqual(["/api/v1/agents"]);
+    const [line, ...more] = comparisons(linesOf(ended.stdout));
+    expect(more).toEqual([]);
+    expect(line?.agents).toEqual({ failed: [], passed: 0, reads: 1, unknown: [] });
+    expect(line?.equal).toBe(false);
+    expect(ended.stderr).toContain("UNKNOWN: the agents comparison judged no item");
+  },
+  // The bounded probe that ends on its own.
+  rowLimit("short")
+);
+
+// An agents view is compared while it goes on: each item, a session id's presence or a field of a
+// session both hold, passes once body and route agree on it, fails once the route's answer for it
+// stood 15 s while the body differs, and is UNKNOWN where the route never stood 15 s or an
+// incomplete body lacks an id the route holds. The comparison runs on the caller's clock, so this
+// row moves it as a fake: one read every 2 s, as the probe reads the route.
 test("an agents view's --compare passes once body and route agree, fails an item the route held 15 s, and prints UNKNOWN for an id an incomplete body lacks", () => {
   const row = (id: string, overrides: Readonly<Record<string, unknown>> = {}): AgentsRow => ({
     last_seen: null,

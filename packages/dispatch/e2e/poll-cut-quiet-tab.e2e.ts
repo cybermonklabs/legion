@@ -142,6 +142,8 @@ test("a quiet issue page sends zero list HTTP reads and receives no unchanged li
       const changed = Date.now();
       await setLiveSessions([builder, reviewer, round % 2 === 1 ? joining : leaving, ...roster]);
       await nextRosterRead(source, changed);
+      // A view the refresher's read moved reads again once no mark has come for 250 ms, and sends
+      // its delta then: 1 s holds that wait, the read and the frame's way to the tab.
       await quietFor(
         `round ${round}: heartbeats and undrawn sessions send no list delta`,
         1_000,

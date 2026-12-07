@@ -522,7 +522,8 @@ jobs:
         working-directory: packages/dispatch
       - name: Browser-test dispatch dashboard against two server processes
         # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
-        # (202 s + 144 s) x 1.15 = 398 s -> 7 min; the new five-row file reported 2.4 min.
+        # (202 s + 144 s) x 1.15 = 398 s -> 7 min: the step's measured maximum plus the pod time of
+        # list-views.multiprocess.e2e.ts.
         timeout-minutes: 7
         run: |
           export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11

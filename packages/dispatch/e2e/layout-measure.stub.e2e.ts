@@ -680,8 +680,8 @@ const SHOWN_READ_HOLD_MS = 1500;
 //
 // Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane is at 350 of the 350 rows dispatch://INFRA-1407's R1 allows, so the
-// width-change regression below is this row's second phase rather than a row of its own.
+// given away). That lane's row budget is full (`laneBudget` in that test), so the width-change
+// regression below is this row's second phase rather than a row of its own.
 // SLOW(>=2s): a page held mid-reload, then its read held 1,500 ms and the 500 ms quiet after it,
 // then the layout loop loads and settles its control page at every original width.
 test("the settle wait waits on the shown document's Inbox count reads and on no replaced one's, and a layout width change finishes a late child read before replacing its document @pr", async ({

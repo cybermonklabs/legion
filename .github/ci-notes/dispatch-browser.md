@@ -1351,8 +1351,7 @@ The dashboard step ran the two-builds spec's walk and focus rows until the two-b
 that spec, and then the cross-build spec's two kept-write rows. Run 47309483970 (job
 144978598086) measured the step at 40 s with those two rows in it, and the 202 s stayed the
 step's measured maximum, so the budget stayed at 4 minutes. `list-views.multiprocess.e2e.ts`
-then joined the step, and its whole-file pod duration of 144 s is added to that maximum:
-(202 s + 144 s) x 1.15 = 398 s, rounded up to 7 minutes
+then joined the step, which made its budget 7 minutes
 ([the step's section](#what-the-two-process-dashboard-step-runs-against) gives that
 derivation). So the job is 2 + 2 + 2 + 3 + 4 + 2 + 5 + 7 + 2 min = 29 min, plus 280 s and 120 s,
 35 min 40 s, rounded up to 36 minutes.
@@ -1560,7 +1559,7 @@ The run used the prebuilt Dispatch server, the stored roster answer, and the har
 For the step's guard, conservatively add that whole-file duration to the existing measured maximum: (202 s + 144 s) x 1.15 = 398 s, rounded up to 7 minutes.
 The display's rounding does not change that whole-minute bound.
 This sum is a guard derivation, not a claim that four-core CI adds the file's whole pod runtime serially.
-[The job's budgets](#the-two-process-jobs-measured-steps-and-its-budgets) count the step at those 7 minutes: 35 min 40 s, rounded up to 36 minutes.
+[The job's budgets](#the-two-process-jobs-measured-steps-and-its-budgets) count the step at those 7 minutes.
 Its runner, triggers, projects and selection stay unchanged.
 
 ## What the sign-in row across two processes reads

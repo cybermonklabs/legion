@@ -16,9 +16,9 @@
  * A step that expects answers and records none has measured nothing, and an assertion over every
  * answer of an empty list passes: `someAnswers` fails such a step with `UNKNOWN` instead.
  *
- * The polls the rows count run on the page's clock (`page.clock.install()` before the load), and
- * `moveClockUntil` moves it a step at a time, each step followed by the end of every read it
- * started, so a 15 s poll costs no wall time and a deadline is read on the page's own clock.
+ * A row whose page runs on `page.clock` (`page.clock.install()` before the load) and moves that
+ * clock reads what the move started only after `settle`, which waits until every read on the
+ * pathnames it names has ended.
  */
 import { type CDPSession, expect, type Page } from "@playwright/test";
 
@@ -73,11 +73,6 @@ export function describeReads(reads: readonly WireRead[]): string {
 export function someAnswers(reads: readonly WireRead[], what: string): readonly WireRead[] {
   if (reads.length === 0) throw new Error(`UNKNOWN: ${what}: no answer was recorded`);
   return reads;
-}
-
-/** The page's own clock now, in epoch milliseconds: under `page.clock`, the fake clock's. */
-export async function pageNow(page: Page): Promise<number> {
-  return page.evaluate(() => Date.now());
 }
 
 /** The reads of one page, from the moment `recordWireReads` answered. */
@@ -167,7 +162,7 @@ export class WireReads {
 
   /** Waits, on the wall clock, until `count` answers on `pathname` after `after` are recorded,
    *  and answers them; fails with `UNKNOWN` where none came. For reads the page sends without its
-   *  clock moving, such as a load's; a poll's needs `moveClockUntil`. */
+   *  clock moving, such as a load's. */
   async waitForAnswers(
     pathname: string,
     count: number,
@@ -191,94 +186,4 @@ export async function recordWireReads(page: Page): Promise<WireReads> {
   const reads = new WireReads(session);
   await session.send("Network.enable");
   return reads;
-}
-
-/**
- * Moves `page`'s clock `stepMs` at a time from now until `done` holds, and answers how far the
- * clock had moved when it did. Before each look at `done`, every read on `pathnames` the steps
- * started has ended, so `done` reads what the last poll brought. Once the clock is `withinMs` on
- * and `done` still does not hold, it fails with `failure()`. The clock flows on its own between
- * steps too, as installed, so a step's move is the least the clock moved.
- */
-export async function moveClockUntil(
-  page: Page,
-  reads: WireReads,
-  options: {
-    readonly failure: () => string;
-    readonly pathnames: readonly string[];
-    readonly stepMs: number;
-    readonly withinMs: number;
-  },
-  done: () => boolean | Promise<boolean>
-): Promise<number> {
-  const start = await pageNow(page);
-  for (;;) {
-    await reads.settle(options.pathnames);
-    if (await done()) return (await pageNow(page)) - start;
-    // The page's clock is the deadline's own measure and no drawn state, so one reading is right.
-    const moved = (await pageNow(page)) - start;
-    if (moved >= options.withinMs) {
-      throw new Error(
-        `${options.failure()} (the page's clock moved ${moved} ms of ${options.withinMs})`
-      );
-    }
-    await page.clock.fastForward(Math.min(options.stepMs, options.withinMs - moved));
-    // TanStack's notifyManager batches its delivery on a zero-delay page timer.
-    await page.clock.runFor(1);
-  }
-}
-
-/** A failure for `moveClockUntil` that waits for a change made at `change` (a mark) to show on
- *  the page through the reads on `pathname`: it names the answers recorded there since, and is
- *  `UNKNOWN` where there were none. */
-export function failureSince(
-  reads: WireReads,
-  options: {
-    readonly change: number;
-    readonly pathname: string;
-    readonly step: string;
-    readonly withinMs: number;
-  }
-): () => string {
-  const { change, pathname, step, withinMs } = options;
-  return () => {
-    const answers = reads.answers(pathname, change);
-    return answers.length === 0
-      ? `UNKNOWN: ${step}: no answer on ${pathname} was recorded since the change`
-      : `${step}, not within ${withinMs} ms of the change; the answers on ${pathname} since:\n${describeReads(answers)}`;
-  };
-}
-
-/** `moveClockUntil` until `count` answers on `pathname` after `after` are recorded, and answers
- *  them: a step that waits for a poll's reads. It fails with `UNKNOWN` where none came. */
-export async function moveClockUntilAnswers(
-  page: Page,
-  reads: WireReads,
-  options: {
-    readonly after: number;
-    readonly count: number;
-    readonly pathname: string;
-    readonly stepMs: number;
-    readonly what: string;
-    readonly withinMs: number;
-  }
-): Promise<readonly WireRead[]> {
-  const { after, count, pathname, what } = options;
-  await moveClockUntil(
-    page,
-    reads,
-    {
-      failure: () => {
-        const got = reads.answers(pathname, after);
-        return got.length === 0
-          ? `UNKNOWN: ${what}: no answer was recorded`
-          : `${what}: ${got.length} of ${count} answers recorded:\n${describeReads(got)}`;
-      },
-      pathnames: [pathname],
-      stepMs: options.stepMs,
-      withinMs: options.withinMs,
-    },
-    () => reads.answers(pathname, after).length >= count
-  );
-  return reads.answers(pathname, after);
 }

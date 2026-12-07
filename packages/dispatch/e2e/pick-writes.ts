@@ -213,10 +213,10 @@ export function listRead(param: string, value: string): (url: URL) => boolean {
   return (url) => url.pathname === "/api/v1/issues" && url.searchParams.get(param) === value;
 }
 
-/** Logs answers of the Inbox's live view. There is no HTTP request for those rows now: a frame
- * arrival is the answer's time, used for both stamps when a row checks that it arrived while a
- * pick's save was held. It proves the old server value reached the page, not that a new HTTP read
- * was sent. The sidebar's number still comes from the count reads. */
+/** Logs answers of the Inbox's live view. No HTTP request carries those rows: a frame arrival is
+ * the answer's time, used for both stamps when a row checks that it arrived while a pick's save
+ * was held. It proves the old server value reached the page, not that a new HTTP read was sent.
+ * The sidebar's number comes from the count reads. */
 export function logInboxReads(page: Page): LoggedRead[] {
   const reads: LoggedRead[] = [];
   listFrames(page, ({ at, frame, kind }) => {

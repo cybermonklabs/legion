@@ -10,8 +10,8 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, recordWireReads } from "./wire-reads";
 
-// The inventory of the Inbox readers (INFRA-7334, R8): only the Inbox page and drawer subscribe
-// the inbox live view, and no page reads GET /api/v1/inbox. The rows by route group open every
+// The inventory of the Inbox readers: only the Inbox page and drawer subscribe the inbox live
+// view, and no page reads GET /api/v1/inbox. The rows by route group open every
 // reviewed route of `e2e/review-routes.ts` against the review corpus (`e2e/review-seed.ts`), as
 // `foot-sweep.e2e.ts` walks them, the project page's two tabs among them. Each load is read until
 // its page has settled (`waitForRouteSettled`). The Inbox page must receive its view's snapshot;

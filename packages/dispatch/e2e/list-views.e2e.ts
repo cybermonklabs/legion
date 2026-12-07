@@ -11,6 +11,7 @@ import type {
   LiveServerFrame,
 } from "@legion/contracts";
 
+import { listViewName } from "../web/src/api/live-socket";
 import type { Ask, InboxRow, Issue } from "../web/src/api/types";
 import {
   type FakeSession,
@@ -62,6 +63,7 @@ import {
   atLeastOne,
   byDeadline,
   LIST_COUNTERS,
+  LIST_KINDS,
   type ListFrame,
   type ListFrames,
   type ListKind,
@@ -73,6 +75,7 @@ import {
   pageErrors,
   personReader,
   quietFor,
+  readerReads,
   reportedListViews,
   seedListGapSources,
   statesRoute,
@@ -94,25 +97,23 @@ import {
 import { asUser } from "./users";
 
 /**
- * dispatch://INFRA-7334: the browser rows of the `credential_requests` and `inbox` list views, one
- * test for each row the Verification document names in `c-list-views`, `c-credential-source` and
- * `c-inbox-source`, each asserting the Pass of its step. Every step waits on a frame the tab's
- * live socket took (`listFrames`) or a count `/metrics` gives (`listMetrics`), with a deadline
- * counted from the write it waits on: the kind's delay, 20 s for a change on the broker, 3 s for a
- * decision through Dispatch and 5 s for a write that moves an Inbox row. A step whose claim is that
- * nothing comes watches for a window named where it is used. A held write and the row's other
- * writes are on different issues, since a held write holds its issue's lock.
+ * The browser rows of the list views. Every step waits on a frame the tab's live socket took
+ * (`listFrames`) or a count `/metrics` gives (`listMetrics`), with a deadline counted from the
+ * write it waits on: the kind's delay, 20 s for a change on the broker, 3 s for a decision through
+ * Dispatch and 5 s for a write that moves an Inbox row. A step whose claim is that nothing comes
+ * watches for a window named where it is used. A held write and the row's other writes are on
+ * different issues, since a held write holds its issue's lock.
  *
  * The rows carry no `@pr`: the pull-request lane's real-stack share is full
  * (e2e/__tests__/pull-request-lane.test.ts), so they gate `main` on the full lane.
  */
 
-/** The longest a change on the broker takes to reach a credential_requests view: its broker reader
- *  reads every 15 s, and R3 gives it 20 s. */
+/** The longest a change on the broker may take to reach a credential_requests view, whose broker
+ *  reader reads every 15 s. */
 const BROKER_DELAY_MS = 20_000;
-/** The longest a decision through Dispatch takes to reach the view (R3). */
+/** The longest a decision through Dispatch takes to reach the view. */
 const DECISION_DELAY_MS = 3_000;
-/** The longest a write that moves an Inbox row takes to reach the view (R4). */
+/** The longest a write that moves an Inbox row takes to reach the view. */
 const INBOX_DELAY_MS = 5_000;
 /** The longest a page takes to load and its view to send its snapshot. */
 const LOAD_MS = 30_000;
@@ -211,19 +212,6 @@ function askRow(body: DeliveryLiveBody | undefined, id: string): InboxRow | unde
  *  it. */
 function inboxRoute(login = "alice"): Promise<InboxRow[]> {
   return getInbox({ headers: { "Dispatch-Trees": "1" }, login });
-}
-
-/** The count of reads of `kind`'s rows from `source` for `login`'s views on the process. */
-async function readerReads(
-  kind: ListKind,
-  source: "broker" | "database",
-  login = "alice"
-): Promise<number> {
-  return (await listMetrics()).count(LIST_COUNTERS.readerReads, {
-    kind,
-    reader: personReader(login),
-    source,
-  });
 }
 
 /** Waits, after a write begun at `wrote`, for the frame that brings the tab's inbox view to equal
@@ -390,7 +378,7 @@ async function inboxCaughtUp(reader: ReaderTab, key: string, login = "alice"): P
   );
   // A baseline of the /metrics read counter rather than a page state: whichever instant it is
   // taken at, a later count that differs only restarts the quiet window the drain below measures.
-  let reads = atLeastOne(await readerReads("inbox", "database", login), "setup inbox reads");
+  let reads = atLeastOne(await readerReads("inbox", "database", { login }), "setup inbox reads");
   let unchangedSince = Date.now();
   await byDeadline(
     "the inbox drains setup reads before the measured write",
@@ -399,7 +387,7 @@ async function inboxCaughtUp(reader: ReaderTab, key: string, login = "alice"): P
     async () => {
       // One sample of the counter per poll: byDeadline asks again every 50 ms, and a sample that
       // differs restarts the quiet window rather than ending the step.
-      const current = await readerReads("inbox", "database", login);
+      const current = await readerReads("inbox", "database", { login });
       if (current !== reads) {
         reads = current;
         unchangedSince = Date.now();
@@ -424,15 +412,11 @@ async function seedContractSources(): Promise<FakePendingRequest[]> {
   return requests;
 }
 
-// ---------------------------------------------------------------------------------------------
-// c-list-views
-// ---------------------------------------------------------------------------------------------
-
-// c-list-views, the credential_requests row: the snapshot is keyed by record_id (step 1); thirty
-// writes on the broker - each pair a new request seeded and the one before dismissed through
-// Dispatch, which reads the broker at once - come as deltas, each the next seq, which the page
-// applies with no error (step 2); within 20 s of the last write the view equals the route
-// (step 3); and the page's `credential-pending` read holds the 5 rows (step 4).
+// The credential_requests contract: the snapshot is keyed by record_id; thirty writes on the
+// broker - each pair a new request seeded and the one before dismissed through Dispatch, which
+// reads the broker at once - come as deltas, each the next seq, which the page applies with no
+// error; within 20 s of the last write the view equals the route; and the page's
+// `credential-pending` read holds the 5 rows.
 // SLOW(>=2s): thirty writes, each dismissal waited for until its read reaches the view.
 test("contract: credential_requests", async ({ browser }) => {
   test.setTimeout(150_000);
@@ -515,11 +499,11 @@ test("contract: credential_requests", async ({ browser }) => {
   }
 });
 
-// c-list-views, the inbox row: the snapshot is keyed by id (step 1); thirty writes in Dispatch -
-// asks opened, edited, replied to and answered, issues retitled, prioritised, assigned, closed and
-// reopened, a row snoozed - come as deltas, each the next seq, applied with no error (step 2);
-// within 5 s of each round of ten the view equals a fresh GET /api/v1/inbox, rows in its order
-// (step 3); and the page's Inbox read holds one row for each of the route's (step 4).
+// The inbox contract: the snapshot is keyed by id; thirty writes in Dispatch - asks opened, edited,
+// replied to and answered, issues retitled, prioritised, assigned, closed and reopened, a row
+// snoozed - come as deltas, each the next seq, applied with no error; within 5 s of each round of
+// ten the view equals a fresh GET /api/v1/inbox, rows in its order; and the page's Inbox read
+// holds one row for each of the route's.
 // SLOW(>=2s): thirty writes in three rounds, each waited for until the view follows it.
 test("contract: inbox", async ({ browser }) => {
   test.setTimeout(120_000);
@@ -635,7 +619,7 @@ test("contract: inbox", async ({ browser }) => {
   }
 });
 
-// c-list-views, the bound row: 501 open asks give the first 500 rows and total 501, with no setting
+// The bound: 501 open asks give the first 500 rows and total 501, with no setting
 // moved. Thirty retitles then exercise the same delta, fresh-read and projection contract at the bound.
 // SLOW(>=2s): 501 asks seeded, then thirty writes and three view reads over the bounded list.
 test("contract: inbox bound", async ({ browser }) => {
@@ -714,11 +698,7 @@ test("contract: inbox bound", async ({ browser }) => {
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// c-credential-source
-// ---------------------------------------------------------------------------------------------
-
-// Step 1: a request seeded on the broker reaches the view within 20 s.
+// A request seeded on the broker reaches the view within 20 s.
 // SLOW(>=2s): the broker reader reads every 15 s, so the arrival waits for its next read.
 test("credentials: arrival", async ({ browser }) => {
   test.setTimeout(90_000);
@@ -743,9 +723,9 @@ test("credentials: arrival", async ({ browser }) => {
   }
 });
 
-// Step 2: right after a periodic broker read, the reader dismisses an expired request through
-// Dispatch; it leaves the view within 3 s, and the count of broker reads rises by 1 within 1 s of
-// the dismissal's answer.
+// Right after a periodic broker read, the reader dismisses an expired request through Dispatch; it
+// leaves the view within 3 s, and the count of broker reads rises by 1 within 1 s of the
+// dismissal's answer.
 // SLOW(>=2s): waits for the broker reader's next periodic read, up to 15 s, before it dismisses.
 test("credentials: dismissal through Dispatch", async ({ browser }) => {
   test.setTimeout(90_000);
@@ -757,12 +737,7 @@ test("credentials: dismissal through Dispatch", async ({ browser }) => {
   try {
     const snapshot = await snapshotOf(reader.frames, "credential_requests", loaded);
     expect(recordIds(snapshot.body)).toEqual([waiting.record_id, lapsed.record_id]);
-    const brokerReads = async () =>
-      (await listMetrics()).counted(LIST_COUNTERS.readerReads, {
-        kind: "credential_requests",
-        reader: personReader("alice"),
-        source: "broker",
-      });
+    const brokerReads = () => readerReads("credential_requests", "broker", { counted: true });
     const before = await brokerReads();
     const watching = Date.now();
     const periodic = await byDeadline(
@@ -800,8 +775,8 @@ test("credentials: dismissal through Dispatch", async ({ browser }) => {
   }
 });
 
-// Step 3: the broker lists a request no more, as a decision on its own page leaves the list; the
-// row leaves the view within 20 s.
+// The broker lists a request no more, as a decision on its own page leaves the list; the row leaves
+// the view within 20 s.
 // SLOW(>=2s): the broker reader reads every 15 s, so the change waits for its next read.
 test("credentials: decision on the broker", async ({ browser }) => {
   test.setTimeout(90_000);
@@ -828,8 +803,8 @@ test("credentials: decision on the broker", async ({ browser }) => {
   }
 });
 
-// Step 4: the broker lists one request as expired once its deadline passes; the view shows that
-// state within 20 s.
+// The broker lists one request as expired once its deadline passes; the view shows that state
+// within 20 s.
 // SLOW(>=2s): the broker reader reads every 15 s, so the change waits for its next read.
 test("credentials: expiry", async ({ browser }) => {
   test.setTimeout(90_000);
@@ -863,8 +838,8 @@ test("credentials: expiry", async ({ browser }) => {
   }
 });
 
-// Step 5: three tabs of one reader for 60 s; the count of broker reads for that reader rises by at
-// most 5, and by at least one.
+// Three tabs of one reader for 60 s; the count of broker reads for that reader rises by at most 5,
+// and by at least one.
 // SLOW(>=2s): the check holds three tabs open for 60 s.
 test("credentials: one broker read", async ({ browser }) => {
   test.setTimeout(150_000);
@@ -878,12 +853,7 @@ test("credentials: one broker read", async ({ browser }) => {
       await snapshotOf(tab.frames, "credential_requests", loaded);
       tabs.push(tab);
     }
-    const brokerReads = async () =>
-      (await listMetrics()).counted(LIST_COUNTERS.readerReads, {
-        kind: "credential_requests",
-        reader: personReader("alice"),
-        source: "broker",
-      });
+    const brokerReads = () => readerReads("credential_requests", "broker", { counted: true });
     const before = await brokerReads();
     await quietFor(
       "three tabs of one reader read the broker at most 5 times in 60 s",
@@ -905,8 +875,8 @@ test("credentials: one broker read", async ({ browser }) => {
   }
 });
 
-// The rows stay when the broker fails to answer, and the view says the broker is unavailable (gap
-// analysis finding 17): the fake broker answers `GET /v1/pending` 503.
+// The rows stay when the broker fails to answer, and the view says the broker is unavailable: the
+// fake broker answers `GET /v1/pending` 503.
 // SLOW(>=2s): the failed read is the broker reader's next periodic one, up to 15 s away.
 test("credentials: broker failure", async ({ browser }) => {
   test.setTimeout(90_000);
@@ -940,13 +910,9 @@ test("credentials: broker failure", async ({ browser }) => {
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// c-inbox-source
-// ---------------------------------------------------------------------------------------------
-
-// Step 1: an ask on an issue with no assignee, then eleven writes in turn, each waited for: each
-// reaches the reader's view within 5 s, and the view then equals a fresh GET /api/v1/inbox; the
-// close and the answer take the row out, and the reopen brings it back.
+// An ask on an issue with no assignee, then eleven writes in turn, each waited for: each reaches
+// the reader's view within 5 s, and the view then equals a fresh GET /api/v1/inbox; the close and
+// the answer take the row out, and the reopen brings it back.
 // SLOW(>=2s): eleven writes at the check's 3 s cadence, each observed in the view.
 test("inbox: each moving write", async ({ browser }) => {
   test.setTimeout(120_000);
@@ -1052,9 +1018,9 @@ async function parked<T>(
   };
 }
 
-// Step 2: while the hold hook holds a write on another issue open, the row retitles the ask's
-// issue: the new title reaches the view within 5 s, before the hold ends, and the count of marks
-// taken ahead of the horizon rises.
+// While the hold hook holds a write on another issue open, the row retitles the ask's issue: the
+// new title reaches the view within 5 s, before the hold ends, and the count of marks taken ahead
+// of the horizon rises.
 // SLOW(>=2s): a parked transaction and a marked view read under the two-second floor.
 test("inbox: horizon held", async ({ browser }) => {
   test.setTimeout(60_000);
@@ -1092,8 +1058,8 @@ test("inbox: horizon held", async ({ browser }) => {
   }
 });
 
-// Step 3: the row opens an ask while the hold hook holds that write open, and a write of another
-// issue commits meanwhile; the held ask reaches the view within 5 s of its release.
+// The row opens an ask while the hold hook holds that write open, and a write of another issue
+// commits meanwhile; the held ask reaches the view within 5 s of its release.
 // SLOW(>=2s): the other issue's write and the release are each read no sooner than 2 s apart.
 test("inbox: held write", async ({ browser }) => {
   test.setTimeout(60_000);
@@ -1133,7 +1099,7 @@ test("inbox: held write", async ({ browser }) => {
   }
 });
 
-// Step 4: with the limit of open gaps at 1, two held asks in project A stand as two gaps and the
+// With the limit of open gaps at 1, two held asks in project A stand as two gaps and the
 // older is dropped; three moving writes in A, 3 s apart, each reach R's view within 5 s while
 // both holds stay. Release the retained gap first, then the dropped gap, 3 s apart: each ask reaches
 // the view within 5 s of release (at or before the horizon passes it). Gaps dropped rises by 1,
@@ -1173,23 +1139,19 @@ test("inbox: gap fallback", async ({ browser }) => {
     ]);
     await inboxBaseline([reader.frames, unseeing.frames], control.key);
     const before = await listMetrics();
-    const rReads = before.counted(LIST_COUNTERS.readerReads, {
-      kind: "inbox",
-      reader: personReader(r.login),
-      source: "database",
+    const rReads = await readerReads("inbox", "database", {
+      counted: true,
+      login: r.login,
+      metrics: before,
     });
-    const uReads = before.counted(LIST_COUNTERS.readerReads, {
-      kind: "inbox",
-      reader: personReader("bob"),
-      source: "database",
+    const uReads = await readerReads("inbox", "database", {
+      counted: true,
+      login: "bob",
+      metrics: before,
     });
     const dropped = before.count(LIST_COUNTERS.gapsDropped);
     const uQuiet = async () =>
-      (await listMetrics()).count(LIST_COUNTERS.readerReads, {
-        kind: "inbox",
-        reader: personReader("bob"),
-        source: "database",
-      }) === uReads;
+      (await readerReads("inbox", "database", { login: "bob" })) === uReads;
 
     const first = await parked("first", { issue: firstHeld.key, type: "ask.opened" }, () =>
       createAsk(firstHeld.key, { question: "Ship the first held work?" }, nth(holders, 0))
@@ -1268,11 +1230,7 @@ test("inbox: gap fallback", async ({ browser }) => {
     const after = await listMetrics();
     expect(atLeastOne(after.count(LIST_COUNTERS.gapsDropped) - dropped, "gaps dropped")).toBe(1);
     expect(
-      after.count(LIST_COUNTERS.readerReads, {
-        kind: "inbox",
-        reader: personReader(r.login),
-        source: "database",
-      }) - rReads,
+      (await readerReads("inbox", "database", { login: r.login, metrics: after })) - rReads,
       "R's reads: one for each moving write and each released ask"
     ).toBe(5);
   } finally {
@@ -1281,7 +1239,7 @@ test("inbox: gap fallback", async ({ browser }) => {
   }
 });
 
-// Step 5: with the Inbox bound at 5, seven asks each on an issue of its own under a parent of its
+// With the Inbox bound at 5, seven asks each on an issue of its own under a parent of its
 // own; a raise of the 7th's parent's priority brings it into the first page within 5 s: the view
 // equals the route's first 5 rows in order, the row it pushed out leaves, and the total stays 7.
 // SLOW(>=2s): fourteen issues and seven asks seeded, then a priority move under the read floor.
@@ -1328,8 +1286,8 @@ test("inbox: promotion", async ({ browser }) => {
   }
 });
 
-// Step 6: a second reader snoozes a row both see: the inbox kind's count of database reads moves
-// by exactly 1, the read of the snoozer's own view.
+// A second reader snoozes a row both see: the inbox kind's count of database reads moves by
+// exactly 1, the read of the snoozer's own view.
 // SLOW(>=2s): watches for a read of the first reader's view for the window a mark would take.
 test("inbox: other reader's snooze", async ({ browser }) => {
   test.setTimeout(60_000);
@@ -1370,8 +1328,8 @@ test("inbox: other reader's snooze", async ({ browser }) => {
   }
 });
 
-// Step 7: an ask opens in a private project the reader does not see: the reader's count of
-// database reads moves by 0, and no frame comes.
+// An ask opens in a private project the reader does not see: the reader's count of database reads
+// moves by 0, and no frame comes.
 // SLOW(>=2s): watches for a read for the window a mark would take.
 test("inbox: unseen project", async ({ browser }) => {
   test.setTimeout(60_000);
@@ -1397,11 +1355,7 @@ test("inbox: unseen project", async ({ browser }) => {
     await snapshotOf(reader.frames, "inbox", loaded);
     await inboxBaseline([reader.frames], seen.key);
     const reads = () => readerReads("inbox", "database");
-    const before = (await listMetrics()).counted(LIST_COUNTERS.readerReads, {
-      kind: "inbox",
-      reader: personReader("alice"),
-      source: "database",
-    });
+    const before = await readerReads("inbox", "database", { counted: true });
     const framesBefore = reader.frames.of("inbox").length;
     const opened = await createAsk(
       hidden.key,
@@ -1423,9 +1377,9 @@ test("inbox: unseen project", async ({ browser }) => {
   }
 });
 
-// Step 8: fifty writes that can move no row - comments on an issue with no open ask, messages
-// between sessions and a document version with no ask - move the view's count of database reads
-// by 0 and send no frame.
+// Fifty writes that can move no row - comments on an issue with no open ask, messages between
+// sessions and a document version with no ask - move the view's count of database reads by 0 and
+// send no frame.
 // SLOW(>=2s): fifty writes, then the window a mark of the last one would take.
 test("inbox: writes that move no row", async ({ browser }) => {
   test.setTimeout(90_000);
@@ -1444,11 +1398,7 @@ test("inbox: writes that move no row", async ({ browser }) => {
     await snapshotOf(reader.frames, "inbox", loaded);
     await inboxBaseline([reader.frames], shown.key);
     const reads = () => readerReads("inbox", "database");
-    const before = (await listMetrics()).counted(LIST_COUNTERS.readerReads, {
-      kind: "inbox",
-      reader: personReader("alice"),
-      source: "database",
-    });
+    const before = await readerReads("inbox", "database", { counted: true });
     const framesBefore = reader.frames.of("inbox").length;
     const unmoved = async () => ({
       frames: reader.frames.of("inbox").length,
@@ -1492,8 +1442,8 @@ test("inbox: writes that move no row", async ({ browser }) => {
   }
 });
 
-// Step 9: 100 moving writes, one each 300 ms over 30 s, move the reader's count of database reads
-// by at most 16, and by at least one.
+// A hundred moving writes, one each 300 ms over 30 s, move the reader's count of database reads by
+// at most 16, and by at least one.
 // SLOW(>=2s): the check's 30 s of writes.
 test("inbox: read rate", async ({ browser }) => {
   test.setTimeout(120_000);
@@ -1509,11 +1459,7 @@ test("inbox: read rate", async ({ browser }) => {
   const reader = await openReader(browser, "alice");
   try {
     await snapshotOf(reader.frames, "inbox", loaded);
-    const before = (await listMetrics()).counted(LIST_COUNTERS.readerReads, {
-      kind: "inbox",
-      reader: personReader("alice"),
-      source: "database",
-    });
+    const before = await readerReads("inbox", "database", { counted: true });
     // One write each 300 ms on the check's own cadence, each sent when its turn comes and never
     // waiting for the one before, spread over four issues so no write waits on another's lock.
     const start = Date.now();
@@ -1534,22 +1480,13 @@ test("inbox: read rate", async ({ browser }) => {
     await untilViewIsRoute(reader, "the last write reaches the view", lastWrite, () =>
       inboxRoute()
     );
-    const rose =
-      (await listMetrics()).count(LIST_COUNTERS.readerReads, {
-        kind: "inbox",
-        reader: personReader("alice"),
-        source: "database",
-      }) - before;
+    const rose = (await readerReads("inbox", "database")) - before;
     atLeastOne(rose, "the reader's database reads over the writes");
     expect(rose).toBeLessThanOrEqual(16);
   } finally {
     await reader.context.close();
   }
 });
-
-// ---------------------------------------------------------------------------------------------
-// c-list-views and c-roster-source: agents
-// ---------------------------------------------------------------------------------------------
 
 const ROSTER_DELAY_MS = 10_000;
 
@@ -1633,7 +1570,7 @@ function fullAgentRows(body: AgentsLiveBody) {
 }
 
 for (const mode of ["scoped", "all", "seen"] as const) {
-  // c-list-views steps 1-4: the real chunk, all-states and full seen projections, respectively.
+  // The agents contract in each mode: the real chunk, the all-states and the full seen projection.
   // SLOW(>=2s): thirty listener writes in three observed batches, on the real roster refresher.
   test(`contract: agents ${mode}`, async ({ browser }) => {
     test.setTimeout(100_000);
@@ -1704,8 +1641,9 @@ for (const mode of ["scoped", "all", "seen"] as const) {
       expect(writes).toBe(30);
       const scoped =
         first.view.kind === "agents" && "query" in first.view ? first.view.query : undefined;
-      const reportKey =
-        mode === "scoped" ? `agents ${scoped}` : `agents all${mode === "seen" ? " seen" : ""}`;
+      const reportKey = listViewName(
+        mode === "scoped" ? first.view : { all: true, kind: "agents", seen: mode === "seen" }
+      );
       await byDeadline(
         "the applied agents projection equals its fresh route",
         lastWrite,
@@ -2105,9 +2043,12 @@ test("roster: set change", async ({ browser }) => {
         })
     );
     await setSessionState(nth(sessions, 0).session_id, "live");
+    // The window is the roster's delay: the listener's move back to A reaches the old sub within it,
+    // where the route holds it with B, so a tab that drew B from anything but those held frames
+    // shows it inside the window.
     await quietFor(
       "the tab still shows A while old frames stay held",
-      10_000,
+      ROSTER_DELAY_MS,
       () =>
         page
           .locator(`[data-agent-name="${nth(sessions, 0).session_id}"]`)
@@ -2169,6 +2110,8 @@ test("roster: set change", async ({ browser }) => {
     // frames from a subscription it already replaced.
     stale.route.send(stale.message);
     old = undefined;
+    // The route hands the released frame on at once, and a page that took it from the replaced
+    // sub would draw B in its next render: 2 s holds that many times over.
     await quietFor(
       "the old sub cannot put X back at B",
       2_000,
@@ -2264,7 +2207,7 @@ test("roster: other sessions", async ({ browser }) => {
 });
 
 for (const gap of ["rotate", "restart", "unreadable revisions"] as const) {
-  // c-gap: the Inbox's three lists and events, beside a routed delivery subscription on its socket.
+  // The Inbox's three lists and events, beside a routed delivery subscription on its socket.
   // SLOW(>=2s): closes a real socket and observes each resume after writes made while it is closed.
   test(`gap: ${gap}`, async ({ browser }) => {
     test.setTimeout(75_000);
@@ -2281,8 +2224,7 @@ for (const gap of ["rotate", "restart", "unreadable revisions"] as const) {
         gap === "unreadable revisions"
       );
       await page.goto("/");
-      for (const kind of ["agents", "credential_requests", "inbox"] as const)
-        await snapshotOf(frames, kind, Date.now());
+      for (const kind of LIST_KINDS) await snapshotOf(frames, kind, Date.now());
       await byDeadline(
         "delivery and events have started",
         Date.now(),
@@ -2307,15 +2249,10 @@ for (const gap of ["rotate", "restart", "unreadable revisions"] as const) {
       expect(wire.codes).toContain(gap === "restart" ? 1012 : 4001);
       const changed = await moveListGapSources(sources, 0);
       const resumed = Date.now();
-      const before = new Map(
-        (["agents", "credential_requests", "inbox"] as const).map((kind) => [
-          kind,
-          frames.of(kind).length,
-        ])
-      );
+      const before = new Map(LIST_KINDS.map((kind) => [kind, frames.of(kind).length]));
       wire.release();
       await Promise.all(
-        (["agents", "credential_requests", "inbox"] as const).map(async (kind) => {
+        LIST_KINDS.map(async (kind) => {
           const delay =
             kind === "agents"
               ? ROSTER_DELAY_MS
@@ -2354,10 +2291,7 @@ for (const gap of ["rotate", "restart", "unreadable revisions"] as const) {
           }
           if (frame.frame.type === "error") throw new Error(frame.frame.message);
           const seq = Number(frame.frame.seq);
-          const key =
-            frame.view.kind === "agents"
-              ? `agents ${"query" in frame.view ? frame.view.query : "all"}${frame.view.seen ? " seen" : ""}`
-              : kind;
+          const key = listViewName(frame.view);
           const rows =
             kind === "agents"
               ? agentsBody(frame.body).agents.length
@@ -2394,7 +2328,7 @@ for (const gap of ["rotate", "restart", "unreadable revisions"] as const) {
           ).toBeLessThanOrEqual(delay);
         })
       );
-      for (const kind of ["agents", "credential_requests", "inbox"] as const) {
+      for (const kind of LIST_KINDS) {
         expect(frames.of(kind).slice(before.get(kind))).toHaveLength(1);
       }
       await byDeadline(
@@ -2447,7 +2381,6 @@ interface BurstEvent {
 /** Only API writes seed the tree. Batches drain their eight requests even when one fails, so a
  *  failed setup leaves no worker making writes during the next row's reset. */
 async function seedBurstTree() {
-  const began = Date.now();
   await createProject({ key: "BURST", name: "Burst source" });
   await createProject({ key: "HELD", name: "Held source" });
   const parent = await issue("BURST", "Parent of the priority burst", { priority: 3 });
@@ -2470,21 +2403,19 @@ async function seedBurstTree() {
     question: "Does the inherited priority reach both readers?",
   });
   const other = await issue("HELD", "The older event write");
-  const elapsed = Date.now() - began;
-  console.log(
-    `c-burst API seed: ${elapsed} ms; 2502 issues and one ask; at most 8 requests at once`
-  );
   expect(children).toHaveLength(2_499);
   expect(grandchild.priority).toBeNull();
   expect(grandchild.resolved_priority).toBe(3);
   return { parent, children, grandchild, ask, other };
 }
 
-// c-burst: the last of 2501 inherited events must mark both logical Inbox views before the horizon.
+// The last of 2501 inherited events must mark both logical Inbox views before the horizon.
 // SLOW(>=2s): API-seeds 2500 descendants, then observes three bounded read-ahead pages under a hold.
 test("inbox: burst", async ({ browser }) => {
-  // The first run measures the API seed; its observed complete duration sets the final setup guard.
-  test.setTimeout(900_000);
+  // The lane's budget rule: the row's measured maximum plus 15 per cent, rounded up to the next
+  // whole minute. Its slowest recorded run reported 1.7 min, at most 105 s as Playwright rounds
+  // it, above the pod's 80.3 s and 73.2 s: 105 s x 1.15 = 120.75 s -> 3 min.
+  test.setTimeout(180_000);
   const sources = await seedBurstTree();
   const orderedRestarts = new Map<Page, bigint>();
   const recordFeed = async (page: Page) => {

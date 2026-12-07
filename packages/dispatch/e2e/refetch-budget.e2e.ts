@@ -503,8 +503,8 @@ test("status writes: moving and closing a cited issue each send no more reads th
   await statusWrites(browser, testInfo);
 });
 
-// The negative controls inject an obsolete list read after a move. No HTTP read of those
-// paths is excluded now that the browser holds the lists through views.
+// The negative controls inject a read of a list route after a move. The browser holds the lists
+// through views, so the budget excludes no HTTP read of those paths.
 for (const path of ["/api/v1/agents/states"]) {
   // SLOW(>=2s): the status writes row up to its first move: seeding 52 issues, an event barrier
   // and three windows.

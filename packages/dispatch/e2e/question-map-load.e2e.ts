@@ -48,8 +48,8 @@
  *
  * The separate compatibility row keeps real clocks running for eight future-type events at a
  * 7.5-second cadence. It counts every GET in each event's refresh window; the credential requests
- * come from their live view and no poll of them (INFRA-7334), so they send no read into those
- * windows. It prints the real event ids and each window's reads before checking their exact scope.
+ * come from their live view and no poll of them, so they send no read into those windows. It
+ * prints the real event ids and each window's reads before checking their exact scope.
  */
 
 import { setTimeout as delay } from "node:timers/promises";
