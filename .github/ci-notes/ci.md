@@ -3056,12 +3056,15 @@ every skipped file: .github/scripts/check-biome-tree.test.sh's size cases are wh
 The whole-tree check runs .github/biome/no-test-sleep.grit, a Biome plugin that reports sleep forms written in a test file, with file and line.
 These forms are calls of `Bun.sleep`, `Bun.sleepSync`, `realTime` from `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and promises that only wait for `setTimeout`.
 Such a promise is a `new Promise` whose executor only gives its resolver to `setTimeout`, a resolver of `Promise.withResolvers()` given to `setTimeout`, or a call of the `setTimeout` of `node:timers/promises`.
-The executor has one expression body, expression statement or `return` statement that is the `setTimeout` call.
-Parentheses, `void` and TypeScript wrappers may surround that call, nested in any order.
-That call's first argument is the resolver, or a callback whose body only calls it, with or without `void`.
-A resolver counts under parentheses and any nesting of `as`, `satisfies`, `<T>` and non-null `!`.
-This applies to the executor and to a `Promise.withResolvers()` resolver given to `setTimeout`.
-An executor with another statement, or a resolver passed through a variable first, is outside the rule.
+One body rule decides what "only" means, for the executor and for a callback given to `setTimeout`.
+The body is an expression body, one expression statement or one `return` statement, and that is one call.
+Parentheses, `void` and TypeScript wrappers (`as`, `satisfies`, `<T>` and the non-null `!`) may surround the call, nested in any order.
+The executor's one call is the `setTimeout` call.
+Its first argument is the resolver, or a callback whose one call is a call of the resolver.
+The resolver counts under parentheses and TypeScript wrappers.
+A `Promise.withResolvers()` resolver counts when it is given to `setTimeout` directly, or through a callback that calls it with no argument.
+A callback that resolves it with a value is a stand-in's answer or a timeout guard, not a sleep, so it is outside the rule.
+An executor with any other statement, or a resolver passed through a variable first, is outside the rule.
 The matcher reads syntax only.
 It reports a call of `Bun.sleep`, `Bun.sleepSync` or the `setTimeout` of `node:timers/promises` that the file names directly, with or without optional chaining (`Bun?.sleep(1)`, `Bun.sleep?.(1)`), a string literal as the bracket key (`Bun["sleepSync"](1)`) or `globalThis` (`globalThis.Bun.sleep(1)`), and as a member of a `require(...)` or an `await import(...)` of its module (`require("node:timers/promises").setTimeout(10)`, `(await import("timers/promises")).setTimeout(10)`, `require("node:timers").promises.setTimeout(10)`).
 It reports such a call that the file reaches through one binding it makes of the function, of `Bun` or of its module (`bun`, `node:timers/promises`, `timers/promises`, or the `promises` of `node:timers`): a destructuring whose key is an identifier, a string literal or a computed string literal, in a `const`, `let` or `var` or in a later assignment (`const { sleep: nap } = Bun`, `const { ["sleep"]: c } = Bun`, `const { Bun: b } = globalThis`, `const { promises } = require("node:timers")`, `({ sleep: doze } = Bun)`), a `const`, `let` or `var` alias (`const clock = Bun`, `const doze = Bun.sleep`), a later assignment to a `let` or `var` (`let late; late = Bun.sleep`), an import (`import { sleep } from "bun"`, `import * as timers from "timers/promises"`, `import { promises } from "node:timers"`), and a `require(...)` or an `await import(...)` (`const later = require("node:timers/promises")`); the bound name is called itself or with the function as its member, optionally or not (`nap?.(1)`, `later["setTimeout"](10)`).
@@ -3069,11 +3072,14 @@ It follows no value through a function argument, a return value, an object prope
 The matcher follows a bound name through the whole file, not its scope alone, and reports each call through it, so in a file that binds it so, a call of the same name bound to something else is reported too.
 The same direct and one-binding forms apply to `realTime` from `@legion/test-fixtures/fake-clock` and a relative `./fake-clock` import in any package.
 This is a choice to match the import by syntax alone.
-The matcher does not read helper bodies.
+The matcher reads the test file alone.
+It reports a sleep inside a helper that the test file defines, where the helper makes the call.
+It does not read a helper that another module defines, so a test that calls such a helper gets no report for the helper's sleep.
 `span` and `quiet` of `@legion/test-fixtures/wait` use real time and remain outside this rule.
 It reads each `*.test.ts`, `*.test.tsx` and `*.e2e.ts` file outside packages/dispatch/e2e and packages/dispatch/web/src.
 The check requires nothing of those two paths.
 An override of each configuration whose files it reads names the plugin: the root biome.json, packages/claude-envoy/biome.json, which extends nothing and so takes none of the root's overrides, and packages/test-fixtures/biome.json, whose inherited globs match paths from its own directory, so the root's override reaches none of its files.
+So the root's plugin override leaves out its scope paths: `packages/dispatch/e2e/**` and `packages/dispatch/web/src/**`, which the rule does not read, and `packages/claude-envoy/**` and `packages/test-fixtures/**`, whose own configurations run the rule.
 
 A test file that retains a reported sleep needs an entry in .github/biome/bun-sleep-allowlist.json.
 Each entry gives one of two categories, an outside process or server or a span of time that is the test's subject, and a reason of at least eight words.
@@ -3101,8 +3107,10 @@ It exits 1 for each of these:
 - an entry of the list is out of order, names no tracked test file in scope, has no category of the two or no reason of eight words, or names a path outside the initial seed;
 - the plugin does not report its canary under a configuration whose overrides name it, or no canary can go under that configuration (`.github/scripts/check-biome-tree-sleeps.ts#checkCanaries`);
 - Biome does not read a test file in scope: a verbose lint run over them must list each one under `Files processed:`, so a `files.includes` force-ignore, a .gitignore line or a linter turned off fails by the file's name;
-- no plugin override of a test file's configuration includes it, the linter is off, or an override excludes a directory or glob other than the declared scope paths;
-- an exclusion is not a list key in that key's owning configuration, or a key has other than exactly one exclusion there;
+- no plugin override of a test file's configuration includes it, or the linter is off for it;
+- a plugin override leaves out a directory, a glob or a force-ignore, other than the root's scope paths in the root's plugin override, or the root's plugin override does not leave out one of them;
+- a `!` entry names a path the list does not hold, or sits in a configuration other than the one that holds its file;
+- a listed file has other than exactly one `!` entry in the plugin override of the configuration that holds it;
 - a real comment suppresses the rule: a `biome-ignore`, `biome-ignore-all` or `biome-ignore-start` that names `lint`, `lint/plugin` or `lint/plugin/no-test-sleep` among its categories, first or after other rules' (Biome 2.5.15 honours each category of `biome-ignore lint/suspicious/noExplicitAny lint/plugin: why`), read with TypeScript's parser so that a string holds none (on Biome 2.5.15 a range that starts with `lint` leaves the plugin's diagnostic standing, and the check refuses it all the same); `lint/pluginX` and `lint/plugin/other` are not the rule's category;
 - a listed file in which the plugin, alone in a configuration of its own, reports no sleep any more;
 - where the base holds a list, a key of the list that the list at the base does not hold, since the list only gets shorter: a seed path that left the list cannot come back.

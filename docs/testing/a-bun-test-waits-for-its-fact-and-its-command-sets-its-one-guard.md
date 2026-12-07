@@ -6,21 +6,17 @@
   A wait under `jest.useFakeTimers()` refuses to start, because those timers hold `performance.now()` and every timer still until the test advances them.
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
 
-- The lint job reports these sleep forms written in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file:
-  `Bun.sleep`, `Bun.sleepSync`, `realTime`, `waitForTimeout` and promises that only wait for `setTimeout`.
-  It reports `realTime` from `@legion/test-fixtures/fake-clock` and a relative `./fake-clock` import in any package.
-  This is a choice to match the import by syntax alone.
-  The matcher reads direct calls and one binding, not helper bodies.
-  `span` and `quiet` of `@legion/test-fixtures/wait` use real time and remain outside this rule.
-  The check requires nothing of `packages/dispatch/e2e` and `packages/dispatch/web/src`.
+- Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, the lint job reports each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
+  `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
+  The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
+  `.github/ci-notes/ci.md`, "The sleep rule of the whole-tree check", gives each form the rule reports, each check and each exit status.
 
   Move a product timer wait to Bun's fake clock.
   Wait for a fact with `until` or `settled`, or use `turnsUntil` under fake timers.
-  A file that retains a reported sleep needs an entry in `.github/biome/bun-sleep-allowlist.json`.
-  Each entry gives a reason: an outside process or server, or a span of time that is the test's subject.
-  Only the 25 fixed seed paths can appear, and a removed entry cannot return once the comparison list excludes it.
-  A local run without a comparison commit enforces the seed alone, not historical shrink-only behavior.
-  `.github/ci-notes/ci.md`, "The sleep rule of the whole-tree check", gives all checks and exit statuses.
+  A file that keeps a reported sleep needs an entry in `.github/biome/bun-sleep-allowlist.json`.
+  Each entry gives one of two categories, an outside process or server or a span of time that is the test's subject, and a reason of at least eight words.
+  Only the 25 fixed seed paths can appear, and a removed entry cannot come back once the comparison list leaves it out.
+  A local run without a comparison commit checks the seed alone, and proves no shrink-only result.
 
 - A command whose rows wait through it loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as `packages/test-fixtures`' own `test` script does.
   The preload marks the start of each row, the end of each row's body, the end of each row and the start of a run, so each wait of a row ends before the row's guard, and so does a wait in a `beforeAll` or in a row's first `afterEach`.
