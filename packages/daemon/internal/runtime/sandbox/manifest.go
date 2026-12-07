@@ -163,6 +163,17 @@ var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
 	return names
 }()
 
+// launcherOwned are the variables the pod's launcher sets itself on every role it starts, and no
+// runtime does: leakguard.BytecodeCheckerVar, the bytecode pair of the shared leak check its
+// install built (internal/launcher's bytecodeCheckerEnv), which it sets over whatever a start
+// command or the container carried, and takes out where it built none. podVariables names each, so
+// CheckPod refuses it in runtime.kubernetes.pod.env and as a provider key, which the shim exports
+// into the agent's environment after the launcher's own and so would replace the launcher's
+// value. It stays out of runtimeOwned and specOwned, as probeOwned does, since no worker container
+// carries it as the runtime builds it; a spec's own value is taken out by the launcher before the
+// role starts.
+var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
+
 func (r *Runtime) specOwned() map[string]bool {
 	switch exchangeOf(r.agentSecrets, r.dispatch.Broker) {
 	case ExchangeAndBroker:
@@ -1451,7 +1462,8 @@ var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]strin
 }, workspace.PackWindowConfig())
 
 // GitConfigPairs is the git settings every role process of a pod gets, for `legion gh`, which hands
-// the git gh runs a caller's GIT_CONFIG pair only where it is one of these, key and value alike.
+// the git gh runs a caller's GIT_CONFIG pair only where it is one of these or of
+// workspace.ReviewGitConfig, key and value alike.
 func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 
 // GitConfigEnv is gitConfigPairs as git's GIT_CONFIG_* environment, which git reads after every
@@ -1469,8 +1481,11 @@ func GitConfigEnv() []corev1.EnvVar {
 	return env
 }
 
-// The reviewer keeps gitConfigPairs for `legion gh`, which hands the git gh runs only the pairs
-// that are one of them, so that git keeps its fsmonitor off and its hooks at /dev/null too.
+// The reviewer keeps gitConfigPairs and reads workspace.ReviewGitConfig after them, which git
+// takes since it reads them last: the fsmonitor off, the hooks at /dev/null and no automatic
+// maintenance in its own clone, which neither the shared clone's configuration nor provisioning's
+// pins reach. `legion gh` hands the git gh runs only a caller's pairs that are one of either list,
+// so that git, which runs in the reviewer's clone, reads both too.
 func gitConfigEnvFor(role claim.Role) []corev1.EnvVar {
 	if role != claim.RoleReviewer {
 		return GitConfigEnv()
