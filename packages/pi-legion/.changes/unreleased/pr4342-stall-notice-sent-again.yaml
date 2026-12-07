@@ -1,6 +1,4 @@
 kind: Fixed
-custom:
-  Issue: pr4342
 body: |-
   The stall notice to a stuck call's owner is sent again after a publish that failed for a reason
   no rule decides - a 5xx, a 408, a timeout or a failed connection - under the same idempotency
@@ -13,3 +11,6 @@ body: |-
   sent again after its call ends. No attempt starts more than 4 minutes after the first, judged
   again when each wait ends, so a wait that ends late sends nothing. Before, a failure no rule
   decides was logged and dropped.
+time: 2026-11-17T20:40:37Z
+custom:
+  Issue: pr4342

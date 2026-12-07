@@ -1009,8 +1009,10 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 // holder (not withdrawn, and no mark published); 503 maybe_stored when that claim cannot be read,
 // or no mark can be published at all (err); 504 when its withdrawal mark lands first (withdrawn);
 // and 200 when a takeover's copy landed first (not withdrawn). The role lane counts the forward
-// delivered when it is not withdrawn, forwards the message to the role's holder again when it is,
-// and holds it for another attempt on err (roleForwarder.finishStored).
+// delivered when it is not withdrawn; when it is, the lane resolves the message's holder again
+// (roleForwarder.finishStored), or keeps the message at its end at the stop or its hold bound
+// (roleForwarder.forwardPinnedOnceMore); and on err it holds the message, pinned to holder, for
+// another attempt, which at the stop ends under the stop rule (roleForwarder.keepHeld).
 //
 // A holder that still holds the role reads the forward from its own subject, and should it lose
 // the role later, a takeover copies the forward, since no mark stands. Withdrawing it would strand

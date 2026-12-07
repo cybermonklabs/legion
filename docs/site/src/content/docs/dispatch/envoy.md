@@ -337,12 +337,11 @@ listener asks before it raises the role's wake report,
 so a refusal it finds then raises none. A send that Dispatch marks with a role, which the listener
 would keep, is answered the same way. The same message sent again is kept once the stream captures
 the kept lane again. A dead letter refused so is sent
-again by a later walk, and a repeated wake report by the next sweep. Any other keep that failed on
-NATS (a full stream, a publish not answered in time, or a connection down for the whole of those
-two seconds, which sends nothing whatever the stream captures) is answered the `503` with
-`Retry-After: 1` as well, the role publish and a send that Dispatch marks with a role alike, with
-no exception. Each costs the sender one, for the role's wake report. If the holder does not take
-the message's delivery mode, the refusal is
+again by a later walk, and a repeated wake report by the next sweep.
+Any other keep that failed on NATS (a full stream, a publish not answered in time, or a connection down for the whole of those two seconds, which sends nothing whatever the stream captures) is answered the `503` with `Retry-After: 1` as well, the role publish and a send that Dispatch marks with a role alike, with no exception.
+A keep whose publish went out and was never answered may have stored the copy, so its `503` carries `code: "maybe_stored"`, and the same message sent again under the same dedupe key finds that copy rather than storing another.
+Each costs the sender one, for the role's wake report.
+If the holder does not take the message's delivery mode, the refusal is
 `403`; if the stream refuses the forward for the message itself (it is too large, or the stream is
 sealed), it is `409` with no `Retry-After`, and the same message sent again is refused again; and
 if the stream has not stored the forward to a live holder within four seconds, it is
@@ -353,20 +352,16 @@ listener finds: `200` when the role's claim still names that holder, which reads
 itself; `504` when the claim names another session or none and the listener withdrew the
 forward, so send it again; `200` when the role's next holder already has a copy on its way; and
 `503` with `code: "maybe_stored"` when the listener could not read the claim or make the
-withdrawal, where a retry may give the holder the message twice under two event ids. One case is
-still lost: a retry under the same key after a `504` that resolves the forward's first holder
-again meets the withdrawn forward as a duplicate and is answered `200`, and if the listener took
-the forward off that holder's subject while another session, or none, held the role, nobody
-receives the message. A later release of the listener closes that case. A role
-message published straight onto NATS, not through the API, is kept the same way when no live
-session holds the role, and also when the listener could not read the role's claim, in which
-case it is forwarded once a later read finds a `live` holder inside the message's hour, with no
-exception meanwhile; otherwise it is forwarded once, and if the stream stores no forward for the
-holder the listener publishes an exception naming the reason: `no_holder` or `delivery_failed`.
-Either way the forward to the live holder is stored on
-the holder's inbox, and it counts as delivered once the stream has stored it, so a holder that
-restarts or loses its connection gets the forward once when it is back. No session answers a
-receipt for one.
+withdrawal, where a retry may give the holder the message twice under two event ids.
+A retry under the same key after a `504` that resolves the forward's first holder again meets the withdrawn forward as a duplicate: the listener reads the withdrawal on the role's kept lane and forwards the withdrawn forward's message again past it, under that forward's event id and a message id every listener derives alike (`<forward id>:past-withdrawn:<sequence>`), and answers `200` for that forward, so the holder receives the message even where its relay took the withdrawn forward off its subject while another session, or none, held the role.
+A relay whose session holds the role again reads that withdrawal first and acknowledges the withdrawn forward without sending it, so the holder is not handed both.
+A role message published straight onto NATS, not through the API, is kept the same way when no live session holds the role, and also when the listener could not read the role's claim, in which case it is forwarded once a later read finds a `live` holder inside the message's hour, with no exception meanwhile.
+Otherwise it is forwarded to the live holder.
+While a forward, a read or a keep of it fails on NATS, the listener holds the message and tries its delivery again, every forward of it to one holder under one message id, for 71 hours at most, after which it keeps the message for the role's next live holder where no earlier forward of it may have reached a holder.
+The listener publishes an exception naming the reason, `no_holder` or `delivery_failed`, only when a rule ends the message: a keep the bus refuses however often it is sent, a holder that does not take its delivery mode, or a forward the bus refuses for good, the stream's refusal of the message itself among them.
+A listener that stops ends each role message it holds inside its 2-second wait for them: it forwards or keeps the message, or logs one ERROR that it was not kept and counts it `stop_unstored`, with a `delivery_failed` exception, where no copy of it can have been stored, or `stop_unknown`, with none, where one may have been.
+Either way the forward to the live holder is stored on the holder's inbox, and it counts as delivered once the stream has stored it, unless the stream stored it so late that the listener withdrew it as above and read the holder again, so a holder that restarts or loses its connection gets the forward once when it is back.
+No session answers a receipt for one.
 A send or a role publish that no live session takes can go to a stopped Legion agent's daemon
 instead. Where the Legion agent registry names the target session (for a role, the role's newest
 session) and the answering record of its project last said it answers, the listener hands the
@@ -912,6 +907,12 @@ or later) needs every program's binary carrying the lower cap first, for the sam
 
 nats-server v2.15.1 keeps no id of a message the full stream refused, so a retry under that id is
 refused the same way while the stream is full and stored once it has room, with no operator step.
+
+A send, a publish, or a store write of `POST /v1/roles/set`, a session's registration, the interest routes or a session's clean stop (`DELETE /v1/sessions/<id>`) that the stream refuses for the message itself, however often it is sent (a message or headers past the stream's maxima, a message too large for the store, or a sealed stream), is answered `409` with no `Retry-After`, the code `stream_refused` and an error that opens `envoy: the message bus stream refused the message, and refuses it however often it is sent`, recorded `stream_refused`.
+The same message sent again meets the same answer until an operator changes the stream: replaces a sealed one, or raises the maximum it was refused under.
+A refusal that ends a resend after a send nothing answered, or after the stream said an earlier publish under the same id was still in process, is not that answer: the earlier send may have stored the message, so it is the maybe-stored `503`.
+A caller reads the refusal by its code: envoy-client throws it at once, the Legion daemon ends the outbox row it published with one ERROR, the Legion stall notice and phase reminder take it as final, and a Legion session's role claim claims again on it, on the wait it gives a `503`, so the session stays up until the claim lands.
+A listener of an earlier release answered the same refusal `503` with `Retry-After`, or, for a role send, `504`.
 
 A send, a topic publish or a role send that the stream answers as a duplicate of another
 request's copy, a repeat under the same idempotency key, is answered `200` with `duplicate: true`

@@ -474,8 +474,9 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // notify.ErrNoHolder, recorded role_unclaimed or role_lapsed, with its refusal exception
 // (publishRefusalException).
 //
-// Two failed keeps are not that 404, since the message was not refused for the role and the same
-// message sent again is kept once the stream captures the role's kept lane. One is a keep the bus
+// Two of the keeps that failed on NATS cost the sender nothing, since the message was not refused
+// for the role, nothing was stored, and the same message sent again is kept once the stream
+// captures the role's kept lane. One is a keep the bus
 // refuses before it sends anything, because the deployed stream does not capture that lane
 // (bus.ErrSubjectNotDeployed), as during a hub move's quiesce, as a read of its subjects that
 // started after the question asked confirms. It is asked before the wake (keptLaneRefusal) and
@@ -493,8 +494,9 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // earlier forward of the same send failed with no refusal, which may have stored the message for
 // the holder it went to and marked the charge so (sendToRole): such a send costs one. A keep made
 // while the listener has no NATS connection for the whole of the keep's window is neither: its
-// publish waits for a reconnect and fails having sent nothing, and it is answered as a keep that
-// failed is, the 404 above with its refusal exception, and its wake costs the sender one.
+// publish waits for a reconnect and fails having sent nothing, and it is answered as every other
+// keep that failed on NATS is (keepFailureHolds), the bus-unavailable 503 with no refusal
+// exception, and its wake costs the sender one.
 //
 // By default, a send whose keep would tell nobody (keepTellsNobody: no source session, and no
 // Dispatch post delivered) keeps nothing and gets that same 404, with the same reason, holder
@@ -505,8 +507,11 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // is still read from the buckets' leaders (resolve) and confirms a miss for a hand-off (missConfirmed).
 // A 404 rather than any other status, because every client of this route already reads
 // it as "nothing was kept, run your own fallback" (the Legion daemon's notify.ErrNoHolder,
-// envoy-client's EnvoyApiError), and no client retries it: envoy-client retries nothing below 500,
-// and to a plain HTTP client it is no retry signal, as a 429 or a 503 would be. Dispatch's
+// envoy-client's EnvoyApiError), and no client's transport sends it again: envoy-client sends a
+// request again only on a 5xx or a 408 (packages/envoy-client/src/transport.ts), and to a plain
+// HTTP client it is no retry signal, as a 429 or a 503 would be. A sender whose fallback is to send
+// later does so on its own schedule, the Legion daemon's kept role messages on their row's backoff
+// (publishKeptToRole) and the phase reminder at its run's next reminder among them. Dispatch's
 // delivery of a post (bus.KeptCopyDispatchDelivery) names no source session and is kept, and raises the
 // role's wake, as every kept send does: its copy's end is told to Dispatch, which settles the
 // delivery's attempt, recorded queued until then, as undelivered.

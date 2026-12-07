@@ -253,7 +253,7 @@ function finalRefusal(
 /** What `claim` owes, asked through `readOwed` with the claim's own credential and bounded by
  * `ms` (`withBound` in `src/daemon-client.ts`, which also bounds the turn-end activity report).
  * The phase reminder's owed check and the stall watch's notice
- * (`pi-legion/src/stall-evidence.ts`) both ask it this way, so the two ask the same question.
+ * (`pi-legion/src/stall-teller.ts`) both ask it this way, so the two ask the same question.
  * Each catches its own failure and logs its own line, because a read that fails means something
  * different to each: the reminder reminds no one, and the notice goes to the tree's architect. */
 export function readOwedWithin(

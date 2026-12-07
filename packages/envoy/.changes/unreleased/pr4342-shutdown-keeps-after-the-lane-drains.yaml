@@ -1,6 +1,4 @@
 kind: Fixed
-custom:
-  Issue: pr4342
 body: |-
   At shutdown the listener's role lane keeps the messages it holds, and those still queued behind
   a holder's worker, only after its own connection has drained, so the handler's keeps of the
@@ -12,9 +10,17 @@ body: |-
   published forward pinned to its holder - and parks at once, as does each forward queued behind
   it. Before, a forward in flight ran out its own 2 s window past the stop, and it and every
   forward queued behind it parked too late for their keeps, which failed with an ERROR that the
-  message was not kept. Each held message's end at the stop - a pinned message's forward once more, then its
-  keep - runs under one deadline inside the drain's 2 s wait, so it ends with its own line before
-  the process exits; a message the deadline leaves too little time for a forward is kept at once.
+  message was not kept. Each held message's end at the stop runs under one deadline inside the
+  drain's 2 s wait, so it ends with its own line before the process exits: a message pinned to the
+  holder a forward of it may have reached makes that forward once more and is kept only where that
+  forward's copy was withdrawn, and one the deadline leaves too little time for a forward, or whose
+  forward once more settles nothing, is not kept, since a keep would give the role's next holder a
+  second copy. A message the stop neither forwards nor keeps ends with one ERROR line,
+  `listener role message the lane stopped holding was not kept`, naming its event id, message id
+  and role, and one count of `envoy_messages_delivered_total`: `stop_unstored`, with a
+  `delivery_failed` exception, where every answer it had proves the stream stored no copy, and
+  `stop_unknown`, with none, where one may stand; the messages the lane's drain leaves untaken are
+  counted `stop_untaken` by the drain's count, with one ERROR line.
   A role message whose forward's acknowledgement was lost is forwarded again to the same holder
   under the same id, so the stream stores it once even when the role moves meanwhile; whether that
   holder's session still stands is read from the session bucket's leader. A held message logs one
@@ -38,3 +44,6 @@ body: |-
   gets the no-holder 404; one whose keep failed on the bus gets the bus-unavailable 503, where it
   got the 404. An edge listener's publish to such a role still gets the 404, since an edge keeps
   nothing.
+time: 2026-11-17T23:39:16Z
+custom:
+  Issue: pr4342

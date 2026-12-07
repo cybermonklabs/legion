@@ -1,16 +1,23 @@
 kind: Fixed
 body: |-
-    The daemon now stops sending a message that the Envoy message bus stream refuses. The
-    listener answers such a send 409: the stream is sealed, or the message is past its size
-    limits, and the stream refuses it however often it is sent. Before, the daemon read that
-    answer as an ordinary failure and sent the message again without end. Now every outbox row
-    that publishes (architect notices, role messages, hook prompts, update asks, merge-queue
-    removals, merge-forward messages and controller notices) ends undelivered at that answer, with
-    one ERROR line that names the row, its issue, the topic or role, and the stream's reason. A
-    hook prompt, the one row that asks the listener to keep its message for a role with no live
-    holder, whose keep failed on the bus is answered `503` by this listener, with the maybe-stored
-    code when the keep's publish went unanswered, where it was answered `404`: the row is retried
-    on its backoff, where it ended undelivered as a role with no holder.
+    The daemon now stops sending a role message that the Envoy listener refuses however often it is
+    sent. That is the listener's 409 `stream_refused`, which this listener answers when the message
+    bus stream refuses the message itself (a sealed stream, or a message past the stream's size
+    limits), and every other 4xx but a 408, a 429 `sender_rate_limited` and the 404 that says no
+    live session holds the role. Every outbox row that publishes to a role (the architect notice,
+    the role message, the conflict notice, the phase-ended notice, the hook and cap prompts, the
+    update ask, the controller notice, and the merge-queue removal and merge-forward messages) ends
+    undelivered at such an answer, with one ERROR line that names the row, its issue, the topic or
+    role, and the stream's reason or the answer's status and code. A 5xx, a 504, a 408, a 429
+    `sender_rate_limited` and a failed connection are still sent again under the row's own key on
+    its backoff, and the no-holder 404 keeps each row's own answer to it. Before, the daemon sent
+    the stream's refusal, which an older listener answered 503 or 504, again without end, and the
+    update ask, the phase-ended notice, the hook and cap prompts and the merge rows sent every
+    other 4xx again on their backoff too. The phase-ended notice and the hook and cap prompts, the
+    rows that ask the listener to keep their message for a role with no live holder, are answered
+    `503` by this listener when that keep failed on the bus, with the maybe-stored code when the
+    keep's publish went unanswered, where they were answered `404`; the row is sent again on its
+    backoff either way.
 time: 2026-11-18T05:02:50Z
 custom:
     Issue: pr4342

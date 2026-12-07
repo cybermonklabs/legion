@@ -337,6 +337,8 @@ Each item below names a script, then what it proves.
   The script builds the listener and e2e Go driver from the checkout and installs the checkout's pinned `nats-server`; `ROLE_PUBLISH_NATS_BIN` may name an already built copy.
   The NATS client and monitoring ports, the fault proxy, the control service and both listener HTTP sockets are kernel-chosen ports bound on loopback.
   The three NATS route ports are picked unanswered below the kernel's ephemeral range, since every cluster member must name every route at its start.
+  The open listener starts once every NATS member shows each stream the listener's start made, with its leader and its three members (`listener-streams.txt` in the evidence).
+  The control service registers again on a 503 naming `consumer_error`, `no_grant` or `consumer_limit` or with `Retry-After`, after envoy-client's 250 ms pause, for one live window or to its deadline.
   No Docker, model credential, shared NATS server or live sessions database is used.
   `ROLE_PUBLISH_WORK` may name the run's build scratch (binaries, NATS stores, configs), `ROLE_PUBLISH_EVIDENCE` its logs and verdicts alone (default `ROLE_PUBLISH_WORK/evidence`), so a Job uploads the evidence without the build scratch, and `ROLE_PUBLISH_GO_LOCK` its compile lock.
   Every Go compile takes that lock with `GOGC=20`, `GOMAXPROCS=2`, `-p 1`, `-gcflags='all=-N -l -dwarf=false'` and `-ldflags='-w -s'`.

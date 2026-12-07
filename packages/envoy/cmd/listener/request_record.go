@@ -52,7 +52,7 @@ const (
 	// live holder, answered 404 with nothing kept, because a kept copy that expired would reach no
 	// sender: a role publish (roleSend.noHolder) and a send Dispatch marks with its role
 	// (handOffOrKeepRoleSend). It is neither of the two above, which a send with keep: false or a
-	// keep that failed gets, so a log filter counts these refusals apart; the body's reason still
+	// keep a rule refused gets, so a log filter counts these refusals apart; the body's reason still
 	// names the state the resolution found.
 	outcomeRoleNoSourceSession requestOutcome = "role_no_source_session"
 	// outcomeRoleClaimUnreadable is the publish route's role claim record that the bus answered

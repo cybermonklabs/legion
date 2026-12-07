@@ -24,9 +24,12 @@ import "github.com/sjawhar/envoy/internal/contracts"
 // this module weighs the same numbers the listener does. The daemon's own code reads the first
 // three. The three call numbers are read only by tests of that module: the test that holds the
 // rule - three refreshes and one whole call strictly inside the live window
-// (packages/daemon/internal/daemon/session_timing_test.go) - and the idle rig's role process,
+// (packages/daemon/internal/daemon/session_timing_test.go) - the idle rig's role process,
 // which pauses CallRetryDelay before it makes a registration call again (postListener in
-// packages/daemon/internal/daemon/idle_rig_agent_test.go); no production code reads them.
+// packages/daemon/internal/daemon/idle_rig_agent_test.go), and the role publishers' live rig's
+// control service, which pauses CallRetryDelay before it registers a session again and keeps
+// CallTimeout, one attempt's time, inside its deadline (rpControl.register in
+// packages/daemon/internal/daemon/role_publishers_live_test.go); no production code reads them.
 const (
 	Heartbeat      = contracts.SessionHeartbeat
 	LiveWindow     = contracts.SessionLiveWindow

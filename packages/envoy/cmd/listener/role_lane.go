@@ -242,11 +242,13 @@ func (h roleHeld) pastDuplicateWindow(now time.Time, window time.Duration) bool 
 // (finishStored), is queued again behind whatever came meanwhile, so under a failure one holder's
 // messages can reach it out of the order they arrived in. Each forward's wait for its outcome runs
 // on a goroutine of its own, and the outcome becomes the forward's delivery status and exception
-// (finishRoleForward); a copy the stream stored past its resolution's fence is withdrawn as the
-// publish route withdraws one (judgeStoredForward) before it counts as delivered. A forward, a read or
-// a keep that fails on NATS leaves the message held for another delivery attempt (hold), so once
-// the lane takes a role message the stream ends up holding a copy of it or the forwarder holds the
-// message itself. Messages queued, waiting and held together are bounded by the forwarder's slots,
+// (finishRoleForward); a copy the stream stored past its resolution's fence, and one stored on the
+// subject of a pinned holder whose session has no record, are judged by their withdrawal, as the
+// publish route judges a late one (judgeStoredForward), before either counts as delivered. A
+// forward, a read or a keep that fails on NATS leaves the message held for another delivery
+// attempt (hold), so the forwarder holds a role message the lane takes until the stream holds a
+// copy of it, a rule refuses it, or the stop ends it under the stop rule (endUnderTheStopRule).
+// Messages queued, waiting and held together are bounded by the forwarder's slots,
 // roleForwardWaitLimit in the listener: at that bound the lane's handler waits for a slot, which
 // leaves the role messages NATS delivers after it in the lane's own subscription
 // (bus.ConnectRoleLane) and drops none.

@@ -292,17 +292,21 @@ const streamFullPrefix = "envoy: the message bus refused the message because its
 // publish, forward or store write the stream refuses for the message itself
 // (bus.StreamRefusesMessage: a message or headers past the stream's maxima, a message too large for
 // the store, a sealed stream): a send, a publish, and the KV writes that go through writeStoreError
-// (POST /v1/roles/set, a session's registration, the interest routes). It is neither the
+// (POST /v1/roles/set, a session's registration, the interest routes, a session's clean stop,
+// DELETE /v1/sessions/<id>). It is neither the
 // bus-unavailable 503, since the bus answered, nor the full stream's, since no room makes the
 // stream take this message: it is refused however often and whenever it is sent, so the answer is
-// a 409 with no Retry-After. No client of ours retries it in a loop: envoy-client retries only 500
-// and above (packages/envoy-client/src/transport.ts) and its tools show it to the model, the
-// Legion daemon ends the row it published with one ERROR (notify.ErrStreamRefused,
-// packages/daemon/internal/notify), Dispatch's send client reports it as the listener's refusal,
-// and the Legion stall teller and phase reminder take it as final. The phase reminder ends the
-// notice with one ERROR line; it publishes nothing again for that run of reminders. A session's
-// registration is sent again at its next heartbeat, which is the session's liveness and lands once
-// an operator unseals the bucket. 413
+// a 409 with no Retry-After. No client of ours sends it again at once: envoy-client sends a request
+// again only on a 5xx or a 408 (packages/envoy-client/src/transport.ts) and its tools show the 409
+// to the model, the Legion daemon ends the row it published with one ERROR
+// (notify.ErrStreamRefused, packages/daemon/internal/notify), Dispatch's send client reports it as
+// the listener's refusal, and the Legion stall teller and phase reminder take it as final. The phase
+// reminder ends the notice with one ERROR line; it publishes nothing again for that run of
+// reminders. Two callers send it again after a wait: a session's registration at its next
+// heartbeat, which is the session's liveness, and a Legion session's role claim on the wait it
+// gives a 503, from one second doubling to thirty, since a session that stopped on it would only be
+// launched again into the same refusal (claimRoleAgainOnBusy,
+// packages/pi-shared/src/legion-claim-core.ts). Each lands once an operator unseals the bucket. 413
 // stays this listener's own payload bound (bus.ErrTooLarge), checked before anything is sent, and a
 // sealed or re-configured stream is not the caller's bytes being wrong. A publish to a role with no
 // live holder whose keep the stream refuses that way is not this answer: the keep is that route's

@@ -519,7 +519,8 @@ export default function legionExtension(pi: PiApi): void {
    * INFRA-1274: the worker's watch on its own tool calls, and the ladder it drives when one of
    * them stops. The detector is `@legion/pi-shared/stall-watchdog`, which holds the open calls
    * and decides when a step runs; the four collaborators it reaches the machine, the listener and
-   * this process through are `src/stall-evidence.ts` (the evidence and the owner's notice),
+   * this process through are `src/stall-teller.ts` (the evidence and the owner's notice, whose
+   * words are `src/stall-evidence.ts`'s),
    * `src/stall-recovery.ts` (the tree, and the stuck call's own processes), `src/stall-abort.ts`
    * (the turn, ended, and the message that starts the work again) and `src/stall-exits.ts` (the
    * count that bounds the last step).
