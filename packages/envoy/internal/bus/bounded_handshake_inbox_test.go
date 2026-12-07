@@ -50,14 +50,14 @@ import (
 // that does not end at nats.go's report fails the row at the wait for that end, which gives up.
 //
 // The forward's window, a minute from its send, is armed on the client's clock (WithClock), a fake
-// the row never moves (clocktest.Held), so it never ends the send or Wait: only the stream's
-// acknowledgement does, however long the stream takes. The same fake holds off every client timer,
-// the client's life check (lifeCheckEvery) among them, so nothing but nats.go's report ends the
-// life the row waits on. The row waits for the send to return through the shared wait
-// (testwait.Returns), which names a send that does not.
+// that nothing moves before the test's give-up (clocktest.Held, movedAtTheGiveUp), so it never ends
+// the send or Wait: only the stream's acknowledgement does, however long the stream takes. The same
+// fake holds off every client timer, the client's life check (lifeCheckEvery) among them, so
+// nothing but nats.go's report ends the life the row waits on. The row waits for the send to return
+// through the shared wait (testwait.Returns), which names a send that does not.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
+	client, hold := heldHandshakeClient(t, WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.answer.%d", time.Now().UnixNano())

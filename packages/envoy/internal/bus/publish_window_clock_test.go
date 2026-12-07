@@ -30,7 +30,8 @@ import (
 // the deadline the context shows would be given those 292 years, and would not end while the
 // server does not answer, and a check that read the caller's wall deadline on the client's clock,
 // or the window's end by that clock's present, would refuse a live publish. Each subtest runs at
-// once with the others, on a client of its own whose clock is a clocktest.Fake, built through
+// once with the others, on a client of its own whose clock is a clocktest.Fake that nothing but the
+// subtest moves before the test's give-up (bus.MovedAtTheGiveUp), built through
 // ConnectLettingRetries, so a window there ends where the subtest moves the fake and nowhere else:
 //   - a forward's flush ends at its window on the client's clock: on a server of the subtest's own
 //     whose traffic it freezes (testnats.Server.Freeze), so the client's connection stays up and
@@ -80,7 +81,7 @@ func TestAPublishWindowOnTheClientsClockIsReadThereAndEndsItsFlushThere(t *testi
 			window  = 4 * time.Second
 		)
 		start := time.Now()
-		fake := clocktest.New(start)
+		fake := bus.MovedAtTheGiveUp(t, clocktest.New(start))
 		client := frozenClockClient(t, fake)
 		item := contracts.Envelope{EventID: "evt-publish-window-clock-forward", Topic: subject}
 		err := awaitTheFlushsEnd(t, fake, start.Add(window), "StartRequestStoredTo", func() error {
@@ -93,7 +94,7 @@ func TestAPublishWindowOnTheClientsClockIsReadThereAndEndsItsFlushThere(t *testi
 		t.Parallel()
 		const subject = "publish-window.clock.core"
 		start := time.Now()
-		fake := clocktest.New(start)
+		fake := bus.MovedAtTheGiveUp(t, clocktest.New(start))
 		client := frozenClockClient(t, fake)
 		item := contracts.Envelope{EventID: "evt-publish-window-clock-core", Topic: subject}
 		err := awaitTheFlushsEnd(t, fake, start.Add(bus.PublishBound), "PublishCoreContext", func() error {
@@ -105,7 +106,7 @@ func TestAPublishWindowOnTheClientsClockIsReadThereAndEndsItsFlushThere(t *testi
 		t.Parallel()
 		const subject = "publish-window.clock.ahead"
 		uri := testnats.URL(t)
-		fake := clocktest.New(time.Now().Add(2 * time.Hour))
+		fake := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now().Add(2*time.Hour)))
 		client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.Answered(t, bus.WithClock(fake))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
@@ -135,7 +136,7 @@ func TestAPublishWindowOnTheClientsClockIsReadThereAndEndsItsFlushThere(t *testi
 			step = 30 * time.Minute
 		)
 		server, uri := testnats.Start(t)
-		held := clocktest.Held()
+		held := bus.MovedAtTheGiveUp(t, clocktest.Held())
 		waiting, letGo := make(chan struct{}, 1), make(chan struct{})
 		release := sync.OnceFunc(func() { close(letGo) })
 		client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.Answered(t, bus.WithClock(held), bus.WithReconnectWait(shortReconnectWait), bus.WithReconnectWaitTick(func() {

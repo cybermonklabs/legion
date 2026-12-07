@@ -15,10 +15,10 @@ import (
 // A publish that waits for NATS to reconnect is woken by the reconnect itself, and its wait loop
 // passes once for each connection event rather than polling the connection's status. The wait reads
 // the status again at each connection event (ConnectionChanged) and at least every
-// reconnectRecheck, a timer of the client's clock (WithClock): here a fake the row never moves,
-// which holds every client timer, so the recheck never fires and only an event can wake the wait.
-// The publish's own bound (publishBound) is on that fake too, so it cannot end the publish however
-// long the reconnect takes.
+// reconnectRecheck, a timer of the client's clock (WithClock): here a fake that nothing moves
+// before the test's give-up (movedAtTheGiveUp), which holds every client timer, so the recheck
+// never fires and only an event can wake the wait. The publish's own bound (publishBound) is on
+// that fake too, so it cannot end the publish however long the reconnect takes.
 //
 // The row stops its server and waits for the client's disconnect hook, so the disconnect's own
 // event is behind it (cutUntilDisconnected), then publishes on a goroutine of its own. Once the
@@ -39,7 +39,7 @@ import (
 func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	client, server := ownRetryingClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 
@@ -69,8 +69,8 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 // can wait behind a slow callback queued before it, here the disconnect's, held until the test
 // ends. A publish waiting for the reconnect still returns once the connection is connected: its
 // wait reads the connection's own status again every reconnectRecheck, with the event still queued.
-// The recheck is a timer of the client's clock (WithClock), a fake the row moves itself, which
-// holds every client timer.
+// The recheck is a timer of the client's clock (WithClock), a fake only the row moves before the
+// test's give-up (movedAtTheGiveUp), which holds every client timer.
 //
 // The row holds the disconnect's callback, so neither the disconnect's event nor the reconnect's
 // reaches the client, stops its server and publishes on a goroutine of its own. Once the publish's
@@ -89,7 +89,7 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	client, server := ownRetryingClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	release := make(chan struct{})

@@ -18,8 +18,9 @@ import (
 // first window pinned in that life read after CONNECTED. A later count ends the life even when the
 // report was missed; removing the listener stands in for that missed report.
 //
-// The row drives the watch itself (its client's clock, a fake the row never moves, holds off every
-// client timer, the watch's period among them) and decides by events:
+// The row drives the watch itself (its client's clock, a fake that only movedAtTheGiveUp moves, at
+// the test's give-up, holds off every client timer, the watch's period among them) and decides by
+// events:
 //   - one missed report: a listener removed before one drop leaves the old life current until one
 //     check ends it; the windows it carried are refused and a fresh window pins;
 //   - a drop between the life and connected reads: the old life closes before the pin can record it,
@@ -51,7 +52,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 	t.Parallel()
 	t.Run("one missed report", func(t *testing.T) {
 		t.Parallel()
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithReconnectWait(shortReconnectWait))
 		conn := client.Connection()
 		old := client.WindowUntil(nil).(*window)
 		if err := firstSend(t, old, "control: the old window's first send to pin the connection before the missed report"); err != nil {
@@ -68,7 +69,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 
 	t.Run("a drop between life and connected reads", func(t *testing.T) {
 		t.Parallel()
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(heldReconnectWait))
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithReconnectWait(heldReconnectWait))
 		conn := client.Connection()
 		// The first hook (afterConnected) drops the link and holds the reconnect's handshake (Hold)
 		// once the pin has read the connection connected. The pin then reads its count, which takes
@@ -152,7 +153,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 
 	t.Run("a clean reconnect", func(t *testing.T) {
 		t.Parallel()
-		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
+		client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithReconnectWait(shortReconnectWait))
 		conn := client.Connection()
 		old := client.WindowUntil(nil).(*window)
 		if err := firstSend(t, old, "control: the old window's first send to pin the connection before the clean reconnect"); err != nil {
@@ -191,12 +192,12 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 // listener in place of the old: it then ended whatever life was current, and the new window
 // answered ErrUnavailable although its connection never dropped after its pin.
 //
-// The client's clock, a fake the row never moves, holds off every client timer, the watch's own
-// period among them, so only the row's check runs, and the row waits for the reconnect it stages
-// through testwait (waitForReconnect).
+// The client's clock, a fake that nothing moves before the test's give-up (movedAtTheGiveUp), holds
+// off every client timer, the watch's own period among them, so only the row's check runs, and the
+// row waits for the reconnect it stages through testwait (waitForReconnect).
 func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
+	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	old := client.WindowUntil(nil).(*window)
 	if err := firstSend(t, old, "control: the old window's first send to pin the connection before the drop"); err != nil {

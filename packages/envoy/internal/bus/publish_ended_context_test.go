@@ -45,12 +45,12 @@ import (
 //
 // No bound of the bus's ends a publish here. Each client runs its own timers (WithClock), on which
 // a core publish arms its bound (publishBound, 5 s), and its acknowledgement clock
-// (WithPublishAcknowledgementClock), on which a stored publish arms that bound, on a fake the case
-// never moves (clocktest.Held), which holds every client timer. So a refused publish ends at its
-// own context, which has ended, and the row waits for it through the shared wait
-// (testwait.Returns), which names one that does not return; the control ends at the shared wait's
-// end (testwait.Context) or at its answer. The client's JetStream requests wait to the test's
-// give-up (answered), since each must be answered.
+// (WithPublishAcknowledgementClock), on which a stored publish arms that bound, on a fake that
+// nothing moves before the test's give-up (clocktest.Held, movedAtTheGiveUp), which holds every
+// client timer. So a refused publish ends at its own context, which has ended, and the row waits
+// for it through the shared wait (testwait.Returns), which names one that does not return; the
+// control ends at the shared wait's end (testwait.Context) or at its answer. The client's JetStream
+// requests wait to the test's give-up (answered), since each must be answered.
 func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -65,7 +65,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			held := clocktest.Held()
+			held := movedAtTheGiveUp(t, clocktest.Held())
 			client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{uri}, answered(t, WithClock(held), WithPublishAcknowledgementClock(held))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
@@ -178,10 +178,11 @@ func eventOf(t *testing.T, data []byte) string {
 // confirms.
 //
 // A window that ends after the publish was made is not one that ended before it. The row's client
-// runs on a clocktest.Fake (WithClock), connected through ConnectLettingRetries. The window is
-// armed on the client's clock as PublishCoreContext arms its bound (windowOn): a deadline context
-// of that clock, shown a deadline, which ends when the fake fires its timer at the window's end,
-// passed to publishConfirmedWithin with the window that says it is on the client's clock, as
+// runs on a clocktest.Fake (WithClock) that only the row moves before the test's give-up
+// (movedAtTheGiveUp), connected through ConnectLettingRetries. The window is armed on the client's
+// clock as PublishCoreContext arms its bound (windowOn): a deadline context of that clock, shown a
+// deadline, which ends when the fake fires its timer at the window's end, passed to
+// publishConfirmedWithin with the window that says it is on the client's clock, as
 // PublishCoreContext passes it. The publish stand-in moves the fake to the window's end before it
 // publishes, which fires that timer: so the window is open at publishConfirmedWithin's two checks
 // and ends during the publish, exactly there, however slow the machine. The flush that follows
@@ -189,7 +190,7 @@ func eventOf(t *testing.T, data []byte) string {
 // ErrWindowEndedBeforePublish, which would tell the listener the forward never left this process.
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{testnats.URL(t)}, answered(t, WithClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -259,11 +260,12 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 // A core publish's window on its client's clock (WithClock) ends when that clock fires its timer
 // at the window's end, and publishConfirmedWithin reads it only through that end, the error of the
 // window's context, before the publish (windowSpent) and before its flush (confirmFlushed), and
-// never that clock's present. The row's client is given a clocktest.Fake through
-// sharedRetryingClient, and each window is armed on the client's clock as PublishCoreContext arms
-// its bound (windowOn), an hour on: a context the fake ends as a move reaches the window's end (the
-// move fires the timer before it returns), shown a deadline, a moment of the wall clock nowhere
-// near, which is all the wall clock reads of it. Then:
+// never that clock's present. The row's client is given a clocktest.Fake that only the row moves
+// before the test's give-up (movedAtTheGiveUp), through sharedRetryingClient, and each window is
+// armed on the client's clock as PublishCoreContext arms its bound (windowOn), an hour on: a
+// context the fake ends as a move reaches the window's end (the move fires the timer before it
+// returns), shown a deadline, a moment of the wall clock nowhere near, which is all the wall clock
+// reads of it. Then:
 //   - with the fake where it began, the window is open: publishConfirmedWithin publishes, and the
 //     server confirms the publish;
 //   - the check reads the window open while the fake stands just before its end, and spent once
@@ -281,7 +283,7 @@ func TestAPublishsWindowCheckRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const window = time.Hour
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	client := sharedRetryingClient(t, WithClock(fake))
 	conn := client.Connection()
 	const subject = "notifications.team.window-clock"

@@ -388,9 +388,9 @@ func heardReconnects(client *Client) <-chan struct{} {
 // life ends when connLife's drain takes nats.go's report of the drop, on a goroutine of its own that
 // waits for neither the client's lock nor its callbacks, so the row waits for that end
 // (waitForLifeEnded) once nats.go has reconnected and before the old window's first check, while
-// the client still has heard of nothing. The client's own clock (WithClock) is a fake the row never
-// moves, which holds off the life check's period (lifeCheckEvery) and every other client timer, so
-// nothing but nats.go's report ends the old life.
+// the client still has heard of nothing. The client's own clock (WithClock) is a fake that nothing
+// moves before the test's give-up (movedAtTheGiveUp), which holds off the life check's period
+// (lifeCheckEvery) and every other client timer, so nothing but nats.go's report ends the old life.
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, before the
 // windows are checked; the client has heard of neither event at the first check, of the drop alone
@@ -401,7 +401,7 @@ func heardReconnects(client *Client) <-chan struct{} {
 // end at nats.go's report fails the row at the wait for that end, which gives up.
 func TestAWindowPinnedBeforeTheClientHearsOfAReconnectKeepsIt(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
+	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	before := conn.Stats().Reconnects
 	old := client.WindowUntil(nil).(*window)

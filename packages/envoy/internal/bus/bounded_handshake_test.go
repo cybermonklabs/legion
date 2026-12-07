@@ -411,17 +411,17 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 // row's release ends, and the wait for their answers gives up, naming the first.
 //
 // The bucket's open (EnsureKeyValue) arms its RequestTimeout, its read limits and its hang guard on
-// the client's clock (WithClock), here a fake the row never moves (clocktest.Held), which holds
-// off every client timer, so no bound of the bus's ends the open however long the server takes, and
-// the row waits for it to return through the shared wait (testwait.Returns), which names an open
-// that does not.
+// the client's clock (WithClock), here a fake that nothing moves before the test's give-up
+// (clocktest.Held, movedAtTheGiveUp), which holds off every client timer, so no bound of the bus's
+// ends the open however long the server takes, and the row waits for it to return through the
+// shared wait (testwait.Returns), which names an open that does not.
 // The open's requests wait to the test's give-up (heldHandshakeClient, answered), since each must
 // be answered. The calls under the ended ctx and the leader read under testnats.Context carry a
 // deadline of their own, so none arms RequestTimeout.
 func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	const key = "never-written"
-	client, hold := heldHandshakeClient(t, WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))
+	client, hold := heldHandshakeClient(t, WithClock(movedAtTheGiveUp(t, clocktest.Held())), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	var kv KeyValue
 	var err error
@@ -489,11 +489,11 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 // releases the hold. Once Wait has armed its window's end on the fake (the row's wait for that arm
 // reads the three answers too, so a request that answered first fails the row at once and prints
 // it), the probe's and the consumer request's ctx is cancelled, and the forward's window, 4 s from
-// its send on the client's clock (WithClock), a clocktest.Fake only the row moves, ends during the
-// hold: the row stands the fake just before it, where Wait is still waiting, and then moves the
-// fake to it. Each answers within the attempt held when they ended
-// (HandshakeHold.AnswersWithinAttempt): the probe with ctx's error, the consumer request with
-// `bus: NATS is reconnecting`, which carries ctx's error, and the forward with
+// its send on the client's clock (WithClock), a clocktest.Fake only the row moves before the test's
+// give-up (movedAtTheGiveUp), ends during the hold: the row stands the fake just before it, where
+// Wait is still waiting, and then moves the fake to it. Each answers within the attempt held when
+// they ended (HandshakeHold.AnswersWithinAttempt): the probe with ctx's error, the consumer request
+// with `bus: NATS is reconnecting`, which carries ctx's error, and the forward with
 // ErrForwardNotStored. The fake holds every client timer and moves only to the window's end, so no
 // other timer it holds for the client fires: the life check's period (lifeCheckEvery, 10 s) stays
 // pending, and the requests, sent on a live connection, arm no recheck of it.
@@ -511,7 +511,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	t.Parallel()
 	const forwardWindow = 4 * time.Second
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	client, hold := heldHandshakeClient(t, WithClock(fake), WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
@@ -641,11 +641,12 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 
 // A forward's window runs on its client's clock (WithClock): the window StartRequestStoredTo
 // starts, which bounds its wait for a connection, and the deadline PendingForward.Wait waits until.
-// Each subtest gives its client a clocktest.Fake, and the window's end is armed on the fake, which
-// the row waits for reading the call's end too, so a call that returned first fails the row at once
-// and prints its answer (awaitArmedWhileRunning); the wait it ends is still pending, read off the
-// fake (requireArmed) and off the call, which has not answered, while the fake stands just before
-// that end, and it ends once the fake reaches it (endsOnlyAt):
+// Each subtest gives its client a clocktest.Fake that only the subtest moves before the test's
+// give-up (movedAtTheGiveUp), and the window's end is armed on the fake, which the row waits for
+// reading the call's end too, so a call that returned first fails the row at once and prints its
+// answer (awaitArmedWhileRunning); the wait it ends is still pending, read off the fake
+// (requireArmed) and off the call, which has not answered, while the fake stands just before that
+// end, and it ends once the fake reaches it (endsOnlyAt):
 //   - the wait for a connection: a forward started once the client's server has stopped waits for
 //     the reconnect within its window, and answers ErrReconnecting with context.DeadlineExceeded,
 //     the error of a wait for the connection that its window ended (reconnectWaitEnded);
@@ -665,7 +666,7 @@ func TestAForwardsWindowRunsOnItsClientsClock(t *testing.T) {
 	t.Run("the wait for a connection", func(t *testing.T) {
 		t.Parallel()
 		start := time.Now()
-		fake := clocktest.New(start)
+		fake := movedAtTheGiveUp(t, clocktest.New(start))
 		client, server := ownRetryingClient(t, WithClock(fake))
 		cutUntilDisconnected(t, client, server)
 		ended := runCall(func() (*PendingForward, error) {
@@ -680,7 +681,7 @@ func TestAForwardsWindowRunsOnItsClientsClock(t *testing.T) {
 	t.Run("Wait", func(t *testing.T) {
 		t.Parallel()
 		start := time.Now()
-		fake := clocktest.New(start)
+		fake := movedAtTheGiveUp(t, clocktest.New(start))
 		client := sharedRetryingClient(t, WithClock(fake))
 		silent := testnats.Connect(t, testnats.URL(t))
 		if _, err := silent.Subscribe(item.Topic, func(*nats.Msg) {}); err != nil {
@@ -1024,13 +1025,13 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 // machine is to give it.
 //
 // The forward's window, a minute from its send, is armed on the client's clock (WithClock), a fake
-// the row never moves (clocktest.Held), which holds every client timer, so it never ends the send
-// or Wait: only the responder's answer and the lock's release do, however long they take. The row
-// waits for the send to return through the shared wait (testwait.Returns), which names a send that
-// does not.
+// that nothing moves before the test's give-up (clocktest.Held, movedAtTheGiveUp), which holds
+// every client timer, so it never ends the send or Wait: only the responder's answer and the lock's
+// release do, however long they take. The row waits for the send to return through the shared wait
+// (testwait.Returns), which names a send that does not.
 func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithClock(clocktest.Held()))
+	client, hold := heldHandshakeClient(t, WithClock(movedAtTheGiveUp(t, clocktest.Held())))
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-write.duplicate.%d", time.Now().UnixNano())

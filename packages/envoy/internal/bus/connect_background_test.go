@@ -98,12 +98,12 @@ func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *tes
 //
 // The publisher's publishes are answered by the server alone: it arms their bound (publishBound,
 // 5 s) on its own clock (WithClock) and, for the stored one, on its acknowledgement clock
-// (WithPublishAcknowledgementClock), both a fake the row never moves (clocktest.Held), which holds
-// every client timer, so no bound ends a publish however long the server takes, and the row waits
-// for each to return through the shared wait (testwait.Returns), which names a publish that does
-// not. The first connection's bind of the JetStream subscription, and every other JetStream
-// request of the row's clients, waits to the test's give-up (bus.Answered), since each must be
-// answered.
+// (WithPublishAcknowledgementClock), both a fake that nothing moves before the test's give-up
+// (clocktest.Held, bus.MovedAtTheGiveUp), which holds every client timer, so no bound ends a
+// publish however long the server takes, and the row waits for each to return through the shared
+// wait (testwait.Returns), which names a publish that does not. The first connection's bind of the
+// JetStream subscription, and every other JetStream request of the row's clients, waits to the
+// test's give-up (bus.Answered), since each must be answered.
 func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -141,7 +141,7 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
-	held := clocktest.Held()
+	held := bus.MovedAtTheGiveUp(t, clocktest.Held())
 	publisher, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.Answered(t, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held))...)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
@@ -207,23 +207,24 @@ func (c *shortAcknowledgementClock) passed() bool {
 // one does while the client reconnects; the same client publishes once its server answers. The
 // publish's own deadline is the one its acknowledgement clock arms (shortAcknowledgementClock,
 // 300 ms). The bound a publish that names none takes besides (publishBound) runs on the client's
-// clock (WithClock), a fake the row moves only once the client has closed, so nothing but the
-// publish's own deadline can end it. The server stays down until the publish has returned, so a
-// publish that waited past that deadline for the connection would not return while the row's wait
-// for it lasts (testwait.Returns), and that wait fails naming it. The publish that returns fails
-// with context.DeadlineExceeded, and the row reads right after it that its deadline had passed, so
-// it ended at that deadline and not before. The client's other timers wait on the fake too, and the
+// clock (WithClock), a fake the row moves only once the client has closed, and that nothing else
+// moves before the test's give-up (bus.MovedAtTheGiveUp), so nothing but the publish's own deadline
+// can end it. The server stays down until the publish has returned, so a publish that waited past
+// that deadline for the connection would not return while the row's wait for it lasts
+// (testwait.Returns), and that wait fails naming it. The publish that returns fails with
+// context.DeadlineExceeded, and the row reads right after it that its deadline had passed, so it
+// ended at that deadline and not before. The client's other timers wait on the fake too, and the
 // row needs none of them to fire: the server answers each read of the stream's ensure, and the
 // client reads no refusal of a credential once it has connected. nats.go connects the client a
-// shortened reconnect wait after the server is back (shortReconnectWait), and the row waits
-// for a publish that succeeds. Each publish after the first arms its acknowledgement bound on a
-// fake nothing moves (shortAcknowledgementClock's later clock) and its bound on the client's clock
-// as well, so no bound of the bus's ends it: the row waits for each to return through the shared
-// wait (testwait.Returns), which names a publish that does not.
+// shortened reconnect wait after the server is back (shortReconnectWait), and the row waits for a
+// publish that succeeds. Each publish after the first arms its acknowledgement bound on a fake
+// nothing moves (shortAcknowledgementClock's later clock) and its bound on the client's clock as
+// well, so no bound of the bus's ends it: the row waits for each to return through the shared wait
+// (testwait.Returns), which names a publish that does not.
 func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
-	clientClock := clocktest.New(time.Now())
+	clientClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
 	acknowledgements := &shortAcknowledgementClock{bound: 300 * time.Millisecond, later: clocktest.Held()}
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t,
 		bus.WithConnectInBackground(),
@@ -394,22 +395,23 @@ func untilRefusalStands(t *testing.T, conn *natsgo.Conn, refusals func() int) {
 // attempt. nats.go reports no refusal before a connection has first connected, so without the
 // client's own report the process would sit refused with nothing in its log. The client reads the
 // refusal off its connection at each tick of its own clock (reportRefusalsUntilConnected), here a
-// fake (WithClock): the row moves the fake to a tick only once nats.go holds the refusal for good
+// fake (WithClock) that nothing but the row moves before the test's give-up (bus.MovedAtTheGiveUp):
+// the row moves the fake to a tick only once nats.go holds the refusal for good
 // (untilRefusalStands), and then waits for the next tick to be armed, which the read does only once
 // it has returned. That read logs the line, unless the first read, at once, already logged the
 // first connect's refusal: one line either way. Then the server refuses three more attempts, the
 // row moving the fake to a tick after each, and still one line: the throttle's minute runs on a
 // clock of the row's own (WithReconnectErrClock), and the read after the row has moved that clock a
 // minute logs the second line. nats.go dials again a shortened reconnect wait after each refusal
-// (shortReconnectWait); the server refused attempts after the second refusal, which a client
-// that gave its connection up on that one never makes, and the row reads the connection still open.
+// (shortReconnectWait); the server refused attempts after the second refusal, which a client that
+// gave its connection up on that one never makes, and the row reads the connection still open.
 func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	t.Parallel()
 	uri, seed, refusals := refusingServer(t)
 	logs := captureBusLogs()
 	throttle := &reconnectErrClock{now: time.Now()}
 	start := time.Now()
-	reads := clocktest.New(start)
+	reads := bus.MovedAtTheGiveUp(t, clocktest.New(start))
 	name := "refusal-test-" + t.Name()
 	// Cleanups run last-in first-out: once the client has closed, the read's next tick finds the
 	// connection closed, and the read returns.
@@ -468,13 +470,14 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 
 // The read of a background connection's refusals of its credential runs on its client's clock
 // (reportRefusalsUntilConnected): Connect's client and Dial's connection, each given a fake
-// (WithClock), arm the read's next tick on the fake once their first read, at once, has returned.
-// While the fake stands just before that tick, the tick is still pending, no tick after it is armed
-// and no line has come beyond what the first read logged, though nats.go holds the refusal for good
-// (untilRefusalStands); once the fake reaches it, the read logs the refusal and arms the tick after.
-// The throttle's clock (WithReconnectErrClock) is moved a minute before, so that read's refusal is
-// logged whether or not the first read logged the first connect's. A client given no clock, or nil,
-// reads on the real clock, the one it is left with then (parseConnectOptions), which
+// (WithClock) that only the subtest moves before the test's give-up (bus.MovedAtTheGiveUp), arm the
+// read's next tick on the fake once their first read, at once, has returned. While the fake stands
+// just before that tick, the tick is still pending, no tick after it is armed and no line has come
+// beyond what the first read logged, though nats.go holds the refusal for good
+// (untilRefusalStands); once the fake reaches it, the read logs the refusal and arms the tick
+// after. The throttle's clock (WithReconnectErrClock) is moved a minute before, so that read's
+// refusal is logged whether or not the first read logged the first connect's. A client given no
+// clock, or nil, reads on the real clock, the one it is left with then (parseConnectOptions), which
 // TestWithClockSetsTheClockOfAClientsTimers holds.
 func TestABackgroundConnectsRefusalReadRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
@@ -509,7 +512,7 @@ func TestABackgroundConnectsRefusalReadRunsOnItsClientsClock(t *testing.T) {
 			logs := captureBusLogs()
 			throttle := &reconnectErrClock{now: time.Now()}
 			start := time.Now()
-			fake := clocktest.New(start)
+			fake := bus.MovedAtTheGiveUp(t, clocktest.New(start))
 			// Cleanups run last-in first-out: once the connection has closed, the read's next tick
 			// finds it closed, and the read returns.
 			t.Cleanup(func() { fake.Advance(time.Second) })

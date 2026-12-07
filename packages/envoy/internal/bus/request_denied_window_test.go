@@ -34,7 +34,8 @@ const deniedRequests = 8
 // So a denial found at the first read answers at once, and one found at the second answers when
 // the request's timeout runs out, each naming the subject it sent.
 func TestEveryDeniedRequestOfOneWindowNamesItsOwnSubject(t *testing.T) {
-	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
+	// Not parallel: each denied Request must be answered within its timeout plus 2 s, a wall-clock
+	// bound that parallel load could push past.
 	const timeout = 3 * time.Second
 	client, _ := grantedClient(t)
 	window := client.WindowUntil(nil)
