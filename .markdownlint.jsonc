@@ -1,5 +1,4 @@
-// markdownlint's rules for the quality report (tools/quality). Each change from the defaults
-// says why.
+// markdownlint's rules. Each change from the defaults says why.
 {
   "default": true,
   // Guides keep one sentence per line (AGENTS.md, "Conventions"), so no width applies.

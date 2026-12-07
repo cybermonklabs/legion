@@ -2736,8 +2736,7 @@ TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
 TEXT_CHECK_ENTRIES = {module: f"text-{module.rsplit('/', 1)[-1]}" for module in TEXT_CHECK_MODULES}
 # The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job
-# runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
-# quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
+# runs its unit tests in one step (.github/ci-gates/text-checks.py).
 TOOLS_TEST_STEP = "Test the tools module"
 # The step before it that gives tools/moves/registry's TestRegistryMoves its origin/main.
 TOOLS_MAIN_STEP = "Point origin/main at the commit this run's tree lands onto"
