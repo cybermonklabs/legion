@@ -1,7 +1,8 @@
 import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 import { DataTableCells, type LineProps } from "../../components/DataTable";
-import { focusVisibleRing, selectedCardBg } from "../../theme/classes";
+import { selectedCardBg } from "../../theme/classes";
+import { focusVisibleRing } from "../../theme/shell-classes";
 
 /**
  * One row of the priorities table: the shared cells, and, while the table's order is the

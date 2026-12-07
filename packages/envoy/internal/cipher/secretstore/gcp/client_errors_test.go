@@ -17,16 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
-// cliStore is the store over client as the GCP writer builds it, worded for the agent-secrets CLI.
 func cliStore(client gcp.Store) gcp.Store {
 	client.Words = secretstore.ClientWords{}
 	return client
 }
 
-// TestClientWordsAnswerTheClientsFailure: a store with the CLI's words (secretstore.ClientWords)
-// answers each failure of its client as the client returned it, never reduced to the status code,
-// and a not-found one still matches ErrNotFound printing as the client did; the broker's store
-// keeps the code alone (the control).
 func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 	ctx := context.Background()
 	fake := gcptest.NewFake(nil)
@@ -56,11 +51,6 @@ func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 	}
 }
 
-// TestTheCLIsWordsChangeNoAnswerOfRead: the broker's store and the CLI's read by one path, so for
-// every kind of secret Read answers the same with either wording - the value, ErrNotFound or
-// ErrValueNotText - a secret scheduled for deletion and a latest version disabled or destroyed
-// among them, and the CLI's words differ only in how a failure prints: a listing's failure on one
-// secret names it (SecretFailure), and a value that is not UTF-8 reads in the CLI's words.
 func TestTheCLIsWordsChangeNoAnswerOfRead(t *testing.T) {
 	ctx := context.Background()
 	enabled := secretmanagerpb.SecretVersion_ENABLED

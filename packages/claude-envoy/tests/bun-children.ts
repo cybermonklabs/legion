@@ -18,7 +18,6 @@ import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import ts from "typescript"
 
-/** The launchers in this package's `bin/` that exec bun: a child they start is a Bun child. */
 const binDirectory = join(import.meta.dir, "..", "bin")
 const launchers = readdirSync(binDirectory).filter((name) => {
   const path = join(binDirectory, name)
@@ -27,20 +26,16 @@ const launchers = readdirSync(binDirectory).filter((name) => {
 
 export interface BunChild {
   readonly line: number
-  /** The call's first line, trimmed. */
   readonly text: string
-  /** Whether its environment turns the cache off or hands on this process's own. */
   readonly cacheOff: boolean
 }
 
-/** The object literal of `node`'s options: its last object literal argument. */
 function optionsOf(
   node: ts.CallExpression | ts.NewExpression,
 ): ts.ObjectLiteralExpression | undefined {
   return [...(node.arguments ?? [])].reverse().find(ts.isObjectLiteralExpression)
 }
 
-/** The initializer of `options`'s property `name`, or undefined where it has none. */
 function property(options: ts.ObjectLiteralExpression, name: string): ts.Expression | undefined {
   for (const element of options.properties) {
     if (ts.isPropertyAssignment(element) && element.name.getText() === name)
@@ -50,10 +45,8 @@ function property(options: ts.ObjectLiteralExpression, name: string): ts.Express
   return undefined
 }
 
-/** Every Bun child `file` starts with an environment of its own. */
 export function bunChildren(file: string): BunChild[] {
   const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true)
-  /** The text a command names: its own, or the initializer of the constant it is held in. */
   const named = (node: ts.Node): string => {
     if (!ts.isIdentifier(node)) return node.getText(source)
     let found = node.getText(source)
@@ -84,7 +77,6 @@ export function bunChildren(file: string): BunChild[] {
     let options: ts.ObjectLiteralExpression | undefined
     const callee = ts.isCallExpression(node) ? node.expression.getText(source) : ""
     if (ts.isCallExpression(node) && /^Bun\.spawn(Sync)?$/.test(callee)) {
-      // `(argv, options)`, or `({ cmd, …options })`.
       const first = node.arguments[0]
       if (first !== undefined && ts.isArrayLiteralExpression(first) && isBun(first.elements[0])) {
         options = optionsOf(node)

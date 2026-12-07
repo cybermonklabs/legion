@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // outboxFailedRoleComment writes a comment on the issue key names that mentions two sessions,
@@ -86,8 +87,7 @@ func outboxFailedRoleComment(
 // agent.ses-r.<comment>:session:ses-r:steer and
 // envoy.role.forward.agent.ses-a.<comment>:session:ses-a:steer.
 func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
-	// Not parallel: it holds a 2 s quiet window on the second holder's agent subject
-	// (time.After(2 * time.Second)) to show that no copy under another key arrives.
+	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role   = "kept-for-two-mentioned-sessions"
@@ -108,7 +108,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 	_, event, firstKey, secondKey := outboxFailedRoleComment(t, database, broker, key, role, first, second)
 	runOutbox(t, harness, database, broker)
 
-	waitFor(t, "Dispatch's outbox to publish the comment of an unheld role", func() bool {
+	testwait.Eventually(t, "Dispatch's outbox to publish the comment of an unheld role", func() bool {
 		return publishedEventAt(t, database, event.ID) != nil
 	})
 	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
@@ -137,15 +137,32 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 			handed[0].msgID, want)
 	}
 	// The whole of what that session's host is handed: its own mention's copy and this forward
-	// under one key, so the comment is shown once.
-	keys := map[string]struct{}{}
-	for reading := true; reading; {
-		select {
-		case frame := <-secondsFrames:
-			keys[frame.DedupeKey] = struct{}{}
-		case <-time.After(2 * time.Second):
-			reading = false
+	// under one key, so the comment is shown once. Every writer of its agent subject publishes on
+	// the harness's own connection - the outbox, through runOutbox, and the drain, whose stand-in
+	// publishes its forward before it records it (newKeptLaneUnderClaim) - and the drain's walk has
+	// ended once it wrote the lane's cursor, so a marker published there on that connection after
+	// it reaches the subscriber after everything those writers published, and the frames read up
+	// to it are all of them (NATS keeps one connection's publishes in order).
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the drain to write role "+role+"'s cursor past the copy it handed over", func() (bus.StoredKeptRoleCursor, bool) {
+		drained, err := harness.client.ReadKeptRoleCursor(ctx, role)
+		if err != nil {
+			t.Fatalf("read role %s's drain cursor: %v", role, err)
 		}
+		return drained, drained.Cursor.Kept > 0 && drained.Cursor.Claiming == 0
+	})
+	subject := contracts.LegacyAgentSubject(second)
+	marker := listenerTestEnvelope(subject, "second-holder-marker-"+id.New())
+	if err := harness.client.Conn.Publish(subject, marshalListenerEnvelope(t, marker)); err != nil {
+		t.Fatalf("publish the marker to %s: %v", subject, err)
+	}
+	keys := map[string]struct{}{}
+	for {
+		frame := testwait.Receive(t, "the marker published to "+subject+" after the drain's forward", secondsFrames)
+		if frame.EventID == marker.EventID {
+			break
+		}
+		keys[frame.DedupeKey] = struct{}{}
 	}
 	if _, ok := keys[firstKey]; ok || len(keys) != 1 {
 		t.Fatalf("%s's host was handed the comment under %v, want its own mention's key %q alone", second, keys, secondKey)

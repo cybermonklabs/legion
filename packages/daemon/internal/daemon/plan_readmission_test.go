@@ -26,8 +26,10 @@ import (
 )
 
 // The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
-// recorded, which stores it at generation 0. The root walks its own plan to its merge, the linger
-// closes its tree, and a person sets the root todo again, which re-admits it at generation 2. The
+// recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
+// waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person
+// closes the root, the linger closes its tree, and a person sets the root todo again, which
+// re-admits it at generation 2. The
 // re-admission clears the facts of the tree's recorded issues (record.ClearTreeGeneration) and no
 // plan row: the child's rows at generation 0 stand as given, and the root's plan stays at
 // generation 1. The architect of a tree is the claim of its root's key at every generation
@@ -67,6 +69,8 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			r.givePlan("implementer", "reviewer")
 			r.openGate(phase.Implementing)
 			r.walkSteps([]string{"implementer", "reviewer"})
+			r.waitPhaseOf(root, phase.Verifying)
+			r.doneByPerson()
 			r.waitLingerEnded(1)
 			ran := r.storedPlan(root, 1)
 			if ran == nil || len(ran.Tasks) != 1 || ran.Tasks[0].State != record.TaskDone {
@@ -176,7 +180,7 @@ func stepRoles(steps []record.PlanStep) string {
 // waitLingerEnded waits for the record to hold the end of the linger of the walk's issue at
 // generation as applied (intake.LingerExpired): the outbox applies it once the linger's time has
 // passed, and it closes the tree.
-func (r *ownerStepsRig) waitLingerEnded(generation uint64) {
+func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 	r.t.Helper()
 	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
@@ -191,13 +195,13 @@ func (r *ownerStepsRig) waitLingerEnded(generation uint64) {
 
 // todoAgain is a person setting the walk's issue todo in Dispatch, and the event Dispatch relays for
 // that write (personMoves). The daemon's consumer reads it as it reads any issue event.
-func (r *ownerStepsRig) todoAgain() {
+func (r *stepRecordsRig) todoAgain() {
 	r.t.Helper()
 	r.personMoves("todo", "issue.updated")
 }
 
 // waitStands waits for issue to stand in want at generation.
-func (r *ownerStepsRig) waitStands(issue string, generation uint64, want phase.Phase) {
+func (r *stepRecordsRig) waitStands(issue string, generation uint64, want phase.Phase) {
 	r.t.Helper()
 	var last api.Issue
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
@@ -206,4 +210,11 @@ func (r *ownerStepsRig) waitStands(issue string, generation uint64, want phase.P
 	}) {
 		r.t.Fatalf("%s stands in %q at generation %d, want %s at %d", issue, last.Phase, last.Generation, want, generation)
 	}
+}
+
+// doneByPerson is a person setting the walk's issue done in Dispatch, and the event Dispatch relays
+// for that write (personMoves). The daemon's consumer reads it as it reads any issue event.
+func (r *ownerStepsRig) doneByPerson() {
+	r.t.Helper()
+	r.personMoves("done", "issue.closed")
 }

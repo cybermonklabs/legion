@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -183,7 +184,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, time.Second)
+					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
 				})
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 				p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: staleLock})
@@ -198,7 +199,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, time.Second)
+					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
 				})
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 				p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeAdoptWorkingCopy,
@@ -221,7 +222,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, time.Second)
+					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
 				})
 				p.expect(shimwire.TypeAdoptWorkingCopy)
 				p.conn.Close()
@@ -780,7 +781,7 @@ func TestAWholeFrameInterruptingASequenceDropsTheSequence(t *testing.T) {
 	p.send(chunks[1])
 	p.send(shimwire.AgentStart{})
 	for _, chunk := range chunks[2:] {
-		p.send(chunk) // the tail of a sequence whose head is gone: refused, not a frame
+		p.send(chunk)
 	}
 	p.send(shimwire.AgentEnd{})
 	if event := h.next(); event != (TurnStart{Claim: testClaim}) {
@@ -912,7 +913,7 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 	conn := h.conn()
 	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
 
-	result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, 3*time.Second) })
+	result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second) })
 	request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 	if request.JJUser != "legion-bot" || request.JJEmail != "bot@legion.dev" || request.TimeoutMs != 3000 || request.ID == "" {
 		t.Fatalf("adopt-working-copy frame = %#v", request)
@@ -922,7 +923,7 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 		t.Fatalf("AdoptWorkingCopy: %v", err)
 	}
 
-	result = async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, 3*time.Second) })
+	result = async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second) })
 	request = p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: "jj metaedit exited 1"})
 	err := awaitResult(t, result)
@@ -931,8 +932,104 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 		t.Fatalf("AdoptWorkingCopy = %v, want a RefusedError carrying the shim's error", err)
 	}
 
-	if err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, time.Second); err == nil {
+	if err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, "", time.Second); err == nil {
 		t.Fatal("AdoptWorkingCopy sent a frame with no identity")
+	}
+	if err := conn.AdoptWorkingCopy(context.Background(), identity, "main", time.Second); !errors.Is(err, shimwire.ErrMalformedFrame) {
+		t.Fatalf("AdoptWorkingCopy of the branch main = %v, want the frame refused before it is sent", err)
+	}
+}
+
+// The adoption names the branch of the task whose working copy the shim adopts, on the wire:
+// `"branch":"legion/INFRA-1.d"`. The issue's own working copy, "", is a frame with no branch key,
+// the line a shim built before the key reads as it always has.
+func TestAnAdoptionFrameCarriesItsBranch(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	conn := h.conn()
+	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
+	for _, branch := range []string{"legion/INFRA-1.d", ""} {
+		result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, branch, 3*time.Second) })
+		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
+		p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true})
+		if err := awaitResult(t, result); err != nil {
+			t.Fatalf("AdoptWorkingCopy(%q): %v", branch, err)
+		}
+		var line string
+		for _, written := range p.lines() {
+			if strings.Contains(written, `"id":"`+request.ID+`"`) {
+				line = written
+			}
+		}
+		switch {
+		case line == "":
+			t.Fatalf("no line of the wire carries the adoption %s", request.ID)
+		case branch != "" && !strings.Contains(line, `"branch":"`+branch+`"`):
+			t.Errorf("the adoption of %s went on the wire as %s, which names no branch %s", branch, line, branch)
+		case branch == "" && strings.Contains(line, `"branch"`):
+			t.Errorf("the adoption of the issue's own working copy went on the wire as %s, want no branch key", line)
+		}
+	}
+}
+
+// The start at the branch is a request the shim answers itself: the frame names the bookmark, the
+// base and the shim's budget, and the answer is what the shim did. A refusal is
+// runtime.ErrStartAtRefused carrying the shim's words and minted runtime.OutcomeStartAtRefused,
+// and so is an older shim's, which forwards the frame to Oh My Pi and gets its unknown-command
+// answer. An answer whose commit is no commit id is no answer to act on, and is not read as a
+// refusal either.
+func TestStartAtBranchAsksTheShimAndReadsItsAnswer(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	conn := h.conn()
+	at := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("e", 40)}
+	from, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	var started runtime.StartedAt
+	start := func() <-chan error {
+		return async(func() error {
+			var err error
+			started, err = conn.StartAtBranch(context.Background(), at, 3*time.Second)
+			return err
+		})
+	}
+
+	result := start()
+	request := p.expect(shimwire.TypeStartAtBranch).(shimwire.StartAtBranch)
+	if request.Bookmark != at.Bookmark || request.Base != at.Base || request.MergedHead != at.MergedHead || request.TimeoutMs != 3000 || request.ID == "" {
+		t.Fatalf("start-at-branch frame = %#v", request)
+	}
+	p.send(shimwire.StartAtBranchResult{ID: request.ID, OK: true, Moved: true, From: from, At: head, BehindBase: true})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatalf("StartAtBranch: %v", err)
+	}
+	if want := (runtime.StartedAt{Moved: true, From: from, At: head, BehindBase: true}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+	}
+
+	for _, answer := range []func(id string) shimwire.Frame{
+		func(id string) shimwire.Frame {
+			return shimwire.StartAtBranchResult{ID: id, Error: "Bookmark legion/ACME-1 is conflicted."}
+		},
+		func(id string) shimwire.Frame {
+			return shimwire.Response{ID: id, Command: shimwire.TypeStartAtBranch, Success: false, Error: "Unknown command: start-at-branch"}
+		},
+	} {
+		result := start()
+		request := p.expect(shimwire.TypeStartAtBranch).(shimwire.StartAtBranch)
+		refusal := answer(request.ID)
+		p.send(refusal)
+		err := awaitResult(t, result)
+		if !errors.Is(err, runtime.ErrStartAtRefused) || runtime.RefusalReason(err) == "" || runtime.RefusalOutcome(err) != runtime.OutcomeStartAtRefused {
+			t.Fatalf("StartAtBranch answered %#v = %v (outcome %q), want runtime.ErrStartAtRefused carrying the far side's words, minted %q",
+				refusal, err, runtime.RefusalOutcome(err), runtime.OutcomeStartAtRefused)
+		}
+	}
+
+	result = start()
+	request = p.expect(shimwire.TypeStartAtBranch).(shimwire.StartAtBranch)
+	p.send(shimwire.StartAtBranchResult{ID: request.ID, OK: true, From: "main", At: head})
+	if err := awaitResult(t, result); err == nil || errors.Is(err, runtime.ErrStartAtRefused) {
+		t.Fatalf("StartAtBranch answered with no commit id = %v, want an error that is no refusal", err)
 	}
 }
 
@@ -1034,12 +1131,12 @@ func TestWorkspaceWorkOfAnOlderShimIsARefusal(t *testing.T) {
 	p := h.connect(testToken)
 	const budget = 5 * time.Minute
 	result := async(func() error {
-		_, err := h.conn().WorkspaceWork(context.Background(), "INFRA-945", budget)
+		_, err := h.conn().WorkspaceWork(context.Background(), "INFRA-945", budget, nil)
 		return err
 	})
 	request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
-	if request.ID == "" || request.Issue != "INFRA-945" || request.TimeoutMs != int(budget.Milliseconds()) {
-		t.Fatalf("the shim received %+v, want the issue and the read's budget", request)
+	if request.ID == "" || request.Issue != "INFRA-945" || request.TimeoutMs != int(budget.Milliseconds()) || request.MergedHeads != nil {
+		t.Fatalf("the shim received %+v, want the issue and the read's budget, and no merged head", request)
 	}
 	p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeWorkspaceWork, Success: false, Error: "Unknown command: workspace-work"})
 	err := awaitResult(t, result)
@@ -1052,6 +1149,44 @@ func TestWorkspaceWorkOfAnOlderShimIsARefusal(t *testing.T) {
 	}
 	if errors.Is(err, runtime.ErrPromptRefused) {
 		t.Fatal("a refused workspace read reads as a refused prompt")
+	}
+}
+
+// The workspace read carries the merged heads the daemon gives it in its frame
+// (shimwire.WorkspaceWork.MergedHeads), in their order, so the shim leaves each and its ancestors
+// out of the work it counts. More heads than the frame's bound is the read's error, the frame's
+// own refusal, and nothing reaches the shim: the next read the shim receives is the one after it.
+// Dropping the heads from the frame, or sending a frame over the bound, fails this test.
+func TestWorkspaceWorkSendsTheMergedHeads(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	const budget = 5 * time.Minute
+	heads := []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}
+
+	over := make([]string, shimwire.MaxWorkspaceWorkMergedHeads+1)
+	for i := range over {
+		over[i] = fmt.Sprintf("%040x", i+1)
+	}
+	if _, err := h.conn().WorkspaceWork(context.Background(), "INFRA-945", budget, over); !errors.Is(err, shimwire.ErrMalformedFrame) {
+		t.Fatalf("a read with %d merged heads = %v, want the frame's own refusal (bound %d)", len(over), err, shimwire.MaxWorkspaceWorkMergedHeads)
+	}
+
+	var work runtime.WorkspaceWork
+	result := async(func() (err error) {
+		work, err = h.conn().WorkspaceWork(context.Background(), "INFRA-945", budget, heads)
+		return err
+	})
+	request := p.expect(shimwire.TypeWorkspaceWork).(shimwire.WorkspaceWork)
+	if !slices.Equal(request.MergedHeads, heads) {
+		t.Fatalf("the shim received merged heads %q, want %q: the frame over the bound reached it, or the heads were dropped", request.MergedHeads, heads)
+	}
+	commit := strings.Repeat("c", 40)
+	p.send(shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: commit, Commits: []string{commit}, Count: 1})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatal(err)
+	}
+	if work.Count != 1 || work.Head != commit {
+		t.Fatalf("the read answered %+v, want the shim's one commit", work)
 	}
 }
 

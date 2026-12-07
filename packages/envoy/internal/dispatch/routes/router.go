@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -48,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -99,15 +101,24 @@ type AppContext struct {
 	// now is the clock the end of /api/v1 is read against on each request (endAPIV1): nil for
 	// time.Now, and a test's own clock where it moves the time past the end.
 	now func() time.Time
+	// rumScript is an inert configuration element for the index shell alone; nil runs no RUM.
+	rumScript []byte
+	// rumIntakeURL is fixed at boot; a zero URL means RUM is off.
+	rumIntakeURL url.URL
 }
 
-// AppContextOptions is the explicit-injection bundle main.go assembles
+// AppContextOptions is the explicit-injection bundle startup_services.go assembles
 // after deciding which storage / config sources to use. The router takes
-// what it's given; selection logic stays in cmd/dispatch/main.go.
+// what it's given; selection logic stays in cmd/dispatch/startup_services.go.
 type AppContextOptions struct {
 	SigningKey auth.SigningKeys
 	WebDistDir string
+	// AssetStore holds the files every dashboard build published (internal/dispatch/dashboard's
+	// Store): the static handler answers a local miss under /assets/ from it, and the API each
+	// build's source maps (api.DepsInput.DashboardAssets, through apiAssets). With none, as in the
+	// Go test rigs, such a miss and every source map are answered 404.
 	AssetStore AssetStore
+	RUM        *RUMConfig
 	// DashboardEntry is the entry chunk of the dashboard build at WebDistDir, which main read
 	// when it published the build (dashboard.Publish); "" when it serves none. See
 	// api.DepsInput.
@@ -182,12 +193,20 @@ type AppContextOptions struct {
 	// Renames is the rename pairs main read once at boot (store.ReadRepoRenames). See
 	// api.DepsInput.
 	Renames refs.Renames
+	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
+	// see api.DepsInput.
+	MergeWindowRepos []string
+	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
+	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
+	MergeWindowQueueCaps mergewindow.QueueCaps
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
 	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE. See api.Deps.LegionStatusScope.
 	LegionStatusScope bool
+	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
+	SearchHedgeAfter time.Duration
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
@@ -269,6 +288,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
 	}
+	// The API reads each build's source maps from the asset store (GET /api/v2/source-maps/{file}),
+	// one key at a time and under a miss of its own (apiAssets); a nil store stays nil, which the API
+	// reads as no store rather than as a store that fails.
+	var dashboardAssets api.DashboardAssets
+	if opts.AssetStore != nil {
+		dashboardAssets = apiAssets{store: opts.AssetStore}
+	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                  opts.Store,
 		Identity:               opts.Identity,
@@ -289,6 +315,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Answerer:               opts.Answerer,
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
+		MergeWindowRepos:       opts.MergeWindowRepos,
+		MergeWindowQueueCaps:   opts.MergeWindowQueueCaps,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubRate:             opts.GitHubRate,
@@ -299,6 +327,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsURL:        opts.AgentSecretsURL,
 		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
 		LegionStatusScope:      opts.LegionStatusScope,
+		SearchHedgeAfter:       opts.SearchHedgeAfter,
 		Files:                  opts.Files,
 		TestHooksEnabled:       opts.TestHooksEnabled,
 		RouteRosterTTL:         opts.RouteRosterTTL,
@@ -311,6 +340,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AnswersLatency:         opts.AnswersLatency,
 		DashboardEntry:         opts.DashboardEntry,
 		BuildCommit:            opts.BuildCommit,
+		QuestionMapETagKeys:    opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
+		DashboardAssets:        dashboardAssets,
 		ParentStatusRule:       opts.ParentStatusRule,
 	})
 	if err != nil {
@@ -321,6 +352,21 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	var eventHead func(context.Context) (int64, error)
 	if apiDeps.Store == nil {
 		eventHead = func(context.Context) (int64, error) { return 0, errNoEventLog }
+	}
+	var rumScript []byte
+	var rumIntakeURL url.URL
+	if opts.RUM != nil {
+		// Marshal escapes HTML-sensitive characters even in this inert script's raw text.
+		data, err := json.Marshal(struct {
+			RUMConfig
+			Proxy string `json:"proxy"`
+		}{RUMConfig: *opts.RUM, Proxy: rumForwardPath})
+		if err != nil {
+			return nil, fmt.Errorf("BuildAppContext: could not encode RUM configuration")
+		}
+		rumScript = append([]byte(`<script id="dispatch-rum-config" type="application/json">`), data...)
+		rumScript = append(rumScript, "</script>\n"...)
+		rumIntakeURL = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: rumIntakePath}
 	}
 	return &AppContext{
 		SigningKey:      opts.SigningKey,
@@ -341,11 +387,31 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		eventHead:       eventHead,
 		lifetime:        opts.Lifetime,
 		apiV1End:        opts.APIV1End,
+		rumScript:       rumScript,
+		rumIntakeURL:    rumIntakeURL,
 	}, nil
 }
 
 // errNoEventLog is what a context built with no Store answers for the event log's head.
 var errNoEventLog = errors.New("this server holds no store, so no event log to read the head of")
+
+// apiAssets is the asset store as the API reads it (api.DashboardAssets): one key at a time, the
+// store's miss (ErrAssetNotFound) answered as the API's own (api.ErrDashboardAssetNotFound). The
+// api package cannot name ErrAssetNotFound: this package imports api, and package dashboard, whose
+// Store answers that miss, imports this package. So each package keeps its one sentinel, and this
+// adapter is where one becomes the other.
+type apiAssets struct {
+	store AssetStore
+}
+
+// DashboardAsset reads key alone from the store.
+func (a apiAssets) DashboardAsset(ctx context.Context, key string) ([]byte, error) {
+	_, content, err := a.store.GetAsset(ctx, []string{key})
+	if errors.Is(err, ErrAssetNotFound) {
+		return nil, api.ErrDashboardAssetNotFound
+	}
+	return content, err
+}
 
 // APIDeps is the API's dependencies that BuildAppContext parsed and New registers the routes
 // with. A pass that does what a route does outside a request (api.RunIssueAskRepair, which
@@ -390,9 +456,10 @@ type router struct {
 // work (api.Background): its Wait returns once every keyed write's handler and every delivery a
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
-// cancelled; its ResumeDeliveries is the delivery sweep's pass the maintenance loop runs
-// (api.RunMaintenanceSweep). The caller's address is resolved outside everything else
-// (resolveClientAddress), so no check reads a request before it.
+// cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
+// publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
+// the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
+// everything else (resolveClientAddress), so no check reads a request before it.
 func New(ctx *AppContext) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
 	r, background := mount(ctx, mux)
@@ -421,6 +488,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
+	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
 	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
@@ -494,11 +562,12 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 // state was used, yet each completes at most once: the callback clears the cookie before anything
 // else, the issuer's authorization code is single-use, and Exchange accepts only an ID token
 // carrying the nonce the cookie bound the sign-in to. An exchange that meets an issuer this
-// process has not discovered (another process started the sign-in), or a token endpoint that
-// cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer:
-// oidc.ErrIssuerUnavailable), is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token
-// endpoint - a 4xx with or without an OAuth error, a 2xx that names an error or holds no token, a
-// 3xx - and every other failure of the sign-in is answered 502.
+// process has not discovered (another process started the sign-in), a token endpoint that
+// cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer), or a
+// key set of the issuer that cannot be read to check the ID token (each oidc.ErrIssuerUnavailable)
+// is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token endpoint - a 4xx with or
+// without an OAuth error, a 2xx that names an error or holds no token, a 3xx - and every other
+// failure of the sign-in is answered 502.
 func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.SignIn == nil {
 		signInUnconfigured(w)
@@ -522,7 +591,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	}
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered or could not answer", "error", err)
+		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", "error", err)
 		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
@@ -662,8 +731,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 
-// login is the signed-in person the request's cookie names, and the caller its access-log line
-// names: the /auth routes and the GitHub proxy resolve their caller here and nowhere else.
+// login resolves the signed-in person for the browser's routes and names them in the access log.
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := r.ctx.Identity.Login(req)
 	if err != nil {
@@ -693,6 +761,11 @@ const unmatchedRoute = "unmatched"
 // because a changed file is written under a new one.
 var assetRoots = []string{"/assets"}
 
+// sourceMapRoots hold the web build's hidden source maps (dist/source-maps), which the static
+// handler never serves: a map is read at GET /api/v2/source-maps/{file}, by a signed-in caller,
+// from the maps every build stored.
+var sourceMapRoots = []string{"/source-maps"}
+
 const (
 	// pageCacheControl makes a browser revalidate a page before it runs it. A page names the
 	// hashed assets of the build that wrote it, and one kept by heuristic freshness from a
@@ -710,6 +783,21 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		// An unknown API path writes its access-log line too, so a client calling a route that
 		// does not exist is visible beside the callers of the routes that do (writeNoRoute).
 		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute)(w, req)
+		return
+	}
+	// No path of the static handler answers a source map, to any caller: a map is read at GET
+	// /api/v2/source-maps/{file} alone. The dist holds source-maps/ beside assets/, and every file
+	// below the dist would otherwise go to whoever asks, so /source-maps and every path below it
+	// are a 404 before any file is looked for. So is every other path whose last element ends in
+	// .map, in any case, before any file or the asset store is looked at: the build writes no map
+	// into dist/assets, but a map left there would be published under assets/ with the build's
+	// assets (dashboard.Publish) and served to anyone, from the dist or from the store, with the
+	// immutable asset's Cache-Control (assetCacheControl). A page of the app is the one exception
+	// (isBrowserRoute): a person's page or an issue's item can end in .map, since a login is an
+	// email and .map is a domain, and the build writes no file under those paths.
+	if isReservedPath(normalized, sourceMapRoots) ||
+		(strings.EqualFold(filepath.Ext(normalized), ".map") && !isBrowserRoute(normalized)) {
+		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
 		return
 	}
 	if r.ctx.WebDistDir == "" {
@@ -731,8 +819,12 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	candidate := filepath.Join(r.ctx.WebDistDir, normalized)
 	info, err := os.Stat(candidate)
 	if err == nil && !info.IsDir() {
+		if normalized == "/index.html" {
+			servePage(w, req, candidate, r.ctx.rumScript)
+			return
+		}
 		if filepath.Ext(candidate) == ".html" {
-			servePage(w, req, candidate)
+			servePage(w, req, candidate, nil)
 			return
 		}
 		if isReservedPath(normalized, assetRoots) {
@@ -760,7 +852,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
 		return
 	}
-	servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"))
+	servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"), r.ctx.rumScript)
 }
 
 // isMissingFile reports whether os.Stat's err means no file is there: the path does not exist,
@@ -966,7 +1058,7 @@ func isReservedPath(normalized string, roots []string) bool {
 // so a revalidation answered by If-Modified-Since could keep one build's page in front of another
 // build's assets. The page carries an ETag of its bytes and no Last-Modified, so a browser holding
 // another build's page, or one cached before this, gets the page this server has.
-func servePage(w http.ResponseWriter, req *http.Request, path string) {
+func servePage(w http.ResponseWriter, req *http.Request, path string, head []byte) {
 	page, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		writeCodeError(w, http.StatusNotFound, "dashboard build not found", codeDashboardNotBuilt)
@@ -976,23 +1068,28 @@ func servePage(w http.ResponseWriter, req *http.Request, path string) {
 		writeCodeError(w, http.StatusInternalServerError, "read failed", codeStaticReadFailed)
 		return
 	}
+	if len(head) != 0 {
+		at := bytes.LastIndex(page, []byte("</head>"))
+		if at < 0 {
+			at = len(page) // The browser also accepts an inert script in a minimal index.
+		}
+		page = slices.Insert(page, at, head...)
+	}
 	w.Header().Set("Content-Type", contentType(path))
 	w.Header().Set("Cache-Control", pageCacheControl)
 	w.Header().Set("ETag", `"`+pageTag(page)+`"`)
 	http.ServeContent(w, req, path, time.Time{}, bytes.NewReader(page))
 }
 
-// pageTag names a page by its bytes: lowercase hex of the first 16 bytes of their SHA-256. It is
-// servePage's ETag value and DashboardBuild's name for the build.
+// pageTag is the first 16 bytes of the page's SHA-256 in lowercase hex, used on the served bytes
+// for revalidation and on the compiled bytes for build identity.
 func pageTag(page []byte) string {
 	sum := sha256.Sum256(page)
 	return hex.EncodeToString(sum[:16])
 }
 
-// DashboardBuild names the dashboard build served from webDistDir (processes.Instance): the
-// pageTag of its index.html, the page every dashboard route answers, so two processes report one
-// build exactly when they answer one page with one ETag. It is "" when there is no dashboard to
-// serve: no directory, no index.html, or one this process cannot read.
+// DashboardBuild names the dashboard build (processes.Instance): the pageTag of the compiled
+// index.html, independent of any runtime configuration. It is "" when there is no readable index.
 func DashboardBuild(webDistDir string) string {
 	if webDistDir == "" {
 		return ""
@@ -1174,20 +1271,22 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // browser says the write is same-origin: so neither another site's page nor a page on one of the
 // server's addresses can write as a person signed in on another. A browser sends the credential
 // with a request another site's page makes: its cookie, or under IAP the IAP cookie, for which IAP
-// adds a valid assertion. A request with an Authorization header is an agent's. At a former
-// address's host, at any port, every such request is refused, whatever its Origin and
+// adds a valid assertion. An Authorization header usually means an agent called the route. At a
+// former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
 // its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
 // Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin.
+// to the socket's own upgrade, which holds it to the page's origin. The RUM forward likewise
+// reads only person identity, so an Authorization header there never skips this guard.
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
-		if !docSocket && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "") ||
-			!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req) {
+		personRoute := docSocket || (req.Method == http.MethodPost && req.URL.Path == rumForwardPath)
+		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "")) ||
+			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
 			next.ServeHTTP(w, req)
 			return
 		}
@@ -1280,7 +1379,8 @@ const (
 	codeSessionFailed = "SESSION_FAILED"
 	// codeDashboardNotBuilt is a dashboard path on a server with no dashboard build to serve.
 	codeDashboardNotBuilt = "DASHBOARD_NOT_BUILT"
-	// codeStaticNotFound is a file path no build holds, here or in the asset store.
+	// codeStaticNotFound is a file path no build holds, here or in the asset store, and every path
+	// below /source-maps, which the static handler never serves (sourceMapRoots).
 	codeStaticNotFound = "STATIC_NOT_FOUND"
 	// codeStaticReadFailed is a dashboard file the filesystem failed to stat or read.
 	codeStaticReadFailed = "STATIC_READ_FAILED"

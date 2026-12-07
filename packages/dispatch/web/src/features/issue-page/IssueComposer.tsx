@@ -17,9 +17,10 @@ import {
   type OutlineNames,
 } from "../conversation/MentionComposer";
 import { type StatementAnchor, sameStatement, saveCommentEdit } from "../conversation/send-request";
-import { AgentName, type AgentStateWords } from "../refs/AgentName";
+import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
+import type { AgentStateWords } from "../refs/SessionName";
 import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,
@@ -134,8 +135,8 @@ const TARGET_STATE_WORDS: AgentStateWords = {
  *  the words the row draws for it, the page's word for a session nobody titled among them, never
  *  its short form (`sessionNames`, decision 548). */
 const PICKER: RefPickerWords = {
-  headings: BOX_PICKER_NAMES.headings,
   instruction: BOX_PICKER_LINES.instruction,
+  kinds: BOX_PICKER_NAMES.kinds,
   label: BOX_PICKER_NAMES.label,
   marks: TARGET_STATE_WORDS,
   parties: BOX_PICKER_LINES.agents,

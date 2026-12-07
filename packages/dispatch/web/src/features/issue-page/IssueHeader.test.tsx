@@ -9,7 +9,7 @@ import {
   test,
 } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), a blur of the window and its focus as the reader comes back, and a key pressed during an IME composition or, as Safari sends it, just after one.
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
@@ -18,7 +18,14 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressAsInputMethod,
+  pressInputMethodKey,
+} from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pickNamed } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifactRecordHandler,
@@ -40,19 +47,21 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { subsetRanges } from "../../fonts/inter/subset-script";
+import { decision } from "../decision-card/decision-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildDispatchReference, DECISIONS_DOCUMENT_SLUG, parseIssuePath } from "../refs/routes";
+import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
+import { decisionsRead } from "./decisions-filter/decisions-fixtures";
 import { LABELS_MEASURE } from "./IssuePropertiesRow";
 import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
@@ -122,6 +131,7 @@ const issue = {
   route: null,
   repo: null,
   resolved_repo: null,
+  due_date: null,
   status: "todo",
   priority: null,
   priority_from: null,
@@ -344,38 +354,28 @@ test("the header hides whose turn when the server sent open asks without waiting
   }
 });
 
-// The count reads the reader's login, the decisions, the coverage, the comments and the decisions
-// document's blocks, under the keys the outline reads them by, and a root issue's header reads the
-// projects for its gated steps, under the key the shell's sidebar reads them by. The header mounts
-// again each time the reader comes back to the issue's page, and under the app's `staleTime` a
-// read is stale 30 s after it answered (`main.tsx`), each observer judging it by its own options:
-// read with the app's defaults, the header mounted again past that would send all six and the
-// projects read again, although the feed's events keep them fresh (decision 180).
+// The count reads Dashboard's reads (`useWaitingItems`): the reader's login, the decisions, the
+// coverage, the comments of each document a decision's block stands in, the open asks and the
+// reader's unread threads, and a root issue's header reads the projects for its gated steps, under
+// the key the shell's sidebar reads them by. The header mounts again each time the reader comes
+// back to the issue's page, and under the app's `staleTime` a read is stale 30 s after it answered
+// (`main.tsx`), each observer judging it by its own options: read with the app's defaults, the
+// header mounted again past that would send all six and the projects read again, although the
+// feed's events keep them fresh (decision 180).
 test("the header mounted again past 30 s sends none of its count's reads, nor the projects read, again", async () => {
-  const decisionsDocument = {
-    ...issue.artifacts[0],
-    id: "artifact-decisions",
-    name: "decisions.md",
-    primary: false,
-    ref_key: `CORE-1/${DECISIONS_DOCUMENT_SLUG}`,
-    slug: DECISIONS_DOCUMENT_SLUG,
-  };
-  const restore = stubHeader({ ...issue, artifacts: [...issue.artifacts, decisionsDocument] });
+  const restore = stubHeader(issue);
   // The issue's own read keeps the app's 30 s, so the header mounted again reads it again: that is
   // what says the mount came past the age the six and the projects read would go stale at.
   const getIssue = spyOn(api, "getIssue");
   // The count's reads are Dashboard's (`useWaitingItems`, dispatch://INFRA-5702/spec#b-r-header-count):
-  // the login and the decisions answered here, and the coverage, the decisions document's
-  // comments, the open asks and the reader's unread threads by what the file and the suite
-  // already answer them with. The decisions name the issue's decisions document, so its comments
-  // are read, and no blocks are.
+  // the login and the decisions answered here, and the coverage, the comments of the document the
+  // decision stands in (the spec), the open asks and the reader's unread threads by what the file
+  // and the suite already answer them with. No blocks are read.
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: buildDispatchReference({ key: "CORE-1", kind: "decisions" }),
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(
+      decisionsRead([decision("d1")], issue.artifacts[0])
+    ),
     spyOn(api, "getIssueCoverage"),
     spyOn(api, "listComments"),
     spyOn(api, "listIssueAsks"),
@@ -599,7 +599,6 @@ test("the count draws no control where nothing waits", async () => {
     restore();
   }
 });
-
 test("the header keeps state actions available while approval awaits", async () => {
   // The request waits on the reader, so its chip carries Approve in the header.
   const restore = stubHeader({
@@ -624,7 +623,7 @@ test("the header keeps state actions available while approval awaits", async () 
     const stateActions = screen.getByTestId("issue-state-actions");
     expect(within(stateActions).getByRole("combobox", { name: "Status" })).not.toBeNull();
     expect(
-      within(stateActions).getByRole("combobox", { name: "Priority of CORE-1" })
+      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
@@ -650,7 +649,7 @@ test("the header draws a gated root issue's steps where the header's one chip sa
   });
   const gated: Project = {
     created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
+    gated_steps: ["criteria", "spec"],
     open_asks: 0,
     key: "CORE",
     name: "Core",
@@ -668,12 +667,12 @@ test("the header draws a gated root issue's steps where the header's one chip sa
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
     // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
-    // The two steps nobody has written say so, rather than borrowing the spec's state.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    // The step nobody has written says so, rather than borrowing the spec's state.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     // The steps take the chip's place when one of them holds the primary document: the row
     // draws one approval area, not both, so it carries one pair of controls.
     expect(
@@ -693,7 +692,7 @@ test("the header draws the steps of a root whose parent is in another project", 
   const restore = stubHeader({ ...issue, parent: "OTHR-6" });
   const gated: Project = {
     created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
+    gated_steps: ["criteria", "spec"],
     open_asks: 0,
     key: "CORE",
     name: "Core",
@@ -710,7 +709,7 @@ test("the header draws the steps of a root whose parent is in another project", 
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -729,11 +728,11 @@ test("the header keeps the primary document's chip when no gated step reviews it
     ],
     open_asks: [approvalAsk()],
   });
-  // A deployment may gate the decisions and the Verification document and not the spec; the
-  // spec still has an approval to answer, and only the header's own chip can answer it.
+  // A deployment may gate the Verification document and not the spec; the spec still has an
+  // approval to answer, and only the header's own chip can answer it.
   const gated: Project = {
     created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria"],
+    gated_steps: ["criteria"],
     open_asks: 0,
     key: "CORE",
     name: "Core",
@@ -750,9 +749,9 @@ test("the header keeps the primary document's chip when no gated step reviews it
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria"]);
-    // Neither step holds the primary document, so neither carries its state or its actions.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    ).toEqual(["criteria"]);
+    // The step holds no primary document, so it carries neither its state nor its actions.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
     // The primary document's own chip stays in the state row, with both of its controls.
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
@@ -3063,13 +3062,7 @@ test.each([
 
     try {
       const { editor, heading } = await editTitle(user, "Review the plan");
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(
-        editor,
-        mark === "isComposing"
-          ? { isComposing: true, key }
-          : { isComposing: false, key, keyCode: 229 }
-      );
+      pressInputMethodKey(editor, key, mark === "isComposing" ? COMPOSING : KEY_CODE_229);
       expect(editor).toBeInTheDocument();
       expect(editor).toHaveValue("Review the plan");
       expect(editor).toHaveFocus();
@@ -3205,6 +3198,45 @@ test("the actions group closes once a focus moved by code goes to a control outs
     act(() => status.focus());
     expect(status).toHaveFocus();
     expect(group.contains(document.activeElement)).toBe(false);
+    await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+// Safari focuses no button a press lands on, so the group can be open with the focus on no
+// control, and a key then puts the focus in a field outside it without closing it: `e` opens the
+// title's editor. A reader typing Chinese, Japanese or Korean there drops a candidate with Escape:
+// that Escape is the input method's, marked `isComposing`, or sent unmarked with keyCode 229 after
+// the composition's end, as Safari sends it (WebKit bug 165004), and the group stays open with the
+// focus in the editor. A plain Escape after it closes the group.
+test("an input method's Escape in the title's editor leaves the actions group open, and a plain Escape closes it", async () => {
+  const user = userEvent.setup();
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const { control, first } = await openIssueActionsByKey(user);
+    // The focus falls to no control, as a press on the control leaves it in Safari.
+    act(() => first.blur());
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("e");
+    const editor = await screen.findByRole("textbox", { name: "Issue title" });
+    await waitFor(() => expect(editor).toHaveFocus());
+    expect(control, "the title's editor closed the group").toHaveAttribute("aria-expanded", "true");
+
+    expect(
+      pressAsInputMethod(editor, "Escape", {
+        beforePlain: () => {
+          expect(control, "an input method's Escape closed the group").toHaveAttribute(
+            "aria-expanded",
+            "true"
+          );
+          expect(editor, "an input method's Escape took the focus from the editor").toHaveFocus();
+        },
+      })
+    ).toEqual({ composing: true, plain: false, safari: true });
     await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
   } finally {
     view.unmount();
@@ -3369,7 +3401,7 @@ test("the header links the issue's pull request by its number and its state", as
       expect(link).toHaveAttribute("href", url);
       expect(link).toHaveTextContent(`#5545`);
       expect(link).toHaveTextContent(word);
-      const assignee = within(line).getByRole("combobox", { name: "Assignee of CORE-1" });
+      const assignee = within(line).getByRole("button", { name: pickNamed("Assignee of CORE-1") });
       const progress = within(line).getByTestId("issue-progress-children");
       const count = within(line).getByTestId("issue-whose-turn");
       expect(
@@ -3412,7 +3444,7 @@ const LOWER_LINE = "shadow-[0_1px_0_var(--color-page-line)]";
 
 /** The class the title block draws that line and the soft shadow under it with. */
 const LINE_AND_SOFT_SHADOW =
-  "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_rgba(28,25,23,0.06)]";
+  "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]";
 
 /** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
 function placePage(y: number): void {

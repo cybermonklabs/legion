@@ -40,7 +40,7 @@ type awaitingDispatch struct {
 	afters   []int64
 }
 
-func (d *awaitingDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *awaitingDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return d.issue, nil
 }
 func (d *awaitingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
@@ -166,7 +166,11 @@ func bootCatchUp(t *testing.T, w *workflowRuntime) error {
 	if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.holdForCatchUp(context.Background(), tx) }); err != nil {
 		t.Fatalf("hold the roots to catch up: %v", err)
 	}
-	return w.catchUpAwaiting(context.Background())
+	if err := w.catchUpAwaiting(context.Background()); err != nil {
+		return err
+	}
+	drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.engine, w.admission)
+	return nil
 }
 
 // seedRecord runs put in a transaction of its own.
@@ -295,7 +299,7 @@ type catchUpRefuser struct {
 	reads  int
 }
 
-func (d *catchUpRefuser) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *catchUpRefuser) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	if key == "CAPTURE-1" {
 		d.reads++
 		return dispatch.Issue{}, &dispatch.Error{Status: d.status, Message: http.StatusText(d.status)}
@@ -605,7 +609,7 @@ type slowFirstRoot struct {
 	asked   []string
 }
 
-func (d *slowFirstRoot) GetIssue(ctx context.Context, key string) (dispatch.Issue, error) {
+func (d *slowFirstRoot) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
 	d.asked = append(d.asked, key)
 	if key == "CAPTURE-1" && !d.stalled {
 		d.stalled = true
@@ -1309,10 +1313,8 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 		// Generation 1 was caught up through 10 at some boot.
 		return records.SetCaughtUp(ctx, tx, root.Key, 10)
 	})
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "reopen", intake.DispatchIssue{Key: "CAPTURE-100", ResolvedRepo: "acme/widgets",
-		Seq: readmittedAt, Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, w.handlers...); err != nil {
-		t.Fatalf("reopen the root: %v", err)
-	}
+	applyFact(t, pool, "dispatch", "reopen", intake.DispatchIssue{Key: "CAPTURE-100", ResolvedRepo: "acme/widgets",
+		Seq: readmittedAt, Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, w.handlers...)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		got, err := records.Issue(ctx, tx, "CAPTURE-100")
 		if err != nil {

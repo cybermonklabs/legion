@@ -1,0 +1,11 @@
+{
+  "routes": [
+    {
+      "match": "^gh ",
+      "status": 404,
+      "stdout": { "message": "Not Found", "status": "404" },
+      "stderr": "gh: Not Found (HTTP 404)\n",
+      "exit": 1
+    }
+  ]
+}

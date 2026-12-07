@@ -276,7 +276,8 @@ export function withLeftOut(
   wholeJson: boolean
 ): DispatchToolResult {
   if (cut === undefined) return result;
+  const line = cut.line();
   return wholeJson
-    ? { ...result, warnings: [...(result.warnings ?? []), cut.line()] }
-    : { ...result, text: `${cut.line()}\n${result.text}` };
+    ? { ...result, warnings: [...(result.warnings ?? []), line] }
+    : { ...result, text: `${line}\n${result.text}` };
 }

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import { checkboxAccent, textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/classes";
+import { checkboxAccent } from "../../theme/classes";
+import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { useIssuePageChoice } from "./choice";
 
 /** Settings' Preview section: the one control that turns the new issue page on or off for the

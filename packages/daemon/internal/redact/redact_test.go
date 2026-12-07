@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -284,6 +285,81 @@ var urlCredentialsCases = []struct {
 		text: "https://h.example/p?a=file:///a.js?mtime=1&token=" + planted + " done",
 		want: "https://h.example/p done",
 	},
+	{
+		// A refusal of a plan quotes a pinned need with the comma of its sentence after it: the
+		// pin's "@" is the reference's one "@" past its host, in its fragment, and stays.
+		name: "a Dispatch reference pinned in its fragment keeps its pin",
+		text: "task d needs dispatch://ACME-2/artifact/plan-md#b-a@v2, which names another issue",
+		want: "task d needs dispatch://ACME-2/artifact/plan-md#b-a@v2, which names another issue",
+	},
+	{
+		name: "a Dispatch reference pinned in its path keeps its pin",
+		text: "see dispatch://CORE-1/artifact/design-md@v12.",
+		want: "see dispatch://CORE-1/artifact/design-md@v12.",
+	},
+	{
+		// A credential holding a "/" written as the user of a dispatch: URL: what follows its "@"
+		// is a host, not a pin.
+		name: "a Dispatch reference with a host after its @ takes the mark",
+		text: "dispatch://CORE-1/" + planted + "@host.example/x",
+		want: "dispatch://" + URLWithCredentials,
+	},
+	{
+		name: "a Dispatch reference with two @ past its host takes the mark",
+		text: "dispatch://CORE-1/spec#b-" + planted + "@v2@v3",
+		want: "dispatch://" + URLWithCredentials,
+	},
+	{
+		name: "a Dispatch reference whose @ is in its query takes the mark",
+		text: "dispatch://CORE-1/spec?" + planted + "@v2",
+		want: "dispatch://" + URLWithCredentials,
+	},
+	{
+		name: "a version with a leading zero is no pin",
+		text: "dispatch://CORE-1/spec#b-" + planted + "@v02",
+		want: "dispatch://" + URLWithCredentials,
+	},
+	{
+		name: "a pin followed by a word takes the mark",
+		text: "dispatch://CORE-1/spec#b-x@v2" + planted + " end",
+		want: "dispatch://" + URLWithCredentials + " end",
+	},
+	{
+		name: "a pin on another scheme is no pin",
+		text: "dial https://" + planted + "/x@v2 refused",
+		want: "dial https://" + URLWithCredentials + " refused",
+	},
+	{
+		// Dispatch reads `dispatch://` in lower case alone.
+		name: "DISPATCH in upper case is no Dispatch reference",
+		text: "DISPATCH://CORE-1/spec#b-" + planted + "@v2",
+		want: "DISPATCH://" + URLWithCredentials,
+	},
+	{
+		name: "a scheme that ends in dispatch is another scheme",
+		text: "xdispatch://CORE-1/spec#b-" + planted + "@v2",
+		want: "xdispatch://" + URLWithCredentials,
+	},
+	{
+		// The pin leaves the reference whole past its authority, and its userinfo is written as
+		// the mark as any other.
+		name: "a Dispatch reference's userinfo takes the mark, and its pin stays",
+		text: "dispatch://" + plantedUserinfo + "@CORE-1/spec#b-x@v2",
+		want: "dispatch://" + URLWithCredentials + "/spec#b-x@v2",
+	},
+	{
+		// The "@" of the pin is past the https URL's host, which is no Dispatch reference.
+		name: "a pinned Dispatch reference in another URL's path marks that URL",
+		text: "https://h.example/see/dispatch://CORE-1/spec#b-x@v2 then",
+		want: "https://" + URLWithCredentials + " then",
+	},
+	{
+		// The pinned reference is a URL of its own in the path of a file URL of this machine,
+		// whose "@" past its host is the pin's, in its path: both stay whole.
+		name: "a pinned Dispatch reference in a local file URL's path",
+		text: "file:///notes/dispatch://CORE-1/artifact/notes-md@v3 end",
+		want: "file:///notes/dispatch://CORE-1/artifact/notes-md@v3 end",
+	},
 }
 
 // HostShown writes a URL's host as the mark in an error that names it, and prints no error for a
@@ -391,6 +467,11 @@ func TestURLCredentialsRemovesTheQueryAndTheUserinfoOfEveryURL(t *testing.T) {
 // schemeRunes are the characters a scheme holds, for urlCredentialsQuadratic's own reading of it.
 const schemeRunes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-."
 
+// pinTail is what follows the "@" of a pinned Dispatch reference up to the URL's end, for
+// urlCredentialsQuadratic's own reading of it: "v", a version from 1 with no leading zero, and
+// the punctuation Dispatch drops from the end of a reference written in prose.
+var pinTail = regexp.MustCompile(`^v[1-9][0-9]*[.,;:!?*_~)]*$`)
+
 // urlCredentialsQuadratic is URLCredentials as it was before it kept its searches: the same rule,
 // which for each "://" searches again to the URL's end, three times, so a run of "://" that
 // nothing ends (`a://a://…`) takes it time quadratic in the run's length. It is kept as the
@@ -442,7 +523,13 @@ func urlCredentialsQuadratic(text string) string {
 		pathEnd := host + orLen(strings.IndexAny(text[host:end], "?#"), end-host)
 		local := strings.EqualFold(scheme, "file") && (authority == "" || strings.EqualFold(authority, "localhost")) &&
 			strings.IndexByte(text[pathEnd:end], '@') < 0
-		if strings.IndexByte(text[host:end], '@') >= 0 && !local {
+		// A Dispatch reference whose one "@" past its host stands in its path or its fragment,
+		// with a pin and the end of a sentence after it.
+		fragmentAt := host + orLen(strings.IndexByte(text[host:end], '#'), end-host)
+		pin := host + strings.LastIndexByte(text[host:end], '@')
+		pinned := scheme == "dispatch" && strings.Count(text[host:end], "@") == 1 &&
+			(pin < pathEnd || pin > fragmentAt) && pinTail.MatchString(text[pin+1:end])
+		if strings.IndexByte(text[host:end], '@') >= 0 && !local && !pinned {
 			replace(at, end, URLWithCredentials)
 			at = end
 			query = -1
@@ -477,7 +564,7 @@ func TestURLCredentialsGivesWhatTheRuleAsFirstWrittenGives(t *testing.T) {
 	for _, tc := range urlCredentialsCases {
 		texts = append(texts, tc.text)
 	}
-	pieces := []string{"https", "file", "FILE", "localhost", "9", "@", ":", "/", "?", "#", "=", " ", "\u00a0", `"`, "'", "`", "<", ">", "é", "\xff"}
+	pieces := []string{"https", "file", "FILE", "localhost", "9", "@", ":", "/", "?", "#", "=", " ", "\u00a0", `"`, "'", "`", "<", ">", "é", "\xff", "dispatch", "v", ","}
 	random := rand.New(rand.NewPCG(4193, 4463))
 	for range 5000 {
 		some := []string{"a", "://"}
@@ -506,22 +593,31 @@ func TestURLCredentialsGivesWhatTheRuleAsFirstWrittenGives(t *testing.T) {
 // The rule's time grows as its text's length does, not as its square. A line of "a://" repeated
 // is the rule as first written at its worst (urlCredentialsQuadratic searched to the line's end
 // again for each "://"): on 1 MiB of it, a rule linear in the length returns in tens of
-// milliseconds, and that one took about 15 minutes. The run is held to a deadline of 30 s, far
-// from both, rather than to a ratio of the times of two lengths: a machine under load moves such
-// a ratio for a correct rule as well, and a quadratic rule would run past go test's 10-minute
-// timeout before any ratio was read, where the deadline fails it in 30 s.
+// milliseconds, and that one took about 15 minutes. A line of Dispatch references that one pin of
+// a long version ends is at its worst a rule that reads the pin again for each reference: on
+// 4 MiB of it, half references and half the pin's digits, that rule ran past the deadline. Each
+// line is held to a deadline of 30 s, far from both, rather than to a ratio of the times of two
+// lengths: a machine under load moves such a ratio for a correct rule as well, and a quadratic
+// rule would run past go test's 10-minute timeout before any ratio was read, where the deadline
+// fails it in 30 s.
 func TestURLCredentialsTakesTimeLinearInTheTextsLength(t *testing.T) {
 	const deadline = 30 * time.Second
-	line := strings.Repeat("a://", (1<<20)/len("a://"))
-	done := make(chan string, 1)
-	go func() { done <- URLCredentials(line) }()
-	select {
-	case got := <-done:
-		if got != line {
-			t.Fatalf("URLCredentials changed a line of a:// repeated, which holds no credential, to one of %d bytes", len(got))
-		}
-	case <-time.After(deadline):
-		t.Fatalf("URLCredentials of 1 MiB of a:// did not return within %v; a rule linear in the length takes tens of milliseconds", deadline)
+	for _, line := range []struct{ name, text string }{
+		{"1 MiB of a://", strings.Repeat("a://", (1<<20)/len("a://"))},
+		{"4 MiB of Dispatch references that one pin ends", strings.Repeat("dispatch://A/", (1<<21)/len("dispatch://A/")) + "x@v1" + strings.Repeat("1", 1<<21)},
+	} {
+		t.Run(line.name, func(t *testing.T) {
+			done := make(chan string, 1)
+			go func() { done <- URLCredentials(line.text) }()
+			select {
+			case got := <-done:
+				if got != line.text {
+					t.Fatalf("URLCredentials changed a line of %s, which holds no credential, to one of %d bytes", line.name, len(got))
+				}
+			case <-time.After(deadline):
+				t.Fatalf("URLCredentials of a line of %s did not return within %v; a rule linear in the length takes tens of milliseconds", line.name, deadline)
+			}
+		})
 	}
 }
 

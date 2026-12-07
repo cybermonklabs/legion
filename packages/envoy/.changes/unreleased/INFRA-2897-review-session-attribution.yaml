@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Document review requests accept the optional session actor on both v1 routes and the v2
+  route, as ask answers already do. A personal token's review records the supplied session
+  beside the authenticated person without marking that session proven. A session proved
+  by the credential cannot be replaced by a supplied session. Direct browser reviews
+  remain the person's own act, with no agent attached.
+time: 2026-11-30T22:09:40Z
+custom:
+  Issue: INFRA-2897

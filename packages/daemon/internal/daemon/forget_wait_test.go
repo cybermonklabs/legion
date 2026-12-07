@@ -160,8 +160,8 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			}
 			clock = clock.Add(time.Hour)
 		}
-		step() // the failure is seen, and the first retry is due
-		step() // the retry is held: the listener names the session
+		step()
+		step()
 		if held := lineOf(logs.String(), "waits for the Envoy listener to free its role"); len(held) != 1 {
 			t.Fatalf("the held retry was logged %d times, want once:\n%s", len(held), logs.String())
 		}
@@ -178,7 +178,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		if state := m.Claim().State; state != supervise.StateFailed {
 			t.Fatalf("after the admitted retry's failed launch the controller is %s, want failed: the row needs the claim failed again", state)
 		}
-		step() // the next retry
+		step()
 		retries := lineOf(logs.String(), "controller: retrying the daemon's controller")
 		if len(retries) != 3 {
 			t.Fatalf("the retries' Warn lines are %q, want three", retries)

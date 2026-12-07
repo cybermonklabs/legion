@@ -1,8 +1,8 @@
 import { beforeAll, expect, jest, test } from "bun:test";
 import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
@@ -200,6 +200,21 @@ test("VersionView renders the version read-only with the highlighted quote focus
     expect(editors[0]?.root.textContent).toBe("Read the current specification");
     expect(markedText(editors[0]?.documentJSON, "proofComment")).toEqual(["current"]);
     expect(editors[0]?.options.awareness).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("VersionView reveals the editor's root once the past version is drawn", async () => {
+  const { editors, view } = renderVersionView({
+    highlight: undefined,
+    markdown: "Read the past specification",
+  });
+
+  try {
+    await waitFor(() => expect(editors[0]?.documentJSON).toBeDefined());
+    expect(editors[0]?.revealed).toBe(true);
+    expect(editors[0]?.root.style.display).not.toBe("none");
   } finally {
     view.unmount();
   }

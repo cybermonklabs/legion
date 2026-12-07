@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `legion` tool's `sign_off`, `retry_or_escalate` and `request_backward_move` operations accept an optional `task` parameter naming the task of the issue's plan the call is of (daemon API contract entry `20261130093045`, `owner-acts-task`), omitting it from the request when absent and refusing a blank value before minting a grant or posting to the daemon.
+time: 2026-12-03T04:32:38Z
+custom:
+    Issue: INFRA-4113

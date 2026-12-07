@@ -16,8 +16,9 @@ import {
   subjectStateWords,
 } from "@legion/contracts";
 import { actorText } from "../actor-text";
-import { printableStrings } from "../runner-log";
+import { ESCAPED, hex } from "../runner-log";
 import { leftOutAt, orLeftOut } from "./as-of";
+import { lengthOfFirst } from "./observed-text";
 
 // check-results.ts is what `dispatch results --issue` prints: each check of an issue's
 // Verification document, what Dispatch compared its results with, whether a pass of it stands,
@@ -27,6 +28,23 @@ import { leftOutAt, orLeftOut } from "./as-of";
  *  who wants the gate alone on an issue holding hundreds of results reads this much of a reading
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
+
+/** Escapes, in one printed line, each character `printable` escapes (`ESCAPED`: the control,
+ *  format and separator characters and each lone surrogate): `\n` as `\n`, a point of the basic
+ *  plane as `\uXXXX` and one past it as `\u{X…}`; and, as `printable` does, the `[` of every `##[`
+ *  as `\x5b`. `formatCheckResults` runs it over each line it assembles and the issue key it names,
+ *  and `formatNoVerificationDocument` over the issue key it names, so no stored field starts a
+ *  line, emits terminal escapes, reorders how its line shows, holds a control, format or
+ *  separator character a reader cannot see, or names a runner's workflow command. */
+function escapeLineText(text: string): string {
+  return text
+    .replace(ESCAPED, (character) => {
+      if (character === "\n") return "\\n";
+      const point = character.codePointAt(0) ?? 0;
+      return point > 0xffff ? `\\u{${point.toString(16)}}` : `\\u${hex(point, 4)}`;
+    })
+    .replaceAll("##[", "##\\x5b");
+}
 
 /** The reasons a check compared its results with nothing or a result's commit cannot be placed,
  *  in words a reader acts on. The check's set types this map and answers both. Each takes the
@@ -327,8 +345,9 @@ function readingLine(result: CheckResult, brief: boolean, indent = "    "): stri
   const observed = result.observed;
   if (observed === "") return `${indent}The role recorded no reading.`;
   const cut = brief && result.commit_stands?.answer !== "at_basis";
-  if (cut && observed.length > BRIEF_READING_CHARACTERS) {
-    return `${indent}Reading: ${observed.slice(0, BRIEF_READING_CHARACTERS)}… (result ${result.id})`;
+  const end = cut ? lengthOfFirst(observed, BRIEF_READING_CHARACTERS) : undefined;
+  if (end !== undefined) {
+    return `${indent}Reading: ${observed.slice(0, end)}… (result ${result.id})`;
   }
   return `${indent}Reading: ${observed}`;
 }
@@ -386,16 +405,24 @@ function resultLines(
  *  under the pass line instead, and so does no issue with no pull request head (`no_head`), which
  *  has no body to write it in. Then the run's reading: its conclusion, output and URL. The
  *  results derived at the other heads follow, in the order the API serves them, as a recorded
- *  result prints (`resultLines`). */
+ *  result prints (`resultLines`). In a read at a commit (`at`), `ci` is the read at that commit,
+ *  and the line is the result that read derived (`ci.result`), or that read's reason for none: a
+ *  result derived at another head is never the line's answer at that commit. */
 function ciCheckLines(
   check: CheckBlock,
   ci: CheckCI,
   pass: CheckPassStands,
-  brief: boolean
+  brief: boolean,
+  at: string | undefined
 ): string[] {
   const results = check.results ?? [];
   const subjects = pass.subjects ?? [];
-  const derived = derivedResult(ci, results);
+  const derived =
+    at === undefined
+      ? derivedResult(ci, results)
+      : ci.result === undefined
+        ? undefined
+        : results.find((result) => result.id === ci.result);
   const others = results.filter((result) => result !== derived);
   const recorded = others.flatMap((result) => resultLines(check, result, brief, undefined));
   const passStandsLine = `  ${passStandsText(check, pass)}.`;
@@ -438,16 +465,18 @@ function ciCheckLines(
  *  reader judges the results themselves. A server that predates the answer answers so. A read at
  *  a cut (`asOf`) reads nothing from GitHub, so it leaves out what each check is compared with and
  *  whether a pass of it stands, and the head line says both are left out; a check CI proves reads
- *  as any other, its derived result left out. */
+ *  as any other, its derived result left out. `at` is the commit a read at a commit names
+ *  (`--at`). */
 function checkLines(
   check: CheckBlock,
   brief: boolean,
   asOf: string | undefined,
+  at: string | undefined,
   repository?: string
 ): string[] {
   const pass = check.pass_stands;
   if (pass !== undefined && check.ci !== undefined) {
-    return ciCheckLines(check, check.ci, pass, brief);
+    return ciCheckLines(check, check.ci, pass, brief, at);
   }
   const bases = check.compared_with ?? [];
   const reason = check.compared_nothing;
@@ -497,36 +526,46 @@ function checkLines(
  *  what is compared.
  *  `repositories` names each check owner's repository, by issue key, where a check's answer names
  *  it and its bases do not (`resultsCommand`, issues.ts). At a cut (`asOf`) what GitHub and the
- *  deploys say now is left out.
+ *  deploys say now is left out. `at` is the commit the read named (`--at`), at which a check CI
+ *  proves is read.
  *
  *  Every string of the answer is text this command did not write: a CI run's output, a role's
- *  reading, a check's words, a reason. Each is read as runnerlog.Printable writes it
- *  (`printableStrings`, runner-log.ts), so it prints inside a line of this command's own, its
- *  line breaks as `\n`, and no line it prints holds a "##[": no text from outside starts a line,
- *  and none reads as a line this command wrote, such as a check's head line or its
- *  `A pass stands:` line. */
+ *  reading, a check's words, a reason. Each line this prints is escaped whole (`escapeLineText`),
+ *  so such text prints inside a line of this command's own, its line breaks as `\n`, and no line
+ *  it prints holds a "##[": no text from outside starts a line, and none reads as a line this
+ *  command wrote, such as a check's head line or its `A pass stands:` line. */
 export function formatCheckResults(
-  answer: IssueCheckResults,
+  results: IssueCheckResults,
   {
     brief = false,
     repositories,
     asOf,
+    at,
   }: {
     brief?: boolean;
     repositories?: Readonly<Record<string, string>>;
     asOf?: string | undefined;
+    at?: string | undefined;
   } = {}
 ): string {
-  const results = printableStrings(answer);
   if (results.verification_artifact_id === "") {
-    return `${results.issue} has no Verification document, so it has no checks. Write one (verification.md) with a check block per thing that must be proved.`;
+    return formatNoVerificationDocument(results.issue);
   }
   const checks = results.checks ?? [];
+  const issue = escapeLineText(results.issue);
   if (checks.length === 0) {
-    return `${results.issue}'s Verification document holds no check blocks.`;
+    return `${issue}'s Verification document holds no check blocks.`;
   }
   const blocks = checks.map((check) =>
-    checkLines(check, brief, asOf, repositories?.[check.issue_key]).join("\n")
+    checkLines(check, brief, asOf, at, repositories?.[check.issue_key])
+      .map(escapeLineText)
+      .join("\n")
   );
-  return [`Checks of ${results.issue}:`, ...blocks].join("\n\n");
+  return [`Checks of ${issue}:`, ...blocks].join("\n\n");
+}
+
+/** What `dispatch results` prints for an issue with no Verification document: that it has no
+ *  checks, and the document that would hold them. */
+function formatNoVerificationDocument(issue: string): string {
+  return `${escapeLineText(issue)} has no Verification document, so it has no checks. Write one (verification.md) with a check block per thing that must be proved.`;
 }

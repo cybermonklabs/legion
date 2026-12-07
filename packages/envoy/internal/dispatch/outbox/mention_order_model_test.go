@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // The mention-copy order model: every interleaving, within small bounds, of one issue's events,
@@ -871,9 +872,7 @@ func (r moRow) String() string {
 // anywhere. Every counterexample is carried on until s1 takes the event the copy passed
 // (moRow.unobserved).
 func TestTheMentionCopyOrderModel(t *testing.T) {
-	quiet := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	t.Cleanup(func() { slog.SetDefault(quiet) })
+	logtest.SetDefault(t, slog.NewTextHandler(io.Discard, nil))
 	scenarios := moScenarios()
 	t.Logf("full model (ENVOY_MENTION_ORDER_MODEL=full): %v; %d scenarios", moFull(), len(scenarios))
 	t.Logf("| rule | publishers | failed sends | scenarios | states | copies that passed an earlier event | copies that never went |")

@@ -112,7 +112,6 @@ type schemaAdmissions struct {
 	sockets map[*schemaAdmission]struct{}
 }
 
-// admit records admission, once authorize has decided it, until its socket's ServeHTTP removes it.
 func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -122,18 +121,12 @@ func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 	a.sockets[admission] = struct{}{}
 }
 
-// remove forgets admission, once its socket has ended. Removing one already forgotten, or one no
-// authorize ever recorded, does nothing.
 func (a *schemaAdmissions) remove(admission *schemaAdmission) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.sockets, admission)
 }
 
-// writable is the answer to a token asked of the socket admission belongs to: read-write only when
-// that socket was admitted writable, no re-check has revoked it, and the room and token asked
-// about are the ones it was admitted with. Every other case is read-only: a context carrying no
-// admission, a socket whose page presented another token, a socket a re-check has closed.
 func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token string) bool {
 	if admission == nil {
 		return false

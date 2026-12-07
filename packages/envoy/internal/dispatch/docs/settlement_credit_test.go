@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,9 +52,10 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterAReopen(t *testi
 // process restart between the close and the reopen, where the old service's room state is
 // unavailable. The restarted service's resumption settles the document on the closed issue, unless
 // the old service's shutdown drain already did: either way the block gets no ask, the version
-// shows it resolved, and doc_ask_block_authors keeps its author (reconcileAskBlocks). The reopen
-// marks the document owed (MarkReopenOwedAskDocuments), and the resumption after it opens the
-// block's ask, credited to that recorded author.
+// holds it with no state, as a fleet of one build saves an ask block that has no ask, and
+// doc_ask_block_authors keeps its author (reconcileAskBlocks). The reopen marks the
+// document owed (MarkReopenOwedAskDocuments), and the resumption after it opens the block's ask,
+// credited to that recorded author.
 func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -83,9 +85,9 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 	if asks := asksOn(t, restarted, artifactID); asks != 0 {
 		t.Fatalf("the closed issue's settlement left %d asks on the document, want none while the issue is closed", asks)
 	}
-	const resolved = `#closing-ask urgency="med" multiple="false" state="resolved"`
-	if _, markdown, _ := latestDocumentVersion(t, restarted.store, artifactID); !strings.Contains(markdown, resolved) {
-		t.Fatalf("the closed issue's settlement left the latest version reading:\n%s\nwant the block saved resolved: %s", markdown, resolved)
+	const saved = `:::ask{#closing-ask urgency="med" multiple="false"}` + "\n"
+	if _, markdown, _ := latestDocumentVersion(t, restarted.store, artifactID); !strings.Contains(markdown, saved) {
+		t.Fatalf("the closed issue's settlement left the latest version reading:\n%s\nwant the block saved with no state: %s", markdown, saved)
 	}
 	if recorded := recordedAskAuthors(t, restarted.store, artifactID); recorded["closing-ask"] != actor {
 		t.Fatalf("doc_ask_block_authors after the closed issue's settlement = %+v, want closing-ask recorded as %+v", recorded, actor)
@@ -809,18 +811,23 @@ func newTestServiceInstance(t *testing.T, database *store.Store) (*Service, *htt
 	return newTestServiceInstanceTo(t, database, nil)
 }
 
-// newTestServiceInstanceTo is newTestServiceInstance writing its lines to logger (Deps.Logger);
-// nil writes them where the default logger points as each is written.
+// newTestServiceInstanceTo is newTestServiceInstanceOnClock on the real clock.
 func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.Logger) (*Service, *httptest.Server) {
 	t.Helper()
-	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: headerIdentity(database),
-		Origins:  testOrigins,
-		Settle:   time.Hour,
-		Logger:   logger,
-	})
+	return newTestServiceInstanceOnClock(t, database, logger, nil)
+}
+
+// newTestServiceInstanceOnClock is newTestServiceInstance writing its lines to logger
+// (Deps.Logger) and running on serviceClock (Deps.Clock): a nil logger writes them where the
+// default logger points as each is written, and a nil clock is the real clock. Every bound and
+// timer that runs on the service's clock runs on serviceClock. It shuts down through
+// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
+// moves, Shutdown's drain budget never ends.
+func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Logger, deps.Clock = time.Hour, logger, serviceClock
+	service := New(deps)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)

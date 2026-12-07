@@ -73,8 +73,8 @@ func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
 }
 
 // A refused writers-only read leaves #7's reviews unread only until a read answers them, also once
-// the approval it was to confirm is gone: alice's approval is dismissed, so the search no longer
-// returns #7 and Dispatch holds no approval of it, and the complete pass still reads #7 directly.
+// the approval it was to confirm is gone: alice's approval is dismissed, so the list does not
+// record #7 and Dispatch holds no approval of it, and the complete pass still reads #7 directly.
 // That read answers no opinion, which clears the mark, and ReadWindow then answers no #7, so #7
 // holds no conflicting pull request below it as unknown. Negative control: a pass that reads
 // directly only the pull requests with an approval or a queue place leaves #7's reviews unread,
@@ -99,7 +99,7 @@ func TestAnAnsweredReadClearsReviewsAWithdrawnApprovalLeftUnread(t *testing.T) {
 	withdrawn := windowTestPull(7, "main")
 	withdrawn["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
 	fake.mu.Lock()
-	fake.direct[7], fake.directRefused = withdrawn, false
+	fake.pulls, fake.direct[7], fake.directRefused = []map[string]any{withdrawn}, withdrawn, false
 	fake.mu.Unlock()
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("Pass: %v", err)
@@ -261,10 +261,11 @@ func windowReviewsUnread(t *testing.T, r *WindowReconcile, repo string, number i
 	return unread
 }
 
-// A refresh reads approvals before the queue. A rate limit at acme/widgets' queue read then stops
-// the refresh after #7's approval was read, and acme/gadgets' #8, which the refresh never reached,
-// reads as unknown until a complete pass reads it. Negative control: reading the queue first meets
-// the rate limit before #7's read, and leaves #8 an approval no writer gave rather than unknown.
+// A refresh reads approvals before the queue. A rate limit at acme/widgets' queue read then ends
+// acme/widgets' reads after #7's approval was read, and acme/gadgets, on the same installation, has
+// its read of #8 held by that limit before it is sent, so #8 reads as unknown until a complete pass
+// reads it. Negative control: reading the queue first meets the rate limit before #7's read, and
+// leaves #8 an approval no writer gave rather than unknown.
 func TestARateLimitedQueueReadLeavesUnreachedApprovalsUnread(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/gadgets"}
@@ -433,7 +434,7 @@ func windowPassesRead(t *testing.T, r *WindowReconcile) int {
 }
 
 // A failed scheduled pass is followed a gap later by a refresh, with no wake: the approval the
-// failed pass did not reach counts. The pass fails at the approval search, so it records no
+// failed pass did not reach counts. The pass fails at the open pull request list, so it records no
 // repository. Negative control: a Run that waited for the next period after a failed pass would
 // make no refresh within this wait.
 func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
@@ -441,7 +442,7 @@ func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	recordWindowApproval(t, r, "alice", 7, 7)
 	fake.mu.Lock()
-	fake.failSearchOf, fake.direct[7] = "acme/widgets", windowTestPull(7, "main")
+	fake.failListOf, fake.direct[7] = "acme/widgets", windowTestPull(7, "main")
 	fake.mu.Unlock()
 	lease := windowReconcileLeaseOf(t, r)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -452,7 +453,7 @@ func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 		return slices.Equal(windowReviewLines(t, r), []string{"#7 alice APPROVED"})
 	})
 	if n := windowPassesRead(t, r); n != 0 {
-		t.Fatalf("%d repositories recorded after a pass that failed its search, want none", n)
+		t.Fatalf("%d repositories recorded after a pass that failed its list, want none", n)
 	}
 }
 
@@ -523,6 +524,72 @@ func (b windowFirstBackend) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 }
 
 func (windowFirstBackend) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type windowPauseEventWrite struct {
+	beforeWrite func()
+}
+
+func (p windowPauseEventWrite) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "insert into pull_request_window_facts") {
+		p.beforeWrite()
+	}
+	return ctx
+}
+
+func (windowPauseEventWrite) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, payload, wantHead, wantReview string
+	}{
+		{"synchronize", `{"kind":"pr","action":"synchronize","repo":"acme/widgets","number":"7","head_sha":"head-7b","base_ref":"main"}`, "head-7b", ""},
+		{"submitted review", `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"alice","state":"CHANGES_REQUESTED","review_id":"8","commit_id":"head-7","submitted_at":"2025-01-01T00:00:00Z"}`, "head-7", "CHANGES_REQUESTED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newWindowTestReconcile(t, &windowTestCI{})
+			repo, err := settingRepo("acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordWindowPayload(t, t.Context(), r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "7", "head_sha": "head-7", "base_ref": "main"})
+			entered, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(resume)
+			p := storetest.Traced(t, r.pool, windowPauseEventWrite{beforeWrite: sync.OnceFunc(func() {
+				close(entered)
+				<-release
+			})}, nil)
+			written := make(chan error, 1)
+			go func() {
+				_, err := RecordWindowEnvelope(t.Context(), p, []string{repo.full}, tc.payload)
+				written <- err
+			}()
+			testwait.Receive(t, "event transaction before its first facts write", entered)
+			started, err := r.windowClock(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			resume()
+			if err := testwait.Receive(t, "committed event", written); err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.writePull(t.Context(), repo, windowGitHubPull{Number: 7, Head: "head-7", BaseRef: "main"}, true, started)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var head, review string
+			if err := r.pool.QueryRow(t.Context(), `select head_sha, coalesce((
+				select state from pull_request_reviews where repo = $1 and number = 7 and review_id = 8), '')
+				from pull_request_window_facts where repo = $1 and number = 7`, repo.full).Scan(&head, &review); err != nil {
+				t.Fatal(err)
+			}
+			if head != tc.wantHead || review != tc.wantReview {
+				t.Fatalf("event state after the overlapping read = (%s, %q), want (%s, %q)", head, review, tc.wantHead, tc.wantReview)
+			}
+		})
+	}
+}
 
 // A mark a null answer for #7 asks for (markUnread) is fenced off by an event that reached #7's
 // row after the read began, also when that event commits while the mark waits on the row. An

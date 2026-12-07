@@ -11,8 +11,6 @@ export interface HistoryPlace {
   readonly seq: number;
 }
 
-/** How `one` stands to `other` in the history: above it (more than 0) where it is newer, at the
- *  same place (0), or under it (less than 0). */
 export function comparePlaces(one: HistoryPlace, other: HistoryPlace): number {
   return (
     compareTimestamps(one.at, other.at) ||
