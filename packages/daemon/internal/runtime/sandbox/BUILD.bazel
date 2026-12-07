@@ -165,6 +165,7 @@ go_test(
         "manifest_test.go",
         "memory_guard_test.go",
         "memory_test.go",
+        "merged_heads_pod_test.go",
         "model_omp_test.go",
         "names_test.go",
         "observe_test.go",

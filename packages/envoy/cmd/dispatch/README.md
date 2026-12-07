@@ -846,8 +846,9 @@ Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_
 - GitHub sends `merge_group` only to an App that holds Merge queues read and subscribes to the event.
   Until the deployed App has that grant and subscription, merge groups come only from the reconcile's queue read.
 
-- The measurement below used a person's `gh` token.
-  Whether the App's installation token can read `mergeQueue`, `stack` and the writers' reviews is not yet measured: measure a complete pass with the App's token first, since a read the token refuses fails every pass at that read.
+- The `gh` runs below use its configured credential, not necessarily Dispatch's deployed App credential.
+  Before enabling a repository, verify that the deployed App can read `mergeQueue`, `stack` and the writers' reviews.
+  Measure a complete pass with its installation token first, since a refused read fails the pass at that read.
 
 - Grant the App Checks write for that repository, so the evaluator can post the `merge-window` check run.
 
@@ -870,6 +871,22 @@ A queue move, and a push to a pull request queued or waiting for a queue read, r
 An approval counts only once a writers-only read of GitHub returns it (`latestOpinionatedReviews(writersOnly: true)`), since GitHub counts no approval from an account that cannot write to the repository, and a public repository takes an approving review from any account.
 A review event proves no write access: its approval is kept without write access, counts for nothing, and wakes a refresh, which reads the pull request's reviews writers-only.
 A writer's approval therefore counts a refresh after its event: about two seconds, and up to four minutes while a complete pass holds the lease.
+
+An approval recorded by an event stays unconfirmed until Dispatch records a writers-only read of the pull request's reviews.
+During that interval, the window keeps the pull request in its snapshot with its reviews unread.
+This prevents a new success for its shared head or a lower-ranked conflicting pull request.
+A confirmed queue entry keeps its `Queued` success.
+The existing stale-read rule still applies.
+Outside the merge queue, a pull request that GitHub answers `CONFLICTING` at its current head and base is refused before its reviews are read.
+It holds nothing, so a lower-ranked conflicting pull request can get a success.
+
+`delivery.ReadWindow` reads the head rows and the reviews in two statements.
+The evaluator's read (`delivery.LoadWindowSnapshot`) and the tail plan's read (`delivery.ReadWindowTail`) run both statements in one read-only REPEATABLE READ transaction, so both statements read one snapshot.
+The review statement itself identifies unconfirmed approvals, which covers a reader outside such a transaction, where each statement reads its own snapshot.
+For that reader, a replacement between the statements counts as a confirmed approval or makes the reviews unread.
+A recorded writers-only read ends that state whether it returns or omits the approval.
+The omitted case includes an approval from an account that cannot write.
+
 A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next complete pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed.
 The last observed membership stays unread until a queue read answers it at the current head.
 The listener's CI record and settlements share one ordering rule: the newest run of each check, the generation for equal attempts, and the creation time for statuses.
@@ -878,7 +895,10 @@ A push moves the recorded base only from the commit it extends.
 A stack's chain of base branches steps onto no fork's pull request, since a fork's head branch can share a layer's name.
 
 The merge window reconcile reads each repository at start and every five minutes, with a four-minute pass deadline.
-It reads the merge queue, the default branch's rules, a search of the approved open pull requests, and directly each open pull request absent from the search that Dispatch holds as approved, as queued or with its reviews unread.
+It reads the merge queue, the default branch's rules and GitHub's list of open pull requests, 100 a page.
+From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
+`readPull` reads further review pages, subject to the ten-page bound and failure rules below.
+It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread.
 For an unchanged, complete short page of branch rules, Dispatch reuses the decoded rules only after an authenticated `304 Not Modified` for the same repository, branch and installation.
 It reads paginated rules in full.
 A failed read does not refresh the stored rule facts.
@@ -889,7 +909,8 @@ A due query that fails (the selection of a repository's queue move and approvals
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next complete pass, or before GitHub's own wait after a rate limit.
-The search index can trail an approval, so only a direct read changes such a row, and one that finds the pull request closed removes its reviews, so it is read once.
+The list is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
+A direct read that finds a retained pull request closed removes its reviews, so it is read once.
 An open pull request gets a head row if none exists.
 If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.RefreshPullRequestHead`.
 An agreeing row needs no GitHub read for attribution.
@@ -944,28 +965,50 @@ A partial queue response establishes only the entries it identifies.
 Another read repairs the unread entries.
 Other failed reads leave the time of the last complete pass unchanged.
 A review GitHub answers with no author, commit or time is no opinion and is left out: GitHub names no author for an account deleted since it reviewed.
-A pull request's opinionated reviews are read at most ten pages deep; one with more has its reviews marked unread.
+A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews, unless it is outside the merge queue and GitHub answers it `CONFLICTING` at its head and base, which refuses it before its reviews are read.
+That write has a one-second bound of its own, so a review page that the pass's deadline or a cancellation cut short still records the pull request.
+After a rate limit, the pass's deadline or a cancellation, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
+A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails; a rate limit, the pass's deadline or a cancellation stops the list at once.
 One repository's failed read does not stop the next one's; a rate limit, on a GraphQL or a REST read, ends the pass.
 
 Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`); the CI reconcile sends no query, and 40 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
-A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute, and a pass's queries cost one primary point each, of an installation's 5,000 an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
-Each pass logs its queries, points, GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
+A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
+The live driver observed one primary point per list or queue query with the current selection.
+An installation has 5,000 primary points an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
+Each pass logs its queries, points, open pull request list pages (`open_pages`), GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
 It counts head lookups that returned or stamped a row separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`).
 The `requests` field in each pass and refresh log counts HTTP attempts by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It includes retries, attribution reads, installation lookups, and token mints.
 An empty installation ID means the client did not know it, and status `0` means the attempt received no HTTP response.
-A complete pass measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH_WINDOW_LIVE=1`), which runs the production pass and its waits through `gh` and a user token, so each time includes `gh`'s start:
+Before the list replaced the search, complete passes measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH_WINDOW_LIVE=1`) used `gh`, so each time includes `gh`'s start:
 
 | Repository | Approved open pull requests | Queries | Points | GitHub time | Waits | Complete pass |
 | --- | --- | --- | --- | --- | --- | --- |
 | cybermonklabs/legion | 170 | 10 | 10 | 13.9 s | 27.8 s | 42.9 s |
 | The deployment repository | 99 | 6 | 6 | 9.2 s | 18.4 s | 28.8 s |
 
-A pass of both takes about 72 seconds, inside the 4 minutes a complete pass must stay within; `TestAHeavyCompletePassStaysWithinItsBound` holds a pass of 55 queries, at 11.1 seconds per 9 queries, to 204 seconds.
+Those two passes took about 72 seconds together.
+`TestAHeavyCompletePassStaysWithinItsBound` uses a historical fake-clock calibration of 11.1 seconds per 9 queries from an earlier search-page measurement.
+Its 55-query scenario stays within 204 seconds.
+That assertion is not a latency guarantee for current GitHub reads.
+
+The list replaces the search, rather than adding a second enumeration.
+For a calculated example of 470 open pull requests, `readOpen` needs `ceil(open pull requests / 100) = ceil(470 / 100) = 5` list queries.
+This is a sizing example, not an observed repository count.
+At the live driver's observed primary cost, those five list queries cost five primary points and five secondary points.
+The baseline adds a separate one-page queue read, with no further review pages, retained direct reads or head repairs.
+It takes six GraphQL queries and one branch-rules HTTP read.
+Further review pages, retained direct reads and attribution reads add their existing costs.
+In a separate measurement, a gVisor run of `TestWindowReconcileLive` on 2026-12-06 read eight list pages and one queue page from GitHub.
+Those queries cost nine primary points.
+That pass took 38.70 seconds, including 12.47 seconds in GitHub queries and 24.94 seconds of pacing waits.
+The driver read the real GitHub list, queue and rules through the role's App credential.
+Its attribution reads and absent CI record were fixtures.
+These times do not measure production attribution repairs.
 
 ### The `merge-window` check run
 
-The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit or queued, and to each open merge group's commit.
+The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit, queued, or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit.
 It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and every five minutes, when a repository whose last complete read began over 15 minutes ago turns unread.
 A pass reads each repository's snapshot (`delivery.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database), asks the worker whether each approval that is not at its head carries to it by forward merges of the base alone, asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 Worker reads share a five-minute deadline.
@@ -1034,7 +1077,7 @@ Every verdict is `completed`:
 | Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
 
-A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), a merge queue not read (`the merge queue of <repo>`), or GitHub itself, and none of them justifies a new success.
+A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a pull request's reviews, an approval no writers-only read has returned among them (`the reviews of #<n>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), a merge queue not read (`the merge queue of <repo>`), or GitHub itself, and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
 The summary has one line for each pull request at the head, with its rank and readiness.
 Ready forms are `approved at <sha7>` or `queued`.

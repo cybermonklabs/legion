@@ -216,7 +216,8 @@ setup they had in envoy-go-build's job), go-envoy-test (envoy-go, whose Bazel te
 builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
-whose ceiling step and twobuild test step build out of it too, and dispatch-memory and
+whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
+ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which runs no host go), and
 dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
@@ -3046,22 +3047,30 @@ bound and the auth service's storm, alone", on a runner nothing else loads.
 The real-process memory tests (packages/envoy/cmd/dispatch/memory_test.go, LEGION-481): each
 row starts a Dispatch server, drives it over HTTP and the document websocket and reads its
 resident memory from /proc, and together they run past go test's default ten-minute deadline,
-which took envoy-go red at 600 s (run 37116639565). They build only under the `memory` tag, so
-envoy-go's unit run leaves them out and this job runs them with a deadline of its own. It runs
-only the tests the tag adds: `-tags memory ./cmd/dispatch` would run the package's untagged
-tests a second time, envoy-go's unit step having run them already, so the -run comes from
-.github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
-assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+which took envoy-go red at 600 s (run 37116639565). They build only under the `memory` tag,
+which the step sets with `--config=memory`, so envoy-go's unit run leaves them out and this job runs them
+with a deadline of its own (`--test_timeout`). It runs only the tests the tag adds: the tagged
+build of the package's test target holds its untagged tests too, which envoy-go's unit has run
+already, so the step's `--test_filter` comes from .github/scripts/go-tagged-tests.sh, which reads
+the names off the source at run time. The assignment is a line of its own: under bash -e it
+carries the script's exit status, so an empty or refused list fails the step before Bazel runs.
 
-The job's second step runs the CI store's memory test the same way, under the same tag and with
-its -run from the same script. The test, in packages/envoy/internal/cistore/heap_bound_test.go,
-fills a CI bucket of 53,232 and then 106,464 records of 116 check runs each, 3.3 GB on disk, on a
-NATS server it runs in a process of its own, and reads the store's live heap and the test
-process's resident memory at each count. Its bucket would hold up envoy-go's unit leg, which runs
-the package's untagged tests in about 25 s, for minutes; its fill fits this job's runner,
-ubuntu-24.04-arm, with 4 CPUs, 16 GB of memory and 14 GB of disk for a public repository, whose
-Dispatch tests have ended by then.
+The called file's second job, dispatch-memory-cistore, runs the CI store's memory test the same
+way, under the same tag and with its `--test_filter` from the same script, as the job's second unit,
+cistore, beside the first, dispatch-memory, which runs the server's. The test, in
+packages/envoy/internal/cistore/heap_bound_test.go, fills a CI bucket of 53,232 and then 106,464
+records of 116 check runs each, 3.3 GB on disk, on a NATS server it runs in a child process, and
+reads the store's live heap and the test process's resident memory at each count. Its bucket
+would hold up envoy-go's unit leg, which runs the package's untagged tests in about 25 s, for
+minutes. Its fill fits ubuntu-24.04-arm, with 4 CPUs, 16 GB of memory and 14 GB of disk for a
+public repository, so the job runs on that runner, as dispatch-memory does, with no Postgres
+service, which the test does not use. It runs beside the server's memory tests rather than after
+them: run one after the other in one job, the two steps took dispatch-memory to a median of 10.1
+to 10.4 minutes in merge groups, over the 10-minute aim, and the CI store's step took 94 s of
+that (dispatch://INFRA-7847). The two are two units rather than two legs of one unit: a unit's
+legs are one job's matrix, each with the same services and steps, and each takes a contiguous run
+of the unit's reached targets in label order, so every leg would start the Postgres service only
+the server's tests use, and run whichever of the two targets the reach put on it.
 
 ## The Dispatch server's two-process tests
 
@@ -3167,6 +3176,9 @@ holds every module those jobs' host go downloads and the objects of every packag
 (their own tests are Bazel runs, whose test binaries Bazel's caches hold). The restore costs the
 entry's download: 17 to 21 s in envoy-go on an arm64 runner for 676 MiB, the module zips
 included, which the fill deletes.
+ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no database, restores
+none: it runs no ceiling step and no host go, and its one Go step, the CI store's memory test
+under `--config=memory`, is a Bazel run, whose test binary Bazel's caches hold.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,

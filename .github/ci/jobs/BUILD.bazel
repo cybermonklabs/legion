@@ -591,7 +591,9 @@ job_steps_test(
     ],
 )
 
-# dispatch-memory: .github/workflows/ci-job-dispatch-memory.yaml.
+# dispatch-memory: .github/workflows/ci-job-dispatch-memory.yaml, both its jobs: dispatch-memory
+# (unit dispatch-memory) and dispatch-memory-cistore (unit cistore), whose steps read no file the
+# first job's do not. The target is in the first unit's patterns, and its reach runs both whole.
 job_steps_test(
     name = "dispatch-memory_steps",
     data = [

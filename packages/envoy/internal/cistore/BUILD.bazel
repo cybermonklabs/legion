@@ -72,7 +72,8 @@ go_test(
         "whole_reads_test.go",
         "writer_test.go",
     ],
-    # dispatch-memory passes its tests as --test_filter; the skip takes only the untagged alone row.
+    # dispatch-memory's cistore unit passes its tests as --test_filter; the skip takes only the
+    # untagged alone row.
     args = [
         "-test.skip",
         anchored(ALONE),

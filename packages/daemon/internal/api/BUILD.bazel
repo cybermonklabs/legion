@@ -51,6 +51,7 @@ go_library(
         "contract_20261203053527_defect-request-of-a-person.go",
         "contract_20261204042728_delivery-rank.go",
         "contract_20261205030037_gh-session-rest-budget.go",
+        "contract_20261206024004_workspace-merged-heads.go",
         "contract_20261206051627_launch-due-and-failure-hour.go",
         "contracts.go",
         "controller.go",
