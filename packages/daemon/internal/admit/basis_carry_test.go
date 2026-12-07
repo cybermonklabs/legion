@@ -103,6 +103,7 @@ func handOver(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 // A carried hand-over moves all checks of its run, including a recorded pass and a closed
 // not_run that still holds the close. A generation-zero check belongs to no carried run.
 func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	opened := fixedNow.Add(-time.Minute).Truncate(time.Microsecond)
