@@ -73,17 +73,20 @@ packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
 ```
 
 Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept), and every
-word of another string that is such a login, in any letter case, becomes the same value. Each URL's
-host and each `git@<host>:` address's host becomes `example.invalid`, and each email becomes
-`<scrubbed login>@example.invalid`. Each number under an `id` or `*_id` key becomes `1000000 + <n>`,
-and each string under a `node_id` or `*_node_id` key becomes `SCRUBBED_NODE_ID_<n>`. The same input
-value takes the same output value everywhere in one body; every other value is kept as it was, a
-number inside a URL or a text included.
+word of another string that is such a login, in any letter case, becomes the same value; a login
+before `.git` (`<login>.git` in a clone URL) is such a word. Each URL's host, and the host of each
+git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
+`example.invalid`, its user kept, and each email becomes `<scrubbed login>@example.invalid`. Each
+number under an `id` or `*_id` key becomes `1000000 + <n>`, and each string under a `node_id` or
+`*_node_id` key becomes `SCRUBBED_NODE_ID_<n>`. The same input value takes the same output value
+everywhere in one body; every other value is kept as it was, a number inside a URL or a text
+included.
 
 It refuses a body it cannot scrub whole, writes nothing, names each field (its jq path) on standard
-error and exits 1: a URL that carries userinfo, an IP address, a `<user>@<host>:` address whose user
-is not `git`, and a host left outside a URL or an email (`github.com/octocat` in a text). An input
-that is not one JSON object also exits 1, and a usage error exits 2. It needs jq 1.7 or later.
+error and exits 1: a URL that carries userinfo other than `ssh://git@`, an IP address, a
+`<user>@<host>:` address whose user is neither `git` nor `org-<digits>`, and a host left outside a
+URL or an email (`github.com/octocat` in a text). An input that is not one JSON object also exits 1,
+and a usage error exits 2. It needs jq 1.7 or later.
 
 `scrub-github-fixture.test.sh` puts a recorded `check_suite` body from octokit/webhooks'
 payload-examples through it and compares the output with the expected body byte for byte, reads the

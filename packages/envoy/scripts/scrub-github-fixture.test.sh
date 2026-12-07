@@ -15,10 +15,15 @@
 #      are scrubbed to the values their own fields take;
 #   4. a body it cannot scrub whole is refused with exit 1, writing nothing to standard output and
 #      naming the field on standard error: a host outside a URL in a text, a URL that carries
-#      userinfo (whose password the refusal does not print), an IP address, a git address of
+#      userinfo (whose password the refusal does not print), an `ssh://` URL of another user than
+#      git, an `ssh://git@` URL whose host is an IP address, an IP address, a git address of
 #      another user than git, and the recorded body of 1 with one field changed to hold a bare
 #      host;
-#   5. an input that is not one JSON object fails with exit 1, and a usage error with exit 2.
+#   5. an input that is not one JSON object fails with exit 1, and a usage error with exit 2;
+#   6. git addresses: an `ssh://git@<host>` URL, with a port and without, keeps its `git@` and
+#      takes `example.invalid` for its host; GitHub's SSH address for an organization,
+#      `org-<digits>@<host>:<path>`, keeps its user and takes `example.invalid` for its host; and
+#      a login before `.git` in a clone URL is rewritten as the login's word.
 #
 # It prints a PASS: or FAIL: line per property and then `scrub-github-fixture.test.sh: passed` or
 # `scrub-github-fixture.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -300,6 +305,14 @@ jq -nc --arg url "https://Codertocat:${password}${at}github.com/Codertocat/Hello
 scrub userinfo
 judge "$([ "$(refused userinfo '.repository.clone_url: a URL that carries userinfo')" = 0 ] && ! grep -q 'not-a-real-password' "$WORK/userinfo.err" && echo 0 || echo 1)" \
   "4: a URL that carries userinfo is refused, naming its field and printing no password" "$(seen userinfo)"
+printf '%s\n' '{"repository":{"ssh_url":"ssh://deploy@github.com/Codertocat/Hello-World.git"}}' >"$WORK/ssh-user.in"
+scrub ssh-user
+judge "$(refused ssh-user '.repository.ssh_url: a URL that carries userinfo')" \
+  "4: an ssh URL of another user than git is refused, naming its field" "$(seen ssh-user)"
+printf '%s\n' '{"repository":{"ssh_url":"ssh://git@[2001:db8::1]:22/Codertocat/Hello-World.git"}}' >"$WORK/ssh-ip.in"
+scrub ssh-ip
+judge "$(refused ssh-ip ".repository.ssh_url: an IP address as a URL's host")" \
+  "4: an ssh://git@ URL whose host is an IP address is refused, naming its field" "$(seen ssh-ip)"
 printf '%s\n' '{"hook":{"config":{"url":"http://192.0.2.10/webhook"}}}' >"$WORK/ip.in"
 scrub ip
 judge "$(refused ip '.hook.config.url: an IP address (192.0.2.10)')" \
@@ -331,6 +344,59 @@ judge "$(refused array '.: the body is a JSON array, not an object')" \
 scrub usage "$WORK/recorded.json" "$WORK/recorded.json"
 judge "$([ "$(cat "$WORK/usage.exit")" = 2 ] && [ ! -s "$WORK/usage.out" ] && grep -q '^usage: scrub-github-fixture' "$WORK/usage.err" && echo 0 || echo 1)" \
   "5: two arguments are a usage error, exit 2" "$(seen usage)"
+
+echo "scrub-github-fixture.test.sh: 6, git addresses" >&2
+printf '%s\n' '{"repository":{"owner":{"login":"github"},"git_url":"git://github.com/github/hello-world.git","ssh_url":"ssh://git@localhost:3035/github/hello-world.git","mirror_url":"ssh://git@github.com/github/hello-world.git"}}' >"$WORK/ssh-git.in"
+cat >"$WORK/ssh-git.expected" <<'EOF'
+{
+  "repository": {
+    "owner": {
+      "login": "scrubbed-login-1"
+    },
+    "git_url": "git://example.invalid/scrubbed-login-1/hello-world.git",
+    "ssh_url": "ssh://git@example.invalid:3035/scrubbed-login-1/hello-world.git",
+    "mirror_url": "ssh://git@example.invalid/scrubbed-login-1/hello-world.git"
+  }
+}
+EOF
+scrub ssh-git
+judge "$([ "$(cat "$WORK/ssh-git.exit")" = 0 ] && cmp -s "$WORK/ssh-git.out" "$WORK/ssh-git.expected" && echo 0 || echo 1)" \
+  "6: an ssh://git@ URL keeps its git@ and takes example.invalid for its host, its port kept, and git is taken for no login" \
+  "$(seen ssh-git); diff: $(diff "$WORK/ssh-git.expected" "$WORK/ssh-git.out" | tr '\n' '|')"
+printf '%s\n' '{"repository":{"owner":{"login":"octo-org"},"ssh_url":"org-6811672@github.com:octo-org/octo-repo.git"}}' >"$WORK/org-ssh.in"
+cat >"$WORK/org-ssh.expected" <<'EOF'
+{
+  "repository": {
+    "owner": {
+      "login": "scrubbed-login-1"
+    },
+    "ssh_url": "org-6811672@example.invalid:scrubbed-login-1/octo-repo.git"
+  }
+}
+EOF
+scrub org-ssh
+judge "$([ "$(cat "$WORK/org-ssh.exit")" = 0 ] && cmp -s "$WORK/org-ssh.out" "$WORK/org-ssh.expected" && echo 0 || echo 1)" \
+  "6: an organization's org-<digits>@<host>: address keeps its user and takes example.invalid for its host" \
+  "$(seen org-ssh); diff: $(diff "$WORK/org-ssh.expected" "$WORK/org-ssh.out" | tr '\n' '|')"
+printf '%s\n' '{"repository":{"name":"electron","full_name":"electron/electron","owner":{"login":"electron"},"clone_url":"https://github.com/electron/electron.git","ssh_url":"git@github.com:electron/electron.git","description":"electron.gitkeep stays"}}' >"$WORK/login-git.in"
+cat >"$WORK/login-git.expected" <<'EOF'
+{
+  "repository": {
+    "name": "scrubbed-login-1",
+    "full_name": "scrubbed-login-1/scrubbed-login-1",
+    "owner": {
+      "login": "scrubbed-login-1"
+    },
+    "clone_url": "https://example.invalid/scrubbed-login-1/scrubbed-login-1.git",
+    "ssh_url": "git@example.invalid:scrubbed-login-1/scrubbed-login-1.git",
+    "description": "electron.gitkeep stays"
+  }
+}
+EOF
+scrub login-git
+judge "$([ "$(cat "$WORK/login-git.exit")" = 0 ] && cmp -s "$WORK/login-git.out" "$WORK/login-git.expected" && echo 0 || echo 1)" \
+  "6: a login before .git in a clone URL is rewritten, and before .gitkeep is not" \
+  "$(seen login-git); diff: $(diff "$WORK/login-git.expected" "$WORK/login-git.out" | tr '\n' '|')"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "scrub-github-fixture.test.sh: failed ($FAILED of $((PASSED + FAILED)))"

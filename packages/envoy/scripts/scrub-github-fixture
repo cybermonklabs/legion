@@ -19,11 +19,13 @@
 #     as a word of its own in any other string (a URL's path, a `full_name`, a `label`, a
 #     comment's text) is rewritten to the same value. A word of its own is one with no letter,
 #     digit or `-` before it, no `.` right before it, and no letter, digit, `-` or `.`-and-a-letter
-#     or digit after it, so `example.invalid`, `octocoders-linter` or `api.github.com` is never
-#     taken for a login's word.
-#   - Hosts: the host of each URL (`<scheme>://<host>`) in any string becomes `example.invalid`,
-#     its scheme, port, path and query kept, and so does the host of a `git@<host>:<path>`
-#     address.
+#     or digit after it but a `.git` that ends there, so `example.invalid`, `octocoders-linter`
+#     or `api.github.com` is never taken for a login's word, and the `<login>` of a clone URL's
+#     `<login>.git` is.
+#   - Hosts: the host of each URL (`<scheme>://<host>`, and `ssh://git@<host>` with its `git@`
+#     kept) in any string becomes `example.invalid`, its scheme, port, path and query kept, and
+#     so does the host of a `git@<host>:<path>` address and of GitHub's SSH address for an
+#     organization, `org-<digits>@<host>:<path>`, its user kept.
 #   - Emails: an email address in any string, a whole `email` value or a word in a text, becomes
 #     `<scrubbed login>@example.invalid`. Its login is the one the body already maps the local
 #     part to (less a `<digits>+` prefix, as in `<id>+<login>@users.noreply.github.com`), or a new
@@ -39,9 +41,10 @@
 #
 # What it refuses, naming each field (its jq path) on standard error and writing nothing:
 #
-#   - a URL that carries userinfo (`https://user@host`, `https://user:password@host`);
+#   - a URL that carries userinfo (`https://user@host`, `https://user:password@host`), but for
+#     the `git@` of an `ssh://git@<host>` URL;
 #   - an IP address anywhere, a URL's host included;
-#   - a `<user>@<host>:<path>` address whose user is not `git`;
+#   - a `<user>@<host>:<path>` address whose user is neither `git` nor `org-<digits>`;
 #   - a host outside a URL or an email: a name ending in a public suffix (.com, .net, .org, .io,
 #     .dev, .app, .ai, .co, .cloud, .me, .us, .info, .biz, .edu, .gov, .xyz, .tech) or in
 #     .internal or .local that is left in a string once its URLs, git addresses and emails are
@@ -90,23 +93,23 @@ def node_key: . == "node_id" or endswith("_node_id");
 def bare_login: sub("\\[bot\\]$"; "");
 def escaped: gsub("(?<c>[.^$*+?()\\[\\]{}|\\\\/-])"; "\\\(.c)");
 
-def url_re: "(?<![A-Za-z0-9+.-])(?<s>[A-Za-z][A-Za-z0-9+.-]*)://(?<h>[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)";
+def url_re: "(?<![A-Za-z0-9+.-])(?<s>[A-Za-z][A-Za-z0-9+.-]*)://(?<u>git@)?(?<h>[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)";
 def userinfo_re: "(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^/?#\\s\"<>@]*@";
-def ipv6_url_re: "[A-Za-z][A-Za-z0-9+.-]*://\\[";
+def ipv6_url_re: "[A-Za-z][A-Za-z0-9+.-]*://(?:git@)?\\[";
 def ipv4_re: "(?<![0-9.])[0-9]{1,3}(?:\\.[0-9]{1,3}){3}(?![0-9]|\\.[0-9])";
 def scp_re: "(?<![A-Za-z0-9._%+-])(?<u>[A-Za-z0-9._%+-]+)@(?<h>[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?):(?=[A-Za-z0-9~/])";
-def email_re: "(?<![A-Za-z0-9._%+-])(?<e>[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)(?![A-Za-z0-9-]|\\.[A-Za-z0-9]|:[A-Za-z0-9~/])";
+def email_re: "(?<![A-Za-z0-9._%+-])(?<!://)(?<e>[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)(?![A-Za-z0-9-]|\\.[A-Za-z0-9]|:[A-Za-z0-9~/])";
 def bare_host_re: "(?<![A-Za-z0-9.@-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+(?:com|net|org|io|dev|app|ai|co|cloud|me|us|info|biz|edu|gov|xyz|tech|internal|local)(?![A-Za-z0-9-]|\\.[A-Za-z0-9])";
 
 def email_local: split("@")[0] | sub("^[0-9]+\\+"; "") | ascii_downcase;
-def hosts_rewritten: gsub(url_re; "\(.s)://example.invalid") | gsub(scp_re; "\(.u)@example.invalid:");
+def hosts_rewritten: gsub(url_re; "\(.s)://\(.u // "")example.invalid") | gsub(scp_re; "\(.u)@example.invalid:");
 
 def refusals_of($field):
   . as $s
-  | [ (if test(userinfo_re) then "a URL that carries userinfo" else empty end),
+  | [ (if any(match(userinfo_re; "g"); .string != "ssh://git@") then "a URL that carries userinfo" else empty end),
       (if test(ipv6_url_re) then "an IP address as a URL's host" else empty end),
       (match(ipv4_re; "g") | "an IP address (\(.string))"),
-      (match(scp_re; "g") | select(.captures[0].string != "git") | "an address \(.captures[0].string)@<host>: whose user is not git"),
+      (match(scp_re; "g") | select(.captures[0].string | . != "git" and (test("^org-[0-9]+$") | not)) | "an address \(.captures[0].string)@<host>: whose user is not git"),
       ($s | hosts_rewritten | gsub(email_re; "e@example.invalid") | match(bare_host_re; "gi") | "a host outside a URL or an email (\(.string))") ]
   | map("\($field): \(.)");
 
@@ -121,7 +124,7 @@ def refusals_of($field):
 | ( reduce ($ids[] | .n | tostring) as $n ({}; if has($n) then . else . + {($n): (1000000 + length + 1)} end) ) as $numbers
 | ( reduce ($strings[] | select(.k | node_key) | .s | select(. != "")) as $n ({}; if has($n) then . else . + {($n): "SCRUBBED_NODE_ID_\(length + 1)"} end) ) as $nodes
 | ( $logins | keys | sort_by(-length) | map(escaped) | join("|") ) as $alternatives
-| ( if $alternatives == "" then null else "(?<![A-Za-z0-9.-])(?<l>\($alternatives))(?![A-Za-z0-9-]|\\.[A-Za-z0-9])" end ) as $login_re
+| ( if $alternatives == "" then null else "(?<![A-Za-z0-9.-])(?<l>\($alternatives))(?![A-Za-z0-9-]|\\.(?!git(?![A-Za-z0-9-]|\\.[A-Za-z0-9]))[A-Za-z0-9])" end ) as $login_re
 | [ $texts[] | .s as $s | .p as $p | $s | refusals_of(field_of($p)) | .[] ] as $refusals
 | if length != 1 then {refusals: ["the input holds \(length) JSON values, not one"]}
   elif ($doc | type) != "object" then {refusals: [".: the body is a JSON \($doc | type), not an object"]}
