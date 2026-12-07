@@ -18,11 +18,13 @@
 -- exactly: c.created_at <= a.created_at is a range of the second key column under the first's
 -- equality, which a backward scan reads newest first.
 --
--- The size of the index was not measured on production. It holds one entry for each
--- artifact.created event, which each creation of a document, a file or an image that records an
--- event appends once; the database cmd/dispatch-seed writes holds none. Each such insert adds one
--- index entry, and the outbox's publish update writes a second entry for the event's new row
--- version until vacuum removes the dead version.
+-- The size of the index was not measured on production. On the database cmd/dispatch-seed writes
+-- at --scale 1 (1,342,000 events, none of them artifact.created), its build took 0.4 to 0.5 s in
+-- three builds and the index holds 8 kB, one empty page.
+-- It holds one entry for each artifact.created event, which each creation of a document, a file
+-- or an image that records an event appends once. Each such insert adds one index entry, and the
+-- outbox's publish update writes a second entry for the event's new row version until vacuum
+-- removes the dead version.
 --
 -- Built concurrently outside the runner's transaction because events is past
 -- pgmigrate.CensusTableLimit: the census exempts a migration whose whole body is one such build
