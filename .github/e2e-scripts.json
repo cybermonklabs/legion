@@ -128,6 +128,17 @@
       "jj": false
     },
     {
+      "script": "dispatch-priorities-both-forms.test.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 10,
+      "why_hosted": "Run it from a checkout on a Linux host with bash and python3, as bash scripts/e2e/dispatch-priorities-both-forms.test.sh: it writes a server's request lines and rows of pg_stat_statements into a directory of its own under TMPDIR, runs the reading and the verdict of scripts/e2e/dispatch-priorities-both-forms.sh on them, and starts no server, database or container; it took 4 s in a Legion pod",
+      "jj": false
+    },
+    {
       "script": "handoff-records.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -472,6 +483,10 @@
     {
       "script": "dispatch-search-two-builds.sh",
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the release before the five narrowing members, legion-envoy-v29.47.1, which no job can pick for it. It is the live proof that a search carrying one of those members reaches an older build as 404 no route rather than as unnarrowed rows, through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
+    },
+    {
+      "script": "dispatch-priorities-both-forms.sh",
+      "needs": "a build Job on the C4D machine kind the bound of c-both-forms is held on (dispatch://INFRA-7285), its CPU request equal to its limit and MACHINE_KIND set from its node's label, beside a Postgres of the Job's own that preloads pg_stat_statements, whose empty database --database-url names on a loopback host: the run builds R6's seed of some 780,000 events into it, then times 200 reads of each form of GET /api/v1/priorities under each plan, which a hosted runner has neither the machine kind nor the time for. Three such Jobs run one after another, and `--read` judges their three logs. CI holds the read's answers and its bound under each plan on one connection, over the same seed, through `packages/envoy/internal/dispatch/api/priority_read_bound_test.go` and `packages/envoy/internal/dispatch/api/priority_read_corpus_test.go`, and the script's reading and verdict through `scripts/e2e/dispatch-priorities-both-forms.test.sh`; the script is the live proof through the real `envoy-dispatch` built at the checkout, run from a full checkout with go, git, curl, psql and python3 (which runs the loopback guard)"
     },
     {
       "script": "dispatch-served-addresses.sh",

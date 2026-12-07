@@ -276,6 +276,17 @@ Each item below names a script, then what it proves.
   this build answers that path narrowed, and answers `GET /api/v1/search` carrying the member the same way, so a page an earlier release served is still answered correctly.
   Deleting `GET /api/v1/search/results`'s route file (`route_api_v1_search_results+get.go`) leaves neither build serving the path, which is the negative control
 
+- `dispatch-priorities-both-forms.sh`
+
+  c-both-forms of dispatch://INFRA-7285: the `envoy-dispatch` built at this checkout, stamped with its commit, answers `GET /api/v1/priorities` and `?summary=true` within 200 ms at p90 on R6's seed, under `plan_cache_mode = force_generic_plan` and then `force_custom_plan`, over its own shared pool, in a build Job on one C4D machine kind beside a Postgres of the Job's own that preloads `pg_stat_statements`.
+  The run builds the seed into the empty database `--database-url` names with `TestBuildThePrioritiesReadCorpusInto`, sets `jit = off` and each plan on that database, and sends 10 warm reads and then 200 reads of each form, one at a time, with the agent bearer and `User-Agent: c-both-forms/<run id>/<form>`.
+  It holds the first answer of each form to the seed's counts with `TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts`, takes each read's `elapsed_ms` from the server's request lines, and fails naming a request line that carries no `commit`, or another commit than the one it built.
+  It prints `c-both-forms: reading: form=<full|summary> plan=<generic|custom> p50=<ms> p90=<ms> db=<ms> machine=<kind>`, the p50 and the p90 at ranks ⌈0.5 n⌉ and ⌈0.9 n⌉, and a line for each statement `pg_stat_statements` counts once a read.
+  `--read <log>...` passes where three Jobs' logs ran on one machine kind, each form under each plan has three readings, and the median of their three p90s is at most 200 ms, and otherwise exits 1 naming the form and the plan.
+  Each Job runs `MACHINE_KIND=<the node's machine kind> bash scripts/e2e/dispatch-priorities-both-forms.sh --database-url <loopback PostgreSQL URL>`, which reads the metadata server's machine type where `MACHINE_KIND` is unset, and the step after the three runs `bash scripts/e2e/dispatch-priorities-both-forms.sh --read <log> <log> <log>`.
+  `dispatch-priorities-both-forms.test.sh` beside it drives the reading and the verdict on fixture lines, with no server, and runs as a hosted proof.
+  A scratch copy of the head whose summary statement adds `pg_sleep(0.25)` is the negative control: `--read` then fails naming `form=summary` under both plans
+
 - `hook-prompt-two-builds.sh`
 
   Runs `TestIdleReleaseAndWake/TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce` with a real daemon, listener, JetStream and loopback PostgreSQL.
@@ -813,8 +824,9 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `TAR_PIN_EVIDENCE_DIR`
 
-It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh` and `verification-results.sh` leave a reader:
+It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh`, `verification-results.sh` and `dispatch-priorities-both-forms.test.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
+`dispatch-priorities-both-forms.test.sh` keeps nothing else, its cases' lines being its whole record.
 
 ## stage1-skeleton.sh
 

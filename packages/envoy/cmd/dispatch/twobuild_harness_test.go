@@ -15,7 +15,9 @@
 // file is the harness every twobuild_*_test.go starts its builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
-// DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
+// DISPATCH_PREVIOUS_BUILD. A row skips when that variable is unset, and
+// TestTwoBuildsAnswerThePrioritiesReadAlike (twobuild_priorities_answers_test.go) also when
+// DISPATCH_TWOBUILD_PRIORITIES_FIXTURE names no fixture; a directory DISPATCH_PREVIOUS_BUILD names
 // that lacks a part fails the suite, naming the parts it lacks. One row of the transition file
 // runs another earlier build instead, the first-rollout build named by
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
