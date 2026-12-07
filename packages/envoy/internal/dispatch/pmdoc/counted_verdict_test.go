@@ -855,10 +855,16 @@ func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing
 			}, []string{"at 10 blocks: Update reached 9 items, fewer than its 10 blocks"}},
 			{"too few statements per item", func(leaf *countedLeaf, s, l *countedSample) {
 				perItem(leaf, [2]*countedSample{s, l}, alternatingFloor/2)
-			}, []string{"at 10 blocks: Update counted", "at 40 blocks: Update counted"}},
+			}, []string{
+				"at 10 blocks: Update counted 28.950000 statements per item allowed, outside 57.946655 to 934.337404",
+				"at 40 blocks: Update counted 28.968750 statements per item allowed, outside 57.946655 to 934.337404",
+			}},
 			{"too many statements per item", func(leaf *countedLeaf, s, l *countedSample) {
 				perItem(leaf, [2]*countedSample{s, l}, alternatingCeiling+1)
-			}, []string{"at 10 blocks: Update counted", "at 40 blocks: Update counted"}},
+			}, []string{
+				"at 10 blocks: Update counted 935.325000 statements per item allowed, outside 57.946655 to 934.337404",
+				"at 40 blocks: Update counted 935.331250 statements per item allowed, outside 57.946655 to 934.337404",
+			}},
 			{"too many statements compared to ygo", func(_ *countedLeaf, s, _ *countedSample) {
 				s.walks.operation = s.operation*5/8 - 1
 			}, []string{"at 10 blocks: Update counted 10000 statements, more than 1.6 times ygo's 6249"}},
@@ -867,6 +873,22 @@ func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing
 					sample.operation += 20 * uint64(sample.units*sample.units)
 				}
 			}, []string{"operation-only statements, more than the ceiling", "at 40 blocks: Update counted 72000 statements, more than 1.6 times ygo's 32000"}},
+			// A walk inside ygo adds the same statements to Update's count and to ygo's, so the ratio
+			// stays near 1 and only the growth, ceiling and per-item bounds fail it.
+			{"a quadratic walk inside ygo", func(_ *countedLeaf, s, l *countedSample) {
+				for _, sample := range []*countedSample{s, l} {
+					walk := 1000 * uint64(sample.units*sample.units)
+					sample.operation += walk
+					sample.walks.operation += walk
+				}
+			}, []string{
+				"operation-only statements grow from 110000 to 1640000, 14.91 times over 4.00 times the blocks, more than 12.00",
+				"each block past 10 costs 51000.00 operation-only statements, more than the ceiling of 1500.00",
+				"10 blocks count 11000.00 operation-only statements a block, more than 4000.00",
+				"40 blocks count 41000.00 operation-only statements a block, more than 4000.00",
+				"at 10 blocks: Update counted 2750.000000 statements per item allowed, outside 57.946655 to 934.337404",
+				"at 40 blocks: Update counted 10250.000000 statements per item allowed, outside 57.946655 to 934.337404",
+			}},
 			{"statements exceed the added-unit ceiling", func(_ *countedLeaf, _, l *countedSample) {
 				l.operation += 15_030
 				l.walks.operation = l.operation * 4 / 5

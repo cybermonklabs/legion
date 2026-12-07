@@ -294,16 +294,14 @@ func liveAttrs(node *Node) Attrs {
 var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 
 // insertPChildren creates the Yjs type of each of children and inserts them into frag at index in
-// one call. ygo's fragment insert walked the fragment's children from its start to index
-// (leftChildAt), and an element no document holds yet copies the children it buffers on every
-// insert, so inserting a fragment's n children one at a time took n walks, time quadratic in n
-// (LEGION-465). One call finds index once, and writes what one insert per child at consecutive
-// indexes wrote: each child's origin is the child before it, and its right origin the child that
-// stood at index. It is how y-prosemirror writes a fragment's new children (updateYFragment's tail
-// insert, and createTypeFromElementNode's). The pinned fork's leftChildAt finds index from the
-// fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a call costs its distance
-// from that marker as well as its children. UpdateWork counts the children inserted, not ygo's
-// search for index.
+// one call. createTypeFromElementNode passes it an element no document holds yet, and such an
+// element copies the children it buffers on every insert, so an insert per child would copy them
+// again for each child. One call finds index once, and writes what one insert per child at
+// consecutive indexes would write: each child's origin is the child before it, and its right origin
+// the child that stood at index. It is how y-prosemirror writes a fragment's new children
+// (updateYFragment's tail insert, and createTypeFromElementNode's). The pinned fork's leftChildAt
+// finds index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a
+// call costs its distance from that marker as well as its children.
 func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild) error {
 	if len(children) == 0 {
 		return nil

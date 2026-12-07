@@ -573,17 +573,7 @@ func updateShapes() []countedShape {
 	return withLinearReadings(append(shapes, alternatingShape()), updateReadings)
 }
 
-// Update readings (Go 1.27.3). The two leaves that replace every other block were read at the head
-// that pins cybermonklabs/ygo v1.55.1-legion.8, whose search markers make ygo's Delete and Insert
-// at each replaced index linear, over three clean runs: their statements were equal in each, and
-// their bytes per added block are the median. Their ceilings follow countedReading's rule.
-// "replacing every other block" keeps its targets, carried from its row's sizes of 512 and 4,096
-// blocks, the growthStep it is counted at again now that its index walks no longer grow with the
-// square of its blocks. "replacing every other heading with a paragraph" replaces a counted row at
-// 1,280 and 10,240 units held to linearSlack alone. Its statement target keeps the earlier reading's
-// 0.578018 (2,377,086 and 19,169,036 statements), which is stricter than 0.580524 from this head's
-// 2,387,340 and 19,250,970 statements at those sizes. Its byte target is 1.694313 from this head's
-// 7,021,968 and 57,488,704 bytes at those sizes. Neither target relaxes the replaced growth bound.
+// Update readings (Go 1.27.3).
 var updateReadings = map[string]linearReading{
 	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 774.875, most: 773.443359375, pastMost: 1016.4742062500001, bytesPastMost: 3441.3816089285715, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
 	"replacing every other block/Update":                         {512, countedReading{past: 935.3646763392857, most: 934.33740234375, pastMost: 3219.6424363392857, bytesPastMost: 10297.287132857144, targetC: 0.5508, bytesTargetC: 2.0466}},
@@ -606,11 +596,10 @@ const alternatingAllowance = 4
 // replaced index, each inserting the very paragraph Update writes there, Update's may be. Both grow
 // linearly, so the ratio is Update's own work for each block: comparing each kept block and aligning
 // the runs. It reads 1.412026 at 512 blocks and 1.407012 at 4,096 (474,699 and 3,827,046 statements
-// against ygo's 336,183 and 2,719,981), as the head that first pinned legion.8 read 1.41 and 1.40.
-// A count moves with no load, so 1.6 leaves room only for a small change of that work, and a walk of
-// the live fragment before each run's Delete (a Children call), which grows with the blocks, is far
-// past it: 6.0034 at 512 blocks and 37.6550 at 4,096 (2,018,251 and 102,420,838 statements). The
-// 1.25 this held before was set when ygo's walk from the fragment's start made up most of both counts.
+// against ygo's 336,183 and 2,719,981). A count moves with no load, so 1.6 leaves room only for a
+// small change of that work, and a walk of the live fragment before each run's Delete (a Children
+// call), which grows with the blocks, is far past it: 6.0034 at 512 blocks and 37.6550 at 4,096
+// (2,018,251 and 102,420,838 statements).
 const alternatingStatementRatio = 1.6
 
 // alternatingFloor and alternatingCeiling bound statements per allowed item. The readings
