@@ -24,7 +24,7 @@ You build the change that the agreed spec and your task ask for. You keep its pu
 3. **REQUIRED: one simplify pass,** after the last task. Run `skill://ce-simplify-code` once over the whole change, and fix each defect that it reports. One pass is enough: a second pass changes code that step 4 must read again.
 4. **REQUIRED: read your whole diff before your handoff.** In the files that you changed, delete each dead line, needless step and comment that breaks the comment rule.
 5. **REQUIRED: one whole-branch review, unless a review step follows yours.** Give the spec, the plan and the whole diff to a fresh reader. Fix what it finds, and give each fix to a new reader, until it passes.
-6. **REQUIRED: use the change on its real surface, push it, and keep its body true.** With the first push, open the pull request. In its body, first write what the repository's template, contributing guide and each check that reads the body ask for. Then write five lines:
+6. **REQUIRED: use the change on its real surface, push it, and keep its body true.** With the first push, open the pull request. In its body, first write what the repository's template, contributing guide and each check that reads the body ask for. Find the template's path with a search that ignores letter case, as GitHub does. Where the base holds several templates, choose one and keep each of its headings. Then write five lines:
    - **Outcome:** in one sentence, what a user can now do, or what stops going wrong.
    - **Why:** the problem in one or two sentences, with the issue's Dispatch key.
    - **Change:** two to five behaviours that a user or an operator meets.
