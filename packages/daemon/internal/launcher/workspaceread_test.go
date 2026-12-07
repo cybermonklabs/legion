@@ -36,16 +36,17 @@ func init() {
 
 // workspaceReadHelperPlan is what the read of a case is given on the command line in a pod: the
 // cover, whether the launcher told it the pod runs in a microVM (MicroVMFlag), the workspace, the
-// budget and the scope the read is made in, and the root the image's own paths are taken from,
-// which the child must be told since it is a process of its own.
+// budget, the scope the read is made in and the merged heads it leaves out, and the root the
+// image's own paths are taken from, which the child must be told since it is a process of its own.
 type workspaceReadHelperPlan struct {
-	Cover      RoleCover `json:"cover"`
-	MicroVM    bool      `json:"microVM,omitempty"`
-	Dir        string    `json:"dir"`
-	Issue      string    `json:"issue"`
-	BudgetMs   int64     `json:"budgetMs"`
-	AllHeads   bool      `json:"allHeads"`
-	SystemRoot string    `json:"systemRoot"`
+	Cover       RoleCover `json:"cover"`
+	MicroVM     bool      `json:"microVM,omitempty"`
+	Dir         string    `json:"dir"`
+	Issue       string    `json:"issue"`
+	BudgetMs    int64     `json:"budgetMs"`
+	AllHeads    bool      `json:"allHeads"`
+	MergedHeads []string  `json:"mergedHeads,omitempty"`
+	SystemRoot  string    `json:"systemRoot"`
 }
 
 // useContainedWorkspaceRead has the workspace reads of every launcher of a case run as the pod
@@ -65,9 +66,9 @@ func containedWorkspaceRead(t *testing.T) workspaceReadLauncher {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool) ([]string, []string, error) {
+	return func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, []string, error) {
 		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), AllHeads: allHeads,
-			SystemRoot: cover.systemRoot})
+			MergedHeads: mergedHeads, SystemRoot: cover.systemRoot})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -91,7 +92,7 @@ func TestWorkspaceReadHelper(t *testing.T) {
 		os.Exit(2)
 	}
 	plan.Cover.systemRoot = plan.SystemRoot
-	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, os.Stdout); err != nil {
+	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.AllHeads, plan.MergedHeads, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
@@ -126,8 +127,8 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 	var ordinary atomic.Bool
 	withLauncher(t, func(cfg *Config) {
 		launch := cfg.workspaceReadLaunch
-		cfg.workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool) ([]string, []string, error) {
-			return launch(cover, microVM, dir, issue, budget, allHeads && !ordinary.Load())
+		cfg.workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, []string, error) {
+			return launch(cover, microVM, dir, issue, budget, allHeads && !ordinary.Load(), mergedHeads)
 		}
 	})
 	root := namespaceScratch(t, "")
@@ -160,6 +161,64 @@ func TestTheContainedWorkspaceReadKeepsAnUnpublishedHead(t *testing.T) {
 	}
 	if got := read("pause", true); !got.OK || got.Count != 1 || len(got.Commits) != 1 || got.Commits[0] != side {
 		t.Fatalf("pause-held workspace read = %+v, want unpublished commit %s", got, side)
+	}
+}
+
+// An issue pod's launcher makes the read in its own process and namespaces, so the merged heads the
+// daemon names cross to that process on its command line (workspaceReadLaunch, WorkspaceRead) as
+// the read's scope does. Here the disk's one commit origin does not hold is H, the final head of
+// the issue's last pull request, after GitHub squash-merged it and deleted its branch
+// (squashMergedHead). Given H, the ordinary read and the all-head read each answer no work; given
+// no head, each answers H. A launcher whose read's command line drops the heads, the hook the
+// read's process is started through, answers H though the daemon named it: the pod would be kept
+// for ever.
+func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
+	t.Parallel()
+	requireAllHeadsGit(t)
+	requireRoleNamespaces(t)
+	useContainedWorkspaceRead(t)
+	// dropHeads makes the read the launcher starts leave out no merged head, whatever heads the
+	// daemon names, as a launcher whose read's command line drops them would.
+	var dropHeads atomic.Bool
+	withLauncher(t, func(cfg *Config) {
+		launch := cfg.workspaceReadLaunch
+		cfg.workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, allHeads bool, mergedHeads []string) ([]string, []string, error) {
+			if dropHeads.Load() {
+				mergedHeads = nil
+			}
+			return launch(cover, microVM, dir, issue, budget, allHeads, mergedHeads)
+		}
+	})
+	root := namespaceScratch(t, "")
+	home := filepath.Join(root, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := newReadFixture(t, root, home)
+	merged := squashMergedHead(t, f.run, f.root, f.ws)
+	conn := newFleetOf(t, Config{Workspace: f.ws}, "tester").role("tester")
+	read := func(id string, allHeads bool, mergedHeads ...string) shimwire.WorkspaceWorkResult {
+		t.Helper()
+		reply := conn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000, AllHeads: allHeads, MergedHeads: mergedHeads})
+		got, ok := reply.(shimwire.WorkspaceWorkResult)
+		if !ok || got.ID != id || !got.OK || got.AllHeads != allHeads {
+			t.Fatalf("workspace read %s returned %#v, want a read of scope allHeads=%t", id, reply, allHeads)
+		}
+		return got
+	}
+	for _, allHeads := range []bool{false, true} {
+		if got := read(fmt.Sprintf("no-head-%t", allHeads), allHeads); got.Changed || len(got.Commits) != 1 || got.Commits[0] != merged {
+			t.Errorf("read of scope allHeads=%t given no merged head = %+v, want the merged head %s counted", allHeads, got, merged)
+		}
+		if got := read(fmt.Sprintf("merged-head-%t", allHeads), allHeads, merged); got.Changed || got.Count != 0 {
+			t.Errorf("read of scope allHeads=%t given the merged head %s = %+v, want no work", allHeads, merged, got)
+		}
+	}
+	dropHeads.Store(true)
+	dropped := read("dropped-heads", true, merged)
+	dropHeads.Store(false)
+	if dropped.Count != 1 || len(dropped.Commits) != 1 || dropped.Commits[0] != merged {
+		t.Fatalf("all-head read whose command line dropped the merged head %s = %+v, want the head counted, as a launcher that does not pass the heads on reads it", merged, dropped)
 	}
 }
 
@@ -414,7 +473,7 @@ func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, "LEGION-208", home, time.Minute, false); err == nil {
+	if _, _, _, err := readWith(context.Background(), procgroup.NoReaper, fixture.ws, "LEGION-208", home, time.Minute, false, nil); err == nil {
 		t.Fatal("control: the in-launcher read whose jj is the stand-in answered, want it refused at jj's failure")
 	}
 	control := reached("the in-launcher read")
@@ -457,7 +516,7 @@ func TestAMicroVMLaunchersWorkspaceReadEndsEveryProcessItStarted(t *testing.T) {
 	fixture := newReadFixture(t, root, filepath.Join(root, "home"))
 	cover := coverUnder(t, filepath.Join(root, "cover"))
 	read := func() (string, bool, []string, error) {
-		return workspaceReadInNamespace(context.Background(), &pidGuard{}, true, containedWorkspaceRead(t), cover, fixture.ws, "LEGION-208", time.Minute, false)
+		return workspaceReadInNamespace(context.Background(), &pidGuard{}, true, containedWorkspaceRead(t), cover, fixture.ws, "LEGION-208", time.Minute, false, nil)
 	}
 	if head, changed, work, err := read(); err != nil || head == "" || changed || len(work) != 0 {
 		t.Fatalf("a microVM pod's read of a clean workspace = %q, %v, %q, %v; want its working copy and no work", head, changed, work, err)
