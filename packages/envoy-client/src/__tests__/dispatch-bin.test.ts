@@ -104,7 +104,9 @@ const server = Bun.serve({
             answer: null,
             priority: 1,
             resolved_priority: 1,
-            priority_from: "CORE-7",
+            // The base server answers null where the priority is the issue's own
+            // (model.Issue.PriorityFrom at 760ef63c).
+            priority_from: null,
             waiting_on: "human",
             waiting_on_person: WHOAMI_NO_CUT.owner,
             issue: { key: "CORE-7", title: "Public API", assignee: WHOAMI_NO_CUT.owner },
