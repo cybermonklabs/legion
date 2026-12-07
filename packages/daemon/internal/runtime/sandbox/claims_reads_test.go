@@ -49,7 +49,7 @@ func TestTheRunningRoleReadsOnlyItsToken(t *testing.T) {
 	conn.SetWorkspaceWork(want)
 	g.conns.Register(workerToken, conn)
 	g.store.claimsReads()
-	got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
