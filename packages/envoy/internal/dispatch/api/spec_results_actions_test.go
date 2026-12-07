@@ -216,7 +216,8 @@ jobs:
 // actionsResultsRig is specResultsRig's Dispatch, its broker's results tokens and project ACME
 // among them, with a GitHub Actions token verifier of a stand-in issuer for actionsAudience and a
 // service-token verifier, as a deployment has both, and project LEGION, whose default repository
-// is the probe's. Its GitHub holds the check runs, files and workflow files of the probe's run, a
+// is the probe's. Its GitHub names main the repository's default branch, the base_ref of the
+// probe's pull request, and holds the check runs, files and workflow files of the probe's run, a
 // merge queue's run and a scheduled run.
 type actionsResultsRig struct {
 	*specResultsRig
@@ -425,9 +426,11 @@ func TestActionsTokenWritesTheResultOfItsCheckRun(t *testing.T) {
 // own, in its order: a run of another event than the three, push and workflow_dispatch; a
 // workflow_ref that is not ci.yaml, a run that entered through another file that calls ci.yaml,
 // and a job_workflow_ref at another ref than the run's; a run of another repository than the
-// project's default; a result for another commit than the head_sha of the token's check run, the
-// merge commit the pull request's run tested; a merge queue's and a scheduled run's check run
-// whose head_sha is not the token's sha; a check run whose name maps to no job of the file the
+// project's default; a pull request into another branch than the repository's default branch, and
+// a pull request whose repository GitHub refuses Dispatch for good or does not answer for, so its
+// default branch is not read; a result for another commit than the head_sha of the token's check
+// run, the merge commit the pull request's run tested; a merge queue's and a scheduled run's check
+// run whose head_sha is not the token's sha; a check run whose name maps to no job of the file the
 // job ran, refused with JobOf's reason; and a check whose test.job is not the job JobOf gives.
 func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 	t.Parallel()
@@ -439,6 +442,7 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 		name, base    string
 		changes       []func(map[string]any)
 		otherIssuer   bool
+		github        func(*specGitHub)
 		check, commit string
 		status        int
 		code, says    string
@@ -467,6 +471,17 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "WORKFLOW_NOT_CI"},
 		{name: "a run of another repository", base: actionsProbeOwnClaims, changes: []func(map[string]any){set("repository", "cybermonklabs/legion-fork"), pullRequest},
 			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_NOT_THE_PROJECTS"},
+		{name: "a pull request into another branch than the default branch", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest, set("base_ref", "feature")},
+			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "PULL_REQUEST_BASE_NOT_DEFAULT",
+			says: `this token's pull request is into the branch "feature", and the default branch of ` + actionsRepository + ` is "main"`},
+		{name: "a pull request whose repository GitHub does not show", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
+			github: func(g *specGitHub) { g.repositoryStatus = http.StatusNotFound },
+			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "DEFAULT_BRANCH_NOT_SHOWN",
+			says: "GitHub refuses Dispatch the read of the repository " + actionsRepository},
+		{name: "a pull request whose repository GitHub does not answer for", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
+			github: func(g *specGitHub) { g.repositoryStatus = http.StatusBadGateway },
+			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusServiceUnavailable, code: "DEFAULT_BRANCH_UNREADABLE",
+			says: "GitHub did not answer the read of the repository " + actionsRepository},
 		{name: "a result for the merge commit the pull request's run tested", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
 			check: actionsGoChecksCheck, commit: actionsMergeCommit, status: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
 		{name: "a merge queue's check run of another commit than the token's", base: actionsProbeOwnClaims,
@@ -484,6 +499,11 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newActionsResultsRig(t)
+			if row.github != nil {
+				rig.github.mu.Lock()
+				row.github(rig.github)
+				rig.github.mu.Unlock()
+			}
 			token := rig.actionsToken(t, row.base, row.changes...)
 			if row.otherIssuer {
 				other := oidctest.New(t)

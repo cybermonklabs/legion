@@ -139,11 +139,11 @@ jobs:
 	})
 }
 
-// A job with no `name:` is named by its key, the shape of a file whose jobs take the id of the
-// ci.yaml job that calls them as their key (ci-job-models.yaml in cybermonklabs/legion#7722):
-// GitHub names the check run of such a job with no matrix `<caller> / <key>`, which maps to
-// itself, and a leg of such a matrix job `<caller> / <key> (<value>)`, which maps to
-// `<caller> / <key>`. Its bare key makes no check run.
+// A job with no `name:` is named by its key: these rows hold a called file whose two jobs have no
+// `name:`, a job with no matrix and a matrix job. GitHub names the check run of the job with no
+// matrix `<caller> / <key>`, which maps to itself, and a leg of the matrix job `<caller> / <key>
+// (<value>)`, which maps to `<caller> / <key>`. The matrix job's key with no leg makes no check
+// run, and the job with no matrix makes no leg, so neither name is a job's.
 func TestJobOfNamesAJobWithNoNameByItsKey(t *testing.T) {
 	t.Parallel()
 	expectRows(t, `

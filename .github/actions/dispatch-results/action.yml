@@ -10,13 +10,17 @@ description: >-
   verdict of its step's outcome: success gives pass, failure gives fail, and any other outcome
   could_not_run. README.md beside this file says how a job calls it.
 
-  On an event other than pull_request, merge_group and schedule, and in a job the runner gives no
-  token (a fork's pull request, whose secrets are empty too), it prints why as a notice and stops
-  before it reads `config`. Otherwise it masks each string value of `config`, then refuses a field
-  the run's event needs that is missing or empty, naming the field and never its value. Where
-  `report` matches no file, it prints a warning and stops. It asks GitHub for the job's token, for
-  the audience `config` names, the one Dispatch's results route takes (DISPATCH_RESULTS_OIDC_AUDIENCE,
-  else Dispatch's own URL), reads the token's check_run_id, job_workflow_ref and job_workflow_sha,
+  On an event other than pull_request, merge_group and schedule, on a pull request into another
+  branch than the repository's default branch (GITHUB_BASE_REF against the repository's
+  default_branch in the event's payload), whose run tests its head merged into code the default
+  branch does not hold, and in a job the runner gives no token (a fork's pull request, whose
+  secrets are empty too), it prints why as a notice and stops before it reads `config` and before
+  it asks GitHub for a token. Otherwise it masks each string value of `config`, then refuses a
+  field the run's event needs that is missing or empty, naming the field and never its value.
+  Where `report` matches no file, it prints a warning and stops. It asks GitHub for the job's
+  token, for the audience `config` names, the one Dispatch's results route takes
+  (DISPATCH_RESULTS_OIDC_AUDIENCE, else Dispatch's own URL), reads the token's check_run_id,
+  job_workflow_ref and job_workflow_sha,
   reads that check run's name and head_sha from GitHub's API, reads the job's workflow file at
   job_workflow_sha and the spec files at head_sha through git, fetching a commit the checkout does
   not hold, and lists the checks of the check run's job with packages/envoy's spec-check. Where no
@@ -101,6 +105,17 @@ runs:
         pull_request | merge_group | schedule) ;;
         *) stop "this run's event is $GITHUB_EVENT_NAME, and Dispatch takes the results of a pull_request, merge_group or schedule run alone, so nothing is written" ;;
         esac
+        # A pull request's run tests its head merged into its base, and Dispatch takes the results
+        # of a pull request into the repository's default branch alone, which the event's payload
+        # names; a payload that names none is no run of GitHub's.
+        if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          default_branch=$(jq -r '.repository.default_branch // empty' "$GITHUB_EVENT_PATH" 2>/dev/null) ||
+            fail "the event payload at GITHUB_EVENT_PATH does not read as JSON"
+          [ -n "$default_branch" ] || fail "the event payload names no default branch of the repository"
+          if [ "$GITHUB_BASE_REF" != "$default_branch" ]; then
+            stop "this pull request's base is $GITHUB_BASE_REF, and Dispatch takes the results of a pull request into $default_branch, the repository's default branch, alone, so nothing is written"
+          fi
+        fi
         if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
           stop "the runner gives this job no GitHub OIDC token (a fork's pull request, or a job without id-token: write), so nothing is written"
         fi

@@ -840,6 +840,17 @@ var (
 	// .github/workflows/ci.yaml at the run's own ref, or whose job_workflow_ref is no workflow
 	// file of its repository at that ref.
 	WorkflowNotCI = v1Only("WORKFLOW_NOT_CI", http.StatusForbidden)
+	// PullRequestBaseNotDefault refuses a GitHub Actions token of a pull_request run whose
+	// base_ref is not its repository's default branch: such a run tests the pull request's head
+	// merged into code the default branch does not hold, so its result would stand at a commit
+	// whose own code it did not test.
+	PullRequestBaseNotDefault = v1Only("PULL_REQUEST_BASE_NOT_DEFAULT", http.StatusForbidden)
+	// DefaultBranchNotShown refuses a GitHub Actions token of a pull_request run whose
+	// repository GitHub refuses Dispatch for good, with its 403 or 404, so the run's base is not
+	// proven the default branch; DefaultBranchUnreadable is GitHub not answering that read: the
+	// result was not judged, and the job writes it again.
+	DefaultBranchNotShown   = v1Only("DEFAULT_BRANCH_NOT_SHOWN", http.StatusForbidden)
+	DefaultBranchUnreadable = v1Only("DEFAULT_BRANCH_UNREADABLE", http.StatusServiceUnavailable)
 	// CommitNotTheCheckRuns refuses a result written with a GitHub Actions token for another
 	// commit than the head_sha of the token's check run.
 	CommitNotTheCheckRuns = v1Only("COMMIT_NOT_THE_CHECK_RUNS", http.StatusForbidden)

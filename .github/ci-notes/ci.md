@@ -1908,12 +1908,13 @@ GitHub Pages.
 ## Why each Go test job ends by reporting the results of its spec checks
 
 Each job that uploads go test events (.github/actions/go-test-events-upload) runs
-.github/actions/dispatch-results right after the upload and before its ci-ok report, which rule
-7 of check-ci-filters.sh holds last. The step writes to Dispatch the result of each check of
-.dispatch/spec whose test part names the job its check run maps to, from the job's go test -json
-files, with the job's own GitHub Actions token: a job reports what it ran itself, and Dispatch
-takes such a result only for the job and the commit the token names. Its `if:` is
-`!cancelled()`, so a job whose tests failed still writes its failures and its passes.
+.github/actions/dispatch-results after the upload, as the step just before its ci-ok report,
+which rule 7 of check-ci-filters.sh holds last. The step writes to Dispatch the result of each
+check of .dispatch/spec whose test part names the job its check run maps to, from the job's go
+test -json files, with the job's own GitHub Actions token: a job reports what it ran itself, and
+Dispatch takes such a result only for the job the token's check run maps to and the commit that
+check run names, its head_sha. Its `if:` is `!cancelled()`, so a job whose tests failed still
+writes its failures and its passes.
 formal-models-legs has no such step, since `models run --report` writes no go test report.
 
 It is `continue-on-error: true`: a write Dispatch refuses, a tailnet that does not answer or a
@@ -1929,7 +1930,10 @@ A job no check names pays the token request, one read of its check run from GitH
 module cache warm, and then stops with a notice: it installs no Bun, joins no tailnet and
 builds no ci-report. On a pull request's run it also pays, before spec-check's build, a fetch of
 the pull request's head, one commit deep, since the checkout holds only the merge commit. A run of
-another event, and a fork's pull request, stop before any of that.
+another event, and a fork's pull request, stop before any of that. So does a pull request into
+another branch than the repository's default branch, with a notice that names both, since its run
+tests its head merged into code the default branch does not hold and Dispatch takes none of its
+results.
 
 ## ci-ok's classes are read off each job's if
 

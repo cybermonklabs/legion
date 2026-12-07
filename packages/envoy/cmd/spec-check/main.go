@@ -49,18 +49,15 @@
 // "spec-check: no statement changed", and exits 0; a statement that only moved to another file is
 // no change. checks prints the program checks that name the job as one line of JSON,
 // [{"id","runner","selector","job","procedure_sha256"}], [] when none, and exits 0. The job is
-// --job, or the job of the check run named --check-run-name (R5, checkrunjob.JobOf), whose name is
-// read as "<calling job> / <name>", cut at its last " / ", or as "<name>" where it holds none,
-// with the jobs of --workflow, the workflow file that the check run's job ran, as a file of the
-// checkout. Where a job of the file with no matrix is named exactly <name>, the job is the whole
-// name; else, where <name> is "<P> (<leg>)" and the file declares a matrix job named <P>, or
-// "<P> (", a text that holds an expression, and ")", the job is the whole name with " (<leg>)"
-// removed; else it is no job, and checks prints [] with a line on standard error that says why,
-// and exits 0. Both exit 2, with the problems on standard error, when a tree they read has any
-// problem, and checks exits 2 for a --workflow it cannot read. Both read a directory that does not
-// exist as the empty tree, with a line on standard error that says so, since git keeps no empty
-// directory: the first change that adds a spec file lists each of its statements as added, and a
-// checkout with no spec file has no program check.
+// --job, or the job that checkrunjob.JobOf (R5) maps the check run named --check-run-name to, with
+// the jobs of --workflow, the workflow file that the check run's job ran, as a file of the
+// checkout. JobOf's doc gives how it reads the name and each name it maps to no job, a name that
+// two jobs of the file could make among them; for such a name, checks prints [] with a line on
+// standard error that says why, and exits 0. Both exit 2, with the problems on standard error,
+// when a tree they read has any problem, and checks exits 2 for a --workflow it cannot read. Both
+// read a directory that does not exist as the empty tree, with a line on standard error that says
+// so, since git keeps no empty directory: the first change that adds a spec file lists each of its
+// statements as added, and a checkout with no spec file has no program check.
 //
 // compare compares the files of one directory with an approved spec in the form of approved.json
 // (specgraph.ReadApproved). It exits 1 when the files hold a node in a text that the approved spec

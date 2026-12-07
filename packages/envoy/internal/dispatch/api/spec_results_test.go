@@ -229,27 +229,30 @@ type specCheckRunAnswer struct {
 	name, headSHA string
 }
 
-// specGitHub is the GitHub the route reads: the installation of the repository, its check runs by
-// id, the tree and blobs of .dispatch/spec at a commit, and workflow files by commit and path. A
-// status set in checkRunStatus, filesStatus or workflowStatus answers every read of that kind with
-// it. truncated marks each tree listing truncated, as GitHub marks one past its own bounds, and
-// padding lists that many entries beside the files that are no spec files (nested directories). It
-// counts each read, so a test can see a cached read made once, and a file read that never
-// happened, and keeps each workflow file asked for as "<commit> <path>".
+// specGitHub is the GitHub the route reads: the installation of the repository, the repository
+// with its default branch, defaultBranch, its check runs by id, the tree and blobs of
+// .dispatch/spec at a commit, and workflow files by commit and path. A status set in
+// repositoryStatus, checkRunStatus, filesStatus or workflowStatus answers every read of that kind
+// with it. truncated marks each tree listing truncated, as GitHub marks one past its own bounds,
+// and padding lists that many entries beside the files that are no spec files (nested
+// directories). It counts each read, so a test can see a cached read made once, and a file read
+// that never happened, and keeps each workflow file asked for as "<commit> <path>".
 type specGitHub struct {
-	mu             sync.Mutex
-	checkRuns      map[int64]specCheckRunAnswer
-	files          map[string]map[string]string
-	workflows      map[string]map[string]string
-	checkRunStatus int
-	filesStatus    int
-	workflowStatus int
-	truncated      bool
-	padding        int
-	checkRunReads  int
-	treeReads      int
-	blobReads      int
-	workflowsAsked []string
+	mu               sync.Mutex
+	defaultBranch    string
+	checkRuns        map[int64]specCheckRunAnswer
+	files            map[string]map[string]string
+	workflows        map[string]map[string]string
+	repositoryStatus int
+	checkRunStatus   int
+	filesStatus      int
+	workflowStatus   int
+	truncated        bool
+	padding          int
+	checkRunReads    int
+	treeReads        int
+	blobReads        int
+	workflowsAsked   []string
 }
 
 func (g *specGitHub) serve(t *testing.T) string {
@@ -261,6 +264,16 @@ func (g *specGitHub) serve(t *testing.T) string {
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{"token":"ghs_fake_77","expires_at":"2099-01-01T00:00:00Z"}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.repositoryStatus != 0 {
+			w.WriteHeader(g.repositoryStatus)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, r.PathValue("owner")+"/"+r.PathValue("repo"), g.defaultBranch)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
@@ -369,9 +382,10 @@ func newSpecResultsRig(t *testing.T) *specResultsRig {
 func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRig {
 	t.Helper()
 	github := &specGitHub{
-		checkRuns: map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
-		files:     map[string]map[string]string{specResultsCommit: specResultsFiles},
-		workflows: map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
+		defaultBranch: "main",
+		checkRuns:     map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
+		files:         map[string]map[string]string{specResultsCommit: specResultsFiles},
+		workflows:     map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
 	}
 	pemText := fixtureAppPEM(t)
 	serving.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}

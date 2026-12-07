@@ -66,10 +66,10 @@ type specCheckResults struct {
 // or a GitHub Actions token, and the body names the four fields alone, well formed; then a result
 // is judged by its credential's rules, a results token's (recordResultsTokenResult) or a GitHub
 // Actions token's (recordActionsTokenResult), each check before anything is read of GitHub that
-// it does not need. GitHub's 403 or 404 for the check run or the workflow file is a final refusal
-// (githubReadRefusal), and any other failure of GitHub's, the spec files' read among them, a 503
-// that asks for the write again (githubUnanswered). The project check of the path is
-// withinProjectScope's, which register puts in front of this handler.
+// it does not need. GitHub's 403 or 404 for the repository's default branch, the check run or the
+// workflow file is a final refusal (githubReadRefusal), and any other failure of GitHub's, the
+// spec files' read among them, a 503 that asks for the write again (githubUnanswered). The project
+// check of the path is withinProjectScope's, which register puts in front of this handler.
 func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -175,6 +175,13 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 //     calls at the run's ref is admitted, and the path of the job's file is read here, never
 //     taken as a branch's (oauthwire.WorkflowPath, not JobWorkflowPath);
 //   - the run's repository is the project's default repository (403 REPOSITORY_NOT_THE_PROJECTS);
+//   - on pull_request, the token's base_ref is the repository's default branch, which Dispatch
+//     reads of GitHub (403 PULL_REQUEST_BASE_NOT_DEFAULT; 403 DEFAULT_BRANCH_NOT_SHOWN or 503
+//     DEFAULT_BRANCH_UNREADABLE where GitHub refuses that read or does not answer it): a run of a
+//     pull request into another branch tests its head merged into code the default branch does
+//     not hold, and its check run's head_sha can be the head of another pull request, so its
+//     result would stand at a commit whose own code it did not test. It comes before the check
+//     run's read, since it needs only the token and the repository;
 //   - GitHub names the token's check run, whose head_sha is the result's commit: the input's
 //     commit is that head_sha (403 COMMIT_NOT_THE_CHECK_RUNS), and on merge_group and schedule
 //     that head_sha is the token's sha too (403 CHECK_RUN_NOT_THE_RUNS). A pull request's run
@@ -218,13 +225,28 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 			"%s, the repository of this token's run, is not the default repository of project %s", token.Repository, project))
 		return
 	}
+	reader := specresults.NewRepository(s.deps.GitHub, token.Repository)
+	if token.EventName == "pull_request" {
+		defaultBranch, err := s.specReads.DefaultBranch(ctx, reader)
+		if err != nil {
+			s.writeHandlerError(w, r, githubReadRefusal(err, "the repository "+token.Repository,
+				"which names its default branch, the one base of a pull request whose run writes results",
+				apicode.DefaultBranchNotShown, apicode.DefaultBranchUnreadable))
+			return
+		}
+		if token.BaseRef != defaultBranch {
+			writeError(w, r, apicode.PullRequestBaseNotDefault, fmt.Sprintf(
+				"this token's pull request is into the branch %q, and the default branch of %s is %q: a GitHub Actions token writes the results of a pull request into the default branch alone, since a run of a pull request into another branch tests its head merged into code the default branch does not hold",
+				token.BaseRef, token.Repository, defaultBranch))
+			return
+		}
+	}
 	run := oauthwire.Run{
 		Repository: token.Repository, WorkflowRef: token.JobWorkflowRef, JobWorkflowSHA: token.JobWorkflowSHA,
 		Ref: token.Ref, EventName: token.EventName, RunnerEnvironment: token.RunnerEnvironment, Workflow: workflow,
 		ID: token.ID, Attempt: token.Attempt, CheckRun: token.CheckRun,
 	}
 
-	reader := specresults.NewRepository(s.deps.GitHub, token.Repository)
 	checkRun, err := s.specReads.CheckRun(ctx, reader, token.CheckRun)
 	if err != nil {
 		s.writeHandlerError(w, r, checkRunRefusal(err, run))
