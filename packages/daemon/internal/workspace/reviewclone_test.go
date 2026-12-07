@@ -1274,6 +1274,37 @@ func TestAReviewCloneStandsOnTheHeadTheDaemonGives(t *testing.T) {
 	}
 }
 
+// A refresh puts the working copy on the head by its id, not on a ref named with it: jj reads a
+// bare word as a tag or a bookmark before it reads it as a commit id. Here the reviewer's jj has put
+// a bookmark or a tag named with the next head on the head its clone stands on, whose files the
+// clone holds, and the refresh to the next head still stands the clone on that head itself.
+func TestARefreshStandsOnTheHeadNotARefNamedWithIt(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"bookmark", "tag"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			review := f.request.Dir
+			f.provision(t, f.request)
+			second := f.commit(t, "base\nfirst\nsecond\n")
+			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+			f.setup.Run(review, f.jj, ref, "set", second, "-r", f.first, "-R", review, "--ignore-working-copy")
+			if got := strings.TrimSpace(f.setup.Out(review, f.jj, "log", "-R", review, "--ignore-working-copy", "-r", second, "--no-graph", "-T", "commit_id")); got != f.first {
+				t.Fatalf("a bare %s reads as %q, want the %s's commit %s", second, got, ref, f.first)
+			}
+
+			f.request.Head = second
+			f.provision(t, f.request)
+			if at := f.setup.Run(review, f.git, "rev-parse", "HEAD"); at != second {
+				t.Errorf("the review clone's HEAD is %s, want the head given %s, not the %s's commit %s", at, second, ref, f.first)
+			}
+			if at := strings.TrimSpace(f.setup.Out(review, f.jj, "log", "-R", review, "--ignore-working-copy", "-r", "@-", "--no-graph", "-T", "commit_id")); at != second {
+				t.Errorf("the review clone's working copy stands on %s, want the head given %s", at, second)
+			}
+		})
+	}
+}
+
 // Where the shared clone does not hold the head the daemon gives, the provision fetches that
 // commit from origin — the URL the request names, the issue's recorded repository — straight into
 // a review clone it has just made, with the credential the request names: the tmux daemon's read

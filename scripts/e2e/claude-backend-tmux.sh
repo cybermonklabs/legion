@@ -454,7 +454,10 @@ resolve_omp() {
     note "Oh My Pi: LEGION_OMP_PATH=$LEGION_OMP_PATH (${version%%$'\n'*}), in place of $pin, which the run does not install"
     return 0
   fi
-  mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
+  # The install of the one pin reads no root mise.toml of this checkout: the pin needs none, and
+  # mise 2026.8.12, the pods' mise until their image moves, rewrites the root mise.lock on every
+  # `mise install <tool>` inside the checkout (lib/install-plugin-profile.sh says how).
+  mise where "$pin" >/dev/null 2>&1 || MISE_IGNORED_CONFIG_PATHS="$root/mise.toml" mise install "$pin" >&2
 }
 
 # ---- the proof human's gh ------------------------------------------------------------------------
