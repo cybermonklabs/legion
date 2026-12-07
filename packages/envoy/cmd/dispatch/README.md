@@ -2425,7 +2425,9 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   The keyed read only confirms that the version stores markdown.
   Every other read, an empty one included, is compared with that version's stored text.
   An empty document renders no text and no blocks, so an older read of an empty version would otherwise record the listed version's mentions with no excerpt.
-  The block index falls back to the version's markdown for an empty read too, since its read does not tell an empty document from one with no stored state.
+  The block index tells an empty document from one with no stored state through the same read, and holds an empty read to the latest version's text as any other.
+  With no settlement pending, its owed-document pass indexes a document only from a read that holds that text, compared as the reconciliation compares its read, and otherwise writes nothing and leaves the document owed for a later tick, which reads it again.
+  Its window pass writes the windows of the version's own stored rendering for a read that is not that text, an empty one included.
 
 - The edit notice sweep (`docs.Service.RunEditNotices`, lease `edit-notices`) is woken by a row trigger on `document_edit_notices` (`0157`) that notifies `dispatch_edit_notices` each time a writer gives a notice a due time:
   a person's settled version opening or moving its quiet window, from either build.

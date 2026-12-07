@@ -95,10 +95,29 @@ func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testi
 		t.Fatalf("the oldest debt is %s old, want %s", age, ages[0])
 	}
 
-	// The figures clear with the backlog: a settled document is no longer ahead of its version,
-	// so the next tick indexes all three and there is no debt left to date.
+	// The figures clear with the backlog. A settlement writes the live text as the document's next
+	// version, so each document settles here as a build without the block index settles it: the
+	// pending settlement goes, and the live text it served is inserted as the next version with no
+	// reference index, so the insert owes the document a block index at that version, as
+	// createOwedDocument's version 1 does. The block index indexes a version only from that
+	// version's own text (R5): a settlement that wrote no version would leave the live text ahead
+	// of version 1 with none pending, and each document owed. With the version written, the next
+	// tick indexes all three from text their latest version holds, and there is no debt left to
+	// date.
+	ctx := context.Background()
 	for _, document := range owed {
 		settle(t, database, document)
+		live, _, err := service.TextWithBlocks(ctx, document)
+		if err != nil {
+			t.Fatalf("read the live text of %s: %v", document, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			select $1, coalesce(max(number), 0) + 1, $2, '[{"kind":"user","id":"alice"}]'
+			from artifact_versions where artifact_id = $1
+		`, document, live); err != nil {
+			t.Fatalf("write the settled version of %s: %v", document, err)
+		}
 	}
 	drained := reconcileBlockIndex(t, service, "")
 	if drained.Documents != len(ages) || drained.OwedDocuments != 0 {

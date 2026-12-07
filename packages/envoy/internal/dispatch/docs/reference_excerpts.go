@@ -872,9 +872,9 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // listed version's stored markdown, would store that version's mentions with no excerpt, stamped
 // at it, and they would answer the document's name until its next version, since a row stamped at
 // a version keeps what it holds (rule 4 of the record rule). Only the read tells the two apart
-// (liveTextWithBlocks): TextWithBlocks answers both as "" with no blocks, and the block index
-// (indexOwedDocument, windowDocument), which reads through it, indexes an empty read as it does
-// a document with no stored state. A document holding an element this build does not
+// (liveTextWithBlocks), since TextWithBlocks answers both as "" with no blocks; the block index
+// (indexOwedDocument, windowDocument) tells them apart through the same read and holds an empty
+// read to the version's text as any other. A document holding an element this build does not
 // know (ErrDocNewerContent) is one a newer build wrote while two builds serve one database: its
 // mentions stay owed, for a build that reads it, and it is deferred so the batches after it are
 // read. A document it cannot read or record for any other reason is logged and deferred too

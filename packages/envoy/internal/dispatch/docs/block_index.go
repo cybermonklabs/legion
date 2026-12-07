@@ -591,8 +591,8 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 }
 
 // windowDocument writes the windows of one document whose windows do not stand for its blocks,
-// in a transaction of its own: it reads the document the server serves (TextWithBlocks) with no
-// transaction held, then, under the document owner's advisory lock, which every version write
+// in a transaction of its own: it reads the document the server serves (liveTextWithBlocks) with
+// no transaction held, then, under the document owner's advisory lock, which every version write
 // takes first, writes the windows of the stored latest version's blocks (lockArtifactOwner,
 // refs.WriteDocumentWindows). It writes no block row and no reference: the index of this
 // document's blocks stands, and only its windows are missing. Since a version write records its
@@ -602,18 +602,22 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // What is windowed is the text the version write indexed: the stored markdown of the latest
 // version, whatever the document's settlement state and whatever its issue's status. Where the
 // live text is that markdown byte for byte, the live render's blocks are it. Where it is not - an
-// edit landed that no settlement has written a version for, on an open issue or a closed one -
-// the version's own rendering is read back and its blocks take the ids the index holds for them,
-// pass by pass (heldVersionBlocks): a window of a text no version holds would cover blocks the
-// index does not hold, and a document under continuous editing would otherwise keep no window
-// at all until its settlement wrote the next version. This arm is the one reader of that
-// rendering: the owed-document arm leaves such a document owed, and its settlement indexes it at
-// the version it writes (indexOwedDocument). A version this build cannot read back is windowed
-// as whole text under no block, and a document the server cannot read at all is windowed the
-// same way, as indexOwedDocument indexes one: its blocks came from its version's own markdown,
-// which is what is embedded.
+// edit landed that no settlement has written a version for, on an open issue or a closed one, or
+// the read is of the stored state from before the version was written - the version's own
+// rendering is read back and its blocks take the ids the index holds for them, pass by pass
+// (heldVersionBlocks): a window of a text no version holds would cover blocks the index does not
+// hold, and a document under continuous editing would otherwise keep no window at all until its
+// settlement wrote the next version. This arm is the one reader of that rendering: the
+// owed-document arm leaves such a document owed, for its settlement to index at the version it
+// writes or, with none pending, for a later pass whose read is the version's text
+// (indexOwedDocument). An empty rendering of a document that has stored state is a read like any
+// other, which only liveTextWithBlocks tells apart from a document with no stored state: one that
+// is not the version's markdown takes the version's own rendering too. A version this build cannot
+// read back is windowed as whole text under no block, and a document the server cannot read at
+// all, or that has no stored state, is windowed the same way, as indexOwedDocument indexes one:
+// its blocks came from its version's own markdown, which is what is embedded.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	markdown, blocks, err := s.TextWithBlocks(ctx, artifactID)
+	markdown, blocks, live, err := s.liveTextWithBlocks(ctx, artifactID)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -647,7 +651,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
 	}
 	switch {
-	case unreadable || markdown == "" && len(blocks) == 0:
+	case unreadable || !live:
 		markdown, blocks = stored, nil
 	case markdown != stored:
 		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
@@ -1066,24 +1070,39 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // indexOwedDocument indexes one owed document at its latest version with the full version index
 // (indexRenderedVersion): references, excerpts recorded by the record rule (refs.RecordExcerpts),
 // blocks, block texts and the indexed version. It reads the document the server serves
-// (TextWithBlocks) with no transaction held, then, under the document owner's lock, which every
+// (liveTextWithBlocks) with no transaction held, then, under the document owner's lock, which every
 // version write holds first, re-checks that the latest version is still the one listed and the
 // document still owed, by either mark owedDocuments lists it by and with the same rule for a mark
 // of a higher marking rule (refs.OwedMarkListed); otherwise another writer has indexed it or will,
 // and it does nothing.
 //
-// The live text is indexed only where it is the latest version's text: when the document owes no
-// settlement, or owes one but its live markdown equals the version's stored markdown byte for
-// byte. A document whose live text is ahead of its latest version, and differs from it, is
-// skipped and reported liveAhead, and stays owed, whatever its issue's status: indexing it at
-// that version would date a later edit's blocks to it. Its settlement indexes it when it writes
-// the next version, and a closed issue's document settles as an open one's does: the ask states
-// the issue's close, its final sweep and the repair write into the live document, and an edit
-// the close could not settle, are saved by that settlement (RunSettlementResumption takes such a
-// document when no room does), so a block is first indexed at the first version that holds it.
+// The live text is indexed only where it is the latest version's text, and never the version's own
+// stored rendering, which the window arm alone reads (windowDocument). A document that owes a
+// settlement is indexed only where its live markdown is the version's stored markdown byte for
+// byte; otherwise it is ahead of its latest version, and is skipped and reported liveAhead, and
+// stays owed, whatever its issue's status, since indexing it at that version would date a later
+// edit's blocks to it. Its settlement indexes it when it writes the next version, and a closed
+// issue's document settles as an open one's does: the ask states the issue's close, its final
+// sweep and the repair write into the live document, and an edit the close could not settle, are
+// saved by that settlement (RunSettlementResumption takes such a document when no room does), so a
+// block is first indexed at the first version that holds it.
+//
+// A document that owes no settlement is indexed only from a read that holds the version's stored
+// rendering (holdsRendering), the rule the excerpt reconciliation holds its cut to: byte for byte,
+// or, for a version another renderer version wrote or none stamped, as markdown this build reads as
+// the read (readsAs). A byte compare alone would not match a version another renderer version
+// rendered otherwise, so every pass would read the same text and its document would stay owed for
+// ever. A read that does not hold it - the stored state from before the version was written, which
+// a cold read can still answer - is logged, writes nothing and is not reported liveAhead: the
+// caller neither counts it indexed nor remembers it (liveAheadDocuments), the forms drain leaves
+// its row owed, and the document stays owed for a later pass, which reads it again.
 //
 // A document the server cannot read (ErrDocumentUnloadable, ErrDocOutsideSchema) or that has no
 // stored state has no block to show, so its latest version's markdown is indexed with no blocks.
+// An empty rendering of a document that has stored state is a read like any other, held to the
+// version's text as one: an empty document renders no text and no blocks, as a document with no
+// stored state reads, and only liveTextWithBlocks tells the two apart. Taken for the version's
+// markdown, an older read of an empty version would index that version with no blocks.
 //
 // A pair the index inserts takes the version's created_at, and the source_seq of the event that
 // recorded the version (stampVersionEvent), queued in the step that appends the pass's facts.
@@ -1106,10 +1125,10 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // the block index's own batch; the row is of refs_forms_owed, refs_decisions_forms_owed or
 // refs_decisions_forms_seed_owed. It is read under the document owner's lock, after every check
 // above, and the index runs for it only while it holds the enqueued_at it was listed with
-// (refs.StillOwed): a row this index did
-// not run for - a document another process indexed first, one whose live text is ahead, one whose
-// latest version moved - is left owed, and so is one a write moved meanwhile, with nothing
-// written for it. The index then settles every queue the document is in, after its own deletes
+// (refs.StillOwed): a row this index did not run for - a document another process indexed first,
+// one whose live text is ahead, one whose read is not its latest version's text, one whose latest
+// version moved - is left owed, and so is one a write moved meanwhile, with nothing written for
+// it. The index then settles every queue the document is in, after its own deletes
 // from block_refs and from refs (refs.BlockIndexing.Queue, then the reconciliation of its
 // references, which settles the document's row of each forms queue it is in:
 // refs.Replacement.SettlingForms), each of which owes the first forms queue the document it
@@ -1122,7 +1141,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
-	markdown, blocks, err := s.TextWithBlocks(ctx, document.id)
+	markdown, blocks, live, err := s.liveTextWithBlocks(ctx, document.id)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -1150,21 +1169,22 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	var version int
 	var stored string
+	var stamp *int
 	var versionAt time.Time
 	var owed bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
-		select v.number, v.markdown, v.created_at,
+		select v.number, v.markdown, v.renderer_version, v.created_at,
 		       b.version is null or `+refs.OwedMarkListed("b", "$2::integer")+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
-			select number, markdown, created_at from artifact_versions
+			select number, markdown, renderer_version, created_at from artifact_versions
 			where artifact_id = b.artifact_id and markdown is not null
 			order by number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt)
+	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &versionAt, &owed, &markedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -1175,10 +1195,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, nil
 	}
 	switch {
-	case unreadable || markdown == "" && len(blocks) == 0:
+	case unreadable || !live:
 		markdown, blocks = stored, nil
 	case markedAt != nil && markdown != stored:
 		return false, true, nil
+	case markedAt == nil && !holdsRendering(stored, stamp, markdown):
+		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
+			"artifact", document.id, "version", version)
+		return false, false, nil
 	}
 	if settle != nil {
 		owes, err := refs.StillOwed(queued, tx, *settle)

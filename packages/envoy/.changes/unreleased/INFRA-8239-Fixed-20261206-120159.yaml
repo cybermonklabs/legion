@@ -7,6 +7,10 @@ body: |-
   An unreadable document, or one with no stored state, stands for that version's stored text with no blocks.
   That text holds no excerpt, so the mentions are stored with none, and the check only confirms that the version stores text.
   Every other read, an empty one included, is checked against the version's text, since an empty document renders no text and no blocks.
+  With no settlement pending, the block index now indexes a document at its latest version only from a read of that version's text, compared as the reconciliation compares its read.
+  Any other read, an empty one included, writes nothing and leaves the document owed, and a later pass reads it again.
+  The block index's window pass writes the windows of the version's own stored rendering for an empty read too, where it took the version's text with no blocks.
+  Only an unreadable document, or one with no stored state, is indexed or windowed from the version's text with no blocks.
 time: 2026-12-06T12:01:59Z
 custom:
     Issue: INFRA-8239
