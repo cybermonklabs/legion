@@ -608,7 +608,8 @@ func tsForm() []tsRow {
 }
 
 // Only the specifier rewrite changes a relative specifier, also in a file non_go_targets
-// selects; rewriteText still rewrites the rest of such a file.
+// selects; rewriteText still rewrites the rest of such a file. A tsconfig.json non_go_targets
+// rewrites gives the moved tree the pass resolves in its rewritten options.
 func tsNonGoTargets() []tsRow {
 	both := tsShellMap()
 	both.Reads = []string{"web/src/**", "scripts/**"}
@@ -617,6 +618,9 @@ func tsNonGoTargets() []tsRow {
 	only := tsShellMap()
 	only.NonGoTargets = []string{"scripts/**"}
 	only.Writes = []string{"web/src", "scripts"}
+	config := tsShellMap()
+	config.NonGoTargets = []string{"tsconfig.json"}
+	config.Writes = []string{"web/src", "tsconfig.json"}
 	symbols := both
 	symbols.Symbols = map[string]string{"@legion/shell-features": "@legion/shell-lib"}
 	return []tsRow{
@@ -652,6 +656,18 @@ func tsNonGoTargets() []tsRow {
 				"scripts/e2e/y.ts": tsLines(`import { shell } from "@legion/shell-features";`),
 			},
 			want: map[string]string{"scripts/e2e/y.ts": tsLines(`import { shell } from "@legion/shell-lib";`)},
+		},
+		// The tsconfig.json's rootDirs names the moved directory beside web/gen/shell, where
+		// ./types finds types.ts. Read from the moved view.ts, ./types names it again only through
+		// the rewritten rootDirs, so the specifier stays.
+		{
+			name: "non_go_targets/tsconfig_resolves_the_moved_tree", m: config,
+			files: map[string]string{
+				"tsconfig.json":                  tsLines(`{"compilerOptions": {"rootDirs": ["web/src/features/shell", "web/gen/shell"]}}`),
+				"web/src/features/shell/view.ts": tsLines(`import { a } from "./types";`),
+				"web/gen/shell/types.ts":         tsModule("types.ts"),
+			},
+			want: map[string]string{"tsconfig.json": tsLines(`{"compilerOptions": {"rootDirs": ["web/src/lib/shell", "web/gen/shell"]}}`)},
 		},
 	}
 }
@@ -1515,13 +1531,16 @@ func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
 
 // A moved file whose new path lies under a file, or that a directory needs, is refused as
 // occupied-destination before the specifier pass, whose moved tree would hold no file there, so
-// no importer of it is refused as ambiguous-specifier; that refusal names no path two files land
-// on, whose bytes the pass may still make the same. Files the move does not rewrite that land on
-// one path with other bytes are refused before the pass too, whose moved tree keeps the file
-// already there. A path on which a file the pass rewrites lands is judged on the bytes the pass
-// gives: other bytes are refused, and the same bytes are the move already made.
+// no importer of it is refused as ambiguous-specifier. Files outside the pass that land on one
+// path with another mode or other bytes, once the move rewrote them, are refused before the pass
+// too, in the same refusal, since the pass's moved tree keeps the file already there; that
+// refusal names no path a file of the pass lands on, whose bytes the pass may still make the
+// same. A path on which a file of the pass lands is judged on the bytes the pass gives: other
+// bytes are refused, and the same bytes are the move already made.
 func tsOccupied() []tsRow {
 	importer := tsLines(`import { a } from "./a";`)
+	jsonTargets := tsSrcMap("src/a", "src/b")
+	jsonTargets.NonGoTargets = []string{"src/**/*.json"}
 	// src/d.ts names itself, so its move to src/e.ts rewrites it to name src/e.ts; done is the
 	// text that move gives it.
 	self, done := tsLines(`import "./d";`), tsLines(`import "./e";`)
@@ -1546,6 +1565,17 @@ func tsOccupied() []tsRow {
 			},
 			m:       tsSrcMap("src/a.ts", "src/x/a.ts", "src/d.ts", "src/e.ts"),
 			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/x", names: [][]string{{"src/x"}}, lacks: []string{refuse.Path("src/e.ts")}},
+		},
+		// src/d.css, which the pass does not read, lands on src/e.css with other bytes: the one
+		// refusal names it beside src/x.
+		{
+			name: "occupied/under_a_file_beside_other_bytes",
+			files: map[string]string{
+				"src/a.ts": tsModule("a.ts"), "src/x": "a file\n",
+				"src/d.css": tsModule("d.css"), "src/e.css": tsLines(`.e { color: blue; }`),
+			},
+			m:       tsSrcMap("src/a.ts", "src/x/a.ts", "src/d.css", "src/e.css"),
+			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/e.css", names: [][]string{{"src/e.css"}, {"src/x"}}},
 		},
 		{
 			name: "occupied/the_move_already_made",
@@ -1572,6 +1602,19 @@ func tsOccupied() []tsRow {
 				"src/main.ts": tsLines(`import a from "./a";`),
 			},
 			m:       tsSrcMap("src/a", "src/b"),
+			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/b/package.json", names: [][]string{{"src/b/package.json"}}},
+		},
+		// non_go_targets rewrites the moved src/a/package.json, whose rewritten bytes differ from
+		// those of src/b/package.json, where it lands: the tree is refused before the pass, which
+		// would resolve ./b through the file already there.
+		{
+			name: "occupied/package_json_non_go_target",
+			files: map[string]string{
+				"src/a/package.json": tsLines(`{"main": "x.js", "directory": "src/a"}`), "src/a/x.js": tsLines(`module.exports = 1;`),
+				"src/b/package.json": tsLines(`{"main": "y.js"}`), "src/b/y.js": tsLines(`module.exports = 2;`),
+				"src/main.ts": tsLines(`import a from "./a";`),
+			},
+			m:       jsonTargets,
 			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/b/package.json", names: [][]string{{"src/b/package.json"}}},
 		},
 	}

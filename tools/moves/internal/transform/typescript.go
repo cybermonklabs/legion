@@ -418,12 +418,13 @@ func newSpecPass(m manifest.Manifest, entries []gitx.Entry, moved map[string]str
 // and returns each with its content and the ranges of its relative specifiers in that content.
 // The read step parses every file once, at no place. Where a file the pass rewrites that the read
 // step does not refuse holds a relative specifier, run writes with b the skeleton of the tree and
-// that of the moved tree, parses each such file again at its places in them (parseAgain), and
-// removes both skeletons before it returns; where none does, it writes no skeleton and resolves
-// nothing. The files go in order, each specifier of a file in order, and the first file the read
-// step refuses is refused before its specifiers, so the first refusal is the one a pass of one
-// specifier at a time gives.
-func (s *specPass) run(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, contents map[string][]byte) (_ map[string]specified, err error) {
+// that of the moved tree, whose files hold the content written gives their old paths where it
+// gives one (the files outside the pass that the move rewrites), parses each such file again at
+// its places in them (parseAgain), and removes both skeletons before it returns; where none does,
+// it writes no skeleton and resolves nothing. The files go in order, each specifier of a file in
+// order, and the first file the read step refuses is refused before its specifiers, so the first
+// refusal is the one a pass of one specifier at a time gives.
+func (s *specPass) run(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, contents, written map[string][]byte) (_ map[string]specified, err error) {
 	files := make([]gitx.Entry, len(s.files))
 	for i, f := range s.files {
 		files[i] = f.Entry
@@ -447,7 +448,7 @@ func (s *specPass) run(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, co
 		}
 	}()
 	if len(resolved) > 0 {
-		if tree, moved, err = s.writeSkeletons(ctx, r, b); err != nil {
+		if tree, moved, err = s.writeSkeletons(ctx, r, b, written); err != nil {
 			return nil, err
 		}
 		// Such a file is read at its path in the tree and at its new path in the moved tree.
@@ -690,16 +691,17 @@ func (s *specPass) resolve(ctx context.Context, b *tsbridge.Bridge, read []specR
 }
 
 // writeSkeletons writes with b the skeleton of the pass's tree and that of the tree the move gives
-// it (skeletonFiles), each at a root of its own. On an error it removes what it wrote.
-func (s *specPass) writeSkeletons(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge) (tree, moved *tsbridge.Tree, err error) {
+// it (skeletonFiles), each at a root of its own; in the second, a file holds the content written
+// gives its old path, where it gives one. On an error it removes what it wrote.
+func (s *specPass) writeSkeletons(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, written map[string][]byte) (tree, moved *tsbridge.Tree, err error) {
 	blobs, err := skeletonBlobs(ctx, r, s.entries)
 	if err != nil {
 		return nil, nil, err
 	}
-	if tree, err = b.WriteTree(skeletonFiles(s.entries, nil, blobs)); err != nil {
+	if tree, err = b.WriteTree(skeletonFiles(s.entries, nil, blobs, nil)); err != nil {
 		return nil, nil, err
 	}
-	if moved, err = b.WriteTree(skeletonFiles(s.entries, s.moved, blobs)); err != nil {
+	if moved, err = b.WriteTree(skeletonFiles(s.entries, s.moved, blobs, written)); err != nil {
 		return nil, nil, errors.Join(err, tree.Remove())
 	}
 	return tree, moved, nil
@@ -711,7 +713,7 @@ func writeSkeleton(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, entrie
 	if err != nil {
 		return nil, err
 	}
-	return b.WriteTree(skeletonFiles(entries, nil, blobs))
+	return b.WriteTree(skeletonFiles(entries, nil, blobs, nil))
 }
 
 // skeletonHolds reports whether a skeleton holds the content of the entry e: a blob that is no
@@ -735,15 +737,18 @@ func skeletonBlobs(ctx context.Context, r *gitx.Repo, entries []gitx.Entry) (map
 
 // skeletonFiles are the files of the skeleton of the tree whose entries are entries, after the
 // move moved (nil for none): every path at its new path as an empty file, but each file whose
-// content a skeleton holds (skeletonHolds) with its content from blobs. A path that does not move
-// keeps its own file, also where a moved path lands on it, and where moved paths land on one
-// path, the first of them in the tree's order holds it. A symbolic link and a gitlink are empty
-// files.
-func skeletonFiles(entries []gitx.Entry, moved map[string]string, blobs map[string][]byte) []tsbridge.TreeFile {
+// content a skeleton holds (skeletonHolds) with the content written gives its old path, where it
+// gives one (nil for none), else with its own from blobs. A path that does not move keeps its own
+// file, also where a moved path lands on it, and where moved paths land on one path, the first of
+// them in the tree's order holds it. A symbolic link and a gitlink are empty files.
+func skeletonFiles(entries []gitx.Entry, moved map[string]string, blobs, written map[string][]byte) []tsbridge.TreeFile {
 	file := func(e gitx.Entry, p string) tsbridge.TreeFile {
 		f := tsbridge.TreeFile{Path: p}
 		if skeletonHolds(e) {
 			f.Content = blobs[e.OID]
+			if content, ok := written[e.Path]; ok {
+				f.Content = content
+			}
 		}
 		return f
 	}
