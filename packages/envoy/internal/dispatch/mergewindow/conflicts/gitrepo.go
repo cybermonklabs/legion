@@ -522,17 +522,19 @@ func (r *repository) workedN(ctx context.Context, n int64) {
 
 // startMaintenance starts a maintenance pass in a goroutine of its own, which r.maintenance
 // counts, so the work that made the pass due waits for none of it. It starts none while a pass of
-// r runs. The pass keeps ctx's values but not its cancellation: maintainTimeout bounds it.
+// r runs. The pass keeps ctx's values but not its cancellation: maintainTimeout bounds it. The
+// pass's Started is the moment this call starts it, inside the work that made it due, and not the
+// later moment its goroutine first runs, so a replay that times that work counts the pass in it.
 func (r *repository) startMaintenance(ctx context.Context) {
 	if !r.maintaining.CompareAndSwap(false, true) {
 		slog.Info("merge window: a maintenance pass is due while another runs, so none starts", "repository", r.dir)
 		return
 	}
+	started := time.Now()
 	r.maintenance.Go(func() {
 		defer r.maintaining.Store(false)
 		maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
 		defer cancel()
-		started := time.Now()
 		held, err := r.maintain(maintainCtx)
 		pass := MaintenancePass{Started: started, HeldSeconds: held.Seconds(), TotalSeconds: time.Since(started).Seconds()}
 		if err != nil {
@@ -925,7 +927,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 	if ancestor, err := g.isAncestor(ctx, pair.From, pair.To); err != nil || !ancestor {
 		return false, err
 	}
-	out, err := g.run(ctx, nil, "rev-list", "--parents", pair.From+".."+pair.To, "--not", base, "--")
+	out, err := g.run(ctx, nil, "rev-list", "--parents", "--end-of-options", pair.From+".."+pair.To, "^"+base, "--")
 	if err != nil {
 		return false, fmt.Errorf("read the commits that %s adds: %w", pair.To, err)
 	}
@@ -943,7 +945,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 	if len(others) == 0 {
 		return true, nil
 	}
-	outside, err := g.run(ctx, nil, append(append([]string{"rev-list", "--max-count=1"}, others...), "--not", base, "--")...)
+	outside, err := g.run(ctx, nil, append(append([]string{"rev-list", "--max-count=1", "--end-of-options"}, others...), "^"+base, "--")...)
 	if err != nil {
 		return false, fmt.Errorf("read whether the base holds what %s merges: %w", pair.To, err)
 	}
@@ -1057,7 +1059,7 @@ func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes strin
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
-	out, err := g.execute(ctx, stdin.Bytes(), false, "pack-objects", "--stdin-packs", "--delta-base-offset", "-q", filepath.Join(tmp, "pack"))
+	out, err := g.execute(ctx, stdin.Bytes(), false, "pack-objects", "--stdin-packs", "--delta-base-offset", "-q", "--", filepath.Join(tmp, "pack"))
 	if err != nil {
 		return nil, err
 	}

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Hub is a process's one shared LISTEN connection: a subsystem that learns of another process's
@@ -48,6 +50,10 @@ type Hub struct {
 	// Owner names the process's subsystem in the listener's one log line (Listener.Owner); empty
 	// is "dispatch".
 	Owner string
+	// Clock is the Listener's Clock, the clock each of its waits runs on, the backoff before a
+	// redial among them. Nil, as every serving process leaves it, is clock.Real(). It is set
+	// before Run.
+	Clock clock.Clock
 
 	mu           sync.Mutex
 	started      bool
@@ -158,6 +164,7 @@ func (h *Hub) Run(ctx context.Context) {
 		Channels:    h.channels,
 		ListenIdle:  h.listenIdle,
 		PingTimeout: h.pingTimeout,
+		Clock:       h.Clock,
 		OnConnected: h.onConnected,
 		OnNotify:    h.onNotify,
 		// Listener asks for the backoff once per failure, on this goroutine, right after it has
