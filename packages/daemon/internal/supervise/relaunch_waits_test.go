@@ -799,8 +799,7 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 // It pins behaviour that dispatch://INFRA-1117 left as it found it, so it has no negative control
 // of that change. A regression would have to change relaunchRecordedDeath's first case, which
 // returns over a claim whose running verdict cleared Claim.DeathCharged, or write the count where
-// no wake is dropped: a budget write in reportedProcess, ReadProcess or relaunchRecordedDeath,
-// which TestOutcomeSourceHoldsThePolicyAtItsSites refuses unless budgetResets lists it.
+// no wake is dropped: a budget write in reportedProcess, ReadProcess or relaunchRecordedDeath.
 func TestARunningVerdictBeforeTheBootsReplayGivesNothingBack(t *testing.T) {
 	// counts fails unless the claim and the store each count one launch failure and no death,
 	// with died pending and no death decided.

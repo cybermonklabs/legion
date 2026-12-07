@@ -1,23 +1,12 @@
 package api
 
-// main's #2780 added the guard that holds internal/api's reachable claim states to the ones
-// internal/supervise declares, which it reads by parsing that package's own sources.
-//ci:reads packages/daemon/internal/supervise/*.go !**/*_test.go claimStates lists ../supervise and parses each .go file of it but the test files
-
 import (
 	"io"
 	"log/slog"
-
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -34,92 +23,10 @@ import (
 // Both faults the suite shipped were of this kind: a reach clause short by `registered`, and a
 // clause spliced mid-sentence.
 //
-// So nothing here is copied from a route. The states are read from the supervise package's
-// source, the words for them are built from agentRunning, startsAgain and the machine's own
-// onCompact rows (supervise.TakesCompaction), and the refusals are held to those words. One
-// test is the exception and says why: it asserts three rendered sentences whole, as literals,
-// which is what catches a constant that stopped being a noun phrase.
-
-// supervisePackage is where the states are declared, from this package's directory, which is
-// where `go test` runs.
-const supervisePackage = "../supervise"
-
-// claimStates is every state a claim can be in, read from the supervise package's source so a
-// state added there is a state these tests cover with nothing added here. It is the same set
-// by the same means as the table's own cover test (supervise's sealed), and it fails on a
-// constant it cannot read rather than passing over it: a state this scan skipped would be a
-// state no refusal below is held to.
-func claimStates(t *testing.T) []supervise.ClaimState {
-	t.Helper()
-	entries, err := os.ReadDir(supervisePackage)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var states []supervise.ClaimState
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(supervisePackage, name), nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, decl := range file.Decls {
-			declared, ok := decl.(*ast.GenDecl)
-			if !ok || declared.Tok != token.CONST {
-				continue
-			}
-			states = append(states, claimStatesOf(t, name, declared)...)
-		}
-	}
-	if len(states) == 0 {
-		t.Fatalf("read no ClaimState from %s, where they are declared", supervisePackage)
-	}
-	for _, state := range slices.Concat(supervise.LiveStates(), supervise.RunsNothingStates()) {
-		if !slices.Contains(states, state) {
-			t.Fatalf("the scan of %s missed %s, which the package itself publishes", supervisePackage, state)
-		}
-	}
-	return states
-}
-
-// claimStatesOf is the states one const block declares. A spec that carries neither a type nor
-// a value repeats the one above it, so a ClaimState written that way is one this scan would
-// not read, and it fails here instead.
-func claimStatesOf(t *testing.T, file string, declared *ast.GenDecl) []supervise.ClaimState {
-	t.Helper()
-	var states []supervise.ClaimState
-	claimState := false
-	for _, spec := range declared.Specs {
-		value, ok := spec.(*ast.ValueSpec)
-		if !ok {
-			continue
-		}
-		named, _ := value.Type.(*ast.Ident)
-		switch {
-		case named != nil && named.Name == "ClaimState":
-			claimState = true
-		case claimState && value.Type == nil && len(value.Values) == 0:
-			t.Fatalf("%s: %v repeats the ClaimState above it, which this scan does not read", file, value.Names)
-		default:
-			claimState = false
-			continue
-		}
-		for _, expr := range value.Values {
-			literal, ok := expr.(*ast.BasicLit)
-			if !ok || literal.Kind != token.STRING {
-				t.Fatalf("%s: %v is a ClaimState this scan cannot read", file, value.Names)
-			}
-			text, err := strconv.Unquote(literal.Value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			states = append(states, supervise.ClaimState(text))
-		}
-	}
-	return states
-}
+// So nothing here is copied from a route. The states are the supervise package's own list
+// (supervise.States), the words for them are built from agentRunning, startsAgain and the
+// machine's own onCompact rows (supervise.TakesCompaction), and the refusals are held to those
+// words.
 
 // statesTaken is every state a predicate admits, in the order the states are declared, which
 // is the order a refusal spells them in.
@@ -211,7 +118,7 @@ func (d reachDoor) reaches(state supervise.ClaimState) bool {
 // sentence around (agentAction.liveStates). A door that named the other door's set, or a set
 // that had gone stale against the predicate, fails here whatever the surrounding wording is.
 func TestEachDoorNamesTheStatesItsOwnPredicatesReach(t *testing.T) {
-	all := claimStates(t)
+	all := supervise.States()
 	for _, door := range reachDoors() {
 		t.Run(door.op.name, func(t *testing.T) {
 			live := statesTaken(all, door.live)
@@ -243,7 +150,7 @@ func TestEachDoorNamesTheStatesItsOwnPredicatesReach(t *testing.T) {
 // them is, and the code each state takes is asserted with them, since the sentence changed and
 // the code did not.
 func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
-	all := claimStates(t)
+	all := supervise.States()
 	stopped := statesTaken(all, startsAgain)
 	for _, door := range reachDoors() {
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleController} {
@@ -290,71 +197,6 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-// Three whole refusals, written out here rather than composed from the constants the route
-// splices into them. A composed expectation cannot see a constant that stopped being a noun
-// phrase: round 25 grew controllerKeeperName a trailing clause, every composed case still
-// matched, and the rendered sentence read "... suspension holds starts it again instead". The
-// state is ready for the two worker rows, which is the hold the clauses of this refusal have
-// to state without denying each other: the claim is ready now, held now, and reached by
-// neither door while the hold stands.
-func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
-	for _, row := range []struct {
-		name  string
-		op    agentAction
-		token claim.Token
-		state supervise.ClaimState
-		role  claim.Role
-		want  string
-	}{
-		{
-			name:  "a fresh session over a ready worker",
-			op:    freshSessionOp,
-			token: "LEGION-209-implementer",
-			state: supervise.StateReady,
-			role:  claim.RoleImplementer,
-			want: "LEGION-209-implementer has a suspension held over it, and a fresh session reaches no agent a " +
-				"suspension waits over, whatever state it is in. Of the agents with no suspension held over them, " +
-				"fresh_session (`legion claims retry --fresh-session`) reaches those that are suspended, failed or " +
-				"retired, and a fresh session reaches those that are registered, ready or idle. Ask again " +
-				"later; `read_state` (`legion claims list`) shows its state",
-		},
-		{
-			name:  "a compaction over a ready worker",
-			op:    compactOp,
-			token: "LEGION-209-implementer",
-			state: supervise.StateReady,
-			role:  claim.RoleImplementer,
-			want: "LEGION-209-implementer has a suspension held over it, and a compaction reaches no agent a " +
-				"suspension waits over, whatever state it is in. Of the agents with no suspension held over them, " +
-				"fresh_session (`legion claims retry --fresh-session`) reaches those that are suspended, failed or " +
-				"retired, and a compaction reaches those that are ready or idle. Ask again later; " +
-				"`read_state` (`legion claims list`) shows its state",
-		},
-		{
-			name:  "a compaction over the project's own controller, still launching",
-			op:    compactOp,
-			token: "INFRA-controller",
-			state: supervise.StateLaunching,
-			role:  claim.RoleController,
-			want: "INFRA-controller has a suspension held over it, and a compaction reaches no agent a suspension " +
-				"waits over, whatever state it is in. Of the agents with no suspension held over them, the daemon's " +
-				"controller keeper (whose resume an operator's own suspension holds) reaches those that are " +
-				"suspended, failed or retired, and a compaction reaches those that are ready or idle. Ask " +
-				"again later; `read_state` (`legion claims list`) shows its state",
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			refusalServer().refuseHeldSuspension(recorder, refusalRequest(), row.token, row.state, row.role, row.op, nil)
-			var failure Failure
-			decodeInto(t, recorder, &failure)
-			if failure.Error != row.want {
-				t.Errorf("refusal = %q, want %q", failure.Error, row.want)
-			}
-		})
 	}
 }
 

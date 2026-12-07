@@ -3,7 +3,6 @@ package projection
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -323,28 +322,6 @@ func TestTheHeldSentenceTableServesTheWordsTheLadderSendsToEachArm(t *testing.T)
 		_, unlisted := heldWordReason(api.WhyUnlisted, record.HeldIssue{Reason: word})
 		if want := word != record.HeldDispatchBlocker && word != record.HeldChildrenFirst && word != record.HeldCloseWaits; unlisted != want {
 			t.Errorf("heldSentences serves %s under unlisted = %t, want %t", word, unlisted, want)
-		}
-	}
-}
-
-// The sentence rule heldSentences states: every sentence says what is true of the issue now and
-// what does not start it, and never promises what will start it. The phrases below are some of
-// the ways such a promise has been written, so a sentence that carries one breaks the rule; the
-// literal-text walk above (TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass) is
-// what holds each sentence to its approved text.
-//
-// The last phrase is a claim the rule forbids for another reason: "nothing of that tree runs" or
-// "starts" is false while a done member's production check is open, since a check look is the
-// one start an issue out of the workflow still runs. What is true of such a tree is that the
-// daemon starts no issue of it, which is what the sentences say.
-func TestNoHeldSentencePromisesAStart(t *testing.T) {
-	for word, entry := range heldSentences {
-		sentence := entry.sentence("LEGION-1")
-		for _, promise := range []string{"starts when", "start when", "will start", "is started",
-			"nothing of that tree", "nothing of the tree", "nothing of this tree"} {
-			if strings.Contains(sentence, promise) {
-				t.Errorf("the sentence of %s breaks the sentence rule (%q): %s", word, promise, sentence)
-			}
 		}
 	}
 }

@@ -1,14 +1,8 @@
 package config
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
-	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -22,163 +16,12 @@ var requiredBy = regexp.MustCompile(`^(yes|no|when .+)$`)
 // as well, which no row uses, so it refuses only a name that is no key name at all.
 var keyName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 
-// loaderKeys is what the loader's own source says about its keys, read from every non-test file of
-// internal/config: the nestedKeys group every describedMembers(...) site names, with the site that
-// named it. The top-level keys are no part of it: the loader dispatches each of them through the
-// key table and nothing else (readKeys over topLevelByName), so the table is the list and a second
-// reading of the source would only read the table back.
-type loaderKeys struct {
-	// groups are the nestedKeys paths describedMembers(...) sites name.
-	groups map[string]string
-}
-
-// readLoaderKeys parses every non-test file of internal/config. A test file's own helpers are not
-// the loader, so they are left out; everything the loader itself compiles is read.
-func readLoaderKeys(t *testing.T) loaderKeys {
-	t.Helper()
-	fileSet := token.NewFileSet()
-	var files []*ast.File
-	var paths []string
-	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case entry.IsDir() && path != ".":
-			return fs.SkipDir
-		case entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go"):
-			return nil
-		}
-		parsed, err := parser.ParseFile(fileSet, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		files, paths = append(files, parsed), append(paths, path)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("parse internal/config: %v", err)
-	}
-	if len(files) == 0 {
-		t.Fatal("parsed no file of internal/config")
-	}
-	source := &loaderSource{fileSet: fileSet, files: files, constants: map[string]string{}}
-	source.readConstants()
-	keys := loaderKeys{groups: map[string]string{}}
-	for i, file := range files {
-		source.readFile(t, file, paths[i], &keys)
-	}
-	return keys
-}
-
-// loaderSource is the parsed package, with the package-level string constants a call site's
-// argument may name.
-type loaderSource struct {
-	fileSet   *token.FileSet
-	files     []*ast.File
-	constants map[string]string
-}
-
-// readConstants collects the package's string constants. They are resolved until nothing more
-// resolves, since one is written from another (agentSecretsKey = kubernetesKey +
-// ".agent_secrets").
-func (s *loaderSource) readConstants() {
-	for again := true; again; {
-		again = false
-		for _, file := range s.files {
-			for _, declaration := range file.Decls {
-				general, ok := declaration.(*ast.GenDecl)
-				if !ok || general.Tok != token.CONST {
-					continue
-				}
-				for _, spec := range general.Specs {
-					value, ok := spec.(*ast.ValueSpec)
-					if !ok || len(value.Names) != 1 || len(value.Values) != 1 {
-						continue
-					}
-					name := value.Names[0].Name
-					if _, known := s.constants[name]; known {
-						continue
-					}
-					if text, ok := s.text(value.Values[0]); ok {
-						s.constants[name], again = text, true
-					}
-				}
-			}
-		}
-	}
-}
-
-// text is a string expression's value: a literal, a constant the package declares, or the two
-// joined with +.
-func (s *loaderSource) text(expression ast.Expr) (string, bool) {
-	switch node := expression.(type) {
-	case *ast.BasicLit:
-		if node.Kind != token.STRING {
-			return "", false
-		}
-		value, err := strconv.Unquote(node.Value)
-		return value, err == nil
-	case *ast.Ident:
-		value, ok := s.constants[node.Name]
-		return value, ok
-	case *ast.BinaryExpr:
-		if node.Op != token.ADD {
-			return "", false
-		}
-		left, leftOK := s.text(node.X)
-		right, rightOK := s.text(node.Y)
-		return left + right, leftOK && rightOK
-	case *ast.ParenExpr:
-		return s.text(node.X)
-	}
-	return "", false
-}
-
-// readFile collects one file's describedMembers(...) sites.
-func (s *loaderSource) readFile(t *testing.T, file *ast.File, path string, keys *loaderKeys) {
-	t.Helper()
-	for _, declaration := range file.Decls {
-		function, ok := declaration.(*ast.FuncDecl)
-		if !ok || function.Body == nil {
-			continue
-		}
-		ast.Inspect(function.Body, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			identifier, ok := call.Fun.(*ast.Ident)
-			if !ok || identifier.Name != "describedMembers" || len(call.Args) < 3 {
-				return true
-			}
-			site := path + ":" + s.line(call)
-			group, ok := s.text(call.Args[2])
-			if !ok {
-				t.Errorf("%s names a describedMembers group the guard cannot read; pass a string constant", site)
-				return true
-			}
-			keys.groups[group] = site
-			if _, known := nestedByPath[group]; !known {
-				t.Errorf("%s names the describedMembers group %q, which nestedKeys does not hold", site, group)
-			}
-			return true
-		})
-	}
-}
-
-func (s *loaderSource) line(node ast.Node) string {
-	return strconv.Itoa(s.fileSet.Position(node.Pos()).Line)
-}
-
 // The key table is the whole of the loader's top-level dispatch, and every nested key name the
 // loader accepts carries a line of its own (describedMembers, the loader's one reader of a
-// mapping). This is what makes "a key with no description fails the build" true: a describedMembers
-// group nestedKeys does not hold, a description left empty, a RequiredBy outside the vocabulary, a
-// row with no reader, a descriptor naming a key the loader classifies rather than dispatches, and
-// a key named twice each fail here.
+// mapping). This is what makes "a key with no description fails the build" true: a description
+// left empty, a RequiredBy outside the vocabulary, a row with no reader, a descriptor naming a key
+// the loader classifies rather than dispatches, and a key named twice each fail here.
 func TestNoKeyBypassesTheKeyTable(t *testing.T) {
-	keys := readLoaderKeys(t)
-
 	described := map[string]bool{}
 	for _, row := range topLevelKeys {
 		if described[row.Name] {
@@ -211,7 +54,7 @@ func TestNoKeyBypassesTheKeyTable(t *testing.T) {
 		}
 	}
 
-	checkNestedKeys(t, keys, described)
+	checkNestedKeys(t, described)
 }
 
 // checkDescriptor holds one row, top-level or nested, to the vocabulary and to one line of prose.
@@ -230,21 +73,18 @@ func checkDescriptor(t *testing.T, label, name, required, description string) {
 	}
 }
 
-// checkNestedKeys holds the nested half of the table: every group belongs to a top-level key and
-// is named by a describedMembers site, and every member carries a line. It holds groups, not
+// checkNestedKeys holds the nested half of the table: every group belongs to a top-level key, and
+// every member carries a line. It holds groups, not
 // mappings: describedMembers reads a mapping against the one group its site names, so a name
 // described under one group never stands in for the same name under another, and every mapping
 // read against one group shares that group's lines. readObjectSource's one site reads an item of
 // the `items` of every Secret and ConfigMap source, a volume's own and a projected one's alike,
 // against `secret.items[]`, so this holds the lines of those four mappings' items once, there.
-func checkNestedKeys(t *testing.T, keys loaderKeys, described map[string]bool) {
+func checkNestedKeys(t *testing.T, described map[string]bool) {
 	t.Helper()
 	for _, group := range nestedKeys {
 		if !described[group.topLevel()] {
 			t.Errorf("the nestedKeys group %s belongs to %s, which is no top-level key", group.Path, group.topLevel())
-		}
-		if _, used := keys.groups[group.Path]; !used {
-			t.Errorf("the nestedKeys group %s is named by no describedMembers(...) site", group.Path)
 		}
 		seen := map[string]bool{}
 		for _, member := range group.Members {

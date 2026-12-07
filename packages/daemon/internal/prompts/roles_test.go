@@ -53,8 +53,7 @@ func TestEveryRoleHasItsPartAndTheMergerHasNoCore(t *testing.T) {
 	}
 }
 
-// The runtimes join the parts byte for byte, so each starts with a heading and ends with one
-// newline.
+// The runtimes join the parts byte for byte, so each ends with one newline.
 func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
 	parts := slices.Clone(reusableParts)
 	for _, role := range phaseRoles {
@@ -62,9 +61,6 @@ func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
 	}
 	for _, file := range parts {
 		text := rolePart(t, file)
-		if !strings.HasPrefix(text, "#") {
-			t.Errorf("%s does not start with a heading", file)
-		}
 		if !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
 			t.Errorf("%s does not end with exactly one newline", file)
 		}

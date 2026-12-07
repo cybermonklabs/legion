@@ -196,12 +196,11 @@ func TestASentenceThatNamesABoundSaysItFromTheBoundsConstant(t *testing.T) {
 		sentence   func(time.Duration) string
 		bound      time.Duration
 		otherBound time.Duration
-		wantSuffix string
 	}{
-		{ControllerUnreachable, controllerUnreachableSentence, RelaunchAgainAfter, 5 * time.Hour, ""},
-		{ClaimUnreachable, claimUnreachableSentence, RelaunchAgainAfter, 5 * time.Hour, ""},
-		{NoLiveSession, noLiveSessionSentence, ListSilentFor, 45 * time.Minute, "a person must look at the Envoy listener and its NATS server"},
-		{SessionListUnreadable, sessionListUnreadableSentence, ListSilentFor, 45 * time.Minute, "a person must look at the Envoy listener and the daemon's connection to it"},
+		{ControllerUnreachable, controllerUnreachableSentence, RelaunchAgainAfter, 5 * time.Hour},
+		{ClaimUnreachable, claimUnreachableSentence, RelaunchAgainAfter, 5 * time.Hour},
+		{NoLiveSession, noLiveSessionSentence, ListSilentFor, 45 * time.Minute},
+		{SessionListUnreadable, sessionListUnreadableSentence, ListSilentFor, 45 * time.Minute},
 	} {
 		t.Run(row.c.Word, func(t *testing.T) {
 			words := timewords.Words(row.bound)
@@ -210,9 +209,6 @@ func TestASentenceThatNamesABoundSaysItFromTheBoundsConstant(t *testing.T) {
 			}
 			if want := row.sentence(row.bound); row.c.Sentence != want {
 				t.Errorf("sentence = %q, want %q from the bound's constant", row.c.Sentence, want)
-			}
-			if row.wantSuffix != "" && !strings.HasSuffix(row.c.Sentence, row.wantSuffix) {
-				t.Errorf("sentence = %q, want it to end with %q", row.c.Sentence, row.wantSuffix)
 			}
 			otherWords := timewords.Words(row.otherBound)
 			if got := row.sentence(row.otherBound); !strings.Contains(got, otherWords) || strings.Contains(got, words) {

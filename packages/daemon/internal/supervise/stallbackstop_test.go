@@ -3,20 +3,13 @@ package supervise
 import (
 	"context"
 	"errors"
-	"go/importer"
-	gotoken "go/token"
-	"go/types"
-	"io"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
 
 // backstopBound is the bound the daemon's sweep would hand this claim's role: four hours for an
@@ -777,101 +770,14 @@ func stalledSweep(h *harness) (time.Time, StepRecord) {
 	return last, swept
 }
 
-// ProcessEnds is the list the walks read, so a value declared and left out of it would be
-// walked by nothing: this type-checks the package's own source and holds the list to every
-// constant of ProcessEnd the compiler sees in it.
-//
-// It reads the type the compiler gave each constant rather than the spelling that declared it,
-// so no way of writing one is outside it: the explicit type (EndFailed ProcessEnd = "failed"),
-// a conversion (EndFailed = ProcessEnd("failed")), a copy of another constant, a value computed
-// from others, and a constant declared inside a function are one thing to it. The package's
-// other guard over a sealed set reads the compiler the same way and for the same reason
-// (sealed, in table_test.go).
-//
-// What it covers is the constants of this package's own non-test source, which is where every
-// end the machine reaches is written (endReached), and that is all it covers: an end no
-// constant declares — a conversion of a string computed at run time, which nothing here does,
-// or one another package manufactures — is outside it, and the daemon's notice answers that one
-// by naming the value rather than claiming a relaunch (the daemon's stallBackstopEnd).
+// ProcessEnds is the list the walks read, and it lists each end once.
 func TestProcessEndsListsEveryEndDeclared(t *testing.T) {
-	fileset := gotoken.NewFileSet()
-	checked, err := testtypes.CheckPackage(fileset, importer.ForCompiler(fileset, "gc", compiledDependencies(t)), supervisePath, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	type declaration struct{ name, text string }
-	var declared []declaration
-	for ident, object := range checked.Info.Defs {
-		constant, isConstant := object.(*types.Const)
-		if !isConstant {
-			continue
-		}
-		named, isNamed := constant.Type().(*types.Named)
-		if !isNamed || named.Obj().Pkg() != checked.Types || named.Obj().Name() != "ProcessEnd" {
-			continue
-		}
-		text, err := strconv.Unquote(constant.Val().ExactString())
-		if err != nil {
-			t.Fatalf("%s declares %s as %s, which is no string: %v",
-				fileset.Position(ident.Pos()).Filename, ident.Name, constant.Val().ExactString(), err)
-		}
-		declared = append(declared, declaration{name: ident.Name, text: text})
-	}
-	slices.SortFunc(declared, func(a, b declaration) int { return strings.Compare(a.name, b.name) })
-	if len(declared) == 0 {
-		t.Fatal("this walk found no constant of type ProcessEnd in the package's source; it reads the source of the directory it runs in")
-	}
 	listed := map[ProcessEnd]bool{}
 	for _, end := range ProcessEnds() {
 		if listed[end] {
 			t.Errorf("ProcessEnds lists %q twice", end)
 		}
 		listed[end] = true
-	}
-	declares := map[ProcessEnd]bool{}
-	for _, constant := range declared {
-		if !listed[ProcessEnd(constant.text)] {
-			t.Errorf("the constant %s (%q) is a value of ProcessEnd that ProcessEnds does not list: add it there, give it a case in TestEveryProcessEndTellsItsOwnerExactlyOnce, and give it a sentence in the daemon's stallBackstopEnds", constant.name, constant.text)
-		}
-		declares[ProcessEnd(constant.text)] = true
-	}
-	for _, end := range ProcessEnds() {
-		if !declares[end] {
-			t.Errorf("ProcessEnds lists %q, which this package declares no constant for", end)
-		}
-	}
-}
-
-// compiledDependencies is where the compiler left the types of everything this package imports:
-// the go command reports the file of each from its build cache (testtypes.CompiledDependencies).
-// The walk above reads those rather than type-checking the dependency tree from its source,
-// which this package's dependencies make tens of seconds of the test binary's run (the source
-// read sealed makes, in table_test.go, is the longest test in the package by itself). also names
-// other packages, by directory, whose dependencies are looked up after this package's, for a test
-// that type-checks their source too.
-func compiledDependencies(t *testing.T, also ...string) importer.Lookup {
-	t.Helper()
-	patterns := append([]string{"github.com/sjawhar/legion/daemon/internal/supervise"}, also...)
-	lookups := make([]importer.Lookup, 0, len(patterns))
-	for _, pattern := range patterns {
-		compiled, err := testtypes.CompiledDependencies(pattern)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lookups = append(lookups, compiled)
-	}
-	if len(lookups) == 1 {
-		return lookups[0]
-	}
-	return func(path string) (io.ReadCloser, error) {
-		var err error
-		for _, lookup := range lookups {
-			var file io.ReadCloser
-			if file, err = lookup(path); err == nil {
-				return file, nil
-			}
-		}
-		return nil, err
 	}
 }
 

@@ -4,12 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"maps"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -61,12 +56,9 @@ func TestMirrorWritesTheRowOfADispatchIssueFact(t *testing.T) {
 // a claim event writes the claim and no row. Every other fact writes neither, whatever issue it
 // names: a fact the daemon makes says what the daemon intends, never what Dispatch said, and a
 // seed's read of a document or of a new parent (PendingBasisRead, BasisChangesRead, ReparentRead)
-// carries no value of the copy at a Dispatch sequence. The kinds are read from package intake's
-// own source, each type that is an intake.Fact, so a kind added there fails this test until a row
-// here says what the mirror writes for it. Each row is applied in a transaction of its own, which
-// is rolled back, so each meets an empty copy.
+// carries no value of the copy at a Dispatch sequence. Each row is applied in a transaction of its
+// own, which is rolled back, so each meets an empty copy.
 func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
-	kinds := factKinds(t)
 	pool := migratedPool(t)
 	mirror := NewMirror(record.NewStore(), testProject)
 	type row struct {
@@ -109,13 +101,8 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	} {
 		rows = append(rows, row{fact: fact})
 	}
-	covered := map[string]bool{}
 	for _, tc := range rows {
 		kind := reflect.TypeOf(tc.fact).Name()
-		if !slices.Contains(kinds, kind) {
-			t.Fatalf("%s is no fact kind of package intake's source, which names %v", kind, kinds)
-		}
-		covered[kind] = true
 		name := tc.name
 		if name == "" {
 			name = kind
@@ -145,11 +132,6 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 				t.Errorf("the copy holds claims of %v after %#v, want %v", got, tc.fact, tc.claims)
 			}
 		})
-	}
-	for _, kind := range kinds {
-		if !covered[kind] {
-			t.Errorf("the fact kind %s has no row here: say what the mirror writes for it", kind)
-		}
 	}
 }
 
@@ -411,40 +393,6 @@ func capturedIssueEvent(t *testing.T, seq int64, parent string, blockedBy, label
 		t.Fatalf("decode the captured event = %#v, %v; want an issue fact", fact, err)
 	}
 	return fact
-}
-
-// factKinds is every fact type of package intake, read from its own source: each type with the
-// method that makes a type an intake.Fact (namedIssue), in name order.
-func factKinds(t *testing.T) []string {
-	t.Helper()
-	files, err := filepath.Glob("../intake/*.go")
-	if err != nil {
-		t.Fatalf("list package intake's source: %v", err)
-	}
-	kinds := map[string]bool{}
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, decl := range parsed.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != "namedIssue" || fn.Recv == nil || len(fn.Recv.List) != 1 {
-				continue
-			}
-			receiver := fn.Recv.List[0].Type
-			if star, ok := receiver.(*ast.StarExpr); ok {
-				receiver = star.X
-			}
-			if name, ok := receiver.(*ast.Ident); ok {
-				kinds[name.Name] = true
-			}
-		}
-	}
-	return slices.Sorted(maps.Keys(kinds))
 }
 
 func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {

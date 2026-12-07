@@ -23,8 +23,8 @@ import (
 // list points at. A test of internal/workflow that read them would put every test file of the
 // module on the filter of the daemon's Go job, this package's and the live tests' among them, so
 // an edit to one of those would start that job's whole suite. This package's job already reads
-// that set for TestEveryCreatedDatabaseIsAFileCopy, and the check needs nothing a product package
-// compiles: it parses source.
+// that set for TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads, and the check needs
+// nothing a product package compiles: it parses source.
 
 // readerSite is one function of the daemon that a reader list of this package holds - a reader of
 // phase.RoleFor or one of its forwarders (readsRoleFor), or a reader of an issue's pull request

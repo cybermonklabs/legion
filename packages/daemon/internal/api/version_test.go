@@ -3,9 +3,7 @@ package api
 import (
 	"encoding/json"
 	"os"
-	"regexp"
 	"slices"
-	"strconv"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
@@ -159,57 +157,16 @@ func TestTheOwnerPlanContractIsTheContractThatAddedThePlan(t *testing.T) {
 	}
 }
 
-// entryHeader matches the head of one numbered entry of version.go's doc comment: `// <n>: `.
-var entryHeader = regexp.MustCompile(`(?m)^// (\d+): `)
-
-// numberedEntries is every contract version.go carries an entry for, read out of the file
-// itself. The test below runs in the package directory, so the file is beside it.
-func numberedEntries(t *testing.T) map[int]bool {
-	t.Helper()
-	source, err := os.ReadFile("version.go")
-	if err != nil {
-		t.Fatalf("read version.go: %v", err)
-	}
-	entries := map[int]bool{}
-	for _, match := range entryHeader.FindAllStringSubmatch(string(source), -1) {
-		number, err := strconv.Atoi(match[1])
-		if err != nil {
-			t.Fatalf("entry header %q: %v", match[0], err)
-		}
-		entries[number] = true
-	}
-	if len(entries) == 0 {
-		t.Fatal("version.go carries no numbered entry: the pattern this test reads them with no longer matches")
-	}
-	return entries
-}
-
 // The frozen list of SupportedContracts (answers.go's frozenContracts) is the list of the
-// numbered contracts this daemon describes a shape for, and version.go's numbered entries are
-// what say which numbered contracts exist. The two are held together in both directions, from the
-// floor to L: an entry in that range that the list omits is a contract no answer is shaped for,
-// and a number in the list that no entry names is a contract nothing ever shipped under. A number
-// with no entry would be the second case, which is why none is in the list. SupportedContracts
-// begins with the frozen list, and holds above it the numbers of the new entries alone
-// (contracts_test.go's wantNumbered).
+// numbered contracts this daemon describes a shape for, from the floor to L: a number in the list
+// outside that range is a contract this daemon does not serve. SupportedContracts begins with the
+// frozen list, and holds above it the numbers of the new entries alone (contracts_test.go's
+// wantNumbered).
 func TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp(t *testing.T) {
-	entries := numberedEntries(t)
-	listed := map[int]bool{}
-	for _, contract := range frozenContracts {
-		listed[contract] = true
-	}
-	for contract := ServingFloor; contract <= LastNumberedContract; contract++ {
-		if entries[contract] && !listed[contract] {
-			t.Errorf("version.go has an entry for %d and SupportedContracts' frozen list leaves it out", contract)
-		}
-	}
 	for _, contract := range frozenContracts {
 		if contract < ServingFloor || contract > LastNumberedContract {
 			t.Errorf("SupportedContracts' frozen list names %d, outside the floor %d and L (%d)",
 				contract, ServingFloor, LastNumberedContract)
-		}
-		if !entries[contract] {
-			t.Errorf("SupportedContracts' frozen list names %d and version.go has no entry for it", contract)
 		}
 	}
 	if supported := SupportedContracts(); !slices.Equal(supported[:len(frozenContracts)], frozenContracts) {

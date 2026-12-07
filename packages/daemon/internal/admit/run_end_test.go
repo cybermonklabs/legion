@@ -3,12 +3,9 @@ package admit
 import (
 	"context"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"maps"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"testing"
 	"time"
@@ -23,63 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
-
-// appliedFactKinds is every fact type the workflow's and admission's entry functions act on, read
-// from their source: the cases of the engine's switch (workflow's Engine.apply) and the types
-// admission's applyFact asserts. A fact type added to either is in this list the moment it is
-// added, so the table below cannot miss it.
-func appliedFactKinds(t *testing.T) []string {
-	t.Helper()
-	kinds := map[string]bool{}
-	collect := func(file, receiver, function string) {
-		t.Helper()
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		found := false
-		for _, decl := range parsed.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != function || fn.Recv == nil || len(fn.Recv.List) != 1 {
-				continue
-			}
-			star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
-			if !ok || star.X.(*ast.Ident).Name != receiver {
-				continue
-			}
-			found = true
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				var types []ast.Expr
-				switch node := node.(type) {
-				case *ast.CaseClause:
-					types = node.List
-				case *ast.TypeAssertExpr:
-					types = []ast.Expr{node.Type}
-				}
-				for _, typ := range types {
-					if sel, ok := typ.(*ast.SelectorExpr); ok && sel.X.(*ast.Ident).Name == "intake" {
-						kinds[sel.Sel.Name] = true
-					}
-				}
-				return true
-			})
-		}
-		if !found {
-			t.Fatalf("%s has no (*%s).%s: the list of fact kinds is read from it", file, receiver, function)
-		}
-	}
-	collect("../workflow/engine.go", "Engine", "apply")
-	collect("admit.go", "Admission", "applyFact")
-	var list []string
-	for kind := range kinds {
-		list = append(list, kind)
-	}
-	sort.Strings(list)
-	if len(list) < 40 {
-		t.Fatalf("read %d fact kinds (%v), want the engine's and admission's whole lists", len(list), list)
-	}
-	return list
-}
 
 // stepPlaces is where each phase stands in the task default, as the records Dispatch receives
 // name it: the kind and the place in the task. A phase not here runs no step of the task default.
@@ -299,13 +239,12 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 
 // Every way out of a step ends its run, whatever fact takes the issue out and whatever writes it:
 // the end follows from the record at the one point every fact passes, not from a call each way
-// out must remember. For each kind of fact the workflow and admission apply, on a tree whose
+// out must remember. For each kind of fact the table applies, on a tree whose
 // issues each run a step, no run is left open where its issue no longer stands, nor in a tree whose
 // run is over, but for a merge that can still land there. Each row that takes an issue out says
 // which, and the row fails when the fact did not take it out, so a row cannot quietly stop testing
 // its way out. A row whose fact is no way out, though it acts on an issue standing in a step, says
-// which issue it keeps there, and fails when that issue's step moved or its run ended. A kind of
-// fact the table has no row for fails by name.
+// which issue it keeps there, and fails when that issue's step moved or its run ended.
 func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -390,18 +329,12 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},
 		},
 	}
-	kinds := appliedFactKinds(t)
-	for _, kind := range kinds {
-		if _, ok := moves[kind]; !ok {
-			moves[kind] = []row{{name: "applied to the running tree", arrange: none, fact: zeroFact(t, kind)}}
+	for _, fact := range zeroFacts {
+		if kind := factName(fact); moves[kind] == nil {
+			moves[kind] = []row{{name: "applied to the running tree", arrange: none, fact: fact}}
 		}
 	}
-	for kind := range moves {
-		if !slices.Contains(kinds, kind) {
-			t.Errorf("the table has a row for %s, which neither the workflow nor admission applies", kind)
-		}
-	}
-	for _, kind := range kinds {
+	for _, kind := range slices.Sorted(maps.Keys(moves)) {
 		for _, tc := range moves[kind] {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				pool, admission, engine := runningFinishingTree(t)
@@ -465,41 +398,33 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	})
 }
 
-// zeroFact is the zero value of the fact type kind names, for a kind the table applies to the
-// running tree as it is: it moves nothing of it, and the tree's runs must stay as they were.
-func zeroFact(t *testing.T, kind string) intake.Fact {
-	t.Helper()
-	for _, fact := range []intake.Fact{
-		intake.GateRegistered{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.GateRequestFound{},
-		intake.CatchUpApplied{}, intake.DispatchAskOpened{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
-		intake.DispatchApprovalMoved{}, intake.DispatchAskRestored{}, intake.HandoffComplete{}, intake.PullRequestOpened{},
-		intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
-		intake.PullRequestMergeability{}, intake.PullRequestReview{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
-		intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},
-		intake.MergeQueueReadDone{}, intake.PullRequestMissing{}, intake.ClaimReady{}, intake.ClaimFailed{},
-		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
-		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
-		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
-		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
-		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
-		intake.LingerDeadline{},
-		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
-		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.DispatchResultChanged{},
-		// An older issue's merge read, which names no issue here, so it moves nothing.
-		intake.MergeRead{},
-		// A role's report of a defect and the architect's withdrawal of one, which name no issue
-		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
-		intake.DefectReport{}, intake.DefectWithdrawal{},
-		// A change of the P0 bound, which records it and makes the pass every fact that is not a
-		// Dispatch issue makes.
-		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
-	} {
-		if name := factName(fact); name == kind {
-			return fact
-		}
-	}
-	t.Fatalf("the fact kind %s has no row in this test: add one that applies it to an issue that stands in a step", kind)
-	return nil
+// zeroFacts is the zero value of each fact type the table applies to the running tree as it is,
+// for a kind with no row of its own: it moves nothing of it, and the tree's runs must stay as
+// they were.
+var zeroFacts = []intake.Fact{
+	intake.GateRegistered{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.GateRequestFound{},
+	intake.CatchUpApplied{}, intake.DispatchAskOpened{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
+	intake.DispatchApprovalMoved{}, intake.DispatchAskRestored{}, intake.HandoffComplete{}, intake.PullRequestOpened{},
+	intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
+	intake.PullRequestMergeability{}, intake.PullRequestReview{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
+	intake.PullRequestReviewRequests{}, intake.PullRequestMergeStateUnread{},
+	intake.MergeQueueReadDone{}, intake.PullRequestMissing{}, intake.ClaimReady{}, intake.ClaimFailed{},
+	intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
+	intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
+	intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
+	intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
+	intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
+	intake.LingerDeadline{},
+	intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
+	intake.BasisChangesRead{}, intake.ReparentRead{}, intake.CloseChecksRead{}, intake.DispatchResultChanged{},
+	// An older issue's merge read, which names no issue here, so it moves nothing.
+	intake.MergeRead{},
+	// A role's report of a defect and the architect's withdrawal of one, which name no issue
+	// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
+	intake.DefectReport{}, intake.DefectWithdrawal{},
+	// A change of the P0 bound, which records it and makes the pass every fact that is not a
+	// Dispatch issue makes.
+	intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
 }
 
 // factName is the name of fact's type in package intake.

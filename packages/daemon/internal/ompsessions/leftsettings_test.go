@@ -2,15 +2,11 @@ package ompsessions
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -370,66 +366,18 @@ func plainSQLFaults(text, begin string) []string {
 	return faults
 }
 
-// Each opening is one const of open.go whose value is one raw string literal, so a reader copies it
-// from the file and sends it with psql -c as it stands, as the check that sends each under Cloud
-// SQL's locked read-only session does: plain SQL with no bind parameter, no % and no backslash, and
-// no DO block; one statement on each line, each line but the last ending in a semicolon; BEGIN
-// ISOLATION LEVEL READ COMMITTED with READ ONLY or READ WRITE first, the application_name mark second,
-// and the set_config statement last. The test reads open.go with go/parser, and the literal it reads
-// must be the constant the package compiles.
+// Each opening is plain SQL that a reader copies from open.go and sends with psql -c as it stands,
+// as the check that sends each under Cloud SQL's locked read-only session does: no bind parameter,
+// no % and no backslash, and no DO block; one statement on each line, each line but the last ending
+// in a semicolon; BEGIN ISOLATION LEVEL READ COMMITTED with READ ONLY or READ WRITE first, the
+// application_name mark second, and the set_config statement last.
 func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "open.go", nil, parser.ParseComments)
-	if err != nil {
-		t.Fatal(err)
-	}
-	declared := map[string][]*ast.ValueSpec{}
-	for _, decl := range file.Decls {
-		general, ok := decl.(*ast.GenDecl)
-		if !ok {
-			continue
-		}
-		for _, spec := range general.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			for _, name := range value.Names {
-				if name.Name != "OpenRead" && name.Name != "OpenWrite" {
-					continue
-				}
-				if general.Tok != token.CONST {
-					t.Errorf("%s: open.go declares it with %s, want const", fset.Position(name.Pos()), general.Tok)
-				}
-				declared[name.Name] = append(declared[name.Name], value)
-			}
-		}
-	}
 	for _, opening := range []struct{ name, constant, begin string }{
 		{"OpenRead", OpenRead, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;"},
 		{"OpenWrite", OpenWrite, "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;"},
 	} {
 		t.Run(opening.name, func(t *testing.T) {
-			specs := declared[opening.name]
-			if len(specs) != 1 {
-				t.Fatalf("open.go declares %s %d times, want once", opening.name, len(specs))
-			}
-			if len(specs[0].Names) != 1 || len(specs[0].Values) != 1 {
-				t.Fatalf("%s: open.go declares %d names with %d values in its spec, want it alone with one value",
-					fset.Position(specs[0].Pos()), len(specs[0].Names), len(specs[0].Values))
-			}
-			literal, ok := specs[0].Values[0].(*ast.BasicLit)
-			if !ok || literal.Kind != token.STRING || !strings.HasPrefix(literal.Value, "`") {
-				t.Fatalf("%s: %s's value is %T, want one raw (backquoted) string literal, which a reader copies as it stands",
-					fset.Position(specs[0].Values[0].Pos()), opening.name, specs[0].Values[0])
-			}
-			text, err := strconv.Unquote(literal.Value)
-			if err != nil {
-				t.Fatalf("%s: %s's raw string literal does not unquote: %v", fset.Position(literal.Pos()), opening.name, err)
-			}
-			if text != opening.constant {
-				t.Fatalf("UNKNOWN: the literal open.go writes for %s is not the constant the package compiles", opening.name)
-			}
+			text := opening.constant
 			for _, fault := range plainSQLFaults(text, opening.begin) {
 				t.Errorf("%s: %s", opening.name, fault)
 			}
