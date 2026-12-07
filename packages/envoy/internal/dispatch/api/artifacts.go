@@ -1678,17 +1678,18 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		if download {
 			// The download is the Markdown file itself, not the JSON that wraps it: the text the
 			// JSON's `markdown` field holds, with no display tree read. /api/v2 tags it with the
-			// entity-tag of that text and its file name (versionETag) and answers a reader who holds
-			// that tag 304; /api/v1 sends no ETag and reads no If-None-Match so its answers do not
-			// change.
+			// entity-tag of that text, its file name and its type (versionETag) and answers a reader
+			// who holds that tag 304; /api/v1 sends no ETag and reads no If-None-Match so its answers
+			// do not change.
+			const answerType = "text/markdown; charset=utf-8"
 			if requestAPIVersion(r) == apiV2 {
-				tag := versionETag(markdown, filename)
+				tag := versionETag(markdown, filename, answerType)
 				if versionNotModified(w, r, tag, downloadCacheControl) {
 					return
 				}
 				w.Header().Set("ETag", tag)
 			}
-			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			w.Header().Set("Content-Type", answerType)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
 			w.Header().Set("Cache-Control", downloadCacheControl)
 			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))

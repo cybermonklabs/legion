@@ -169,11 +169,12 @@ func settleIssue(t *testing.T, documents *docs.Service, issueKey string) {
 }
 
 // decisionNode is a decision block a browser's editor writes, holding text.
-func decisionNode(id, text string, attributes pmdoc.Attrs) *pmdoc.Node {
-	attrs := pmdoc.Attrs{pmdoc.BlockIDAttr: id}
+func decisionNode(id, text string, attributes pmdoc.BlockValues) *pmdoc.Node {
+	values := make(pmdoc.BlockValues, len(attributes))
 	for name, value := range attributes {
-		attrs[name] = value
+		values[name] = value
 	}
+	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(id), Block: values}
 	return &pmdoc.Node{Type: "decision", Attrs: attrs, Children: []*pmdoc.Node{
 		{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}},
 	}}
@@ -230,7 +231,7 @@ func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 	peer := connectBrowserPeer(t, documents, browser.id)
 	t.Cleanup(peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
-		tree.Children = append(tree.Children, decisionNode("b1", "The browser ties elsewhere.", pmdoc.Attrs{
+		tree.Children = append(tree.Children, decisionNode("b1", "The browser ties elsewhere.", pmdoc.BlockValues{
 			"from_ask": fromAsk, "shaped": []string{own, shaped},
 		}))
 		return nil
@@ -307,7 +308,7 @@ func TestADecisionInASettlementOfSeveralWritersNamesTheOneWhoWroteIt(t *testing.
 	alice.closeAndWait(t)
 	bob.barrier(t)
 	decision := decisionNode("b1", "Bob decides.", nil)
-	decision.Children = append(decision.Children, &pmdoc.Node{Type: "reading", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "g1"}, Children: []*pmdoc.Node{
+	decision.Children = append(decision.Children, &pmdoc.Node{Type: "reading", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("g1")}, Children: []*pmdoc.Node{
 		{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Bob reads his own decision."}}},
 	}})
 	bob.edit(t, func(tree *pmdoc.Node) error {

@@ -59,12 +59,16 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	fixture := buildFullIssueRead(t, handler)
 
 	response := countedIssueRead(t, handler, fixture.key)
-	batched := counter.take()
+	trips, batched := counter.takeBatched()
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if len(batched) != 2 {
-		t.Fatalf("the read made %d round trips, want 2: %v", len(batched), batched)
+	if len(trips) != 2 {
+		t.Fatalf("the read made %d round trips, want 2: %v", len(trips), trips)
+	}
+	steps, versions := slices.Index(batched, issueGatedStepsStatement), slices.Index(batched, artifactVersionsStatement)
+	if steps < 0 || versions < 0 || steps >= versions {
+		t.Errorf("the project steps must be batched before the artifact details: %v", issueReadStatementNames(batched))
 	}
 
 	bareKey := bareIssue(t, handler, database, deps)

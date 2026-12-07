@@ -327,7 +327,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	peer := connectBrowserPeer(t, documents, browser.id)
 	t.Cleanup(peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
-		tree.Children = append(tree.Children, decisionNode("b1", "The browser decides.", pmdoc.Attrs{
+		tree.Children = append(tree.Children, decisionNode("b1", "The browser decides.", pmdoc.BlockValues{
 			"decided_by": "bob", "kept_by": "mallory", "kept_text_sum": "forged",
 		}))
 		return nil
@@ -346,7 +346,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for index, child := range tree.Children {
 			if child.Type == "decision" {
-				tree.Children[index] = decisionNode("b1", "The browser decides again.", pmdoc.Attrs{"decided_by": "carol", "kept_by": "mallory"})
+				tree.Children[index] = decisionNode("b1", "The browser decides again.", pmdoc.BlockValues{"decided_by": "carol", "kept_by": "mallory"})
 			}
 		}
 		return nil
@@ -379,7 +379,7 @@ func requireLiveDecisionAttributes(t *testing.T, database *store.Store, peer *sy
 	for source, tree := range map[string]*pmdoc.Node{"the stored document": stored, "the browser's editor": editor} {
 		var decision *pmdoc.Node
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if node.Type == "decision" && node.Attrs[pmdoc.BlockIDAttr] == id {
+			if node.Type == "decision" && node.ID() == id {
 				decision = node
 			}
 			return decision == nil
@@ -389,7 +389,7 @@ func requireLiveDecisionAttributes(t *testing.T, database *store.Store, peer *sy
 		}
 		got := map[string]any{}
 		for _, name := range []string{"decided_by", "kept_by", "kept_text_sum"} {
-			if value, held := decision.Attrs[name]; held && value != nil {
+			if value, held := decision.Attrs.Block[name]; held && value != nil {
 				got[name] = value
 			}
 		}

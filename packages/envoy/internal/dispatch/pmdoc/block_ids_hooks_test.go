@@ -29,7 +29,7 @@ func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.
 	if err != nil {
 		t.Fatalf("parse the live document: %v", err)
 	}
-	repeated.Children[1].Attrs[BlockIDAttr] = "note"
+	repeated.Children[1].Attrs.BlockID = Some("note")
 	held, err := Parse(future)
 	if err != nil {
 		t.Fatalf("parse the live document: %v", err)
