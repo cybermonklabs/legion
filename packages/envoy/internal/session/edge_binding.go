@@ -113,6 +113,49 @@ func (r *SessionRegistry) BindEdgeWithin(ctx context.Context, sessionID string, 
 	return SessionEntry{}, 0, fmt.Errorf("%w: bind session %s to an agent token", ErrWriteConflict, sessionID)
 }
 
+// EdgeSessionsAheadOf is how many live sessions bound to an agent token of owner stand ahead of
+// sessionID's first edge-forwarded registration, whose record BindEdgeWithin created at revision,
+// in the order of the bucket's stream: the count that registration is admitted or refused on
+// (cmd/listener's bindEdgeRegistration). It first waits until this registry's copy follows the
+// bucket and has applied a record at or past revision (kvwatch.Watcher.WaitApplied), so every
+// record the bucket stored up through revision, on any listener, is in the copy, or a later record
+// of its key. It then counts, under the shared lock and live as LiveEdgeSessionsOf judges it, each
+// record of owner's but sessionID's own: every settled one (no placeholder, edgePlaceholder),
+// whatever its revision, and every placeholder the copy holds at a revision below revision. A
+// placeholder past revision is a later first registration, which counts this one in its turn.
+//
+// The order of the stream's revisions is the fence: no lock of one listener's fences shared
+// listeners that run as several replicas, but every replica's copy reads the one stream in the
+// one order. So of first registrations racing for one person, the ones whose records landed first
+// are admitted, up to the bound, and each later one counts them all; a placeholder settles only
+// once its registration was admitted, which it was only after counting every earlier one, so no
+// two admissions miss each other. Every error is toward refusal: a placeholder whose revision the
+// copy cannot give (Copy.FenceFor answers 0 while a read begun in another epoch is under way) is
+// counted, and so is an earlier placeholder whose registration then failed, until its release
+// lands (ReleaseEdgeBinding); the client's retry after its refusal's Retry-After repairs either.
+// The wait's error is the error: a watcher that ended or stopped, or ctx's end, which a copy that
+// does not follow its bucket, or does not apply the record, meets once the caller's bound passes.
+func (r *SessionRegistry) EdgeSessionsAheadOf(ctx context.Context, owner, sessionID string, revision uint64) (int, error) {
+	if err := r.watcher.WaitApplied(ctx, revision); err != nil {
+		return 0, fmt.Errorf("wait for the copy of the session bucket to apply session %s's record at revision %d: %w", sessionID, revision, err)
+	}
+	epoch := r.watcher.Epoch()
+	now := r.now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ahead := 0
+	for id, cs := range r.cache.All() {
+		if id == sessionID || cs.entry.EdgeOwner != owner || !cs.entry.Edge().Bound() || r.stateOf(cs.entry, now) != Live {
+			continue
+		}
+		if cs.entry.edgePlaceholder() && r.cache.FenceFor(epoch, id) > revision {
+			continue
+		}
+		ahead++
+	}
+	return ahead, nil
+}
+
 // ReleaseEdgeBinding deletes the record BindEdgeWithin created for sessionID at revision, the
 // revision it landed at, so an edge-forwarded registration the listener then refused leaves no
 // record behind, as no refused registration does. A record written since (the registration's own

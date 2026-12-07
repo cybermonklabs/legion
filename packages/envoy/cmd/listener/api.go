@@ -3978,7 +3978,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// registration created is removed again where the registration is then refused before
 		// its entry's write lands.
 		if forwarded {
-			created, bound := d.bindEdgeRegistration(ctx, w, r, body, machineID, caller, logger)
+			created, bound := d.bindEdgeRegistration(ctx, budgetEnds, w, r, body, machineID, caller, logger)
 			if !bound {
 				return
 			}

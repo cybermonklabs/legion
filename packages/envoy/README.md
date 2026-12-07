@@ -292,6 +292,7 @@ A listener without them admits no edge-forwarded request, and every other caller
   The edge's socket asks Dispatch and forwards the session's edge check every 20 seconds, so a change in Dispatch stops a project's delivery within 60 seconds.
 
 - **The bound**: one person holds at most 16 live edge-bound sessions, and a first registration past that is refused `429` with the reason `edge_sessions_at_bound` and `Retry-After: 60` (`edgeSessionsPerPerson`).
+  It holds for first registrations sent at once, on every shared listener replica, because each one creates its record first and counts the person's records that precede its own in the bucket's order (`session.SessionRegistry.EdgeSessionsAheadOf`).
 
 ### A held request
 

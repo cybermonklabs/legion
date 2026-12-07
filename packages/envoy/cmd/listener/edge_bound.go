@@ -23,7 +23,11 @@ package main
 //     (sessionRelays.edgeBoundVerdict), and drops the topics of a project it no longer names
 //     (sessionRelays.scheduleEdgeTopicDrop, dropUnservedEdgeTopics).
 //   - The bound: one person holds at most edgeSessionsPerPerson live edge-bound sessions, and a
-//     first registration past it is refused 429 edge_sessions_at_bound.
+//     first registration past it is refused 429 edge_sessions_at_bound. It holds against first
+//     registrations that arrive at once, on any number of shared listeners: each creates its
+//     record first, and is admitted only on the count of the person's records that precede its
+//     own in the session bucket's order of revisions, which every replica's copy reads alike
+//     (bindEdgeRegistration, session.SessionRegistry.EdgeSessionsAheadOf).
 
 import (
 	"context"
@@ -56,8 +60,15 @@ const (
 	// edgeSessionsPerPerson is how many live edge-bound sessions one person holds on the shared
 	// listeners at most: the sockets one person opens on one edge replica
 	// (relaySocketMaxPerCaller), so the consumers an outside person adds to ENVOY_NOTIFICATIONS
-	// are bounded too.
+	// are bounded too. It holds against first registrations that arrive at once, on any number
+	// of shared listeners, since each is counted against the person's records that precede its
+	// own in the session bucket's order of revisions (bindEdgeRegistration).
 	edgeSessionsPerPerson = relaySocketMaxPerCaller
+	// edgeSessionsCountWait bounds a first edge registration's wait for this listener's copy of
+	// the session bucket to apply the record it created, and the count that follows
+	// (session.SessionRegistry.EdgeSessionsAheadOf), inside the registration's budget, so the
+	// release of that record after a refusal keeps the rest of the budget.
+	edgeSessionsCountWait = 2 * time.Second
 	// edgeSessionsRetryAfter is the Retry-After, in seconds, of a registration refused at that
 	// bound: a slot frees when one of the person's sessions deregisters or stops registering.
 	edgeSessionsRetryAfter = 60
@@ -214,8 +225,12 @@ func recheckEdgeRecord(ctx context.Context, logger *logging.Logger, sessions *se
 }
 
 // errEdgeSessionsAtBound and errEdgeKnownAsAnother are the refusals of a first edge-forwarded
-// registration's own checks (bindEdgeRegistration): the person holds edgeSessionsPerPerson live
-// edge-bound sessions already, or the id's known-session record names another principal.
+// registration's own checks before its create (bindEdgeRegistration): the person holds
+// edgeSessionsPerPerson live edge-bound sessions already in this listener's copy, or the id's
+// known-session record names another principal. The count after the create, in the session
+// bucket's order of revisions, holds the bound against first registrations that arrive at once on
+// any number of shared listeners; this one refuses a person at the bound before any record is
+// written.
 var (
 	errEdgeSessionsAtBound = errors.New("the agent token's person holds as many live sessions at the edge as the shared listeners hold for one person")
 	errEdgeKnownAsAnother  = errors.New("the session's known-session record names another principal")
@@ -229,23 +244,41 @@ var (
 // and is admitted as it stands. A record of another token, or of none (an in-house session), is
 // refused 403 session_not_bound. An id with no record is a first registration, which BindEdgeWithin
 // admits only after two checks, and binds by a create-if-absent: a person holding
-// edgeSessionsPerPerson live edge-bound sessions already is refused 429 edge_sessions_at_bound
-// with Retry-After, and an id whose known-session record names another principal, recorded, is
-// refused 403 session_not_bound, so a token never takes over the consumer, and the stored
-// messages, of a session another credential registered. Of two first registrations of one id by
-// two tokens, on this listener or any other, the create of exactly one lands and the other reads
-// its record bound to the first token and is refused before it changes anything: the bucket's
-// revision fences them, which no lock of one listener's could.
+// edgeSessionsPerPerson live edge-bound sessions already in this listener's copy is refused 429
+// edge_sessions_at_bound with Retry-After, and an id whose known-session record names another
+// principal, recorded, is refused 403 session_not_bound, so a token never takes over the
+// consumer, and the stored messages, of a session another credential registered. Of two first
+// registrations of one id by two tokens, on this listener or any other, the create of exactly one
+// lands and the other reads its record bound to the first token and is refused before it changes
+// anything: the bucket's revision fences them, which no lock of one listener's could.
+//
+// The revision fences the bound too, against first registrations of one person's distinct ids
+// that arrive at once, on any number of shared listeners: once its create landed, a first
+// registration counts the person's live edge-bound records that precede its own in the bucket
+// stream's order of revisions (session.SessionRegistry.EdgeSessionsAheadOf, within
+// edgeSessionsCountWait), which every replica's copy reads alike. At the bound it releases its
+// record and is refused 429 edge_sessions_at_bound, as the check before the create refuses. Of
+// such registrations the earliest by revision are admitted, up to the bound, and every later one
+// counts them all; the only error is toward refusal, which the client's retry after Retry-After
+// repairs. A count that cannot be made, by a copy whose watcher ended or one that does not follow
+// its bucket or apply the record within edgeSessionsCountWait, releases the record too and is the
+// bus-unavailable 503.
 //
 // It answers the revision of the record it created, 0 for a record bound already, and false
 // when it wrote the refusal: a read or a write the bus did not answer, the known-session record's
-// read among them, is the bus-unavailable 503. The caller releases a created record its
-// registration then did not write over (session.SessionRegistry.ReleaseEdgeBinding).
-func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, body listenerwire.SubscribeRequest, machineID string, caller agenttoken.Caller, logger *logging.Logger) (uint64, bool) {
+// read among them, is the bus-unavailable 503. Its own releases keep to budgetEnds, the end of the
+// registration's budget. The caller releases a created record its registration then did not write
+// over (session.SessionRegistry.ReleaseEdgeBinding).
+func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, budgetEnds time.Time, w http.ResponseWriter, r *http.Request, body listenerwire.SubscribeRequest, machineID string, caller agenttoken.Caller, logger *logging.Logger) (uint64, bool) {
 	principal := requestPrincipal(r)
 	entry := sessionEntryFromSubscribe(body, machineID, sessionDeliveryOutcome{}, caller.Projects, "")
 	entry.SetEdge(edgeBindingOf(caller))
 	stored, created, err := d.sessions.BindEdgeWithin(ctx, body.SessionID, entry, func() error {
+		// The person's settled sessions in this listener's copy: each precedes this create in the
+		// bucket's order, so the count after the create counts it too while it stands, and a
+		// person at the bound is refused here as that count would refuse, with no record written
+		// and then released. It counts no first registration still in flight; the count after the
+		// create does.
 		if held := d.sessions.LiveEdgeSessionsOf(caller.Owner, body.SessionID); held >= edgeSessionsPerPerson {
 			return fmt.Errorf("%w (%d)", errEdgeSessionsAtBound, held)
 		}
@@ -262,10 +295,7 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, w http.Response
 	case errors.Is(err, errEdgeSessionsAtBound):
 		logger.Warn("listener refused an edge-forwarded registration at the bound of one person's sessions",
 			slog.String("session_id", body.SessionID), slog.String("owner", caller.Owner), slog.Int("bound", edgeSessionsPerPerson))
-		refusal := refuseEdge(http.StatusTooManyRequests, listenerwire.EdgeReasonSessionsAtBound,
-			fmt.Sprintf("this agent token's person holds %d live sessions at the edge, the most one person holds; end one, or wait for one to stop registering, and register again", edgeSessionsPerPerson))
-		refusal.retryAfter = edgeSessionsRetryAfter
-		refusal.write(w)
+		writeEdgeSessionsAtBound(w)
 		return 0, false
 	case errors.Is(err, errEdgeKnownAsAnother):
 		logger.Warn("listener refused an edge-forwarded registration of a session another principal registered",
@@ -283,7 +313,38 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, w http.Response
 		notBoundRefusal(body.SessionID).write(w, "session_id")
 		return 0, false
 	}
+	if created == 0 {
+		return 0, true
+	}
+	countCtx, cancel := d.clk().WithTimeout(ctx, edgeSessionsCountWait)
+	ahead, err := d.sessions.EdgeSessionsAheadOf(countCtx, caller.Owner, body.SessionID, created)
+	cancel()
+	switch {
+	case err != nil:
+		logger.Warn("listener could not count the sessions ahead of an edge-forwarded first registration; the registration is refused 503",
+			slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
+		d.releaseEdgeBinding(ctx, budgetEnds, body.SessionID, created, logger)
+		writeBusUnavailable(w, err)
+		return 0, false
+	case ahead >= edgeSessionsPerPerson:
+		logger.Warn("listener refused an edge-forwarded registration at the bound of one person's sessions",
+			slog.String("session_id", body.SessionID), slog.String("owner", caller.Owner), slog.Int("bound", edgeSessionsPerPerson),
+			slog.Int("ahead", ahead))
+		d.releaseEdgeBinding(ctx, budgetEnds, body.SessionID, created, logger)
+		writeEdgeSessionsAtBound(w)
+		return 0, false
+	}
 	return created, true
+}
+
+// writeEdgeSessionsAtBound writes the refusal of a first edge-forwarded registration whose person
+// holds edgeSessionsPerPerson live edge-bound sessions already, by either of bindEdgeRegistration's
+// counts: 429 edge_sessions_at_bound with Retry-After.
+func writeEdgeSessionsAtBound(w http.ResponseWriter) {
+	refusal := refuseEdge(http.StatusTooManyRequests, listenerwire.EdgeReasonSessionsAtBound,
+		fmt.Sprintf("this agent token's person holds %d live sessions at the edge, the most one person holds; end one, or wait for one to stop registering, and register again", edgeSessionsPerPerson))
+	refusal.retryAfter = edgeSessionsRetryAfter
+	refusal.write(w)
 }
 
 // releaseEdgeBinding deletes the record bindEdgeRegistration created at revision for sessionID
