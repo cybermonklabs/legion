@@ -13850,6 +13850,7 @@ a pod's projected Kubernetes service-account token, minted for the exchange's ow
 The exchange answers with an opaque Dispatch access token, bound to the key the request's DPoP proof names (`exchangeGrant`, `packages/envoy/internal/cipher/oauth/exchange.go`), or, for a trade that asks for `read` and sends a second proof in the `DPoP-Holder` header, to the key that proof names.
 The token lives `BROKER_ACCESS_TOKEN_SECONDS`, 900 seconds by default (`packages/envoy/internal/cipher/config/config.go`).
 A token whose trade asked for `read` lives no longer than its subject token, nor than the launcher credential it names.
+The broker writes and reads a token's claims through one typed declaration, `Claims` in `packages/envoy/internal/cipher/oauthwire/claims.go`: `projects` is a list there and the joined string below when stored, and a broker release that reads the stored claims reads a row an earlier or a later release stored.
 An issued token carries these claims and no others:
 
 - `session` — the session the token's writes are recorded as.

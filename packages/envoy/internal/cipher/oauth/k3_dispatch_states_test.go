@@ -126,10 +126,8 @@ func TestK3TradesByDispatchState(t *testing.T) {
 					}
 					_, err = p.decide(ctx, request, map[string]any{oauthwire.ExtraCredentialID: "credential-1", "sub": trade.person})
 				} else {
-					session.Extra[ClaimPerson] = trade.person
-					session.Extra[ClaimProjectScope] = trade.scope
-					session.Extra[ClaimSession] = "agent-1"
-					session.Extra[ClaimProjects] = oauthwire.JoinProjects(trade.projects)
+					session.SetClaims(oauthwire.Claims{Person: trade.person, ProjectScope: trade.scope, Session: "agent-1",
+						Projects: storedProjects(trade.projects)})
 				}
 				if err == nil {
 					err = p.projectAccess(ctx, trade.tokenType, session)
@@ -142,16 +140,20 @@ func TestK3TradesByDispatchState(t *testing.T) {
 					}
 					got = refusal.ErrorField
 				}
+				decided, readErr := session.Claims()
+				if readErr != nil {
+					t.Fatalf("the session's claims do not read: %v", readErr)
+				}
 				answer := got
 				if answer == minted {
-					answer = "minted " + session.Extra[ClaimProjectScope].(string)
+					answer = "minted " + decided.ProjectScope
 				}
 				t.Logf("ANSWER %-44s | %-22s | %s", trade.name, state.name, answer)
 				if got != trade.want[i] {
 					t.Fatalf("the trade answered %q, want %q", answer, trade.want[i])
 				}
-				if got == minted && trade.wantScope != "" && session.Extra[ClaimProjectScope] != trade.wantScope {
-					t.Fatalf("the trade minted project scope %v, want %s", session.Extra[ClaimProjectScope], trade.wantScope)
+				if got == minted && trade.wantScope != "" && decided.ProjectScope != trade.wantScope {
+					t.Fatalf("the trade minted project scope %v, want %s", decided.ProjectScope, trade.wantScope)
 				}
 			})
 		}

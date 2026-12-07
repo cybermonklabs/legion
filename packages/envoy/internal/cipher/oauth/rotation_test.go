@@ -122,7 +122,7 @@ func (f *fixture) signerOf(t *testing.T, token string) string {
 func (f *fixture) deviceTokens(t *testing.T, key *ecdsa.PrivateKey, credential string) (string, string) {
 	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
-	if err := f.provider.ApproveDevice(context.Background(), userCode, true, map[string]any{"credential_id": credential}); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), userCode, true, oauthwire.Claims{CredentialID: credential}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
@@ -162,7 +162,7 @@ func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 	loginKey, deviceKey, podKey := newKey(t), newKey(t), newKey(t)
 	refreshToken := f.login(t, loginKey)
 	deviceCode, userCode := f.authorize(t, deviceKey)
-	if err := f.provider.ApproveDevice(ctx, userCode, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+	if err := f.provider.ApproveDevice(ctx, userCode, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
@@ -328,7 +328,7 @@ func TestApprovedOldDeviceCodeRedeemsAfterActivation(t *testing.T) {
 	f := newFixture(t)
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
-	if err := f.provider.ApproveDevice(ctx, userCode, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+	if err := f.provider.ApproveDevice(ctx, userCode, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	id := f.rotate(t)
@@ -388,7 +388,7 @@ func TestARotationKeepsPendingDeviceCodes(t *testing.T) {
 		t.Fatalf("past the old key's last refresh token, with a code pending, the key is %s until %v, want verifying until the code's expiry %s", state, until.Time, expires)
 	}
 	typed := strings.ToLower(strings.Replace(userCode, "-", " ", 1))
-	if err := f.provider.ApproveDevice(ctx, typed, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+	if err := f.provider.ApproveDevice(ctx, typed, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice of a code the old key signed, typed %q: %v", typed, err)
 	}
 	status, body := f.poll(t, deviceCode, key)
@@ -449,7 +449,7 @@ func TestVisibleUserCodesAreUniqueAcrossRetainedKeys(t *testing.T) {
 		select 'duplicate-device-code', $1, request, status, expires_at, $2 from oauth_device_codes where user_code_signature = $3`, duplicate, id, held); err != nil {
 		t.Fatalf("store a second live authorization under AAAA-BBBB: %v", err)
 	}
-	if err := f.provider.ApproveDevice(ctx, "AAAA-BBBB", true, map[string]any{"credential_id": f.newCredential(t)}); err == nil {
+	if err := f.provider.ApproveDevice(ctx, "AAAA-BBBB", true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err == nil {
 		t.Fatal("ApproveDevice of a code two live authorizations hold approved one of them")
 	}
 	var pending int
@@ -523,7 +523,7 @@ func TestAnOldCodeNeverSelectsAnOldTokenSigner(t *testing.T) {
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
 	id := f.rotate(t)
-	if err := f.provider.ApproveDevice(ctx, userCode, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+	if err := f.provider.ApproveDevice(ctx, userCode, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice of a code the old key signed: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)

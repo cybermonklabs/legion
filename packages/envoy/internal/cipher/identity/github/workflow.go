@@ -79,22 +79,11 @@ func Principal(repository, workflow, ref string) string {
 // <repository>/<path>@<ref>, which is its principal without the kind, and no person, with the
 // entry's scope and whole list whatever the request names (exchange.Claims.Grant).
 func (p *Provider) workflow(token map[string]any, session string, projects []string) (exchange.Claims, error) {
-	repository, err := exchange.ClaimString(token, "repository")
+	read, err := ReadWorkflowClaims(token)
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	workflowRef, err := exchange.ClaimString(token, "workflow_ref")
-	if err != nil {
-		return exchange.Claims{}, err
-	}
-	jobRef, err := exchange.ClaimString(token, "job_workflow_ref")
-	if err != nil {
-		return exchange.Claims{}, err
-	}
-	ref, err := exchange.ClaimString(token, "ref")
-	if err != nil {
-		return exchange.Claims{}, err
-	}
+	repository, workflowRef, jobRef, ref := read.Repository, read.WorkflowRef, read.JobWorkflowRef, read.Ref
 	workflow, ok := oauthwire.WorkflowPath(workflowRef, repository, ref)
 	if !ok {
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", exchange.ErrClaimMissing, workflowRef, repository, ref)
@@ -189,24 +178,75 @@ func (p *Provider) noResultEntry(repository, workflow, workflowRef, jobRef, ref 
 	return fmt.Errorf("%w: no entry lists the workflow %s of %s on %s", exchange.ErrNoEntry, workflow, repository, ref)
 }
 
-// readCIRun reads the run's repository and ref, the matched job_workflow_ref, and its
-// job_workflow_sha, sha, event_name, run_id, run_attempt, runner_environment and check_run_id
-// claims. ParseCIRun holds every field to the same form every resource server requires.
-func readCIRun(token map[string]any, repository, jobRef, ref string) (oauthwire.CIRun, error) {
-	run := oauthwire.CIRun{Repository: repository, WorkflowRef: jobRef, Ref: ref}
+// WorkflowClaims are a workflow run's verified GitHub token as every entry reads it: the
+// repository, the workflow the run entered through, the workflow file the job is written in and
+// the ref, each the non-empty string the captured corpus holds
+// (internal/cipherclient/testdata/github-actions-token.json, run 45247120378). They are read out of
+// the claim map of a token the exchange's verifier has already checked (oidc.Verifier.VerifyClaims,
+// through the library's custom JWT handler); nothing here parses a token.
+type WorkflowClaims struct {
+	Repository, WorkflowRef, JobWorkflowRef, Ref string
+}
+
+// ReadWorkflowClaims reads token's WorkflowClaims, refusing one that carries any of them as no
+// non-empty string (exchange.ErrClaimMissing, exchange.ClaimString).
+func ReadWorkflowClaims(token map[string]any) (WorkflowClaims, error) {
+	var read WorkflowClaims
 	for _, claim := range []struct {
 		name string
 		into *string
 	}{
-		{"job_workflow_sha", &run.JobWorkflowSHA}, {"sha", &run.SHA}, {"event_name", &run.EventName}, {"run_id", &run.RunID},
-		{"run_attempt", &run.RunAttempt}, {"runner_environment", &run.RunnerEnvironment},
-		{"check_run_id", &run.CheckRunID},
+		{"repository", &read.Repository}, {"workflow_ref", &read.WorkflowRef}, {"job_workflow_ref", &read.JobWorkflowRef}, {"ref", &read.Ref},
 	} {
 		value, err := exchange.ClaimString(token, claim.name)
 		if err != nil {
-			return oauthwire.CIRun{}, err
+			return WorkflowClaims{}, err
 		}
 		*claim.into = value
+	}
+	return read, nil
+}
+
+// ResultClaims are the seven claims a result entry's run carries beside its WorkflowClaims, each
+// the string the captured corpus holds: the commit of the job's workflow file, the commit the run
+// tested, its event, its run, attempt and runner, and the check run that is the job's identity.
+type ResultClaims struct {
+	JobWorkflowSHA, SHA, EventName, RunID, RunAttempt, RunnerEnvironment, CheckRunID string
+}
+
+// ReadResultClaims reads token's ResultClaims, refusing one that carries any of them as no
+// non-empty string (exchange.ErrClaimMissing): a token with no check run names no job, so no
+// result grant is minted for it.
+func ReadResultClaims(token map[string]any) (ResultClaims, error) {
+	var read ResultClaims
+	for _, claim := range []struct {
+		name string
+		into *string
+	}{
+		{"job_workflow_sha", &read.JobWorkflowSHA}, {"sha", &read.SHA}, {"event_name", &read.EventName}, {"run_id", &read.RunID},
+		{"run_attempt", &read.RunAttempt}, {"runner_environment", &read.RunnerEnvironment},
+		{"check_run_id", &read.CheckRunID},
+	} {
+		value, err := exchange.ClaimString(token, claim.name)
+		if err != nil {
+			return ResultClaims{}, err
+		}
+		*claim.into = value
+	}
+	return read, nil
+}
+
+// readCIRun reads the run's repository and ref, the matched job_workflow_ref, and its
+// ResultClaims. ParseCIRun holds every field to the same form every resource server requires.
+func readCIRun(token map[string]any, repository, jobRef, ref string) (oauthwire.CIRun, error) {
+	read, err := ReadResultClaims(token)
+	if err != nil {
+		return oauthwire.CIRun{}, err
+	}
+	run := oauthwire.CIRun{
+		Repository: repository, WorkflowRef: jobRef, Ref: ref, JobWorkflowSHA: read.JobWorkflowSHA, SHA: read.SHA,
+		EventName: read.EventName, RunID: read.RunID, RunAttempt: read.RunAttempt, RunnerEnvironment: read.RunnerEnvironment,
+		CheckRunID: read.CheckRunID,
 	}
 	if _, err := oauthwire.ParseCIRun(run); err != nil {
 		return oauthwire.CIRun{}, fmt.Errorf("%w: the subject token's %w", exchange.ErrClaimMissing, err)

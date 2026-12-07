@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The broker now reads and writes a token's claims through one typed declaration
+  (`oauthwire.Claims`), and stores each claim as it always has: `projects` as their joined string,
+  times as numbers, and a named token's one project under the legacy `project` claim too. So a
+  broker release reads every row an earlier or a later release stored. A stored claim of a type
+  the broker never writes is now refused wherever it is read: a malformed `projects` claim is still
+  answered `STORED_CLAIM_MALFORMED`, and any other malformed claim is answered as the broker's own
+  failure, 503, where it used to read as empty. Each identity provider reads its verified tokens
+  through a typed reader of its own. Each API route's authentication now yields one principal,
+  which the answer's record names; a session's principal names the Envoy session its enrollment
+  recorded, apart from the enrollment's id, and a session's request is decided and audited under
+  the same person and service.
+time: 2026-12-07T07:31:32Z
+custom:
+    Issue: INFRA-7125

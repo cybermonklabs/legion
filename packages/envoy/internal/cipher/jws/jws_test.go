@@ -50,8 +50,8 @@ func TestEachSharedRefusalRefusesBothProfiles(t *testing.T) {
 			// No representation shares a replay store with another representation.
 			v := &proof.Verifier{
 				Skew: time.Minute,
-				Lookup: func(context.Context, string) (string, bool, error) {
-					return thumbprint, true, nil
+				Lookup: func(context.Context, string) (proof.Enrollment, bool, error) {
+					return proof.Enrollment{Thumbprint: thumbprint}, true, nil
 				},
 				Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil },
 			}

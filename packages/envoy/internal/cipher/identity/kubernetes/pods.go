@@ -253,11 +253,61 @@ func (p *Provider) Registration(account, podUID, session string) error {
 	return nil
 }
 
-// podUID is the uid of the pod a projected service-account token is bound to (kubernetes.io → pod
-// → uid), and "" for a token bound to no pod, such as one kubectl create token mints.
-func podUID(token map[string]any) string {
+// PodToken is a verified projected service-account token's claims as this provider consumes them:
+// the registered issuer, subject, audience and times, numbers as the verified claim map holds
+// them (a JSON number), and the pod it is bound to (kubernetes.io → pod → uid, a non-empty string
+// on a pod-bound mounted projection, "" for a token bound to no pod, such as one kubectl create
+// token mints). ReadPodToken reads it out of the claim map of a token the exchange's verifier has
+// already checked (oidc.Verifier.VerifyClaims, through the library's custom JWT handler); it parses
+// no token. A claim that is absent or of another JSON type reads as empty, which each reader's own
+// rule refuses.
+type PodToken struct {
+	// Issuer is the `iss` claim.
+	Issuer string
+	// Subject is the `sub` claim, system:serviceaccount:<namespace>:<name>.
+	Subject string
+	// Audience is the `aud` claim, a string or a list of them.
+	Audience []string
+	// Expiry, IssuedAt and NotBefore are `exp`, `iat` and `nbf` in Unix seconds, 0 for none.
+	Expiry, IssuedAt, NotBefore int64
+	// PodUID is the bound pod's uid.
+	PodUID string
+}
+
+// ReadPodToken is token, a verified claim map, as a PodToken.
+func ReadPodToken(token map[string]any) PodToken {
+	read := PodToken{Expiry: unixClaim(token["exp"]), IssuedAt: unixClaim(token["iat"]), NotBefore: unixClaim(token["nbf"])}
+	read.Issuer, _ = token["iss"].(string)
+	read.Subject, _ = token["sub"].(string)
+	switch audience := token["aud"].(type) {
+	case string:
+		read.Audience = []string{audience}
+	case []string:
+		read.Audience = audience
+	case []any:
+		for _, entry := range audience {
+			if text, ok := entry.(string); ok {
+				read.Audience = append(read.Audience, text)
+			}
+		}
+	}
 	kubernetes, _ := token["kubernetes.io"].(map[string]any)
 	pod, _ := kubernetes["pod"].(map[string]any)
-	uid, _ := pod["uid"].(string)
-	return uid
+	read.PodUID, _ = pod["uid"].(string)
+	return read
 }
+
+// unixClaim is a registered time claim as a verified claim map holds it: a float64 from JSON, an
+// int64 the library wrote, or 0 for anything else.
+func unixClaim(claim any) int64 {
+	switch value := claim.(type) {
+	case float64:
+		return int64(value)
+	case int64:
+		return value
+	}
+	return 0
+}
+
+// podUID is the uid of the pod a projected service-account token is bound to (PodToken.PodUID).
+func podUID(token map[string]any) string { return ReadPodToken(token).PodUID }

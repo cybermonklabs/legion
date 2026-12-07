@@ -76,13 +76,11 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string) ([]Intr
 		// request. Keep its scope deduplication and session mapping here too.
 		request := oauth2.NewAccessRequest(row.Request.GetSession())
 		request.Merge(row.Request)
-		answer, err := introspectionAnswer(request)
+		answer, person, err := introspectionAnswer(request)
 		results[at] = IntrospectionResult{Answer: answer, Err: err}
 		if err != nil || !answer.Active {
 			continue
 		}
-		session := request.GetSession().(*oauthstore.ExchangeSession)
-		person := introspectionPerson(answer, session)
 		people[at] = person
 		if person != "" {
 			canonical := record.CanonicalLogin(person)

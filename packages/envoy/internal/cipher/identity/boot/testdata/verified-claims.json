@@ -1,0 +1,71 @@
+{
+  "about": "The verified claim maps each identity provider consumes, one per captured source shape. Every value is a neutral example; every JSON type is the captured one. TestEveryIdentityProviderHasATypedClaimsFixture reads them. The GitHub workflow shape is not here: it is internal/cipherclient/testdata/github-actions-token.json's jwt.claims, the one corpus, read in place.",
+  "provenance": {
+    "driver": "internal/cipher/identity/cmd/captureclaims at commit 8b6dd2f8a4851cf759c4165c68b67872dbe1d55e, which verifies each token (oidc.Verifier.VerifyClaims) before it saves a sanitized payload",
+    "sources": {
+      "kubernetes-pod": "dispatch://INFRA-7125/artifact/captured-kubernetes-pod-json v1: a pod-bound mounted projection",
+      "google-compute": "dispatch://INFRA-7125/artifact/google-compute-json v1: a real Compute Engine VM's metadata identity, format=full",
+      "google-noncompute": "dispatch://INFRA-7125/artifact/captured-google-noncompute-json v1: an IAM-minted identity token with includeEmail",
+      "google-person": "dispatch://INFRA-7125/artifact/google-person-json v1: the consented person's device-flow ID token"
+    },
+    "private": "The exact source identities, commands and hashes are in dispatch://INFRA-7125/artifact/capture-source-evidence-json v6, not here."
+  },
+  "shapes": {
+    "kubernetes-pod": {
+      "aud": ["https://broker.example"],
+      "exp": 1794903600,
+      "iat": 1794900000,
+      "iss": "https://kubernetes.example/cluster",
+      "jti": "00000000-0000-4000-8000-000000000001",
+      "kubernetes.io": {
+        "namespace": "example-ns",
+        "node": {"name": "example-node", "uid": "00000000-0000-4000-8000-000000000002"},
+        "pod": {"name": "example-worker-0", "uid": "00000000-0000-4000-8000-000000000003"},
+        "serviceaccount": {"name": "example-worker", "uid": "00000000-0000-4000-8000-000000000004"}
+      },
+      "nbf": 1794900000,
+      "sub": "system:serviceaccount:example-ns:example-worker"
+    },
+    "google-compute": {
+      "aud": "https://broker.example/machines",
+      "azp": "100000000000000000001",
+      "email": "example-fleet@example-project.iam.gserviceaccount.com",
+      "email_verified": true,
+      "exp": 1794903600,
+      "google": {
+        "compute_engine": {
+          "instance_creation_timestamp": 1794800000,
+          "instance_id": "1234567890123456789",
+          "instance_name": "example-machine-1",
+          "project_id": "example-project",
+          "project_number": 123456789012,
+          "zone": "example-zone-a"
+        }
+      },
+      "iat": 1794900000,
+      "iss": "https://accounts.google.com",
+      "sub": "100000000000000000001"
+    },
+    "google-noncompute": {
+      "aud": "https://broker.example/machines",
+      "azp": "100000000000000000002",
+      "email": "example-reader@example-project.iam.gserviceaccount.com",
+      "email_verified": true,
+      "exp": 1794903600,
+      "iat": 1794900000,
+      "iss": "https://accounts.google.com",
+      "sub": "100000000000000000002"
+    },
+    "google-person": {
+      "aud": "example-device-client.apps.googleusercontent.com",
+      "azp": "example-device-client.apps.googleusercontent.com",
+      "email": "ada@example.com",
+      "email_verified": true,
+      "exp": 1794903600,
+      "hd": "example.com",
+      "iat": 1794900000,
+      "iss": "https://accounts.google.com",
+      "sub": "100000000000000000003"
+    }
+  }
+}

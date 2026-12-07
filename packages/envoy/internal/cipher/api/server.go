@@ -509,33 +509,16 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 }
 
 // answerCaller is the caller class and identity the answer's record names for a request
-// authenticate let through on route (answer.Recorder.NoteCaller): the launcher credential, the
+// authenticate let through on route (answer.Recorder.NoteCaller), read off the caller's one
+// normalized Principal (caller.principal, Principal.record): the launcher credential, the
 // enrollment, the listed account, the service and the account it presented, the writer hold's
 // operator, as the service operator@<its account>, the edge listener's account, or the signed-in
 // person. A route that takes no credential is public, and a route of the approval page reached
 // with no live sign-in unauthenticated; a handler that authenticates its own caller notes its
-// class over this one (tokenLogin, and rereadSecret for a session's proof).
+// principal over this one once its proof holds (tokenLogin, and rereadSecret for a session's
+// proof).
 func (c caller) answerCaller(route routeHandler) (class, id string) {
-	switch route.auth {
-	case authLauncher:
-		return answer.CallerLauncher, c.launcher.ID.String()
-	case authProof, authRenewProof:
-		return answer.CallerSession, c.enrollment
-	case authAccount:
-		return answer.CallerAccount, c.account.Name
-	case authService:
-		return answer.CallerService, serviceIdentity(c.service)
-	case authOperator:
-		return answer.CallerService, "operator@" + c.operator
-	case authEdgeListener:
-		return answer.CallerEdgeListener, c.edge.Account.Address
-	case authSignIn:
-		if c.signIn.Login == "" {
-			return answer.CallerUnauthenticated, ""
-		}
-		return answer.CallerSignIn, c.signIn.Login
-	}
-	return answer.CallerPublic, ""
+	return c.principal(route.auth).record()
 }
 
 // serviceIdentity is a service's identity in the answer's record: the service it logs in as and
@@ -615,7 +598,14 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "this route needs a session proof, not a launcher proof")
 		return caller{}, false
 	}
-	return caller{enrollment: subject.EnrollmentID}, true
+	// The session the proof's enrollment is, normalized as the policy reads it from the row the
+	// proof's own verification read (requests.Machine.ProvedSession): its actual Envoy session,
+	// person, service and projects, with no second read of the enrollment.
+	session := requests.SessionPrincipal{Enrollment: subject.EnrollmentID}
+	if s.deps.Machine != nil {
+		session = s.deps.Machine.ProvedSession(subject)
+	}
+	return caller{enrollment: subject.EnrollmentID, session: session}, true
 }
 
 // refuseHeldLauncher is launcherAuth's hold step: refuseHeld of the person the machine login's
@@ -693,7 +683,7 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 		writeError(w, http.StatusForbidden, "ACCOUNT_NOT_LISTED", "this account is not in BROKER_API_ACCOUNTS")
 		return caller{}, false
 	}
-	return caller{account: listed}, true
+	return caller{account: listed, verified: account}, true
 }
 
 // edgeListenerCaller authenticates an edge listener's own identity token for authenticate, the

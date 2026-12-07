@@ -53,7 +53,7 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 	if err := allowedMachine(entry, machine); err != nil {
 		return exchange.Claims{}, err
 	}
-	login, err := oidc.WorkspaceLogin(personClaims(token), p.config.SignInDomain)
+	login, err := oidc.WorkspaceLogin(ReadPerson(token), p.config.SignInDomain)
 	switch {
 	case errors.Is(err, oidc.ErrNoSubject):
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token carries no sub claim, so it names no person", exchange.ErrClaimMissing)
@@ -84,12 +84,15 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 	}, nil
 }
 
-// personClaims is the reading of a person's Google identity token that oidc.WorkspaceLogin
-// judges: the four claims its rule names, out of the claim map of a token the exchange's own
-// verifier has already checked. It is the one place those claim names are spelled for a person,
-// as ReadIdentity is for a machine; `email_verified` is read through the same isVerified, since
-// Google writes it as a boolean on some of its tokens and as the string "true" on others.
-func personClaims(token map[string]any) oidc.Claims {
+// ReadPerson is the typed reading of a person's verified Google identity token, the claims
+// oidc.WorkspaceLogin judges: string sub, email and hd, and email_verified, observed as a JSON
+// boolean on the consented capture and read as the string "true" too (isVerified), since Google
+// writes it so on some of its tokens. It reads the claim map of a token the exchange's own verifier
+// has already checked (oidc.Verifier.VerifyClaims, through the library's custom JWT handler) and
+// parses no token. It is the one place those claim names are spelled for a person, as
+// ReadIdentity is for a machine and for a sign-in's delegation actor; a claim that is absent or of
+// another JSON type reads as empty, which WorkspaceLogin refuses.
+func ReadPerson(token map[string]any) oidc.Claims {
 	subject, _ := token["sub"].(string)
 	email, _ := token["email"].(string)
 	domain, _ := token["hd"].(string)

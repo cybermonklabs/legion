@@ -11,8 +11,9 @@
 // A stored request is the JSON of its oauth2.Request fields plus its client's id; reading it back
 // re-hydrates the client with GetClient and the session into the kind the caller hands it, an
 // *oauth2.DefaultSession or the *ExchangeSession an exchanged token runs on. Every machine
-// login's token row names the launcher credential its session's Extra["credential_id"] carries,
-// so EndCredential ends a revoked credential's tokens in the revoke's own transaction. A token
+// login's token row names the launcher credential its session's credential_id claim carries
+// (oauthwire.Claims.CredentialID), so EndCredential ends a revoked credential's tokens in the
+// revoke's own transaction. A token
 // exchanged for a machine access token names the same credential, because the library reads the
 // subject token's session into the session the new token is issued on; one exchanged for a pod's
 // or a workflow run's token follows no login and its row names none.
@@ -438,22 +439,28 @@ func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session,
 	return nil
 }
 
-// credentialOf is the launcher credential id a token session's Extra names, and "" for a token
-// that follows no machine login: a token exchanged for a pod's or a workflow run's token, or an
-// asserted one, is issued against a subject token or an assertion, no credential was ever issued
-// for it, and its row holds none, which is what 0016 leaves the column nullable for. A token
-// exchanged for a machine access token carries that token's credential id over, so its row names
-// the credential and a revoke ends it. A machine login's tokens are issued only after an
-// approval, which names the credential, so a session of that client naming none is still an
-// error: its row would hold no credential a revoke could end it by.
+// credentialOf is the launcher credential id a token session's claims name
+// (oauthwire.Claims.CredentialID), and "" for a token that follows no machine login: a token
+// exchanged for a pod's or a workflow run's token, or an asserted one, is issued against a subject
+// token or an assertion, no credential was ever issued for it, and its row holds none, which is
+// what 0016 leaves the column nullable for. A token exchanged for a machine access token carries
+// that token's credential id over, so its row names the credential and a revoke ends it. A machine
+// login's tokens are issued only after an approval, which names the credential, so a session of
+// that client naming none, or naming it as anything but a string, is still an error: its row would
+// hold no credential a revoke could end it by. Any other claim that does not read is its reader's
+// to refuse (oauth.Provider.Introspect), as it always was.
 func credentialOf(request oauth2.Requester, session *oauth2.DefaultSession) (string, error) {
-	if id, ok := session.Extra[oauthwire.ExtraCredentialID].(string); ok && id != "" {
-		return id, nil
+	claims, err := oauthwire.ReadClaims(session.Extra)
+	if claims.CredentialID != "" {
+		return claims.CredentialID, nil
 	}
 	if client := request.GetClient(); client == nil || client.GetID() != oauthwire.ClientID {
 		return "", nil
 	}
-	return "", fmt.Errorf("oauthstore: a machine login's token session has %s %#v, want a credential id", oauthwire.ExtraCredentialID, session.Extra[oauthwire.ExtraCredentialID])
+	if err != nil {
+		return "", fmt.Errorf("oauthstore: a machine login's token session names no credential id that reads: %w", err)
+	}
+	return "", fmt.Errorf("oauthstore: a machine login's token session names no %s, want a credential id", oauthwire.ClaimCredentialID)
 }
 
 // expiry is the session's expiry for kind; a token with none (zero) never expires.

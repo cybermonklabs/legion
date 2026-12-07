@@ -3,7 +3,6 @@ package oauth
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -32,8 +31,9 @@ import (
 // trusted to the hint. An error is returned only where the broker itself failed — a storage
 // outage, or a row it could not decode — because answering that as "not live" would both deny a
 // sound token and hide the outage; notLive is how the two are told apart, and brokerFailure makes
-// that error say which of the two it was. A row whose run (oauthwire.ClaimCI) does not decode as
-// one is the broker's failure too, for the same reason.
+// that error say which of the two it was. A row whose claims other than its projects do not read
+// (oauthwire.ReadClaims), its run (oauthwire.ClaimCI) among them, is the broker's failure too, for
+// the same reason.
 //
 // A token whose HMAC is not the broker's is answered not live before anything is read: the
 // provider's own HMAC strategy (codeStrategy, built in New) checks it, as ValidateAccessToken ends
@@ -43,7 +43,7 @@ import (
 //
 // A live token naming a person also answers the Google account the credential behind it records,
 // which the token's trade wrote onto the token's own session when it minted it
-// (ClaimAccountIssuer, ClaimAccountSubject), so the whole answer is the one row the library read.
+// (oauthwire.Claims.AccountIssuer, AccountSubject), so the whole answer is the one row the library read.
 // No other row is read for it: a sign-in's or a machine login's row could change, or be ended and
 // replaced, while the token lives, and a second read could pair this token with another account.
 // A token that records none, one minted before the broker recorded the account on the token among
@@ -140,60 +140,65 @@ func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Intr
 	if kind != oauth2.AccessToken {
 		return oauthwire.Introspection{}, nil
 	}
-	answer, err := introspectionAnswer(request)
+	answer, person, err := introspectionAnswer(request)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
-	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
-	if !ok || session.DefaultSession == nil {
-		return answer, nil
-	}
-	return p.withHold(ctx, answer, session)
+	return p.withHold(ctx, answer, person)
 }
 
 // introspectionAnswer constructs the scalar answer from a validated access request, before
-// applying the person's hold or counting validity. Batch introspection uses the same mapping.
-func introspectionAnswer(request oauth2.Requester) (oauthwire.Introspection, error) {
+// applying the person's hold or counting validity, and answers the person the hold gate is asked
+// about beside it: the answer's person or, for a machine login's own token, which names none, the
+// login's operator (oauthwire.Claims.Operator). Batch introspection uses the same mapping. The
+// token's claims are read through the one reader (oauthwire.ReadClaims): a projects claim that
+// does not read is ErrStoredClaimMalformed, and any other claim that does not read, the run
+// (oauthwire.ClaimCI) among them, is the broker's failure.
+func introspectionAnswer(request oauth2.Requester) (oauthwire.Introspection, string, error) {
 	answer := oauthwire.Introspection{Active: true, Scope: strings.Join(request.GetGrantedScopes(), " ")}
 	if client := request.GetClient(); client != nil {
 		answer.ClientID = client.GetID()
 	}
 	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
 	if !ok || session.DefaultSession == nil {
-		return answer, nil
+		return answer, "", nil
 	}
 	answer.Thumbprint = session.GetDPoPJWKThumbprint()
 	if expires := session.GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
 		answer.ExpiresAt = expires.Unix()
 	}
-	answer.Session, _ = session.Extra[ClaimSession].(string)
-	answer.Person, _ = session.Extra[ClaimPerson].(string)
-	answer.Service, _ = session.Extra[ClaimService].(string)
-	answer.Machine, _ = session.Extra[ClaimMachine].(string)
-	answer.ProjectScope, _ = session.Extra[ClaimProjectScope].(string)
-	run, err := oauthwire.CIRunOf(session.Extra[oauthwire.ClaimCI])
+	claims, err := session.Claims()
 	if err != nil {
-		return oauthwire.Introspection{}, fmt.Errorf("oauth: the token's run: %w", err)
+		// The stored projects claim is the list's space-joined spelling
+		// (oauthwire.ClaimProjects), which the store hands back as the string it wrote; one that
+		// is not a string or does not parse is a row this broker did not write:
+		// ErrStoredClaimMalformed, naming the row (malformedClaimOwner) so an operator reads which
+		// row to look at rather than an outage, and never a token naming no project.
+		var malformed *oauthwire.ClaimsError
+		if errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimProjects) {
+			return oauthwire.Introspection{}, "", fmt.Errorf("%w: %s: %w", ErrStoredClaimMalformed, malformedClaimOwner(claims), err)
+		}
+		return oauthwire.Introspection{}, "", fmt.Errorf("oauth: the token's claims: %w", err)
 	}
-	answer.CI = run
+	answer.Session, answer.Person, answer.Service, answer.Machine = claims.Session, claims.Person, claims.Service, claims.Machine
+	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
 		// The sign-in the token was traded from, which its own row names as every token of the
-		// login does (oauthstore.Store stores the credential its session's extra carries), so a
-		// verifier reads the principal the exchange bound its name under
-		// (oauthwire.ConsentedPrincipal).
-		answer.SignIn, _ = session.Extra[oauthwire.ExtraCredentialID].(string)
+		// login does (oauthstore.Store stores the credential its claims carry), so a verifier
+		// reads the principal the exchange bound its name under (oauthwire.ConsentedPrincipal).
+		answer.SignIn = claims.CredentialID
 	}
 	if answer.Person != "" {
-		issuer, _ := session.Extra[ClaimAccountIssuer].(string)
-		subject, _ := session.Extra[ClaimAccountSubject].(string)
-		if issuer != "" && subject != "" {
-			answer.AccountIssuer, answer.AccountSubject = issuer, subject
+		if claims.AccountIssuer != "" && claims.AccountSubject != "" {
+			answer.AccountIssuer, answer.AccountSubject = claims.AccountIssuer, claims.AccountSubject
 		}
-		answer.CredentialCreatedAt = unixSeconds(session.Extra[ClaimCredentialCreatedAt])
+		answer.CredentialCreatedAt = claims.CredentialCreatedAt
 	}
-	answer.AsOf, _ = session.Extra[ClaimAsOf].(string)
-	stored, present := session.Extra[ClaimProjects]
-	if !present {
+	person := answer.Person
+	if person == "" {
+		person = claims.Operator
+	}
+	if claims.Projects == nil {
 		if oauthwire.BaseProjectScope(answer.ProjectScope) == oauthwire.ProjectScopeNamed {
 			// A named token an exchange decided before the list stored its one project under
 			// another claim and none under this one. Read as no projects, it would pass as a named
@@ -203,45 +208,23 @@ func introspectionAnswer(request oauth2.Requester) (oauthwire.Introspection, err
 			// is not live either. A person token of that release stored no project claim at all,
 			// which meant then what an empty list means now, so it reads as naming none; a machine
 			// login's own token, which no exchange decided, carries neither claim.
-			return oauthwire.Introspection{}, nil
+			return oauthwire.Introspection{}, "", nil
 		}
-		return answer, nil
+		return answer, person, nil
 	}
-	// The stored claim is the list's space-joined spelling (ClaimProjects), which the store
-	// hands back as the string it wrote; one that is not a string or does not parse is a row this
-	// broker did not write: ErrStoredClaimMalformed, naming the row (malformedClaimOwner) so an
-	// operator reads which row to look at rather than an outage, and never a token naming no
-	// project.
-	text, ok := stored.(string)
-	if !ok {
-		return oauthwire.Introspection{}, fmt.Errorf("%w: %s stores its projects as a %T, not their string", ErrStoredClaimMalformed, malformedClaimOwner(session, answer.Session), stored)
+	if len(claims.Projects) > 0 {
+		answer.Projects = claims.Projects
 	}
-	projects, err := oauthwire.ParseProjects(text)
-	if err != nil {
-		return oauthwire.Introspection{}, fmt.Errorf("%w: %s stores projects that do not parse: %w", ErrStoredClaimMalformed, malformedClaimOwner(session, answer.Session), err)
-	}
-	answer.Projects = projects
-	return answer, nil
+	return answer, person, nil
 }
 
-// withHold is answer with the hold gate's Verdict on the person it names mapped onto it
-// (HoldAnswer): its person or, for a machine login's own token, which names none, the login's
-// operator (session's extraOperator).
-func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection, session *oauthstore.ExchangeSession) (oauthwire.Introspection, error) {
-	person := introspectionPerson(answer, session)
+// withHold is answer with the hold gate's Verdict on person, the person introspectionAnswer
+// answered beside it, mapped onto it (HoldAnswer).
+func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection, person string) (oauthwire.Introspection, error) {
 	if person == "" {
 		return answer, nil
 	}
 	return HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))
-}
-
-// introspectionPerson is the person both introspection routes ask the gate about.
-func introspectionPerson(answer oauthwire.Introspection, session *oauthstore.ExchangeSession) string {
-	if answer.Person != "" {
-		return answer.Person
-	}
-	person, _ := session.Extra[extraOperator].(string)
-	return person
 }
 
 // HoldAnswer is answer with v, the hold gate's verdict on the person it names, mapped onto it as
@@ -282,27 +265,12 @@ func (e *HoldUncheckableError) Error() string { return e.Verdict.Words() }
 
 func (e *HoldUncheckableError) Unwrap() error { return e.Verdict.Err }
 
-// unixSeconds reads a Unix time a session's extras hold, as the exchange wrote it (an int64) or as
-// it reads back out of the stored request's JSON (a float64), and 0 for anything else.
-func unixSeconds(value any) int64 {
-	switch v := value.(type) {
-	case int64:
-		return v
-	case float64:
-		return int64(v)
-	case json.Number:
-		n, _ := v.Int64()
-		return n
-	}
-	return 0
-}
-
 // malformedClaimOwner names the row of a malformed stored claim: the token's session and the
-// launcher credential it follows, if any.
-func malformedClaimOwner(session *oauthstore.ExchangeSession, name string) string {
-	owner := fmt.Sprintf("the token of the session %q", name)
-	if credential, _ := session.Extra[oauthwire.ExtraCredentialID].(string); credential != "" {
-		owner += fmt.Sprintf(" under the launcher credential %s", credential)
+// launcher credential it follows, if any, as far as its claims read.
+func malformedClaimOwner(claims oauthwire.Claims) string {
+	owner := fmt.Sprintf("the token of the session %q", claims.Session)
+	if claims.CredentialID != "" {
+		owner += fmt.Sprintf(" under the launcher credential %s", claims.CredentialID)
 	}
 	return owner
 }

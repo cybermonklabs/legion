@@ -18,6 +18,20 @@ Each provider is two things, and nothing else in the module names it:
   `//go:build !cipher_no_<kind>`, which registers the provider. `-tags cipher_no_<kind>` builds the
   broker without it.
 
+## Reading a verified token's claims
+
+Each provider reads the claims it consumes through one typed reader in its own package:
+`kubernetes.ReadPodToken` (the registered fields and the bound pod's uid), `google.ReadIdentity`
+(a machine's account, `email_verified` and its Compute Engine instance, for a machine's trade and
+for a sign-in's delegation actor), `google.ReadPerson` (a person's `sub`, `email`, `hd` and
+`email_verified`), and `github.ReadWorkflowClaims` and `github.ReadResultClaims` (the four workflow
+strings and the seven result-entry strings; a result token with no check run is refused). Each
+reads the claim map the exchange's verifier already checked (`oidc.Verifier.VerifyClaims`) and
+parses no token. `boot/typed_claims_test.go`'s `TestEveryIdentityProviderHasATypedClaimsFixture`
+holds every consumed shape to its reader: the four captures in `boot/testdata/verified-claims.json`,
+with neutral values and the captured JSON types, and the GitHub corpus read in place. A new consumed
+shape needs a captured row there, and a derived control is named as derived.
+
 ## Adding a provider
 
 1. Write `internal/cipher/identity/<kind>`. Its `Config` is what the broker reads from the

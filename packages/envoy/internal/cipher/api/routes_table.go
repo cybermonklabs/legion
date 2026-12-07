@@ -8,7 +8,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
@@ -27,14 +29,22 @@ const (
 )
 
 // caller is who server.authenticate proved a request came from. Which field is set follows from
-// the route's authentication, and only the adapter for that authentication reads it.
+// the route's authentication, and only the adapter for that authentication reads it; its
+// normalized form, which the answer's record names, is principal.
 type caller struct {
 	launcher   enroll.Credential
 	enrollment string
+	// session is the session a session proof's enrollment is, normalized as the policy reads it
+	// from the row the proof's verification read (requests.Machine.ProvedSession): its actual
+	// session, person, service and projects.
+	session requests.SessionPrincipal
 	// account is the caller BROKER_API_ACCOUNTS gives the service whose ServiceAccount token
 	// authenticated the request: its name, which a handler that acts logs, and the powers that
 	// name carries, which authenticate checks against the route's before the handler runs.
 	account Account
+	// verified is the account the listed caller's identity token verified as, which
+	// BROKER_API_ACCOUNTS mapped to account.
+	verified identity.Account
 	// service is the login the ServiceAccount token that authenticated the request made,
 	// machine.Service.VerifyServiceToken's own answer: the service that account logs in as,
 	// the account whose token it presented, and the pod that token was bound to, empty for one

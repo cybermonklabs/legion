@@ -2,7 +2,6 @@ package oauth
 
 import (
 	"context"
-	"maps"
 	"time"
 
 	"authelia.com/provider/oauth2"
@@ -86,14 +85,17 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
+	claims, err := session.Claims()
+	if err != nil {
+		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	// The grant holds no projects: its token approves, and a person's approval names none.
+	claims.Projects = nil
 	lifetime := p.approveGrantLifetime()
 	expires := time.Now().UTC().Add(lifetime).Truncate(time.Microsecond)
-	extra := maps.Clone(session.Extra)
-	delete(extra, ClaimProjects)
-	sessionName, _ := extra[ClaimSession].(string)
 	grant, err := p.store.CreateApproveGrant(ctx, oauthstore.MintedGrant{
-		ID: uuid.NewString(), Subject: session.Subject, Session: sessionName, Principal: session.Principal,
-		Scopes: []string{oauthwire.ScopeApprove}, Extra: extra, ExpiresAt: expires, EntryDigest: p.approve.EntryDigest,
+		ID: uuid.NewString(), Subject: session.Subject, Session: claims.Session, Principal: session.Principal,
+		Scopes: []string{oauthwire.ScopeApprove}, Claims: claims, ExpiresAt: expires, EntryDigest: p.approve.EntryDigest,
 	}, credentialID, held)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)

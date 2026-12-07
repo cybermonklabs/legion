@@ -254,7 +254,7 @@ func (f *fixture) newSignInCredential(t *testing.T, scopes []string) string {
 func (f *fixture) login(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
-	if err := f.provider.ApproveDevice(context.Background(), userCode, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), userCode, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
@@ -376,7 +376,7 @@ func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
 	credentialID := f.newCredential(t)
 	// The person types the code as they read it: lower case, with a space for the hyphen.
 	typed := strings.ToLower(strings.Replace(userCode, "-", " ", 1))
-	if err := f.provider.ApproveDevice(context.Background(), typed, true, map[string]any{"credential_id": credentialID}); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), typed, true, oauthwire.Claims{CredentialID: credentialID}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
@@ -414,7 +414,7 @@ func TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval(t *testing
 	if err != nil {
 		t.Fatalf("read the pending code: %v", err)
 	}
-	if err := f.provider.ApproveDevice(ctx, userCode, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+	if err := f.provider.ApproveDevice(ctx, userCode, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	pending.SetLastChecked(time.Now())
@@ -464,7 +464,7 @@ func TestADeniedCodeAnswersAccessDenied(t *testing.T) {
 	f := newFixture(t)
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
-	if err := f.provider.ApproveDevice(context.Background(), userCode, false, nil); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), userCode, false, oauthwire.Claims{}); err != nil {
 		t.Fatalf("ApproveDevice(deny): %v", err)
 	}
 	if status, body := f.poll(t, deviceCode, key); status == http.StatusOK || body["error"] != "access_denied" {
@@ -474,7 +474,7 @@ func TestADeniedCodeAnswersAccessDenied(t *testing.T) {
 
 func TestApprovingAnUnknownCodeIsNotFound(t *testing.T) {
 	f := newFixture(t)
-	if err := f.provider.ApproveDevice(context.Background(), "ABCD-EFGH", true, nil); !errors.Is(err, oauth2.ErrNotFound) {
+	if err := f.provider.ApproveDevice(context.Background(), "ABCD-EFGH", true, oauthwire.Claims{}); !errors.Is(err, oauth2.ErrNotFound) {
 		t.Fatalf("ApproveDevice(unknown) = %v, want oauth2.ErrNotFound", err)
 	}
 }
@@ -483,7 +483,7 @@ func TestTheTokenEndpointRefusesAProofFromAnotherKey(t *testing.T) {
 	f := newFixture(t)
 	keyA, keyB := newKey(t), newKey(t)
 	deviceCode, userCode := f.authorize(t, keyA)
-	if err := f.provider.ApproveDevice(context.Background(), userCode, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), userCode, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	if status, body := f.poll(t, deviceCode, keyB); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {

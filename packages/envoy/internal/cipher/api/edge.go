@@ -299,7 +299,13 @@ func outsidePerson(login string, domains []string) bool {
 func edgeTokenHooks(hooks oauth.TokenHooks, domains []string) oauth.TokenHooks {
 	before := hooks.Before
 	hooks.Before = func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) error {
-		if operator, _ := extra["operator"].(string); !outsidePerson(operator, domains) {
+		// The login's operator (oauthwire.Claims.Operator), read through the one reader; a session
+		// whose claims do not read is the broker's own failure, and refused as one.
+		login, err := oauthwire.ReadClaims(extra)
+		if err != nil {
+			return err
+		}
+		if !outsidePerson(login.Operator, domains) {
 			return &oauth.Refusal{Status: http.StatusBadRequest, OAuthError: "invalid_grant", Code: "EDGE_WORKSPACE_LOGIN",
 				Message: "the broker's edge serves the machine login of a person outside the Workspace only; a person of the Workspace uses a machine login on the broker's own address"}
 		}

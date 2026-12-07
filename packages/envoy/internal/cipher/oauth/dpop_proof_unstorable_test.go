@@ -35,7 +35,7 @@ func TestATokenRequestWhoseProofJTIHoldsNULIsTheCallersRefusal(t *testing.T) {
 	approved := func() string {
 		t.Helper()
 		deviceCode, userCode := f.authorize(t, key)
-		if err := f.provider.ApproveDevice(context.Background(), userCode, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+		if err := f.provider.ApproveDevice(context.Background(), userCode, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 			t.Fatalf("ApproveDevice: %v", err)
 		}
 		return deviceCode

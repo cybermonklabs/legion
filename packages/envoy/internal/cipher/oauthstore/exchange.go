@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // What the exchange's handlers ask of the session they run on: the token exchange's own
@@ -72,10 +73,6 @@ const PodSessionRetention = 24 * time.Hour
 // and a fixed entry's own BindSession write and nothing lets lapse: the name is its entry's for as
 // long as the configuration says so, and Sweep's expires_at <= now() never selects it.
 const heldByConfiguration = "'infinity'::timestamptz"
-
-// claimActor is the RFC 8693 Section 4.1 'act' claim, which names the party acting for the
-// subject in a delegation. The library spells it in a package its users cannot import.
-const claimActor = "act"
 
 // ExchangeSession is the session an exchanged token's request runs on: the *oauth2.DefaultSession
 // every other grant of this provider uses, with the subject and actor token claims the RFC 8693
@@ -202,21 +199,50 @@ func (s *ExchangeSession) SetActorToken(token map[string]any) { s.ActorToken = t
 // GetActorToken is the actor token's verified claims, nil when none were set.
 func (s *ExchangeSession) GetActorToken() map[string]any { return s.ActorToken }
 
-// SetClaimActor records the 'act' claim of a delegation among the session's extra claims, which
-// is where this provider's opaque access tokens carry everything an introspection answers.
+// SetClaimActor records the 'act' claim of a delegation among the session's claims, which is where
+// this provider's opaque access tokens carry everything an introspection answers. The library
+// builds it as a map of the actor token's sub and client_id (rfc8693's buildActClaim), which is
+// read as an oauthwire.Actor and written back through the one writer (SetClaims). The library's
+// interface returns no error, so an act claim not of that shape, which the library never builds,
+// is recorded as none.
 func (s *ExchangeSession) SetClaimActor(act map[string]any) {
+	claims, err := s.Claims()
+	if err != nil {
+		return
+	}
+	claims.Act, err = oauthwire.ActorFrom(act)
+	if err != nil {
+		claims.Act = nil
+	}
+	s.SetClaims(claims)
+}
+
+// Claims are the session's claims, read through the one reader (oauthwire.ReadClaims), the zero
+// Claims for a session that holds none.
+func (s *ExchangeSession) Claims() (oauthwire.Claims, error) {
+	if s.DefaultSession == nil {
+		return oauthwire.Claims{}, nil
+	}
+	return oauthwire.ReadClaims(s.Extra)
+}
+
+// SetClaims writes claims onto the session through the one writer (oauthwire.Claims.WriteExtra),
+// where the library stores them with the token and an introspection reads them back.
+func (s *ExchangeSession) SetClaims(claims oauthwire.Claims) {
 	if s.DefaultSession == nil {
 		s.DefaultSession = &oauth2.DefaultSession{}
 	}
 	if s.Extra == nil {
 		s.Extra = map[string]any{}
 	}
-	s.Extra[claimActor] = act
+	claims.WriteExtra(s.Extra)
 }
 
 // AccessTokenClaimsMap is what an exchanged access token says about itself: its subject, its
-// username and every extra claim the exchange wrote, which is what an introspection answer is
-// built from.
+// username and every claim the exchange wrote, in their stored form, which is what the library
+// hands a later trade of the token as its subject token's claims and what an introspection answer
+// is built from. The claims are copied whole, read by no key: a trade reads them back through
+// oauthwire.ReadClaims.
 func (s *ExchangeSession) AccessTokenClaimsMap() map[string]any {
 	claims := map[string]any{"sub": s.GetSubject(), "username": s.GetUsername()}
 	if s.DefaultSession != nil {
@@ -784,8 +810,8 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 // CredentialAccount is what a token minted from a credential records about it: the Google account
 // it records, issuer then `sub`, empty for none, and when the credential was made, read from the
 // broker database's own clock (the row's created_at, which its insert's default wrote). The
-// exchange writes the time to oauth.ClaimCredentialCreatedAt; no resource server in this tree
-// reads it yet.
+// exchange writes the time as the token's oauthwire.Claims.CredentialCreatedAt; no resource server
+// in this tree reads it yet.
 type CredentialAccount struct {
 	Issuer, Subject string
 	CreatedAt       time.Time

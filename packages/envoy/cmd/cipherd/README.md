@@ -349,6 +349,11 @@ It holds the verifier's and the renewer's answers, written before the token's re
 It fails when a holder admits a revoked credential more than 10 s after the revocation was sent.
 It runs serially, since it holds a wall-clock bound.
 `TestEveryIndependentHolderHasARevocationRow` reads the routes that need `readsTokensBack` from `internal/cipher/api/routes_table.go` and fails when one has no holder in that test.
+`TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass` drives the compiled broker through each kind of credential it accepts: no credential, a missing proof, a service's token login, its launcher credential, a pod's session proof, Dispatch's listed account, an edge listener's token and a person signed in to the approval page.
+For each kind, the test reads the record of one refusal. The record names the caller class, and, after a credential proved its caller, the identity of that caller.
+Where the caller's own action writes an audit row, the test checks that the row's actor names the same identity. These rows are the token login's, the enrollment's, the pod's `request.created` and the person's `request.granted`.
+For the pod's request, the test also checks the grant-log line: it records the Envoy session that the pod enrolled under, not the enrollment's id.
+The test does not drive the writer hold's operator, because that caller needs the NATS hold settings. `TestEachAdapterNormalizesItsPrincipal` in `internal/cipher/api` tests how the broker normalizes the operator.
 Run compilation and compiled-process checks on CI or an authorized build machine or Job, not in a shared issue pod.
 
 Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in

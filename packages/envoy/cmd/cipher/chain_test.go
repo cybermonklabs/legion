@@ -191,7 +191,9 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 		// proof.Verifier holds it; a fixture's enrollment with no key on record is not.
 		if thumbprint != "" {
 			verifier := &proof.Verifier{Skew: time.Minute,
-				Lookup: func(context.Context, string) (string, bool, error) { return thumbprint, true, nil },
+				Lookup: func(context.Context, string) (proof.Enrollment, bool, error) {
+					return proof.Enrollment{Thumbprint: thumbprint}, true, nil
+				},
 				Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
 			if _, err := verifier.Verify(r.Context(), r.Header.Get("Proof"), http.MethodGet, b.URL()+"/v1/enrollments/self", time.Now()); err != nil {
 				w.Header().Set("Content-Type", "application/json")

@@ -439,12 +439,6 @@ func (p *Provider) DeviceAuthorize(w http.ResponseWriter, r *http.Request, verif
 	writeOAuthJSON(w, http.StatusOK, body)
 }
 
-// extraOperator is the key of a machine login's session extra naming the person who approved the
-// login (machine.Service.decideDevice writes it): the login's subject (ApproveDevice), the person
-// the device-code grant asks the hold of, and the person introspection answers a machine login's
-// own token held for.
-const extraOperator = "operator"
-
 // requestedDeviceScope reports the one device scope a stored authorization requested, read as
 // the device route read it when the login was opened (oauthwire.DeviceScope), so a decision
 // grants the scope its request actually named.
@@ -458,8 +452,9 @@ func requestedDeviceScope(request oauth2.DeviceAuthorizeRequester) (string, erro
 
 // ApproveDevice records a person's decision on the device login userCode names (as typed:
 // NormalizeUserCode applies), in the transaction ctx carries when it carries one. An approval
-// grants the requested device scope and gives the login's session extra, whose "operator" is its
-// subject and which every token the login is issued carries. A code no device login waits on
+// grants the requested device scope and gives the login's session claims, written through the one
+// writer (oauthwire.Claims.WriteExtra), whose Operator is its subject and which every token the
+// login is issued carries. A code no device login waits on
 // (none was issued, or its machine already holds its tokens) is oauth2.ErrNotFound; one already
 // decided or expired is oauth2.ErrInvalidGrant.
 //
@@ -471,7 +466,7 @@ func requestedDeviceScope(request oauth2.DeviceAuthorizeRequester) (string, erro
 // here and the library's user authorization after it (codeStrategy.RFC8628UserCodeSignature). A
 // code that matches two live authorizations approves neither. The matched key does not sign the
 // login's tokens: the token request that redeems the code pins its own signer.
-func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved bool, extra map[string]any) error {
+func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved bool, claims oauthwire.Claims) error {
 	ctx, err := p.pinIssuer(ctx)
 	if err != nil {
 		return err
@@ -511,8 +506,7 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 		request.GrantScope(scope)
 	}
 	request.SetStatus(status)
-	operator, _ := extra[extraOperator].(string)
-	session := &oauth2.DefaultSession{Subject: operator, Extra: extra}
+	session := &oauth2.DefaultSession{Subject: claims.Operator, Extra: claims.Extra()}
 	// The decision's session replaces the stored one, so it keeps the stored codes' expiry.
 	if stored, ok := request.GetSession().(*oauth2.DefaultSession); ok {
 		session.ExpiresAt = maps.Clone(stored.ExpiresAt)
@@ -571,8 +565,14 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 	}
 	var held error
 	if grant == oauth2.GrantTypeDeviceCode {
-		operator, _ := extra[extraOperator].(string)
-		held = p.heldRefusal(ctx, operator)
+		// The login's operator (oauthwire.Claims.Operator), whom the device code grant asks the
+		// hold of; a session whose claims do not read is the broker's own failure.
+		login, err := oauthwire.ReadClaims(extra)
+		if err != nil {
+			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+			return
+		}
+		held = p.heldRefusal(ctx, login.Operator)
 	}
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {

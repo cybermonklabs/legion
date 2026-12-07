@@ -6,14 +6,15 @@
 // answer, the run a result entry's token carries and the one reading of it every reader holds it
 // to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, the longest an
 // introspection answer says it holds (MaxValidFor), the body, answer and bounds of a batch
-// introspection (IntrospectionBatch), and the one grammar of a token's list of projects. It
+// introspection (IntrospectionBatch), the one grammar of a token's list of projects, and a token
+// session's claims, typed, with the one writer and the one reader of their stored form (Claims,
+// ReadClaims). It
 // imports nothing of the broker — only the standard library and the project-key
 // rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
 // storage.
 package oauthwire
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -283,7 +284,7 @@ type AirlockName struct {
 }
 
 // The wire names of a token's project scope, which an introspection answer's ProjectScope carries
-// and the exchange writes onto the session it stores (internal/cipher/oauth, ClaimProjectScope).
+// and the exchange writes onto the session it stores (Claims.ProjectScope, ClaimProjectScope).
 // They are short and fixed so a reader of either reads one word rather than the prose
 // exchange.ProjectScope.String prints for an operator.
 const (
@@ -472,32 +473,6 @@ type CIRun struct {
 	RunnerEnvironment string `json:"runner_environment"`
 	// CheckRunID is the check run of the job the token was minted in.
 	CheckRunID string `json:"check_run_id"`
-}
-
-// ClaimCI is the claim a result entry's token, and the result grant its trade wrote, carry the run
-// under: the JSON object CIRun declares. It is written beside the results scope alone and is absent
-// from every other token, which no run minted.
-const ClaimCI = "ci"
-
-// CIRunOf is the run a stored row carries under ClaimCI, read back through the one declaration it
-// was written with (CIRun), and nil for a row that carries none. The store hands a row's claims
-// back as the JSON object it wrote, so the claim is decoded the way it was encoded rather than
-// read field by field under names spelled a second time. A claim that is no such object is an
-// error: each caller says what that means for it (introspection answers the broker's failure, a
-// proxy line names no check run).
-func CIRunOf(claim any) (*CIRun, error) {
-	if claim == nil {
-		return nil, nil
-	}
-	raw, err := json.Marshal(claim)
-	if err != nil {
-		return nil, fmt.Errorf("encode the %s claim: %w", ClaimCI, err)
-	}
-	var run CIRun
-	if err := json.Unmarshal(raw, &run); err != nil {
-		return nil, fmt.Errorf("the %s claim is not a run: %w", ClaimCI, err)
-	}
-	return &run, nil
 }
 
 // Run is a CIRun read whole by ParseCIRun: each field in the form the broker mints it in, the

@@ -275,7 +275,7 @@ type Claims struct {
 	// Google account the request's actor token names, as BROKER_VM_SERVICES lists it. It is set
 	// by Person alone and empty for every other decision, none of which has an actor. It is a
 	// claim of the minted token in the sense that the provider writes it onto the stored session
-	// and an introspection answers it (oauth.ClaimMachine), beside the RFC 8693 'act' claim the
+	// and an introspection answers it (oauthwire.Claims.Machine), beside the RFC 8693 'act' claim the
 	// library builds from the actor token's own subject; this is the account an operator reads.
 	Actor string
 	// CI is the run a result entry's token was minted for, as the run's own GitHub token named it

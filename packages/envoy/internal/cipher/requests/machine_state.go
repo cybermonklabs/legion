@@ -663,6 +663,13 @@ type enrollmentRow struct {
 // longer maps is marked too; a service's pod and a machine's own session, made for no person, are
 // never marked.
 func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
+	return m.requesterFor(ctx, q, m.principalOf(e), e, facts)
+}
+
+// requesterFor is requester of principal, the enrollment e normalized (principalOf): the person
+// and service the policy decides under are principal's, so a caller that writes principal into a
+// row (Create's request.created audit row) names the very identity the decision was made for.
+func (m *Machine) requesterFor(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
 	rows, err := q.Query(ctx, `select name from withheld_secrets where enrollment_id=$1`, e.ID)
 	if err != nil {
 		return policy.Requester{}, err
@@ -671,7 +678,7 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: m.serviceOf(e), Withheld: withheld, Restricted: e.Restricted}), nil
+	return facts.requester(policy.Requester{Operator: principal.Person, Service: principal.Service, Withheld: withheld, Restricted: e.Restricted}), nil
 }
 
 // serviceOf is the service enrollment e asks as: the one the policy decides under (requester)
@@ -1028,7 +1035,8 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	if err := lockLiveEnrollment(ctx, tx, enrollmentID); err != nil {
 		return Request{}, err
 	}
-	requester, err := m.requester(ctx, tx, enr, facts)
+	principal := m.principalOf(enr)
+	requester, err := m.requesterFor(ctx, tx, principal, enr, facts)
 	if err != nil {
 		return Request{}, err
 	}
@@ -1110,7 +1118,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	r := newRequest{
 		id: uuid.NewString(), enrollmentID: enrollmentID, reason: obj.Reason, state: e.state,
 		approver: e.approver, rulesVersion: set.Version, sessionID: sessionID, lifetime: lifetime, decisions: e.decisions,
-		requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing,
+		principal: principal, requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing,
 	}
 	if narrowing != nil {
 		readOnly := narrowing.ReadOnly
@@ -1513,9 +1521,12 @@ type newRequest struct {
 	// grant-log line name them apart for the broker's operator (auditDetail).
 	projectMissing []string
 	// requester is the session as the policy saw it when this very request was decided
-	// (Machine.requester), so the request.created audit row names the person and the service the
+	// (Machine.requesterFor), so the request.created audit row names the person and the service the
 	// decision was made under rather than whoever a second read would answer later.
 	requester policy.Requester
+	// principal is the session the requester was made from (Machine.principalOf), whose actor the
+	// request.created audit row and its grant-log line are written under (SessionPrincipal.Actor).
+	principal SessionPrincipal
 	// pendingExpiresAt is set only when state == "pending"; it is also the credential-request
 	// record's own ExpiresAt, computed once so the two never drift a few microseconds apart.
 	pendingExpiresAt time.Time
@@ -1587,7 +1598,7 @@ func (r newRequest) auditDetail() auditDetail {
 // named for the row it carries, as endedRequestLogEvent is, so a reader at the call site tells
 // it from the package-level grantLogEvent it builds on.
 func (r newRequest) createdRequestLogEvent(enr enrollmentRow) store.GrantLogEvent {
-	ev := grantLogEvent("request.created", "session:"+r.enrollmentID, enr)
+	ev := grantLogEvent("request.created", r.principal.Actor(), enr)
 	ev.RequestID = r.id
 	ev.Service = r.requester.Service
 	ev.Secrets = make([]store.GrantLogSecret, len(r.decisions))
@@ -1631,7 +1642,7 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) er
 			return err
 		}
 	}
-	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, r.auditDetail())
+	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, r.principal.Actor(), r.auditDetail())
 }
 
 // createPending writes, in Create's transaction, a pending request and its credential-request
@@ -1720,7 +1731,7 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string) error {
 	if state != "pending" {
 		return ErrTerminal
 	}
-	actor := "session:" + enrollmentID
+	actor := sessionActor(enrollmentID)
 	detail := "cancelled by the requesting session"
 	if requestEnrollment != enrollmentID {
 		detail = "cancelled by another session of the owner that made it"
@@ -3218,7 +3229,7 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 	if owner != enrollmentID {
 		return ErrNotYours
 	}
-	actor := "session:" + enrollmentID
+	actor := sessionActor(enrollmentID)
 	tag, err := tx.Exec(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null`, grantID, actor)
 	if err != nil {
 		return err

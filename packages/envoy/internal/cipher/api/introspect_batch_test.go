@@ -139,8 +139,8 @@ func (b *batchBroker) mint(t *testing.T, session, person string, change func(*oa
 	grant := oauthstore.MintedGrant{
 		ID: session, Session: session, Principal: person, Subject: person,
 		ExpiresAt: time.Now().Add(time.Hour),
-		Extra: map[string]any{oauth.ClaimSession: session, oauth.ClaimPerson: person,
-			oauth.ClaimProjectScope: oauthwire.ProjectScopePerson, oauth.ClaimProjects: "ACME"},
+		Claims: oauthwire.Claims{Session: session, Person: person,
+			ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{"ACME"}},
 	}
 	if change != nil {
 		change(&grant)
@@ -367,7 +367,8 @@ func TestABatchAnswerEchoesNoToken(t *testing.T) {
 	b := newBatchBroker(t, true)
 	live := b.mint(t, "no-echo-live", servedBob, nil)
 	uncheckable := b.mint(t, "no-echo-uncheckable", "dave@example.com", nil)
-	malformed := b.mint(t, "no-echo-malformed", servedBob, func(g *oauthstore.MintedGrant) { g.Extra[oauth.ClaimProjects] = []string{"ACME"} })
+	malformed := b.mint(t, "no-echo-malformed", servedBob, nil)
+	b.rewrite(t, malformed, `request = jsonb_set(request, '{session,extra,projects}', '["ACME"]')`)
 	tokens := []string{live, uncheckable, malformed, "a-random-secret-token-that-must-not-be-echoed"}
 	got := batchCall(t, b.testServer, tokens)
 	batchResults(t, got, len(tokens))
@@ -450,33 +451,38 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	t.Parallel()
 	b := newBatchBroker(t, true)
 	served := b.mint(t, "mixed-served", servedBob, func(g *oauthstore.MintedGrant) {
-		g.Extra[oauth.ClaimAccountIssuer] = "https://accounts.google.com"
-		g.Extra[oauth.ClaimAccountSubject] = "account-1"
-		g.Extra[oauth.ClaimCredentialCreatedAt] = int64(1_700_000_000)
+		g.Claims.AccountIssuer = "https://accounts.google.com"
+		g.Claims.AccountSubject = "account-1"
+		g.Claims.CredentialCreatedAt = 1_700_000_000
 	})
 	held := b.mint(t, "mixed-held", heldAda, nil)
 	passed := b.mint(t, "mixed-deadline", "carol@example.com", nil)
 	uncheckable := b.mint(t, "mixed-uncheckable", "dave@example.com", nil)
-	malformed := b.mint(t, "mixed-malformed", servedBob, func(g *oauthstore.MintedGrant) { g.Extra[oauth.ClaimProjects] = []string{"ACME"} })
-	badProjects := b.mint(t, "mixed-invalid-projects", servedBob, func(g *oauthstore.MintedGrant) { g.Extra[oauth.ClaimProjects] = "bad/project" })
+	// The typed writer stores no such claim, so a sound token's stored row is rewritten to hold
+	// projects as a list, and as a string that is no list of projects.
+	malformed := b.mint(t, "mixed-malformed", servedBob, nil)
+	b.rewrite(t, malformed, `request = jsonb_set(request, '{session,extra,projects}', '["ACME"]')`)
+	badProjects := b.mint(t, "mixed-invalid-projects", servedBob, nil)
+	b.rewrite(t, badProjects, `request = jsonb_set(request, '{session,extra,projects}', '"bad/project"')`)
 	revoked := b.mint(t, "mixed-revoked", servedBob, nil)
 	b.rewrite(t, revoked, `active = false`)
 	expired := b.mint(t, "mixed-expired", servedBob, func(g *oauthstore.MintedGrant) { g.ExpiresAt = time.Now().Add(-time.Hour) })
 	missingExpiry := b.mint(t, "mixed-no-expiry", servedBob, nil)
 	b.rewrite(t, missingExpiry, `request = request #- '{session,expires_at,access_token}'`)
 	missingProjects := b.mint(t, "mixed-old-named", servedBob, func(g *oauthstore.MintedGrant) {
-		g.Extra[oauth.ClaimProjectScope] = oauthwire.ProjectScopeNamed
-		delete(g.Extra, oauth.ClaimProjects)
+		g.Claims.ProjectScope = oauthwire.ProjectScopeNamed
+		g.Claims.Projects = nil
 	})
 	badClient := b.mint(t, "mixed-client", servedBob, nil)
 	b.rewrite(t, badClient, `request = jsonb_set(request, '{client_id}', '"unregistered-client"')`)
 	badDecode := b.mint(t, "mixed-decode", servedBob, nil)
 	b.rewrite(t, badDecode, `request = jsonb_set(request, '{session,public_key_jwk}', '"not base64!"')`)
-	badRun := b.mint(t, "mixed-run", servedBob, func(g *oauthstore.MintedGrant) { g.Extra[oauthwire.ClaimCI] = "not a run" })
-	personless := b.mint(t, "mixed-personless", "", func(g *oauthstore.MintedGrant) { g.Extra[oauth.ClaimService] = "example-service" })
+	badRun := b.mint(t, "mixed-run", servedBob, nil)
+	b.rewrite(t, badRun, `request = jsonb_set(request, '{session,extra,ci}', '"not a run"')`)
+	personless := b.mint(t, "mixed-personless", "", func(g *oauthstore.MintedGrant) { g.Claims.Service = "example-service" })
 	narrowed := b.mint(t, "mixed-narrowed", servedBob, func(g *oauthstore.MintedGrant) {
-		g.Extra[oauth.ClaimProjectScope] = oauthwire.ProjectScopeReadPerson
-		g.Extra[oauth.ClaimAsOf] = "2026-11-01T00:00:00.000000Z"
+		g.Claims.ProjectScope = oauthwire.ProjectScopeReadPerson
+		g.Claims.AsOf = "2026-11-01T00:00:00.000000Z"
 		g.Scopes = []string{oauthwire.ScopeRead, oauthwire.ScopePerson}
 	})
 	machine := b.login(t, servedBob, "batch-machine")
@@ -495,8 +501,8 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	if err != nil {
 		t.Fatal("generate unknown signed token")
 	}
-	operatorHeld := b.mint(t, "mixed-held-operator", "", func(g *oauthstore.MintedGrant) { g.Extra["operator"] = heldAda })
-	operatorUncheckable := b.mint(t, "mixed-uncheckable-operator", "", func(g *oauthstore.MintedGrant) { g.Extra["operator"] = "dave@example.com" })
+	operatorHeld := b.mint(t, "mixed-held-operator", "", func(g *oauthstore.MintedGrant) { g.Claims.Operator = heldAda })
+	operatorUncheckable := b.mint(t, "mixed-uncheckable-operator", "", func(g *oauthstore.MintedGrant) { g.Claims.Operator = "dave@example.com" })
 	rows := []struct {
 		name, token string
 		status      int
