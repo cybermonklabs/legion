@@ -424,9 +424,11 @@ export class RunMemory {
           ? withBlocks.blocks
           : [];
       const blockReads = new Map<string, CapturedBlockRead>(
-        listed.filter(isJson).flatMap((block) =>
-          typeof block.id === "string" ? [[block.id, { row: block }] as const] : []
-        )
+        listed
+          .filter(isJson)
+          .flatMap((block) =>
+            typeof block.id === "string" ? [[block.id, { row: block }] as const] : []
+          )
       );
       if (parsed !== undefined && !isRefusal(parsed)) {
         for (const block of parsed.blocks) {
@@ -1046,7 +1048,9 @@ export class RunMemory {
       if (previous === undefined) return block;
       const references = { ...block.references };
       for (const kind of ["comments", "asks"] as const) {
-        const baseline = isJson(previous.row.references) ? previous.row.references[kind] : undefined;
+        const baseline = isJson(previous.row.references)
+          ? previous.row.references[kind]
+          : undefined;
         if (typeof baseline !== "number") continue;
         const counts = this.#anchored.get(kind)?.get(id);
         const known = (text.blocks[index]?.descendants ?? []).reduce(
@@ -1111,7 +1115,11 @@ export class RunMemory {
     const read =
       query.get("blocks") === "true" ? this.#parser.versionBlocks(version.markdown) : undefined;
     if (read !== undefined && isRefusal(read)) {
-      return { status: read.status, contentType: "application/json", body: JSON.stringify(read.body) };
+      return {
+        status: read.status,
+        contentType: "application/json",
+        body: JSON.stringify(read.body),
+      };
     }
     const markdown = read?.markdown ?? version.markdown;
     return {

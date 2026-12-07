@@ -395,9 +395,12 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   const asks = (query: string) => served(writes, `${child}/asks${query}`).body;
   const all = asks("");
   expect(all).toMatchObject([{ kind: "approval", state: "open" }]);
-  expect([asks("?state=open"), asks("?state=all"), asks("?state="), asks("?state=answered")]).toEqual(
-    [all, all, all, []]
-  );
+  expect([
+    asks("?state=open"),
+    asks("?state=all"),
+    asks("?state="),
+    asks("?state=answered"),
+  ]).toEqual([all, all, all, []]);
   // A filed issue's events list holds nothing, under each query its route reads; the route's own
   // read refuses a position below 0, and `after` beside `before`.
   expect(served(writes, `${child}/events?after=0&limit=10`)).toEqual({ status: 200, body: [] });

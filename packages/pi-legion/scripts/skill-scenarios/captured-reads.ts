@@ -7,7 +7,7 @@
  */
 import { capturedAsks, capturedEventObjects } from "./captured-lookups";
 import type { ListedBlock, ParsedText } from "./dispatch-blocks";
-import { isJson, type Json, text, tokenOf } from "./replay-values";
+import { isJson, text, tokenOf } from "./replay-values";
 
 /** The blocks the capture's `?blocks=true` read of a document lists (`withBlocks`), each by its id,
  *  its type and its range, where that read is of `markdown`, the live text the stand-in holds; none
@@ -87,7 +87,10 @@ export function capturedAnchoredAsks(
     const block = text(anchor?.block_id);
     if (document === undefined || block === undefined || block === "") continue;
     let blocks = counts.get(document);
-    if (blocks === undefined) counts.set(document, (blocks = new Map()));
+    if (blocks === undefined) {
+      blocks = new Map();
+      counts.set(document, blocks);
+    }
     blocks.set(block, (blocks.get(block) ?? 0) + 1);
   }
   return counts;

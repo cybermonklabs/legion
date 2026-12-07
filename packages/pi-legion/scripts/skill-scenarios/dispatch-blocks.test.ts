@@ -194,9 +194,9 @@ test("the version-blocks glue's form is the one the docs package's VersionBlocks
     declared.source
   );
   expect(versionBlocksGlue(versionBlocksModule(), commit)).toBe(undeclared.source);
-  expect(
-    versionBlocksGlue(versionBlocksModule(`// ${VERSION_BLOCKS_DECLARED} {}`), commit)
-  ).toBe(undeclared.source);
+  expect(versionBlocksGlue(versionBlocksModule(`// ${VERSION_BLOCKS_DECLARED} {}`), commit)).toBe(
+    undeclared.source
+  );
   const other = "func VersionBlocks(stored string) ([]model.ArtifactBlock, error) {}";
   const otherModule = versionBlocksModule(other);
   expect(() => versionBlocksGlue(otherModule, commit)).toThrow(

@@ -239,7 +239,8 @@ export const ASK_GLUE_SOURCES = {
 export function askGlue(module: string, commit: string): string {
   const docs = path.join(module, "internal", "dispatch", "docs");
   const declared = goSources(docs).flatMap(
-    (source) => source.match(/^func (?:setAskServerAttributes|keptAskState|servedAskTree)\(.*$/gm) ?? []
+    (source) =>
+      source.match(/^func (?:setAskServerAttributes|keptAskState|servedAskTree)\(.*$/gm) ?? []
   );
   const forms = Object.values(ASK_GLUE_SOURCES).filter(({ declarations }) =>
     declarations.every((declaration) => declared.some((line) => declaration.test(line)))

@@ -2,7 +2,10 @@ import { beforeAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { temporaryDirectories, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { blockSchemaRead } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import {
@@ -69,7 +72,9 @@ function buildAskOracle(module: string, directory: string, nodeOnly: boolean): s
   const oracle = path.join(directory, "ask-oracle");
   const docs = path.join(directory, "oracle-docs.go");
   const main = path.join(directory, "oracle-main.go");
-  writeFileSync(docs, `package docs
+  writeFileSync(
+    docs,
+    `package docs
 import (
   "github.com/sjawhar/envoy/internal/dispatch/model"
   "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -86,14 +91,21 @@ func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[st
   markdown, blocks, err := documentBlocks(tree)
   if err != nil { return nil, err }
   result := map[string]any{"markdown": markdown, "blocks": blocks}
-  ${nodeOnly ? `served, _ := servedAskTree(tree, false)
+  ${
+    nodeOnly
+      ? `served, _ := servedAskTree(tree, false)
   markdown, blocks, err = documentBlocks(served)
   if err != nil { return nil, err }
-  result["read"] = map[string]any{"markdown": markdown, "blocks": blocks}` : ""}
+  result["read"] = map[string]any{"markdown": markdown, "blocks": blocks}`
+      : ""
+  }
   return result, nil
 }
-`);
-  writeFileSync(main, `package main
+`
+  );
+  writeFileSync(
+    main,
+    `package main
 import (
   "encoding/json"
   "os"
@@ -107,20 +119,32 @@ func main() {
   if err != nil { panic(err) }
   json.NewEncoder(os.Stdout).Encode(answer)
 }
-`);
+`
+  );
   const built = withGoOverlay(
     {
       [path.join(module, "internal/dispatch/docs/skill_scenarios_ask_oracle.go")]: docs,
       [path.join(module, "cmd/ask-oracle/main.go")]: main,
     },
-    (overlay) => spawnWithin(
-      { part: "build served ask oracle", boundMs: 120_000 },
-      ["go", "build", "-overlay", overlay, "-trimpath", "-buildvcs=false", "-o", oracle, "./cmd/ask-oracle"],
-      { cwd: module, env: environmentOf(BUILD_ENVIRONMENT) }
-    ),
+    (overlay) =>
+      spawnWithin(
+        { part: "build served ask oracle", boundMs: 120_000 },
+        [
+          "go",
+          "build",
+          "-overlay",
+          overlay,
+          "-trimpath",
+          "-buildvcs=false",
+          "-o",
+          oracle,
+          "./cmd/ask-oracle",
+        ],
+        { cwd: module, env: environmentOf(BUILD_ENVIRONMENT) }
+      ),
     directory
   );
-  expect([built.exitCode, built.stderr]).toEqual([0, ""]);
+  expect([built.exitCode, built.stderr.toString()]).toEqual([0, ""]);
   return oracle;
 }
 
@@ -135,16 +159,23 @@ function oracleText(
   binary = servedBuild().oracle
 ): OracleRendering & { read?: OracleRendering } {
   const result = Bun.spawnSync([binary], {
-    stdin: new TextEncoder().encode(JSON.stringify({
-      Markdown: source,
-      ID: entry.block_id,
-      Copied: entry.copied_from_document ?? "",
-      Ask: {
-        id: entry.copied_from ?? "",
-        state: entry.state,
-        answer: { user: entry.answered_by, at: entry.answered_at, selected: entry.selected, text: entry.answer },
-      },
-    })),
+    stdin: new TextEncoder().encode(
+      JSON.stringify({
+        Markdown: source,
+        ID: entry.block_id,
+        Copied: entry.copied_from_document ?? "",
+        Ask: {
+          id: entry.copied_from ?? "",
+          state: entry.state,
+          answer: {
+            user: entry.answered_by,
+            at: entry.answered_at,
+            selected: entry.selected,
+            text: entry.answer,
+          },
+        },
+      })
+    ),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -154,18 +185,35 @@ function oracleText(
 
 function fixture(build = servedBuild().build, source = markdown, asks = [answered]) {
   const artifact = {
-    id: "art-21", issue_key: "DEMO-21", project: "DEMO", kind: "doc", name: "spec.md",
-    slug: "spec-md", ref_key: "DEMO-21/spec-md", primary: true, created_by: actor,
-    created_at: at, session_id: null,
+    id: "art-21",
+    issue_key: "DEMO-21",
+    project: "DEMO",
+    kind: "doc",
+    name: "spec.md",
+    slug: "spec-md",
+    ref_key: "DEMO-21/spec-md",
+    primary: true,
+    created_by: actor,
+    created_at: at,
+    session_id: null,
     versions: [{ number: 1, authors: [actor], created_at: at, named: false, summary: null }],
   };
   const reads = [
     blockSchemaRead(build.embeddedSchema()),
-    capturedAnswer("/api/v1/issues/DEMO-21", dispatchIssue("DEMO-21", null, {
-      created_at: at, artifacts: [artifact], primary_artifact_id: artifact.id,
-    })),
+    capturedAnswer(
+      "/api/v1/issues/DEMO-21",
+      dispatchIssue("DEMO-21", null, {
+        created_at: at,
+        artifacts: [artifact],
+        primary_artifact_id: artifact.id,
+      })
+    ),
     capturedAnswer("/api/v1/artifacts/art-21/text", {
-      markdown: source, asks, token: `sha256:${"a".repeat(64)}`, version: 1, unsettled: false,
+      markdown: source,
+      asks,
+      token: `sha256:${"a".repeat(64)}`,
+      version: 1,
+      unsettled: false,
     }),
   ];
   return { writes: new ReplayWrites(reads, { at }, build), reads };
@@ -173,9 +221,10 @@ function fixture(build = servedBuild().build, source = markdown, asks = [answere
 
 function read(writes: ReplayWrites, route: string) {
   const url = new URL(route, "http://127.0.0.1");
-  const result = writes.memory.read(url.pathname, url.searchParams)
-    ?? writes.memory.capturedText(url.pathname, url.searchParams)
-    ?? writes.memory.capturedBlocks(url.pathname, url.searchParams);
+  const result =
+    writes.memory.read(url.pathname, url.searchParams) ??
+    writes.memory.capturedText(url.pathname, url.searchParams) ??
+    writes.memory.capturedBlocks(url.pathname, url.searchParams);
   if (result === undefined) throw new Error(`no replay answer for ${route}`);
   expect(result.status).toBe(200);
   return JSON.parse(String(result.body));
@@ -185,11 +234,14 @@ function read(writes: ReplayWrites, route: string) {
 test("a captured answered ask survives edits with the served commit's own rendering", async () => {
   const { writes } = fixture();
   for (const suffix of ["", "?blocks=true"]) {
-    expect(read(writes, `/api/v1/artifacts/art-21/text${suffix}`).markdown).toBe(oracleText(markdown).markdown);
+    expect(read(writes, `/api/v1/artifacts/art-21/text${suffix}`).markdown).toBe(
+      oracleText(markdown).markdown
+    );
   }
   for (const addition of ["First addition.", "Second addition."]) {
     const result = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
-      ops: [{ op: "replace", find: "Context after.", with: `Context after.\n\n${addition}` }], actor,
+      ops: [{ op: "replace", find: "Context after.", with: `Context after.\n\n${addition}` }],
+      actor,
     });
     expect([result.status, result.body.changed]).toEqual([200, true]);
     const text = read(writes, "/api/v1/artifacts/art-21/text?blocks=true");
@@ -198,21 +250,28 @@ test("a captured answered ask survives edits with the served commit's own render
     expect(text.markdown).toContain('state="answered"');
     expect(text.markdown).toContain('answer="Use the early train."');
     const ask = text.blocks.find((block: { id: string }) => block.id === blockID);
-    expect(ask.attributes).toEqual(oracleText(text.markdown).blocks.find((block) => block.id === blockID)?.attributes);
+    expect(ask.attributes).toEqual(
+      oracleText(text.markdown).blocks.find((block) => block.id === blockID)?.attributes
+    );
   }
 });
 
 // Catches /blocks rendering the captured markdown without restoring its ask state first.
 test("a captured blocks read restores answered and copied ask attributes before listing", () => {
   const build = servedBuild().build;
-  const copied = { ...answered, copied_from: "source-ask", copied_from_document: "dispatch://DEMO-20/spec" };
+  const copied = {
+    ...answered,
+    copied_from: "source-ask",
+    copied_from_document: "dispatch://DEMO-20/spec",
+  };
   const { writes, reads } = fixture(build, markdown, [copied]);
   const plain = build.under(JSON.parse(build.embeddedSchema())).blocks(markdown);
   if (isRefusal(plain)) throw new Error(plain.body.error);
-  const captured = new ReplayWrites([
-    ...reads,
-    capturedAnswer("/api/v1/artifacts/art-21/blocks", plain.blocks),
-  ], { at }, build);
+  const captured = new ReplayWrites(
+    [...reads, capturedAnswer("/api/v1/artifacts/art-21/blocks", plain.blocks)],
+    { at },
+    build
+  );
   for (const replay of [writes, captured]) {
     const blocks = read(replay, "/api/v1/artifacts/art-21/blocks");
     expect(blocks.find((block: { id: string }) => block.id === blockID).attributes).toEqual(
@@ -227,39 +286,57 @@ test("captured block metadata survives restored text and blocks reads without co
   const { reads } = fixture(build);
   const plain = build.under(JSON.parse(build.embeddedSchema())).blocks(markdown);
   if (isRefusal(plain)) throw new Error(plain.body.error);
-  reads.push(capturedAnswer("/api/v1/artifacts/art-21/text?blocks=true", {
-    markdown,
-    asks: [answered],
-    blocks: plain.blocks.map((block) => ({
-      ...block, embedding: "pending", references: { asks: 2, comments: 4 },
-    })),
-  }));
-  reads.push(capturedAnswer("/api/v1/issues/DEMO-21/asks", [{
-    id: "anchored-ask", state: "answered",
-    anchor: { artifact_id: "art-21", block_id: blockID },
-  }]));
+  reads.push(
+    capturedAnswer("/api/v1/artifacts/art-21/text?blocks=true", {
+      markdown,
+      asks: [answered],
+      blocks: plain.blocks.map((block) => ({
+        ...block,
+        embedding: "pending",
+        references: { asks: 2, comments: 4 },
+      })),
+    })
+  );
+  reads.push(
+    capturedAnswer("/api/v1/issues/DEMO-21/asks", [
+      {
+        id: "anchored-ask",
+        state: "answered",
+        anchor: { artifact_id: "art-21", block_id: blockID },
+      },
+    ])
+  );
   const writes = new ReplayWrites(reads, { at }, build);
-  for (const path of ["/api/v1/artifacts/art-21/text?blocks=true", "/api/v1/artifacts/art-21/blocks"]) {
+  for (const path of [
+    "/api/v1/artifacts/art-21/text?blocks=true",
+    "/api/v1/artifacts/art-21/blocks",
+  ]) {
     const body = read(writes, path);
     const blocks = Array.isArray(body) ? body : body.blocks;
     expect(blocks.find((block: { id: string }) => block.id === blockID)).toMatchObject({
-      embedding: "pending", references: { asks: 2, comments: 4 },
+      embedding: "pending",
+      references: { asks: 2, comments: 4 },
     });
   }
   const edited = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
-    ops: [{ op: "replace", find: "Context after.", with: "Edited." }], actor,
+    ops: [{ op: "replace", find: "Context after.", with: "Edited." }],
+    actor,
   });
   expect(edited.status).toBe(200);
-  expect(read(writes, "/api/v1/artifacts/art-21/blocks").find(
-    (block: { id: string }) => block.id === blockID
-  )).toMatchObject({ embedding: "pending", references: { asks: 2, comments: 4 } });
+  expect(
+    read(writes, "/api/v1/artifacts/art-21/blocks").find(
+      (block: { id: string }) => block.id === blockID
+    )
+  ).toMatchObject({ embedding: "pending", references: { asks: 2, comments: 4 } });
   const held = writes.memory.document("art-21")?.text;
   if (held === undefined || isRefusal(held)) throw new Error("edited text was not held");
   const changed = held.blocks.find((block) => block.markdown.includes("Edited."));
   if (changed === undefined) throw new Error("edited paragraph was not listed");
-  expect(read(writes, "/api/v1/artifacts/art-21/blocks").find(
-    (block: { id: string }) => block.id === changed.id
-  )).not.toHaveProperty("embedding");
+  expect(
+    read(writes, "/api/v1/artifacts/art-21/blocks").find(
+      (block: { id: string }) => block.id === changed.id
+    )
+  ).not.toHaveProperty("embedding");
 });
 
 // Catches restoration before nameListed, which would leave the captured id's answer unapplied.
@@ -271,15 +348,20 @@ test("captured ask state is applied after the listing assigns the block ids", ()
   const current = repositoryParser();
   const captured = current.under(JSON.parse(current.embeddedSchema())).blocks(markdown);
   if (isRefusal(captured)) throw new Error(captured.body.error);
-  expect(captured.blocks.map((block) => block.type)).toEqual(plain.blocks.map((block) => block.type));
+  expect(captured.blocks.map((block) => block.type)).toEqual(
+    plain.blocks.map((block) => block.type)
+  );
   const entry = { ...answered, block_id: "a-listed" };
   const listed = captured.blocks.map((block, index) => ({
-    ...block, id: block.id === blockID ? entry.block_id : `captured-${index}`,
+    ...block,
+    id: block.id === blockID ? entry.block_id : `captured-${index}`,
   }));
   const restored = parser.blocks(markdown, { listed, asks: [entry] });
   if (isRefusal(restored)) throw new Error(restored.body.error);
   expect(restored.blocks.map((block) => block.id)).toEqual(listed.map((block) => block.id));
-  expect(restored.markdown).toBe(oracleText(markdown.replace(`#${blockID}`, "#a-listed"), entry).markdown);
+  expect(restored.markdown).toBe(
+    oracleText(markdown.replace(`#${blockID}`, "#a-listed"), entry).markdown
+  );
   const empty = parser.blocks(markdown, { asks: [{ block_id: blockID }] });
   if (isRefusal(empty)) throw new Error(empty.body.error);
   expect(empty.markdown).toBe(plain.markdown);
@@ -300,7 +382,7 @@ test("a missing or differently typed listed block retains the sparse range fallb
   expect(missing.blocks[0]?.id).not.toBe("listed-1");
   expect(missing.blocks.slice(1).map((block) => block.id)).toEqual(["listed-1", "listed-2"]);
   const changedType = parser.blocks(source, {
-    listed: listed.map((block, index) => index === 1 ? { ...block, type: "heading" } : block),
+    listed: listed.map((block, index) => (index === 1 ? { ...block, type: "heading" } : block)),
   });
   if (isRefusal(changedType)) throw new Error(changedType.body.error);
   expect(changedType.blocks[0]?.id).toBe("listed-0");
@@ -316,15 +398,19 @@ test("uploads over a captured document retain the served ask answer through repe
     [`${markdown.replace(`#${blockID} `, "")}\nSecond upload.\n`, `${markdown}\nSecond upload.\n`],
   ] as const) {
     const uploaded = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", {
-      name: "spec.md", content: source, actor,
+      name: "spec.md",
+      content: source,
+      actor,
     });
     expect(uploaded.status).toBe(201);
     const text = read(writes, "/api/v1/artifacts/art-21/text");
     expect(text.markdown).toBe(oracleText(expected).markdown);
     expect(text.markdown).toContain('state="answered"');
-    expect(read(writes, "/api/v1/artifacts/art-21/blocks").find(
-      (block: { id: string }) => block.id === blockID
-    ).attributes).toEqual(oracleText(expected).blocks.find((block) => block.id === blockID)?.attributes);
+    expect(
+      read(writes, "/api/v1/artifacts/art-21/blocks").find(
+        (block: { id: string }) => block.id === blockID
+      ).attributes
+    ).toEqual(oracleText(expected).blocks.find((block) => block.id === blockID)?.attributes);
   }
 });
 
@@ -340,11 +426,14 @@ test("node-only served builds retain captured text asks through edits and upload
   const textPath = "/api/v1/artifacts/art-21/text";
   expect(read(writes, textPath).asks).toEqual([answered]);
   const edit = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
-    ops: [{ op: "replace", find: "Context after.", with: "Edited." }], actor,
+    ops: [{ op: "replace", find: "Context after.", with: "Edited." }],
+    actor,
   });
   expect(edit.status).toBe(200);
   const upload = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", {
-    name: "spec.md", content: `${markdown}\nUploaded.\n`, actor,
+    name: "spec.md",
+    content: `${markdown}\nUploaded.\n`,
+    actor,
   });
   expect(upload.status).toBe(201);
   const expected = oracleText(`${markdown}\nUploaded.\n`, answered, oracle);
@@ -353,20 +442,25 @@ test("node-only served builds retain captured text asks through edits and upload
   const storedAsk = read(writes, "/api/v1/artifacts/art-21/blocks").find(
     (block: { id: string }) => block.id === blockID
   );
-  expect(storedAsk.attributes).toEqual(expected.blocks.find((block) => block.id === blockID)?.attributes);
+  expect(storedAsk.attributes).toEqual(
+    expected.blocks.find((block) => block.id === blockID)?.attributes
+  );
   for (const suffix of ["", "?blocks=true"]) {
     const text = read(writes, `${textPath}${suffix}`);
     expect(text.asks).toEqual([answered]);
     expect(text.markdown).toBe(expected.read.markdown);
     if (suffix !== "") {
       const servedAsk = text.blocks.find((block: { id: string }) => block.id === blockID);
-      expect(servedAsk.attributes).toEqual(expected.read.blocks.find((block) => block.id === blockID)?.attributes);
+      expect(servedAsk.attributes).toEqual(
+        expected.read.blocks.find((block) => block.id === blockID)?.attributes
+      );
     }
     expect(text.markdown).not.toContain("answered_by=");
     expect(text.markdown).not.toContain("answer=");
   }
   const dropped = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
-    ops: [{ op: "delete", block: blockID }], actor,
+    ops: [{ op: "delete", block: blockID }],
+    actor,
   });
   expect(dropped.status).toBe(200);
   expect(read(writes, textPath)).not.toHaveProperty("asks");
@@ -385,13 +479,25 @@ test("block references count captured anchored asks in every state and include t
   if (table === undefined || cell === undefined) throw new Error("table fixture has no descendant");
   const { reads } = fixture(build, source, []);
   const row = (id: string, state: string) => ({
-    id, state, kind: "question", issue_key: "DEMO-21", artifact_id: null,
+    id,
+    state,
+    kind: "question",
+    issue_key: "DEMO-21",
+    artifact_id: null,
     anchor: { artifact_id: "art-21", block_id: cell },
   });
-  const asks = [row("open-ask", "open"), row("answered-ask", "answered"), row("resolved-ask", "resolved")];
-  reads.push(capturedAnswer("/api/v1/artifacts/art-21/text?blocks=true", {
-    markdown: source, blocks: parsed.blocks, asks: [],
-  }));
+  const asks = [
+    row("open-ask", "open"),
+    row("answered-ask", "answered"),
+    row("resolved-ask", "resolved"),
+  ];
+  reads.push(
+    capturedAnswer("/api/v1/artifacts/art-21/text?blocks=true", {
+      markdown: source,
+      blocks: parsed.blocks,
+      asks: [],
+    })
+  );
   reads.push(capturedAnswer("/api/v1/issues/DEMO-21/asks", asks));
   reads.push(capturedAnswer("/api/v1/asks/answered-ask", { ask: asks[1] }));
   const writes = new ReplayWrites(reads, { at }, build);
@@ -405,8 +511,14 @@ test("the replay serves restored captured text before the first write", async ()
   const { writes, reads } = fixture();
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
-    at, reads, withheld: [], writes, session: "ses-owner",
-    onFault: (fault) => { throw new Error(fault.fault); },
+    at,
+    reads,
+    withheld: [],
+    writes,
+    session: "ses-owner",
+    onFault: (fault) => {
+      throw new Error(fault.fault);
+    },
   });
   try {
     for (const path of [
@@ -416,7 +528,7 @@ test("the replay serves restored captured text before the first write", async ()
     ]) {
       const response = await fetch(new URL(path, server.url));
       expect(response.status).toBe(200);
-      const text = await response.json() as { markdown: string };
+      const text = (await response.json()) as { markdown: string };
       expect(text.markdown).toBe(oracleText(markdown).markdown);
     }
   } finally {
@@ -431,11 +543,15 @@ test("ask-state glue follows the served docs declarations and rejects unknown wr
   const module = fresh();
   const docs = path.join(module, "internal/dispatch/docs");
   mkdirSync(docs, { recursive: true });
-  const declaration = "func setAskServerAttributes(node *pmdoc.Node, ask model.Ask, copied string, withholdAnswer bool) (changed, answered bool)";
+  const declaration =
+    "func setAskServerAttributes(node *pmdoc.Node, ask model.Ask, copied string, withholdAnswer bool) (changed, answered bool)";
   writeFileSync(path.join(docs, "ask_test.go"), `package docs\n${declaration} { return }\n`);
   writeFileSync(path.join(docs, "ask.go"), `package docs\n// ${declaration}\n`);
   expect(() => askGlue(module, commit)).toThrow("it declares none");
-  writeFileSync(path.join(docs, "ask.go"), "package docs\nfunc setAskServerAttributes(node *pmdoc.Node) bool { return false }\n");
+  writeFileSync(
+    path.join(docs, "ask.go"),
+    "package docs\nfunc setAskServerAttributes(node *pmdoc.Node) bool { return false }\n"
+  );
   expect(() => askGlue(module, commit)).toThrow("setAskServerAttributes(node *pmdoc.Node) bool");
   writeFileSync(path.join(docs, "ask.go"), `package docs\n${declaration} { return }\n`);
   expect(askGlue(module, commit)).toBe(ASK_GLUE_SOURCES.attributes.source);
