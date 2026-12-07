@@ -2,7 +2,6 @@ package docs
 
 import (
 	"fmt"
-	"maps"
 	"strconv"
 	"strings"
 
@@ -259,8 +258,8 @@ func restoreOptionItems(parsed, list *pmdoc.Node, merged []mergedOption) (*pmdoc
 		}
 	}
 	if list != nil {
-		if id, _ := list.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
-			parsed.Attrs[pmdoc.BlockIDAttr] = id
+		if id := list.ID(); id != "" {
+			parsed.Attrs.BlockID = pmdoc.Some(id)
 		}
 	}
 	return parsed, nil
@@ -323,8 +322,7 @@ func holdsOnlyItsOptionLine(item *pmdoc.Node) bool {
 	if len(item.Children) != 1 || item.Children[0].Type != "paragraph" {
 		return false
 	}
-	attrs := maps.Clone(item.Attrs)
-	delete(attrs, "checked")
+	attrs := item.Attrs.WithoutTaskChecked()
 	return rendersTheSame(itemInAListOfItsOwn(item), itemInAListOfItsOwn(&pmdoc.Node{
 		Type:     "list_item",
 		Attrs:    attrs,

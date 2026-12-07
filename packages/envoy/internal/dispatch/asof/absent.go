@@ -98,7 +98,7 @@ const (
 // documents of an approval request in the inbox (askFields), the content hash of a document's
 // latest review and its source where the fill at boot pinned the review with no event, and the
 // members of an issue's document whose kind at the cut no record gives, which api's
-// documentsAtTheCut names (documentFields), the place of an anchored block, and of the blocks
+// documentsAtTheCut names (documentFields, artifactFields), the place of an anchored block, and of the blocks
 // that the text route gives, the anchored counts and the ids of a table's rows and cells, which
 // the block routes leave out too (blockFields), and whether a result of a check that reads the
 // program's current deploy counts (not_counted, reasonCurrentDeploy). The list's snippet tree of
@@ -134,7 +134,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/open_asks/*/waiting_on_person", reasonProjectDefault},
 		{"/open_asks/*/approval/documents", reasonMigrationFill},
 		{"/open_asks/*/anchor/block_id", reasonAnchorBlockID},
-	}, documentFields("/artifacts/*"), askWordingFields("/open_asks/*")),
+	}, artifactFields("/artifacts/*"), documentFields("/approval_gate/*"), askWordingFields("/open_asks/*")),
 	// An unpaged listing is an array of issues; a paged one holds them under issues. The listing
 	// counts an issue's open asks and resolve answers keys: neither gives an ask's wording.
 	"GET /api/v1/issues":         slices.Concat(issueListingFields("/*"), issueListingFields("/issues/*")),
@@ -173,7 +173,7 @@ var AbsentFields = map[string][]AbsentField{
 	},
 	"GET /api/v1/inbox": slices.Concat([]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},
-	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*")),
+	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*"), documentFields("/*/approval_gate/*")),
 	"GET /api/v1/agents/{session_id}/answers": {
 		{"/items", reasonSessionPublication},
 		{"/items/*/ask/question", reasonAskWording},
@@ -182,12 +182,12 @@ var AbsentFields = map[string][]AbsentField{
 
 	// A document gives the id of an approval request's ask and no wording. A version's markdown,
 	// an ask's block in it too, is a record: the restore's settlement writes a new version.
-	"GET /api/v1/issues/{key}/artifacts":               documentFields("/*"),
-	"GET /api/v1/issues/{key}/artifacts/{slug}":        documentFields(""),
-	"GET /api/v1/projects/{key}/artifacts":             documentFields("/*"),
-	"GET /api/v1/projects/{key}/artifacts/{slug}":      documentFields(""),
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}": documentFields(""),
-	"GET /api/v1/artifacts/{id}":                       documentFields(""),
+	"GET /api/v1/issues/{key}/artifacts":               artifactFields("/*"),
+	"GET /api/v1/issues/{key}/artifacts/{slug}":        artifactFields(""),
+	"GET /api/v1/projects/{key}/artifacts":             artifactFields("/*"),
+	"GET /api/v1/projects/{key}/artifacts/{slug}":      artifactFields(""),
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}": artifactFields(""),
+	"GET /api/v1/artifacts/{id}":                       artifactFields(""),
 	// ?blocks=true gives the blocks, each as the block routes give it.
 	"GET /api/v1/artifacts/{id}/text": slices.Concat([]AbsentField{
 		{"/token", reasonNoToken},
@@ -329,21 +329,28 @@ func routeReachFields(prefix string) []AbsentField {
 	}
 }
 
-// documentFields are the fields of a document at prefix: the documents of the approval request
-// that its approval awaits, and the content hash of its latest review and that hash's source,
-// which the fill at boot pinned with no event at a time that no record gives; and the members
-// that api's documentsAtTheCut names of an issue's document whose kind at the cut no record
-// gives (ArtifactKindsNotGivenStatement).
+// documentFields are the fields of a document's approval at prefix: the documents of the
+// approval request that its approval awaits, and the content hash of its latest review and that
+// hash's source, which the fill at boot pinned with no event at a time that no record gives. An
+// approval gate's line carries such an approval and no other member of a document.
 func documentFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{prefix + "/approval/documents", reasonMigrationFill},
 		{prefix + "/approval/content_sha256", reasonReviewHashFill},
 		{prefix + "/approval/content_sha256_source", reasonReviewHashFill},
-		{prefix + "/kind", reasonArtifactKind},
-		{prefix + "/role", reasonArtifactKind},
-		{prefix + "/approval", reasonArtifactKind},
-		{prefix + "/versions/*/token", reasonArtifactKind},
 	}
+}
+
+// artifactFields are the fields of a document at prefix: its approval's (documentFields), and the
+// members that api's documentsAtTheCut names of an issue's document whose kind at the cut no
+// record gives (ArtifactKindsNotGivenStatement).
+func artifactFields(prefix string) []AbsentField {
+	return append(documentFields(prefix),
+		AbsentField{prefix + "/kind", reasonArtifactKind},
+		AbsentField{prefix + "/role", reasonArtifactKind},
+		AbsentField{prefix + "/approval", reasonArtifactKind},
+		AbsentField{prefix + "/versions/*/token", reasonArtifactKind},
+	)
 }
 
 // blockFields are the fields of each block at prefix: of the two block routes' blocks, and of the

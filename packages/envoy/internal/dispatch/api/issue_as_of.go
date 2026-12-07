@@ -87,6 +87,7 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 	if err := s.documentsAtTheCut(ctx, read.Artifacts, elementsOf("/artifacts")); err != nil {
 		return err
 	}
+	approvalGateAtTheCut(ctx, read.ApprovalGate, "")
 	_, err = s.askFieldsAtTheCut(ctx, asks, elementsOf("/open_asks"), trees)
 	return err
 }

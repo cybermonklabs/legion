@@ -5,10 +5,12 @@
 import { setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject, listMyReplies } from "./api";
 import { literal, waitingOf } from "./dashboard-support";
+import { inboxRow, selectRow } from "./inbox-pane";
 import {
   asSession,
   OTHER_SESSION,
   openThread,
+  replyRowId,
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
@@ -27,8 +29,8 @@ import { expect, type Locator, type Page, test } from "./test";
 /** The reply's first paragraph, which holds no reference. */
 const LEAD = "The mirror has replayed the ledger to its last entry.";
 
-// SLOW(>=2s): an issue, a live session list and a thread seeded, one cold load of the Inbox and
-// its reading pane, a copy and a paste through the system clipboard, and a reply sent and drawn.
+// SLOW(>=2s): an issue, a live session list and a thread seeded, a copy and paste through the
+// system clipboard, and a reply sent from the Inbox and read back in Dismissed.
 test("a copied sentence citing a comment holds the comment's address, and pasted into a reply draws a reference to the comment", async ({
   context,
   page,
@@ -54,6 +56,7 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
   );
 
   const pane = await openThread(page, root);
+  await page.mouse.move(0, 0);
   const reply = pane.locator("[data-inbox-thread-turn]").filter({ hasText: "before you ship." });
   await expect(reply).toHaveCount(1);
   await expect(reply.locator(`a[data-dispatch-ref="${address}"]`)).toHaveText(citation);
@@ -106,6 +109,11 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
   await page.keyboard.press("ControlOrMeta+V");
   await expect(field).toHaveValue(`Pasted: ${copied.text}`);
   await pane.getByRole("button", { name: "Send" }).click();
+  // The send dismisses the row. Read the stored reply after reopening its thread in Dismissed.
+  const rowId = replyRowId(root);
+  await expect(inboxRow(page, rowId)).toHaveCount(0);
+  await page.goto("/?show=dismissed");
+  await selectRow(page, rowId);
   const pasted = pane.locator("[data-inbox-thread-turn]").filter({ hasText: "Pasted: " });
   await expect(pasted).toHaveCount(1);
   const link = pasted.locator(`a[data-dispatch-ref="${address}"]`);
@@ -184,6 +192,7 @@ test("a copy that runs past one body, from a reply's head into its body or from 
   );
 
   const turns = (await openThread(page, root)).locator("[data-inbox-thread-turn]");
+  await page.mouse.move(0, 0);
   await expect(turns).toHaveCount(2);
   const asked = turns.filter({ hasText: "still true?" });
   const reply = turns.filter({ hasText: "before you ship." });

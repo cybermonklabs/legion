@@ -34,6 +34,8 @@ type rowDrive struct {
 	// write its WriteNote names for a GET that writes. Every read-only window of the row must
 	// hold it, so a tracer that missed the handler's work cannot pass the row.
 	statement *regexp.Regexp
+	// alsoStatement holds an additional read whose presence must be proved in the same window.
+	alsoStatement *regexp.Regexp
 	// fromMemory says why a read's handler runs no statement of its own, where it names none.
 	fromMemory string
 	// status is the status the row answers both credentials of each pair on the seeded store,
@@ -207,10 +209,12 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/messages/{id}":             {target: "/api/v1/messages/$message", statement: statementOf(`\bwith\s+recursive\s+thread\s+as\b`)},
 	"GET /api/v1/messages/{id}/blocks":      {target: "/api/v1/messages/$message/blocks", statement: statementOf(`\bfrom\s+messages\s+m\s+left\s+join\s+message_bl`)},
 	"GET /api/v1/messages/{id}/history":     {target: "/api/v1/messages/$correctedMessage/history", statement: statementOf(postHistoryStatement)},
-	"GET /api/v1/inbox":                     {target: "/api/v1/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)},
-	"GET /api/v1/me/answers":                {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
+	"GET /api/v1/inbox": {target: "/api/v1/inbox", statement: statementOf(`\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`),
+		alsoStatement: gateVersionProbe},
+	"GET /api/v1/me/answers": {target: "/api/v1/me/answers", statement: statementOf(`\bwith\s+answered\s+as\b`)},
 	"GET /api/v1/me/replies": {target: "/api/v1/me/replies?state=inbox", statement: statementOf(`\bfrom\s+user_threads\s+u\b`),
-		volatile: []volatileMember{{"as_of", readTime}}},
+		alsoStatement: gateVersionProbe,
+		volatile:      []volatileMember{{"as_of", readTime}}},
 	"GET /api/v1/search": {target: "/api/v1/search?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
 		volatile: []volatileMember{{"took_ms", searchTook}, {"search_id", searchRecorded}}},
 	"GET /api/v1/search/results": {target: "/api/v1/search/results?q=drive", statement: statementOf(`\bselect\s+numnode\(websearch_to_tsquery\b`),
@@ -800,6 +804,10 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 		if drive.statement != nil && !holdsStatement(statements, drive.statement) {
 			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
 				what, drive.statement, len(statements), statementList(statements))
+		}
+		if drive.alsoStatement != nil && !holdsStatement(statements, drive.alsoStatement) {
+			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's additional read:\n%s",
+				what, drive.alsoStatement, len(statements), statementList(statements))
 		}
 		oracle := writer.request(t, target)
 		oracle = oracle.WithContext(context.WithValue(oracle.Context(), writingOracle{}, true))
