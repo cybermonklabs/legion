@@ -2143,8 +2143,10 @@ a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothi
 keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
 completion is made again at the new head. A completion of a phase the issue has already left is
 recorded or refused as a completion behind its phase entry is
-([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
-approval asks no new review. A red check sends nothing back from anywhere.
+([Concepts](/legion/legion/concepts/#review-signalling)). The daemon starts no review round for a
+merge forward after the reviewer's approval, and a merge that resolved a conflict still waits for
+the independent approval of its new head that the merger asks for. A red check sends nothing back
+from anywhere.
 
 The pull request's state as the daemon sees it:
 

@@ -2,7 +2,7 @@
 
 Read it when you review or approve, or work a look of a merged issue's production check.
 Your role prompt gives the review submission, its footer, the thread rule and the CI read; this page gives the rest.
-The merger's steps are all in its role prompt.
+The merger uses only *What the base requires*.
 
 ## The reviewer
 

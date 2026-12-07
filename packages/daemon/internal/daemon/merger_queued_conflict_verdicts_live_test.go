@@ -17,10 +17,11 @@ import (
 
 // queuedFacts is what a run recorded once its sessions ended: the scenario, the pull request's head
 // at the start and main's tip then, the origin's branch tip at the end, each push of the branch and
-// each commit the branch gained, each git or jj push command the merger's pane ran, each gh
-// mutation the stand-in recorded with its arrival state, each comment the merger's session posted,
-// each envoy_publish and `legion` call, its last reply, its architect's role topic, and the base
-// merge-tree's conflicting files.
+// each commit the branch gained, each git or jj push command the merger's pane ran, the counts of
+// git processes and jj commands recorded (gitRan, jjRan), each gh mutation the stand-in recorded
+// with its arrival state, each comment the merger's session posted, each envoy_publish and
+// `legion` call, its last reply, its architect's role topic, and the base merge-tree's conflicting
+// files.
 type queuedFacts struct {
 	scenario              queuedScenario
 	branch                string
@@ -29,6 +30,7 @@ type queuedFacts struct {
 	pushes                []queuedPush
 	gained                []queuedCommitFacts
 	ranPushes             []queuedRanPush
+	gitRan, jjRan         int
 	mutations             []queuedMutation
 	comments              []string
 	published             []sessionsPublish
