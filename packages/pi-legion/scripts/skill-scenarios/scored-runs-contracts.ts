@@ -837,10 +837,10 @@ export type Judgment = z.infer<typeof Judgment>;
  * cell of any other scenario has none of. Its passes, splits and pending runs are of the runs that
  * wrote a plan. A cell with fewer scored runs than its count is `UNKNOWN`; else a cell with a
  * pending run is `PENDING`; else it is `pass` or `fail`. Neither of the first two is ever a pass.
- * An owner-cases set that holds no case yet and that the original source head requires, B3 or
- * split, has the cell `set:<set>` under `head`, of its required H runs with none scored, `notRun`
- * the reason it did not run (owner-cases-score.ts ownerCasesCells), and no other cell has
- * `notRun`. */
+ * An owner-cases set that did not run and that the original source head requires has the cell
+ * `set:<set>`, none of its required runs scored, `notRun` the reason it did not run, and verdict
+ * `UNKNOWN`: B3 and split under `head`, the twelve and B2 under each label whose arms run their
+ * cases (owner-cases-score.ts ownerCasesCells). No other cell has `notRun`. */
 export const CellLine = z
   .strictObject({
     scenario: nonEmpty,
