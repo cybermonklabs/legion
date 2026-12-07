@@ -686,7 +686,7 @@ export function routeGroup(route: ReviewedRoute): string {
  *  group's row. No route is left out. */
 export function routeRows(perRow: number): ReviewedRoute[][] {
   const groups = new Map<string, ReviewedRoute[]>();
-  for (const route of reviewed) {
+  for (const route of reviewedRoutes) {
     const group = routeGroup(route);
     groups.set(group, [...(groups.get(group) ?? []), route]);
   }
