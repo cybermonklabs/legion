@@ -481,14 +481,11 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 	if err != nil {
 		return err
 	}
+	// The library answers an unknown code as it answers a decided one (invalid_grant); this
+	// lookup tells the two apart, answering a code no row holds oauth2.ErrNotFound.
 	signature, err := p.store.MatchUserCodeSignature(ctx, signatures)
 	if err != nil {
 		return err
-	}
-	// The library answers an unknown code as it answers a decided one (invalid_grant); this
-	// lookup tells the two apart.
-	if signature == "" {
-		return oauth2.ErrNotFound
 	}
 	ctx = context.WithValue(ctx, userCodeMatchKey{}, userCodeMatch{code: code, signature: signature})
 	if _, err := p.store.GetDeviceCodeSessionByUserCode(ctx, signature, nil); err != nil {
@@ -682,9 +679,12 @@ func (p *Provider) Revoke(w http.ResponseWriter, r *http.Request) {
 // writeError: it is answered as the library answers it, writes no line and is counted cancelled
 // (answer.Recorder.NoteCallerEnded). One that passed the request bound (context.DeadlineExceeded)
 // waited on a store too slow to answer, which is a failure, and writes its line. An issuer ring
-// error is mapped first (issuerRefusal), and an unreadable ring is answered 503
-// temporarily_unavailable with its OAuth error body, as the token endpoint answers it: the
-// library would answer it 500 with no body, as it answers every server error of a revocation.
+// error is mapped first (issuerRefusal). A ring that could not be read while the request still ran
+// (*oauthstore.IssuerUnavailableError) is answered 503 temporarily_unavailable with its OAuth
+// error body, as the token endpoint answers it. Every other server error is the library's 500 with
+// no body: a token lookup that failed, which the library itself calls temporarily_unavailable, and
+// a ring read the request's bound or its caller ended first. So a revocation whose store outlasts
+// the route's bound answers 500, as every bounded route does.
 func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWriter, err error) {
 	err = issuerRefusal(err)
 	refusal := oauth2.ErrorToRFC6749Error(err)
@@ -695,7 +695,8 @@ func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWrit
 			slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
 		}
 	}
-	if refusal.CodeField == http.StatusServiceUnavailable {
+	var unavailable *oauthstore.IssuerUnavailableError
+	if errors.As(err, &unavailable) && ctx.Err() == nil {
 		writeOAuthJSON(w, http.StatusServiceUnavailable, map[string]string{"error": refusal.ErrorField, "error_description": refusal.DescriptionField})
 		return
 	}

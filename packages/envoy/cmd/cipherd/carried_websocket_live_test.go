@@ -120,12 +120,8 @@ func liveExchange(t *testing.T, conn *websocket.Conn, message string) {
 // the moment the row sent the revocation, which is before its commit; the service's side ends
 // too, the broker logs the close of the joined connection in the grant's 407 words, and both
 // gauges fall to 0.
-//
-// It runs serially: it holds the end to fifteen seconds of wall-clock time measured from the
-// revocation's send, a bound the parallel tests' load could push past on a correct broker
-// (docs/testing, "A test in the broker's requests, api or cmd/cipherd package runs beside the
-// others").
 func TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds(t *testing.T) {
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the socket's end within fifteen seconds of wall-clock time from the revocation's send).
 	const boundHost = "socket.airlock.test"
 	upstream, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{boundHost}})
 	if err != nil {

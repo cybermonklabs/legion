@@ -33,7 +33,7 @@ const (
 	// installationMetadataFixture is the file of captured Installation objects, and
 	// installationMetadataPin its SHA-256: a changed fixture changes its pin.
 	installationMetadataFixture = "testdata/github-installation-metadata.json"
-	installationMetadataPin     = "aab8e4c4b9478a6d1ac4a0cad358d523082d483c011f07a683b1ea88b79d2685"
+	installationMetadataPin     = "be904ce5b2359e153165375fe331840b4743a037cb198452686f74c4f0aaf000"
 	// installationMetadataSource is the content SHA-256 of version 1 of the Dispatch artifact the
 	// file's installations were taken from, which its provenance names.
 	installationMetadataSource = "df6625107eefa777d85a8986278c55df986dd6c05180e123380d305eacab0bb5"

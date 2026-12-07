@@ -1343,7 +1343,10 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 // and says nothing about the rest of a grant, so the drop is of that name alone - and the next
 // request reads the grant's values again, which is what puts the new version in front of it. A
 // drop names a secret and no grant or generation, so it takes no grant's entry out of the cache:
-// the entry and its generation stand across it and across the read after it.
+// the entry and its generation stand across it. The read after it replaces values the entry held,
+// so it begins the entry's next generation (valueCache.advance), as every read that replaces held
+// values does: a value it mints is that generation's one mint, and a minted value the drop ended
+// may be minted again.
 func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	const (
 		alphaName        = "ALPHA_TOKEN"
@@ -1403,8 +1406,10 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
 		t.Fatalf("the grant holds %v; want %v", cachedNames(r.proxy, testGrantID), want)
 	}
-	if got := cachedGeneration(r.proxy, testGrantID); got != generation {
-		t.Fatalf("the grant's entry is of generation %d after the read that followed the drop; want %d: that read refills the entry the drop left", got, generation)
+	// That read replaced the values the entry held, so the entry is of the next generation the
+	// cache began.
+	if got := cachedGeneration(r.proxy, testGrantID); got != generation+1 {
+		t.Fatalf("the grant's entry is of generation %d after the read that followed the drop; want %d: that read replaced the entry's held values, which begins the entry's next generation", got, generation+1)
 	}
 }
 

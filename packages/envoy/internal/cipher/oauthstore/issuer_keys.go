@@ -696,10 +696,11 @@ func (s *Store) ListIssuerKeys(ctx context.Context) ([]IssuerKeyInfo, error) {
 
 // MatchUserCodeSignature answers which of signatures, one typed user code's HMAC under each key
 // of the ring, a device code row holds, among rows not yet redeemed: the one live row's, else the
-// one expired row's, so the library answers that code expired; "" where no row holds any. Two
-// live rows, or no live row and two expired ones, approve neither: the code is refused
-// invalid_grant rather than matched to an arbitrary authorization. Both lookups of an approval
-// then read this one match (oauth.Provider.ApproveDevice).
+// one expired row's, so the library answers that code expired; oauth2.ErrNotFound where no row
+// holds any, as getDevice answers a code it does not find. Two live rows, or no live row and two
+// expired ones, approve neither: the code is refused invalid_grant rather than matched to an
+// arbitrary authorization. Both lookups of an approval then read this one match
+// (oauth.Provider.ApproveDevice).
 func (s *Store) MatchUserCodeSignature(ctx context.Context, signatures []string) (string, error) {
 	rows, err := s.db(ctx).Query(ctx, `select user_code_signature, expires_at > clock_timestamp()
 		from oauth_device_codes where user_code_signature = any($1) and status <> $2`, signatures, deviceInvalidated)
@@ -731,7 +732,7 @@ func (s *Store) MatchUserCodeSignature(ctx context.Context, signatures []string)
 	case len(expired) == 1:
 		return expired[0], nil
 	}
-	return "", nil
+	return "", oauth2.ErrNotFound
 }
 
 // ReserveUserCode reports whether code, a user code as oauth.NewUserCode prints it, is free to

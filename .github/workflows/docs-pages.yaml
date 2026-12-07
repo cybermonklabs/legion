@@ -181,6 +181,7 @@ on:
       - 'packages/envoy/internal/cipher/identity/google/**'
       - 'packages/envoy/internal/cipher/identity/kubernetes/**'
       - 'packages/envoy/internal/cipher/judge/**'
+      - 'packages/envoy/internal/cipher/jws/*'
       - 'packages/envoy/internal/cipher/leasetime/**'
       - 'packages/envoy/internal/cipher/logmask/**'
       - 'packages/envoy/internal/cipher/machine/**'
