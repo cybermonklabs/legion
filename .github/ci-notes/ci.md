@@ -134,7 +134,6 @@ A group whose command fails leaves the others to run, so one entry reports every
 Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
 The job uploads two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, with hidden files: the results artifact is kept 90 days, and the cache artifact 30 days.
 Each contains one invocation-token subdirectory per invocation, with the existing single-invocation layout and UUID pairing.
-The results root holds the job's cumulative request record once, as `s3-requests.jsonl`.
 A collection error fails the job but leaves later configuration groups to run.
 In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true) every command adds `--config=audit` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
@@ -2310,7 +2309,7 @@ The job only reads it: the upload job after the run copies the job's new entries
 
 Which job reads it:
 
-- A job reads it when it builds or tests, its run is not from a fork, and all three reader identifiers are set.
+- A job reads it when it builds or tests, its run is not from a fork, all three reader identifiers are set, and the reader role's trust admits the run.
 
 - Each Bazel job of ci.yaml passes the secrets `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION` and `LEGION_CACHE_READER_ROLE` to setup-bazel's inputs `cache-bucket`, `cache-region` and `cache-reader-role`, and no workflow or job variable holds them.
   A trusted workflow caller passes only those three secrets explicitly.
@@ -2318,6 +2317,15 @@ Which job reads it:
 
 - A fork or a missing identifier prints `setup-bazel: no remote cache: <why>`, starts no reader and writes no remote configuration.
   Outside audit mode, the job runs every requested target and fails no step for that absence.
+
+- A run whose OIDC subject the reader role's trust does not admit makes no sign-in and reads no cache: `decide` prints one `::warning::` that names the event and the ref, and gives `read=false`, so the job runs every requested target (own defect (12), dispatch://INFRA-7803/comment/56884297-e12a-4680-8e21-0cb4fd698378).
+  Such a run is a dispatch of ci.yaml on a pull request's own `legion/<key>` branch, whose sign-in the role would refuse.
+  `decide` holds the trust's subjects in one list, `ADMITTED_SUBJECTS`: a `pull_request` event, and the refs `refs/heads/gh-readonly-queue/main/*`, `refs/heads/main` and `refs/heads/scratch/*`, the reader role's `sub` list in `deploy/aws/ci-cache/Pulumi.yaml`.
+  A change to the role's list changes that one list in the same pull request.
+  A pull_request event's subject is `pull_request`, and every other event's is its ref, so a dispatch on a `scratch/` tag reads no cache.
+
+- A sign-in that fails on a run the trust admits fails the job: the sign-in step does not continue on error, since a refusal on `main` or in a merge group is a fault of the cache's setup to fix.
+  R20's outage path is another case: the sign-in succeeded and the bucket does not answer, and the job runs on (the table below).
 
 - `.github/actions/setup-bazel/remote-cache.sh decide` makes that choice, and `remote-cache.test.sh` beside it holds each case.
 
@@ -2333,38 +2341,38 @@ How it reads it:
   With `output-env-credentials: false` it exports neither the region nor the session's three credentials to the job's environment: the pinned source's `exportRegion` and `exportCredentials` export only where that input is true.
   With `output-credentials: true` it gives the three credentials as its step outputs, each masked.
 
-- setup-bazel builds `bazel-cache` and `bazel-s3proxy` together as Bazel targets once per job, before starting the reader.
-  It discovers their executable paths with `bazel info execution_root` and `bazel cquery --output=files`, before the build.
-  It exposes both executables through `$RUNNER_TEMP/bazel-ci-bin` and uses the built bundle command to collect that build's native invocation as `helpers-0000`.
+- setup-bazel builds `bazel-cache` as a Bazel target once per job, before starting the reader.
+  It discovers its executable path with `bazel info execution_root` and `bazel cquery --output=files`, before the build.
+  It exposes the executable through `$RUNNER_TEMP/bazel-ci-bin` and uses its bundle command to collect that build's native invocation as `helpers-0000`.
   The setup action's `job` input includes the matrix identity so this invocation belongs to the same artifact pair as the job's other invocations.
-  It starts `bazel-s3proxy` before bazel-remote, which sends HTTP through that local proxy with `--s3.disable_ssl`.
-  The proxy forwards each request to S3 over HTTPS and records it through `s3record`, without bucket, role or credential values.
 
-- bazel-remote uses `--s3.auth_method=access_key`, the region and bucket identifiers, and `--s3.endpoint=s3.us-east-1.amazonaws.com`.
+- bazel-remote uses `--s3.auth_method=access_key`, the region and bucket identifiers, and `--s3.endpoint=s3.us-east-1.amazonaws.com`, and reaches S3 over HTTPS with no proxy between.
+  Its S3 client, minio-go v7.0.98 in bazel-remote v2.6.4, sends each request for an Amazon endpoint to the bucket's dual-stack host, `<bucket>.s3.dualstack.us-east-1.amazonaws.com`, and not to the endpoint it is given.
+  A local recorder, `bazel-s3proxy`, stood between them before, and it refused every request to that host with a plain-text 403, which minio read as `Access Denied.`: every job's first remote-cache call failed (own defect (11), dispatch://INFRA-7803/comment/cd5377e7-2862-4602-adca-ddd98b22b406).
+  So the jobs start no proxy and write no request record, and S3's own server access logs count the bucket's requests (dispatch://INFRA-7803/comment/0ed95db4-fca4-4f4e-8124-1d9a54052d7c).
   The three temporary AWS credentials reach it only as `BAZEL_REMOTE_S3_ACCESS_KEY_ID`, `BAZEL_REMOTE_S3_SECRET_ACCESS_KEY` and `BAZEL_REMOTE_S3_SESSION_TOKEN`.
   A dispatch whose `GITHUB_REF_NAME` starts with `scratch/` uses `--s3.prefix=scratch`.
   Every other run uses the shared prefix, matching the uploader's namespace rule.
 
-- Startup waits up to 30 seconds for each owned process.
-  A failed start adds no remote configuration and stops both owned processes.
-  Provider logs are not printed or uploaded because bazel-remote includes the bucket in its startup log.
+- Startup waits up to 30 seconds for bazel-remote's gRPC port.
+  A failed start adds no remote configuration and stops the process it started.
+  Its log is not printed or uploaded because bazel-remote includes the bucket in its startup log.
 
-- The action's `request-records` output names `$RUNNER_TEMP/bazel-s3-requests`.
-  The proxy's file there is `s3-requests.jsonl`. The daily comparison writes into that same directory.
-  An `always()` step stops bazel-remote, then drains the proxy, before collecting those records once at the results root.
-  Cleanup checks each PID's process start time and signals no unrelated process.
-  A forced shutdown fails cleanup, but cleanup still attempts both owned processes.
-  `finish` preserves and collects the partial request record before returning that failure.
+- An `always()` step stops bazel-remote after the job's last Bazel command (`remote-cache.sh stop`).
+  Cleanup checks the PID's process start time and signals no unrelated process.
+  A forced shutdown fails cleanup after it ends the process.
+  The daily comparison still records its own bucket requests into `$RUNNER_TEMP/bazel-s3-requests`, as `bazel-cache daily` requires, and no step uploads that directory.
 
 Where each private value goes, and where it never goes:
 
 - Of setup-bazel's steps, the bucket reaches the reader decision and the reader's start, the region those two and the sign-in, and the role the reader decision and the sign-in.
   The shard, browser and lint jobs, the only jobs with a daily comparison, give that step the bucket and the region as well, and never the role.
+  Each job that reads the cache gives its upload check the bucket and the role, and never the region (#no-upload-holds-a-value-of-the-caches-identity).
   Each is in a step's own `env:` or the sign-in's input, never in a workflow or job variable.
 
-- The session's three credentials reach the reader's start and, in the shard, browser and lint jobs, the daily comparison, as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in each step's own `env:`.
-  The reader's start takes them from the sign-in's outputs `aws-access-key-id`, `aws-secret-access-key` and `aws-session-token`, and the daily comparison from setup-bazel's outputs of those names, which pass the sign-in's on.
-  Where the job did not sign in, each output is empty, and the daily comparison fails for the missing credentials as it did before.
+- The session's three credentials reach the reader's start, the upload check of each job that reads the cache and, in the shard, browser and lint jobs, the daily comparison, as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in each step's own `env:`.
+  The reader's start takes them from the sign-in's outputs `aws-access-key-id`, `aws-secret-access-key` and `aws-session-token`, and the upload check and the daily comparison from setup-bazel's outputs of those names, which pass the sign-in's on.
+  Where the job did not sign in, each output is empty: the upload check holds no credential, and the daily comparison fails for the missing credentials as it did before.
 
 - No Bazel command's environment holds any of them.
   Bazel writes its client's whole environment into each invocation's build events (`--client_env` in the unstructured command line, as tools/bazelci/testdata/README.md records), and the job uploads those events in its `bazel-results-*` artifact.
@@ -2416,3 +2424,35 @@ What `.bazelrc`'s ci configuration holds for the cache:
 Each service a test reaches is at a fixed address, `localhost` and the port its job publishes, such as `postgres://postgres:ci@localhost:5432/postgres?sslmode=disable`, since an address that changes between runs gives each test that reads it a new key in every run.
 The cost of the published port was measured before (dispatch://INFRA-5962, scratch run 46055613107, three runs each way): go test's package time for `./cmd/dispatch` had a median of 547.8 s through the published port and 460.6 s at the container's address, with the port's proxy, docker-proxy, at 6.8 to 6.9 % of the machine's CPU.
 A run that serves the suite from the cache pays neither, and a run that misses pays the proxy.
+
+## No upload holds a value of the cache's identity
+
+Each job that holds a value of the cache's identity and uploads artifacts runs `.github/scripts/identity-out.sh` as the step just before its first `actions/upload-artifact` (R22; dispatch://INFRA-7803/comment/51f5e8fd-a51b-4ba5-bb63-4ed255d887bb, and the scan for values, dispatch://INFRA-7803/comment/f788298d-bbf2-4e07-92cf-4dcde09aa82c).
+Run 47736009707 put the reader role's credentials into its public artifacts: each invocation's `bep.json` held `--client_env=` entries with their values.
+Anyone signed in to GitHub can download a public repository's artifacts as soon as they are uploaded, so the check runs before the upload, not on the uploaded artifacts.
+
+- It searches for the values the job holds, never the names: the session's three credentials, the bucket and the role ARNs, each from the step's own `env:`.
+  The region is AWS's public name of a region, so it is left out.
+  A name with no value is no hit, such as the subtest `a pair named AWS_ACCESS_KEY_ID fills it from its slot` that `//packages/envoy/cmd/cipher:cipher_test` prints in its test log, or a string literal of a compiled binary in the disk cache.
+
+- An empty value is not held, and nothing is searched for it.
+  A job that made no sign-in, such as a run the reader role's trust does not admit, holds no credential, so the check searches only for the bucket and the role; a fork's run, which gets no secret, holds no value at all, so the check passes it.
+
+- It searches for each value as it is, and as Bazel's build events write it in `bep.json`, JSON whose `=` is `\u003d`, so a session token that ends in base64 padding is found there too.
+
+- It reads every file under the paths the job's uploads take, as bytes, binaries and the disk cache's blobs included, following a symlink and skipping a broken one as the upload does.
+  It reads each `.zst` (the compact execution log among them), `.gz`, `.tgz` and `.zip` decompressed as well, and a file it cannot decompress fails the check.
+
+- The step's `env:` names each upload's paths in `UPLOADS`, one `<key> <path>` line each, and the step writes each key's paths as its output `<key>`, which that upload's `path:` reads, so the check and the upload read one list.
+
+- On a hit it prints the file, the name of the variable and a count of lines, never a value, and fails.
+  Each upload of the job runs only where the check's outcome is `success`, so a job with a hit uploads nothing.
+
+- Each value comes from a repository secret, or from the sign-in's outputs, which `aws-actions/configure-aws-credentials` masks, so the job's log shows `***` in place of each with no `::add-mask::` step.
+  That the log shows `***` for an echoed dummy is the runner's behavior: the control of the real run shows it, and no harness can.
+
+The jobs that run it: `.github/workflows/ci.yaml#changes` (the shard plan, the results and the cache), `.github/workflows/ci.yaml#shard` and `.github/workflows/ci.yaml#browser` (the results and the cache), `.github/workflows/ci.yaml#lint` (the quality report, the results and the cache), `.github/workflows/ci.yaml#browser-report` (the results, the cache and the merged report), and `.github/workflows/cache-upload.yaml#upload`, which holds the writer role, the bucket and the writer's session.
+In `changes`, the shard plan's upload follows the planner invocation's collection and the check, so the check reads the files of all three uploads, and the plan is still uploaded wherever the plan step passed.
+Each other workflow's job that uploads passes no cache input to setup-bazel and signs in as no cache role, so it holds none of these values.
+
+`.github/scripts/identity-out.test.sh` holds the cases, with dummy values, over Bazel's own captured cold invocation of `tools/bazelci/testdata` (its `bep.json` with the `--client_env` entries Bazel writes, its compact execution log, its test logs and its disk cache's blobs).

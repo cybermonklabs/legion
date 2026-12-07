@@ -1,15 +1,13 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# Reader decision, real process startup, prefix/auth-path controls and recorder cleanup.
+# Reader decision, real process startup, prefix, auth and HTTPS-path controls, and cleanup.
 harness_test(
     name = "remote_cache_test",
     src = "remote-cache.test.sh",
     data = [
         "remote-cache.sh",
         "testdata/remote-cache_test.go",
-        "//tools/bazelci/cmd/bazel-s3proxy",
     ],
-    env = {"BAZEL_S3PROXY_BIN": "$(rootpath //tools/bazelci/cmd/bazel-s3proxy)"},
     tools = ["go"],
 )
 
