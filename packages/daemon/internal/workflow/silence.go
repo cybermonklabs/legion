@@ -43,10 +43,11 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 // again. Such a worker's architect is told of the silence by the wait notice instead
 // (workerSilentWaiting), once it is past WaitSilenceBound. Every other refusal spends the fact.
 //
-// A silence of an architect's claim is an owner's (ownerSilent): no worker is started for it, and
-// what it can owe is the acceptance of the owner's its issue stands in.
+// A silence of an architect's claim, or of a task's sub-owner's, is an owner's (ownerSilent): no
+// worker is started for it, and what it can owe is the acceptance of the owner's its issue stands
+// in.
 func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
-	if fact.Role == claim.RoleArchitect {
+	if fact.Role == claim.RoleArchitect || fact.Role == claim.RoleSubOwner {
 		return e.ownerSilent(ctx, tx, fact)
 	}
 	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)

@@ -26,6 +26,12 @@ import (
 // top-level notices leave To empty for the delivery-time owner walk. The controller receives no
 // copy. The control is the producers calling notice directly: every part's To is empty,
 // including the worker-died beside a failed claim's held notice.
+//
+// The owner step is the owner-step of the acceptance of the recipient's task (`implementer:work
+// acceptance:owner` at step 2), written by its one writer, tellOwner: a part's names its task's
+// sub-owner, the claim the start of that step names (startAgent), and a task of the top level and
+// the default task with no plan rows name none. Its control is a tellOwner that never sets To,
+// which queues each part's owner-step with To empty, and the part rows fail.
 func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 	t.Parallel()
 	for _, recipient := range []struct {
@@ -41,12 +47,18 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 		{name: "default without plan rows", task: defaultTask, noPlan: true},
 	} {
 		t.Run(recipient.name, func(t *testing.T) {
-			for _, producer := range []string{"review cap", "failed claim", "lost session", "forgotten session"} {
+			for _, producer := range []string{"review cap", "failed claim", "lost session", "forgotten session", "owner step"} {
 				t.Run(producer, func(t *testing.T) {
 					pool := migratedPool(t)
 					engine := stepEngine(nil)
 					stepRoot(t, pool, phase.Implementing)
-					issue := stepChild(t, pool, "LEGION-209", phase.Reviewing, nil)
+					// The owner step stands the recipient at its owner's acceptance; every other
+					// producer acts on its review.
+					at, steps, last := phase.Reviewing, []string{"implementer:work", "reviewer:review"}, claim.Agent("reviewer-2")
+					if producer == "owner step" {
+						at, steps, last = phase.Accepting, []string{"implementer:work", "acceptance:owner"}, ""
+					}
+					issue := stepChild(t, pool, "LEGION-209", at, nil)
 					agent := claim.Agent("reviewer")
 					var to claim.Token
 					if recipient.owner != "" {
@@ -71,7 +83,7 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 						}
 						agent = "reviewer-2"
 						tasks = append(tasks, planTask{id: recipient.task, partOf: recipient.parent,
-							steps: []string{"implementer:work", "reviewer:review"}, agents: []claim.Agent{"implementer-2", agent},
+							steps: steps, agents: []claim.Agent{"implementer-2", last},
 							state: record.TaskRunning, place: stepPlace(2)})
 						seedTasks(t, pool, issue.Key, issue.Generation, tasks...)
 						// The role row belongs to a different running task. A claim's producer must
@@ -117,6 +129,15 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 						}
 						applyRefusingNothing(t, pool, engine, fact)
 						wantNotices = []record.Notice{{Kind: kind, Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to}}
+					case "owner step":
+						onTask(t, pool, engine, issue.Key, recipient.task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							step, ok := ownersAcceptance(s.walk, s.issue)
+							if !ok {
+								return fmt.Errorf("task %s of %s stands at no acceptance of its owner's", s.Task(), s.issue.Key)
+							}
+							return engine.tellOwner(ctx, tx, s.issue, step, 1, "Accept the work of "+s.Task()+".")
+						})
+						wantNotices = []record.Notice{{Kind: record.OwnerStepNotice, Role: "acceptance", Phase: phase.Accepting, To: to}}
 					}
 
 					gotNotices := issueNotices(t, pool, issue.Key)
@@ -181,6 +202,69 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 			})
 		}
 	})
+}
+
+// The readers of an owner's acceptance read the owner of the task whose acceptance the issue
+// stands in, the claim the start of that step names (startAgent): a part's is its task's
+// sub-owner, and a task of the top level's is the issue's own architect. The release of the pod
+// arms the backstop of that owner (AcceptanceOwner, which the daemon's armOwnerBackstop reads), and
+// the failure of the issue's own architect while a part stands at its acceptance starts no
+// architect (restartFailedOwner answers ownerElsewhere), since that architect owns no acceptance
+// there, where at a task of the top level it starts the architect again at once.
+//
+// The control is each reader reading the issue's own architect (record.OwnerClaim of no one task):
+// AcceptanceOwner answers the architect for the part, and the failure queues the architect's start
+// at the part's acceptance, and the part's rows fail.
+func TestTheReadersOfAnAcceptanceReadTheOwnerOfItsTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, task, parent string
+		owner              claim.Agent
+		restart            ownerRestart
+	}{
+		{name: "a part", task: "f1", parent: "f", owner: "sub-owner-f", restart: ownerElsewhere},
+		{name: "a task of the top level", task: "top", restart: ownerRestarted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			stepRoot(t, pool, phase.Implementing)
+			issue := stepChild(t, pool, "LEGION-209", phase.Accepting, nil)
+			seedTasks(t, pool, issue.Key, issue.Generation,
+				planTask{id: "f", owner: "architect", state: record.TaskWaiting},
+				planTask{id: tc.task, partOf: tc.parent, steps: []string{"implementer:work", "acceptance:owner"},
+					agents: []claim.Agent{"implementer", ""}, state: record.TaskRunning, place: stepPlace(2)})
+			want := claim.Token(treeRoleToken(t, issue.Key, claim.RoleArchitect))
+			if tc.owner != "" {
+				want = agentClaim(t, issue.Key, tc.owner)
+			}
+			var restart ownerRestart
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				stored, err := engine.store.Issue(ctx, tx, issue.Key)
+				if err != nil || stored == nil {
+					return fmt.Errorf("read %s: %v", issue.Key, err)
+				}
+				owner, owns, err := AcceptanceOwner(ctx, engine.store, tx, *stored)
+				if err != nil {
+					return err
+				}
+				if !owns || owner != want {
+					t.Errorf("the owner of the acceptance of task %s of %s = %q (%t), want %s", tc.task, issue.Key, owner, owns, want)
+				}
+				restart, err = engine.restartFailedOwner(ctx, tx, *stored)
+				return err
+			})
+			wantStarts := 0
+			if tc.restart == ownerRestarted {
+				wantStarts = 1
+			}
+			if starts := roleStartsOf(t, pool, issue.Key, claim.RoleArchitect); restart != tc.restart || len(starts) != wantStarts {
+				t.Errorf("the restart of the failed architect of %s at the acceptance of task %s = %d with the architect starts %+v, want %d with %d",
+					issue.Key, tc.task, restart, starts, tc.restart, wantStarts)
+			}
+		})
+	}
 }
 
 // issueNotices is each notice the outbox of key holds, in the order written.

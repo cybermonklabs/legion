@@ -257,13 +257,16 @@ func (r *acceptanceRig) told() (told, wakes int) {
 // its acceptance, past the bound too, keyed on that run: the real sweep (tellSilentPhaseWorkers),
 // on a clock moved past the bound, mints one fact naming LEGION-1's architect, and none for
 // LEGION-2's, whose issue holds no open run, or LEGION-4's, whose own session says it waits on
-// background work. The same sweep before the bound has passed mints none for the owner. A later
+// background work. The claim of a task's sub-owner is an owner too: LEGION-6's sub-owner of f,
+// idle over the open run of its issue, gets an owner's silence that names its claim, and no
+// worker's. The same sweep before the bound has passed mints none for an owner. A later
 // run of LEGION-1's acceptance, with the owner still silent, is a fact under another id. A phase
 // worker's silence is minted as before.
 //
-// The control: tellSilentPhaseWorkers with its append of a silent architect to the owners dropped,
+// The controls: tellSilentPhaseWorkers with its append of a silent architect to the owners dropped,
 // and the architect branch's continue kept, skips every architect's claim and mints the tester's
-// fact alone.
+// fact alone; with its owner branch for the architect alone, the sub-owner's silence is minted as
+// a worker's, and its owner's fact is missing.
 func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -273,11 +276,14 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	}
 	background := idle("LEGION-4", claim.RoleArchitect)
 	background.ActivityBackground = true
-	claims := []supervise.Claim{idle("LEGION-1", claim.RoleArchitect), idle("LEGION-2", claim.RoleArchitect), background, idle("LEGION-5", claim.RoleTester)}
+	subOwner := supervise.Claim{Token: agentClaimToken(t, "LEGION-6", "sub-owner-f"), Issue: "LEGION-6", Role: claim.RoleSubOwner,
+		Generation: 4, State: supervise.StateIdle, Step: supervise.StepRecord{At: start.Add(-time.Hour)}}
+	claims := []supervise.Claim{idle("LEGION-1", claim.RoleArchitect), idle("LEGION-2", claim.RoleArchitect), background, idle("LEGION-5", claim.RoleTester), subOwner}
 	acceptance := record.StepPlace{Task: "default", Kind: "step", Place: 5}
 	runs := map[string]record.IssueStepRun{
 		"LEGION-1": {Issue: "LEGION-1", Place: acceptance, StepStart: record.StepStart{Starts: 1, StartedAt: start, Run: record.RunOpen}},
 		"LEGION-4": {Issue: "LEGION-4", Place: acceptance, StepStart: record.StepStart{Starts: 1, StartedAt: start, Run: record.RunOpen}},
+		"LEGION-6": {Issue: "LEGION-6", Place: record.StepPlace{Task: "f1", Kind: "step", Place: 2}, StepStart: record.StepStart{Starts: 1, StartedAt: start, Run: record.RunOpen}},
 	}
 	clock := &heldClock{at: start.Add(ownerBound / 2)}
 	var minted []sweptFact
@@ -302,7 +308,7 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	ownerFacts := func() []sweptFact {
 		var owners []sweptFact
 		for _, fact := range minted {
-			if silent, ok := fact.Fact.(intake.WorkerSilent); ok && silent.Role == claim.RoleArchitect {
+			if silent, ok := fact.Fact.(intake.WorkerSilent); ok && (silent.Role == claim.RoleArchitect || silent.Role == claim.RoleSubOwner) {
 				owners = append(owners, fact)
 			}
 		}
@@ -319,9 +325,11 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	s.tellSilentPhaseWorkers(context.Background(), claims)
 	owner := claims[0]
 	want := sweptFact{ID: ownerSilentEventID(owner.Token, owner.Generation, workflow.OwnerSilentSince(owner.Step.At, runs["LEGION-1"]), runs["LEGION-1"]),
-		Fact: intake.WorkerSilent{Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: owner.ServingRun(), LastStep: owner.Step.At, Bound: ownerBound}}
-	if owners := ownerFacts(); len(owners) != 1 || owners[0] != want {
-		t.Fatalf("the sweep past the bound minted the owners' silences %+v, want LEGION-1's alone, %+v", owners, want)
+		Fact: intake.WorkerSilent{Issue: "LEGION-1", Role: claim.RoleArchitect, Claim: owner.Token, Generation: owner.ServingRun(), LastStep: owner.Step.At, Bound: ownerBound}}
+	wantSubOwner := sweptFact{ID: ownerSilentEventID(subOwner.Token, subOwner.Generation, workflow.OwnerSilentSince(subOwner.Step.At, runs["LEGION-6"]), runs["LEGION-6"]),
+		Fact: intake.WorkerSilent{Issue: "LEGION-6", Role: claim.RoleSubOwner, Claim: subOwner.Token, Generation: subOwner.ServingRun(), LastStep: subOwner.Step.At, Bound: ownerBound}}
+	if owners := ownerFacts(); !slices.Equal(owners, []sweptFact{want, wantSubOwner}) {
+		t.Fatalf("the sweep past the bound minted the owners' silences %+v, want LEGION-1's and LEGION-6's sub-owner's, %+v and %+v", owners, want, wantSubOwner)
 	}
 	if !slices.ContainsFunc(minted, func(fact sweptFact) bool {
 		silent, ok := fact.Fact.(intake.WorkerSilent)
@@ -335,8 +343,8 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	runs["LEGION-1"] = later
 	minted = nil
 	s.tellSilentPhaseWorkers(context.Background(), claims)
-	if owners := ownerFacts(); len(owners) != 1 || owners[0].ID == want.ID {
-		t.Fatalf("the sweep over a later run of LEGION-1's acceptance minted %+v, want one owner's silence under another id than %s", owners, want.ID)
+	if owners := ownerFacts(); len(owners) != 2 || owners[0].ID == want.ID || owners[1] != wantSubOwner {
+		t.Fatalf("the sweep over a later run of LEGION-1's acceptance minted %+v, want one owner's silence of LEGION-1 under another id than %s, and the sub-owner's as before", owners, want.ID)
 	}
 }
 

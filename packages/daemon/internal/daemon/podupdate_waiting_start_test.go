@@ -13,6 +13,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -479,5 +480,19 @@ func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testi
 	}
 	if c.UpdateRound != podUpdateRound || runtime.Breaks(c.UpdateReasons) {
 		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over drift that only drains", c.UpdateRound, c.UpdateReasons, podUpdateRound)
+	}
+}
+
+// The boot reading by the issue (bootIssuePodDrift) asks the pod for the role of each claim of the
+// issue, and a task's sub-owner gives none: no pod is built with a launcher of the role sub-owner,
+// so asking it would find every pod lacking it and keep a round over the pod going while any
+// sub-owner's claim stands. Its slot is the plan's, which the same reading asks (planSlotsDrift).
+// The control is groupRoles taking each claim's role as it is, under which the role sub-owner is
+// asked and this test fails.
+func TestTheBootReadingByIssueAsksNoRoleOfASubOwnersClaim(t *testing.T) {
+	t.Parallel()
+	group := []supervise.Claim{{Role: claim.RoleImplementer}, {Role: claim.RoleSubOwner}, {Role: claim.RoleReviewer}, {Role: claim.RoleSubOwner}}
+	if got, want := groupRoles(group), []claim.Role{claim.RoleImplementer, claim.RoleReviewer}; !slices.Equal(got, want) {
+		t.Errorf("the roles the boot reading asks of %+v = %v, want %v", group, got, want)
 	}
 }

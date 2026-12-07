@@ -201,8 +201,9 @@ type Store interface {
 	Claims(ctx context.Context) ([]supervise.Claim, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with the role of its first step: every step of the issue's generation but the owner's,
-	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
-	// project's record, have none.
+	// whose agent holds no name on the issue, and the sub-owner of each task whose block names an
+	// owner (plan.SubOwnerAgent), which works no step and carries its claim's role,
+	// claim.RoleSubOwner. An issue with no plan rows, and one of another project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 }
 

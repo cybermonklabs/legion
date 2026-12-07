@@ -623,9 +623,10 @@ const testerVerdictLabel = "Tester's verdict"
 // architect is already started — admission starts a root's with its tree and a child's own starts
 // with the child's first phase (StartFirstPhase). They start the step the issue stands in, which
 // no worker's start begins (startStandingStep): accepting's step, and nothing for admitted, which
-// runs none (stepAt). The start of the owner's acceptance tells its owner, the issue's own
-// architect, the step as one owner-step with the task told composes (tellOwnersAcceptance), so
-// accepting is told the whole task a worker's start is given.
+// runs none (stepAt). The start of the owner's acceptance tells its owner, the owner of its task
+// (the issue's own architect, and for a part its task's sub-owner), the step as one owner-step with
+// the task told composes (tellOwnersAcceptance), so accepting is told the whole task a worker's
+// start is given.
 //
 // Every phase start of a child, the move into accepting among them, first starts the child's own
 // architect again when its claim has failed (reviveArchitect). This function is the one place in

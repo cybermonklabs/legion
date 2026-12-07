@@ -527,11 +527,17 @@ func (l PodLack) Names(slot claim.Agent, role claim.Role) string {
 // PodLacks is PodLack for a pod whose lacks answers, for a name, whether it was built without it
 // (the sandbox runtime's lackedRoles over builtRoles of the live pod's spec): the slot of the
 // claim's agent (claim.Token.Slot) and the role of its step. An empty slot, a token that names no
-// agent, asks the role alone. It is the one decision of what a pod lacks: the outbox's start waits
-// on it before it creates a claim, and the Sandbox runtime refuses a launch into a kept pod on it,
-// each naming what it answers.
+// agent, asks the role alone. The claim of a task's sub-owner (claim.RoleSubOwner) asks its slot
+// alone: it works no step, and no pod is built with a launcher of the role sub-owner, only with the
+// slot of each sub-owner of its plan (the sandbox runtime's issueSlots over Store.PlanAgents), so
+// asking the role would hold its start through every update round. It is the one decision of what
+// a pod lacks: the outbox's start waits on it before it creates a claim, and the Sandbox runtime
+// refuses a launch into a kept pod on it, each naming what it answers.
 func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) PodLack {
-	l := PodLack{Role: lacks(role)}
+	var l PodLack
+	if role != claim.RoleSubOwner {
+		l.Role = lacks(role)
+	}
 	if claim.Role(slot) != role {
 		l.Slot = slot != "" && lacks(claim.Role(slot))
 	}

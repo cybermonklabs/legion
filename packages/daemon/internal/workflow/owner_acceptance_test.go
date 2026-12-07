@@ -128,10 +128,13 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 // The same silence again is a duplicate, and a second pass while that notice waits tells nothing.
 // A pass over an architect whose last report explains its wait within that report's bound tells
 // nothing and leaves the fact unspent, and the first pass after that bound tells the acceptance.
-// A run that started within the bound is not told either: its start told it.
+// A run that started within the bound is not told either: its start told it. A silence the sweep
+// names another claim's than the owner's, a task's sub-owner's, tells nothing and spends itself,
+// and the same silence naming the owner's own claim tells the acceptance.
 //
-// The control: workerSilent with its architect branch deleted (silence.go), so it reads an
-// architect's silence as a phase worker's, tells nothing in each case.
+// The controls: workerSilent with its architect branch deleted (silence.go), so it reads an
+// architect's silence as a phase worker's, tells nothing in each case; ownerSilent with its check
+// of the silent claim deleted tells the architect's acceptance on the sub-owner's silence.
 func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("the periodic pass tells the acceptance once", func(t *testing.T) {
@@ -185,6 +188,28 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 		applyOwned(t, pool, engineAt(stepClock.Add(owedBound/2)), "owner-silent:1", ownerSilence(root.Key, 1))
 		if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
 			t.Fatalf("the pass within the bound of the acceptance's start told %+v, want nothing", told)
+		}
+	})
+
+	t.Run("a silence of a claim that owns no acceptance standing tells nothing", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		root := acceptingRoot(t, pool)
+		seedIdleOwner(t, pool, root.Key, root.Key, time.Time{})
+		later := engineAt(stepClock.Add(time.Hour))
+		other := ownerSilence(root.Key, 1)
+		other.Role, other.Claim = claim.RoleSubOwner, agentClaim(t, root.Key, "sub-owner-f")
+		if result := applyOwned(t, pool, later, "owner-silent:sub-owner", other); result.Unspent {
+			t.Fatalf("the sub-owner's silence = %+v, want the fact spent", result)
+		}
+		if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
+			t.Fatalf("the sub-owner's silence told %+v, want nothing: the acceptance standing is the architect's", told)
+		}
+		own := ownerSilence(root.Key, 1)
+		own.Claim = claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect))
+		applyOwned(t, pool, later, "owner-silent:architect", own)
+		if told := ownerSteps(t, pool, root.Key); len(told) != 1 {
+			t.Fatalf("the architect's own silence told %+v, want one owner-step", told)
 		}
 	})
 }

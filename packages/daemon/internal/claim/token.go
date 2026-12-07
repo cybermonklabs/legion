@@ -192,8 +192,13 @@ func NewToken(project, issue string, role Role) (Token, error) {
 }
 
 // NamedForRole is the claim a row names beside role: empty for the role's own token, and
-// token otherwise. project is already a ProjectToken.
+// token otherwise. The role of a task's sub-owner (RoleSubOwner) has no token of its own
+// (NewToken refuses it, since each sub-owner is an agent of its own task), so a row of a
+// sub-owner's claim always names it. project is already a ProjectToken.
 func (t Token) NamedForRole(project, issue string, role Role) (Token, error) {
+	if role == RoleSubOwner {
+		return t, nil
+	}
 	own, err := NewToken(project, issue, role)
 	if err != nil || t == own {
 		return "", err

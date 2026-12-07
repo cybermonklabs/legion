@@ -326,8 +326,8 @@ func TestTheStoreOfTheReleaseBeforeTakesTheMigrationOfParts(t *testing.T) {
 		}
 	}
 	const (
-		tasks   = `select to_jsonb(t)::text from plan_tasks t order by issue, generation, task`
-		checks  = `select conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint
+		tasks  = `select to_jsonb(t)::text from plan_tasks t order by issue, generation, task`
+		checks = `select conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint
 			where conrelid in ('plan_tasks'::regclass, 'claims'::regclass, 'phases'::regclass, 'issue_releases'::regclass) and contype = 'c' order by 1`
 		columns = `select column_name || ' ' || data_type || ' ' || coalesce(column_default, '') from information_schema.columns
 			where table_schema = current_schema() and table_name = 'plan_tasks' order by ordinal_position`

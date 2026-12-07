@@ -382,31 +382,47 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 }
 
 // PlanAgents is each agent of the plan in force for issue, by its name, with the role of its first
-// step. The plan in force is the plan_steps rows of the issue's generation. Each step's agent is
-// named by the one rule of a stored step (plan.StoredAgentName): a step of the key owner names no
-// agent, so it is passed over. Steps are read in the order of their task and place, so an agent's
-// role is the role of its first one. The record is the project's own (lower(project) = project).
-// An issue with no plan rows at its generation, or no record, has none.
+// step. The plan in force is the plan_steps and plan_tasks rows of the issue's generation. Each
+// step's agent is named by the one rule of a stored step (plan.StoredAgentName): a step of the key
+// owner names no agent, so it is passed over. Steps are read in the order of their task and place,
+// so an agent's role is the role of its first one. Then each task whose block names an owner
+// (plan_tasks.owner_role) gives the agent of its sub-owner, an agent of its own that works no step
+// (plan.SubOwnerAgent), with the role of a sub-owner's claim (claim.RoleSubOwner), in task id
+// order, so the issue's pod has the slot that sub-owner's start runs in. A name already taken keeps
+// its first role; no role of a deployment or of a plan takes a sub-owner's name. The record is the
+// project's own (lower(project) = project). An issue with no plan rows at its generation, or no
+// record, has none.
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
-		rows, err := tx.Query(ctx, `select s.role, s.agent_key, s.agent
-			from plan_steps s join issues i on i.key = s.issue and i.generation = s.generation
-			where i.key = $2 and lower(i.project) = $1
-			order by s.task, s.position`, project, issue)
+		// One statement reads both kinds of agent in the order their names are taken: every step,
+		// then every task with an owner (sub_owner false sorts first).
+		rows, err := tx.Query(ctx, `select s.task as task, s.position as place, s.role, s.agent_key, s.agent, false as sub_owner
+				from plan_steps s join issues i on i.key = s.issue and i.generation = s.generation
+				where i.key = $2 and lower(i.project) = $1
+			union all
+			select t.task, 0, '', '', '', true
+				from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+				where i.key = $2 and lower(i.project) = $1 and t.owner_role <> ''
+			order by sub_owner, task, place`, project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		defer rows.Close()
 		agents := map[claim.Agent]claim.Role{}
 		for rows.Next() {
-			var role, key, stored string
-			if err := rows.Scan(&role, &key, &stored); err != nil {
+			var task, role, key, stored string
+			var place int
+			var subOwner bool
+			if err := rows.Scan(&task, &place, &role, &key, &stored, &subOwner); err != nil {
 				return nil, fmt.Errorf("%s: %w", what, err)
 			}
-			name := plan.StoredAgentName(key, claim.Agent(stored))
+			name, first := plan.StoredAgentName(key, claim.Agent(stored)), claim.Role(role)
+			if subOwner {
+				name, first = plan.SubOwnerAgent(task), claim.RoleSubOwner
+			}
 			if _, named := agents[name]; name != "" && !named {
-				agents[name] = claim.Role(role)
+				agents[name] = first
 			}
 		}
 		if err := rows.Err(); err != nil {

@@ -3049,10 +3049,17 @@ func (s *supervision) sweepEnded(issue, round string) bool {
 	return s.podUpdateEnded[issue] == round
 }
 
-// groupRoles is the role of each claim of group, in its order.
+// groupRoles is the role of each claim of group, in its order, that a pod is built with. The claim
+// of a task's sub-owner (claim.RoleSubOwner) gives none: no pod is built with a launcher of that
+// role, and the slot the sub-owner runs in is the plan's (planSlotsDrift over Store.PlanAgents), as
+// its start asks the slot alone (runtime.PodLacks). Reading the role would find every pod lacking
+// it, and keep the round over the pod going until no sub-owner's claim remains.
 func groupRoles(group []supervise.Claim) []claim.Role {
 	roles := make([]claim.Role, 0, len(group))
 	for _, c := range group {
+		if c.Role == claim.RoleSubOwner {
+			continue
+		}
 		roles = append(roles, c.Role)
 	}
 	return roles

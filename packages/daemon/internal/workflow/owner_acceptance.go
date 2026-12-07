@@ -21,7 +21,10 @@ import (
 // issue's own architect (record.OwnerClaim) accepts the issue with sign_off or moves it back with
 // request_backward_move, and no worker runs it. Its start tells that architect the step once, as
 // the notice owner-step (tellOwnersAcceptance), beside the reviewer's phase-finished, and so does
-// a parent's return from awaiting_children to its acceptance (ReturnFromChildren).
+// a parent's return from awaiting_children to its acceptance (ReturnFromChildren). The owner of
+// the acceptance of a part is its task's sub-owner (record.OwnerClaim over the part's task), which
+// the owner-step names (record.Notice.To) and each reader below reads for the task it acts for
+// (acceptanceOwner); no plan with a part passes register_plan yet (plan.Supported).
 //
 // One notice can reach no turn: it can be dropped, refused at its publish, or delivered to an
 // agent that died or lost its session before it read it, and the release of the owner's pod then
@@ -65,6 +68,37 @@ func ownersAcceptance(w Walk, issue record.Issue) (standing, bool) {
 	return step, true
 }
 
+// acceptanceOwner is the owner of the acceptance s stands at, the owner of s's task by the one
+// rule (record.OwnerClaim over s's plan and task): the issue's own architect for a task of the top
+// level and for a run with no plan rows, and for a part its task's sub-owner. It is the claim the
+// start of the step names (startAgent) and the owner-step reaches (tellOwner), and each reader here
+// that weighs a claim against the owner of an acceptance reads it for the scope it acts for.
+func acceptanceOwner(s TaskScope) (claim.Token, error) {
+	return record.OwnerClaim(s.issue, s.plan, s.Task())
+}
+
+// AcceptanceOwner is the owner of the acceptance issue stands in, as store holds the plan of its
+// run in tx (acceptanceOwner): the owner of the task that stands where issue stands
+// (standingScopeOn), whose acceptance the fire of the owner's backstop tells (ownerBackstopFired,
+// owedOwnersStep). The release of an issue's pod arms that owner's backstop (internal/daemon's
+// armOwnerBackstop). owns is false where that owner's claim spells no token, as each reader here
+// reads it.
+func AcceptanceOwner(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (claim.Token, bool, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return "", false, err
+	}
+	s, err := standingScopeOn(issue, stored)
+	if err != nil {
+		return "", false, err
+	}
+	owner, err := acceptanceOwner(s)
+	if err != nil {
+		return "", false, nil
+	}
+	return owner, true, nil
+}
+
 // tellOwnersAcceptance tells the owner of issue its acceptance at the start of the step's run,
 // the move into accepting or a parent's return from awaiting_children to it (start): one
 // owner-step with the run the start just counted and told(at), the whole task the agent of the
@@ -89,18 +123,20 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 }
 
 // tellOwner queues the one notice owner-step of step, the owner's acceptance of issue, to the
-// owner (record.OwnerStepNotice): the step's role, the phase the issue stands in, task, the text
-// the owner is told to work, as its Reason, and the run it tells, the step's place and starts, the
-// count of starts that began its run (record.Notice.OwnerStep), which the daemon's executor holds
-// the notice to, so a notice of a run that ended is never delivered. A later version of the plan
-// can change the text of the task's block while the notice waits, so the executor publishes the
-// Reason with the text the plan in force gives at the publish in its owners part (WithTaskText,
-// the daemon's deliverNotice), as the daemon's send of a held task does. It is the one writer of
-// the notice.
+// owner of step's task (noticeOwner): a part's names its task's sub-owner (record.Notice.To), the
+// claim the start of the step names (startAgent), and a task of the top level and a run with no
+// plan rows name none, so the daemon sends it to the issue's own architect (its noticeRecipient).
+// It holds the step's role, the phase the issue stands in, task, the text the owner is told to
+// work, as its Reason, and the run it tells, the step's place and starts, the count of starts that
+// began its run (record.Notice.OwnerStep), which the daemon's executor holds the notice to, so a
+// notice of a run that ended is never delivered. A later version of the plan can change the text
+// of the task's block while the notice waits, so the executor publishes the Reason with the text
+// the plan in force gives at the publish in its owners part (WithTaskText, the daemon's
+// deliverNotice), as the daemon's send of a held task does. It is the one writer of the notice.
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
 	run := stepRun(step.place, starts)
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: issue.Phase,
-		Reason: task, OwnerStep: &run})
+	return e.noticeOwner(ctx, tx, issue, step.place.Task, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role),
+		Phase: issue.Phase, Reason: task, OwnerStep: &run})
 }
 
 // stepRun is the run of place begun by its count of starts, as an owner-step notice names it
@@ -111,11 +147,13 @@ func stepRun(place record.StepPlace, starts int64) record.NoticeStep {
 }
 
 // owedStep is the owner's acceptance an issue stands in whose run started and has not ended
-// (owedOwnersStep): the step, its open run and the task a resumed agent of the step is told.
+// (owedOwnersStep): the scope of the task it is of, whose owner is the acceptance's
+// (acceptanceOwner), the step, its open run and the task a resumed agent of the step is told.
 type owedStep struct {
-	step standing
-	run  record.IssueStepRun
-	task string
+	scope TaskScope
+	step  standing
+	run   record.IssueStepRun
+	task  string
 }
 
 // owedOwnersStep is the owner's acceptance issue stands in (ownersAcceptance) whose run started at
@@ -137,8 +175,14 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return owedStep{}, false, err
 	}
-	w := s.walk
-	step, ok := ownersAcceptance(w, issue)
+	return e.owedOwnersStepOn(ctx, tx, issue, s)
+}
+
+// owedOwnersStepOn is owedOwnersStep of issue, an issue in the workflow, on s, the scope of the
+// task that stands where issue stands (standingScope), which the caller read: the periodic pass
+// reads the owner of s before it asks what is owed (ownerSilent).
+func (e *Engine) owedOwnersStepOn(ctx context.Context, tx pgx.Tx, issue record.Issue, s TaskScope) (owedStep, bool, error) {
+	step, ok := ownersAcceptance(s.walk, issue)
 	if !ok {
 		return owedStep{}, false, nil
 	}
@@ -168,14 +212,15 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return owedStep{}, false, err
 	}
-	return owedStep{step: step, run: runs[open], task: task}, true, nil
+	return owedStep{scope: s, step: step, run: runs[open], task: task}, true, nil
 }
 
 // toldThisSession is the one rule of whether an owner-step of the run owed names already reached
-// the owner of issue as its claim is ready now at launch (record.Store.OwnerStepTold, which the
-// outbox writes as the listener takes the notice): published to the session the claim runs in
-// now, whose transcript holds the message, at this launch or at an earlier one this launch
-// resumed. A delivered notice row is deleted, so the step's row is the one record of it.
+// the owner of that acceptance, the owner of the task owed is of (acceptanceOwner), as its claim is
+// ready now at launch (record.Store.OwnerStepTold, which the outbox writes as the listener takes
+// the notice): published to the session the claim runs in now, whose transcript holds the message,
+// at this launch or at an earlier one this launch resumed. A delivered notice row is deleted, so
+// the step's row is the one record of it.
 //
 // The mark names the session the listener forwarded to, and a launch only where the claim the
 // outbox read ran in that session (the daemon's ownerToldMark). A mark that names a session is
@@ -191,7 +236,7 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 	if told.Session == "" {
 		return told.Launch == launch, nil
 	}
-	owner, err := record.OwnerClaim(issue, nil, "")
+	owner, err := acceptanceOwner(owed.scope)
 	if err != nil {
 		return false, nil
 	}
@@ -273,26 +318,39 @@ func OwnerSilentPast(since time.Time, bound time.Duration, now time.Time) bool {
 	return since.IsZero() || bound <= 0 || PastBound(since, bound, now)
 }
 
-// ownerSilent applies one intake.WorkerSilent of an architect's claim (the daemon's
-// tellSilentPhaseWorkers mints one for an architect idle past the silence bound since
-// OwnerSilentSince of the open run of its issue, keyed on that run and that moment): the owner of
-// an acceptance that started and has not ended (owedOwnersStep) is told that acceptance again,
-// once for each such silence. It decides on the record read inside the fact's own transaction, as
-// workerSilent does. The claim is the issue's own architect (record.OwnerClaim), the one the
-// notice goes to: up and between turns, in no update round, with no step after the one the sweep
-// read and no report of its own session explaining its quiet, which leaves the fact unspent as
-// workerSilent leaves it. An owner-step of the run still queued tells nothing (owedOwnersStep), and
-// its end starts the next silence. A silence within SilenceBound over the fact's bound leaves the
-// fact unspent too: the bound of an issue waiting on another is WaitSilenceBound, longer than the
-// one the sweep judged, and a later sweep mints the same fact again, which tells the owner once
-// that bound has passed.
+// ownerSilent applies one intake.WorkerSilent of an owner's claim, an architect's or a task's
+// sub-owner's (the daemon's tellSilentPhaseWorkers mints one for an owner idle past the silence
+// bound since OwnerSilentSince of the open run of its issue, keyed on that run and that moment):
+// the owner of an acceptance that started and has not ended (owedOwnersStep) is told that
+// acceptance again, once for each such silence. It decides on the record read inside the fact's
+// own transaction, as workerSilent does. The claim is the owner of the task whose copy stands
+// where the issue stands (acceptanceOwner over standingScope, the scope it then reads what is
+// owed on), the one the notice goes to: the issue's own architect for a task of the top level and
+// for a run with no plan rows, and a part's sub-owner. A fact of another claim than that owner
+// spends itself and tells nothing, since the silence it weighs is of a claim that owns no
+// acceptance standing now: the
+// sweep names the silent claim (fact.Claim), and a fact minted before it named one is the issue's
+// own architect's. The owner must be up and between turns, in no update round, with no step
+// after the one the sweep read and no report of its own session explaining its quiet, which leaves
+// the fact unspent as workerSilent leaves it. An issue out of the workflow owes nothing. An
+// owner-step of the run still queued tells nothing (owedOwnersStep), and its end starts the next
+// silence. A silence within SilenceBound over the fact's bound leaves the fact unspent too: the
+// bound of an issue waiting on another is WaitSilenceBound, longer than the one the sweep judged,
+// and a later sweep mints the same fact again, which tells the owner once that bound has passed.
 func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerSilent) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil {
+	if err != nil || issue == nil || !record.InWorkflow(*issue) {
 		return intake.Result{}, err
 	}
-	owner, err := record.OwnerClaim(*issue, nil, "")
+	s, err := e.standingScope(ctx, tx, *issue)
 	if err != nil {
+		return intake.Result{}, err
+	}
+	owner, err := acceptanceOwner(s)
+	if err != nil {
+		return intake.Result{}, nil
+	}
+	if _, subOwner := record.SubOwnerOf(owner); fact.Claim != owner && (fact.Claim != "" || subOwner) {
 		return intake.Result{}, nil
 	}
 	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.RoleArchitect)
@@ -308,7 +366,7 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if ReportExplainsQuiet(c.ActivityBackground, c.ActivityNextReminderAt, now) {
 		return intake.Result{Unspent: true}, nil
 	}
-	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
+	owed, ok, err := e.owedOwnersStepOn(ctx, tx, *issue, s)
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
@@ -393,8 +451,9 @@ const (
 	// that stop is how the architect above a child stops an owner that fails at each start; a
 	// root's owner is parked on a person's word, which the controller asks for.
 	ownerStopped
-	// ownerElsewhere is an issue at no acceptance of its owner's: the next phase start of a child
-	// starts its failed architect again (reviveArchitect).
+	// ownerElsewhere is an issue at no acceptance of an owner's, or at the acceptance of a part,
+	// whose owner is its task's sub-owner and no architect: the next phase start of a child starts
+	// its failed architect again (reviveArchitect).
 	ownerElsewhere
 	// ownerRestarted is a start of the owner's claim queued now.
 	ownerRestarted
@@ -403,17 +462,20 @@ const (
 	ownerStartQueued
 )
 
-// restartFailedOwner starts again the owner of issue's acceptance (record.OwnerClaim), a child's
-// own architect or a root's, whose claim failed while issue stands at that acceptance, and answers
-// what it did. It is the one restart of a failed owner: the failure of the claim (claimFailed) and
-// the boot's repair of an owner a release before left failed (ownersAcceptanceRepair) call it. The
-// owner's owner-step waits for its claim, and nothing else starts that claim while the issue waits
-// in accepting, so the daemon starts it again at once, in the caller's transaction. The start is
-// the plain one of an issue's own architect (childArchitectStart), which a start already queued
-// stands for (architectStartQueued); it retries the claim with fresh budgets
-// (supervise.RequestRetry), in the session it recorded, or a fresh one where no store holds it any
-// more. The owner is told its acceptance again when it runs again in a session no owner-step of
-// the step's run reached (claimReady's owedOwnersStep and toldThisSession).
+// restartFailedOwner starts again the owner of issue's acceptance, the owner of the task whose
+// copy stands where issue stands (acceptanceOwner), a child's own architect or a root's, whose
+// claim failed while issue stands at that acceptance, and answers what it did. The owner of a
+// part's acceptance is its task's sub-owner, which this restart does not start: it answers
+// ownerElsewhere, since the architect whose failure asks owns no acceptance there. It is the one
+// restart of a failed owner: the failure of the claim (claimFailed) and the boot's repair of an
+// owner a release before left failed (ownersAcceptanceRepair) call it. The owner's owner-step
+// waits for its claim, and nothing else starts that claim while the issue waits in accepting, so
+// the daemon starts it again at once, in the caller's transaction. The start is the plain one of an
+// issue's own architect (childArchitectStart), which a start already queued stands for
+// (architectStartQueued); it retries the claim with fresh budgets (supervise.RequestRetry), in the
+// session it recorded, or a fresh one where no store holds it any more. The owner is told its
+// acceptance again when it runs again in a session no owner-step of the step's run reached
+// (claimReady's owedOwnersStep and toldThisSession).
 //
 // No count of restarts stops it: the claim reaches failed only after supervise's own attempts, so
 // each restart is one more set of those attempts, and whoever is told of each failure stops an
@@ -438,8 +500,11 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if _, ok := ownersAcceptance(s.walk, issue); !ok {
 		return ownerElsewhere, nil
 	}
-	owner, err := record.OwnerClaim(issue, nil, "")
+	owner, err := acceptanceOwner(s)
 	if err != nil {
+		return ownerElsewhere, nil
+	}
+	if _, subOwner := record.SubOwnerOf(owner); subOwner {
 		return ownerElsewhere, nil
 	}
 	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
@@ -511,18 +576,19 @@ const (
 // (intake.OwnersAcceptanceRepair). It reads each issue of the project in the workflow that stands
 // at its owner's acceptance (ownersAcceptance), outside a lingering tree:
 //
-//   - An open run whose stored agent is not the owner (record.OwnerClaim): the release before
-//     started it under the architect above the issue (its acceptingAgent). That run ends stopped,
-//     and run 2 of the acceptance starts under the owner (startStandingStep, whose start ends the
-//     run its place held), so Dispatch keeps run 1 with the agent it named and its end, and run 2
-//     names the owner. The owner is told run 2 as one owner-step, with the task of the acceptance
-//     (resumeTaskOn). The record is never rewritten in place.
+//   - An open run whose stored agent is not the owner, the owner of the task whose acceptance it is
+//     (acceptanceOwner): the release before started it under the architect above the issue (its
+//     acceptingAgent). That run ends stopped, and run 2 of the acceptance starts under the owner
+//     (startStandingStep, whose start ends the run its place held), so Dispatch keeps run 1 with
+//     the agent it named and its end, and run 2 names the owner. The owner is told run 2 as one
+//     owner-step, with the task of the acceptance (resumeTaskOn). The record is never rewritten in
+//     place.
 //   - An owner whose claim failed with no start of it queued, whatever the acceptance's run: the
 //     release before told the architect above of the failure and started nothing at the
 //     acceptance. The one restart of a failed owner queues a start of the claim
 //     (restartFailedOwner), and the owner is told its acceptance once where its run is open
 //     (tellOwedStep), unless an owner-step of the run is still queued (owedOwnersStep), as run 2's
-//     is where the first repair ran too.
+//     is where the first repair ran too. A part's sub-owner is no owner that restart starts.
 //
 // A second apply finds nothing more to repair: run 2 names the owner, and the start is queued.
 func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
@@ -548,7 +614,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		owner, err := record.OwnerClaim(issue, nil, "")
+		owner, err := acceptanceOwner(s)
 		if err != nil {
 			continue
 		}

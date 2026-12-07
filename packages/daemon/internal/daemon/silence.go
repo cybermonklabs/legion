@@ -106,8 +106,9 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		index  int
 		silent bool
 	}
-	// judged is every claim past the bound, in claim order, but an architect's; silentIssues is
-	// the issue of each silent one, an architect's among them, which the wait mark is read for.
+	// judged is every claim past the bound, in claim order, but an owner's, an architect's or a
+	// task's sub-owner's; silentIssues is the issue of each silent one, an owner's among them,
+	// which the wait mark is read for.
 	var judged []judgedClaim
 	var silentIssues []string
 	var owners []supervise.Claim
@@ -129,7 +130,7 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		if silent {
 			silentIssues = append(silentIssues, c.Issue)
 		}
-		if c.Role == claim.RoleArchitect {
+		if c.Role == claim.RoleArchitect || c.Role == claim.RoleSubOwner {
 			if silent {
 				owners = append(owners, *c)
 			}
@@ -158,12 +159,14 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 	_ = s.applySweepFacts(ctx, facts)
 }
 
-// ownersSilent is the fact of each architect of owners, every one idle past bound since its last
-// step with no report of its own explaining that quiet, whose issue holds a run that started and
-// has not ended, and whose silence over that run is past its bound too (workflow.OwnerSilentSince,
-// workflow.OwnerSilentPast): bound, or workflow.WaitSilenceBound where waiting holds the issue (the
-// issues the daemon records as waiting on another issue). The owner of that run had that bound to
-// answer the run's notice. A failed read mints none and is logged, and the next sweep reads again.
+// ownersSilent is the fact of each owner of owners, an architect or a task's sub-owner, every one
+// idle past bound since its last step with no report of its own explaining that quiet, whose issue
+// holds a run that started and has not ended, and whose silence over that run is past its bound
+// too (workflow.OwnerSilentSince, workflow.OwnerSilentPast): bound, or workflow.WaitSilenceBound
+// where waiting holds the issue (the issues the daemon records as waiting on another issue). The
+// owner of that run had that bound to answer the run's notice. Each fact names its claim, so the
+// handler weighs that claim's silence against the owner of the acceptance the issue stands in
+// (workflow's ownerSilent). A failed read mints none and is logged, and the next sweep reads again.
 func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim, bound time.Duration, now time.Time, waiting map[string]bool) []sweptFact {
 	if len(owners) == 0 || s.openRuns == nil {
 		return nil
@@ -196,7 +199,7 @@ func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim
 		}
 		facts = append(facts, sweptFact{
 			ID: ownerSilentEventID(c.Token, c.Generation, since, run),
-			Fact: intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(),
+			Fact: intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Claim: c.Token, Generation: c.ServingRun(),
 				LastStep: last, Bound: bound},
 		})
 	}
