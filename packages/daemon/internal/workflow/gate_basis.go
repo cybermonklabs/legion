@@ -1299,12 +1299,6 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 		return err
 	}
 	gates = slices.DeleteFunc(gates, func(gate record.DesignGate) bool { return !pendingBasisCue(gate, fact) })
-	if issue, ok := fact.(intake.DispatchIssue); ok && len(gates) != 0 {
-		ended, err := e.endPendingOnLeave(ctx, tx, issue, gates)
-		if err != nil || ended {
-			return err
-		}
-	}
 	return e.eachWaitingRoot(ctx, tx, gates, func(root record.Issue, gate record.DesignGate) error {
 		return e.readBasisLater(ctx, tx, root, gate)
 	})
