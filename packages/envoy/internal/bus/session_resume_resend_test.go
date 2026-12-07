@@ -1,5 +1,3 @@
-//go:build infra8447pending
-
 package bus
 
 import (
@@ -94,7 +92,7 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 	var sent, upAtResend bool
 	run := func(resend bool) {
 		if resend {
-			upAtResend = client.Connected()
+			upAtResend = client.Connection().IsConnected()
 			stage.Store(nil)
 			return
 		}
@@ -254,7 +252,10 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	}
 	stage.Store(&run)
 	floor, err := consumers.Delete(ctx, session, nil)
-	connected, ended, current := client.Connected(), ctx.Err(), client.Connection()
+	// Connected follows the client's callbacks; this row observes nats.go's close before its
+	// callback necessarily runs, so read the connection's own status as connForRequest does.
+	current := client.Connection()
+	connected, ended := current.IsConnected(), ctx.Err()
 	stage.Store(nil)
 	if !sent {
 		t.Fatalf("the delete made no stored send (%d, %v), so no connection closed under its resume record", floor, err)
@@ -284,7 +285,7 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	if !Reconnected(ctx, err) {
 		t.Fatalf("the client did not recover its connection within the row's wait: %v", err)
 	}
-	if !client.Connected() {
+	if !client.Connection().IsConnected() {
 		t.Fatal("Reconnected reported the connection back and the client is not connected")
 	}
 	if closeAgain && client.Connection() == replaced {

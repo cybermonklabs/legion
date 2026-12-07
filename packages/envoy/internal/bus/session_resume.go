@@ -20,6 +20,8 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/id"
 )
 
 // SessionResumeSubjectPrefix begins the listener's resume lane (SessionResumeSubject).
@@ -66,6 +68,12 @@ type SessionResumeRecord struct {
 // identity, on the session's resume lane (SessionResumeSubject), and returns the floor it
 // recorded. The newest record stands, so the write takes no precondition
 // (Client.publishStoredRaw).
+//
+// Each write draws its own Nats-Msg-Id once (id.New), shared by its sends, so a send made again
+// after a closed connection stores no second copy. A later write is a record of its own under a
+// fresh id, even when its body is equal. A lost connection, or a replacement that is down,
+// answers the loss at once on the session consumers' client (withLossAtOnce): the delete deletes
+// nothing, and its caller retries once the connection is back with no lock held (Reconnected).
 //
 // The floor recorded is floor itself unless floor is past the stream's end: above the stream's last
 // sequence, as the stream read this call makes reads it (streamState, whose read begins after this
@@ -118,7 +126,7 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 		err = fault(sessionID)
 	}
 	if err == nil {
-		_, err = s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, nil)
+		_, err = s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, id.New(), nil)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)

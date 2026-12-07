@@ -91,6 +91,22 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			_, err := c.PublishStoredAck(ctx, subject, item, "lost-stored")
 			return err
 		}, true, 1},
+		{"PublishAckWithin reads the duplicate verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_ack_within"), func(ctx context.Context, c *Client, subject string) error {
+			_, err := c.PublishAckWithin(ctx, contracts.Envelope{EventID: "lost-ack-within", Topic: subject, Source: "agent"})
+			return err
+		}, true, 1},
+		{"PublishAckOn reads the duplicate verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_ack_on"), func(ctx context.Context, c *Client, subject string) error {
+			_, err := c.PublishAckOn(ctx, contracts.Envelope{EventID: "lost-ack-on", Topic: subject, Source: "agent"}, true)
+			return err
+		}, true, 1},
+		{"PublishReportingDuplicateWithin reads the duplicate verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_reporting"), func(ctx context.Context, c *Client, subject string) error {
+			_, err := c.PublishReportingDuplicateWithin(ctx, contracts.Envelope{EventID: "lost-reporting", Topic: subject, Source: "agent"})
+			return err
+		}, true, 1},
+		{"PublishRetained reads the duplicate verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_retained"), func(ctx context.Context, c *Client, subject string) error {
+			_, err := c.PublishRetained(ctx, subject, []byte(`{"copy":1}`), "lost-retained")
+			return err
+		}, true, 1},
 		{"a publish under a message id whose caller reads no verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_stored_as"), func(ctx context.Context, c *Client, subject string) error {
 			item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "lost-stored-as"}
 			return c.PublishStoredAs(ctx, subject, item, "lost-stored-as")
@@ -103,11 +119,11 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			return err
 		}, true, 1},
 		{"a raw write under a message id and no precondition", SessionResumeSubject("ses_lost_raw_id"), func(ctx context.Context, c *Client, subject string) error {
-			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), nats.MsgId("lost-raw-id"))
+			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), "lost-raw-id", nil)
 			return err
 		}, false, 1},
 		{"a raw write with no message id and no precondition", SessionResumeSubject("ses_lost_raw"), func(ctx context.Context, c *Client, subject string) error {
-			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), nil)
+			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), "", nil)
 			return err
 		}, true, 1},
 		{"a publish given no message id whose caller reads no verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_no_id"), func(ctx context.Context, c *Client, subject string) error {

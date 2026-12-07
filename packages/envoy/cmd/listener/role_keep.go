@@ -572,13 +572,15 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // as many links as it takes: every listener makes the same chain, because each link is named by
 // the sequence the stream gave. A clustered stream's refusal of an id still in process under
 // another publish (bus.ErrDuplicateInProcess) is published again until the answer names the copy
-// that publish stored (publishPastInProcess). Every other failure, of a publish or of a read, and
-// a chain that runs out of ctx, is a keep that failed.
+// that publish stored (publishPastInProcess). A publish whose answer the connection's loss took
+// may have stored the copy; the bus sends it once (PublishStoredAck). The keep publishes it again
+// under the same id once the connection is back, within ctx (bus.Reconnected), and reads back
+// the copy a duplicate names. Every other failure, of a publish or a read, and a chain that runs
+// out of ctx, is a keep that failed.
 //
-// The copy a duplicate names is a repeat only when no send of this keep under the same id may
-// have stored it: a duplicate that comes back Resent, which answers the bus's resend after a
-// closed connection or a publish made again after an in-process refusal of a send nothing
-// answered (publishPastInProcess), may name the copy this keep's own first send stored.
+// A duplicate is a repeat unless an unanswered send under the same id may have stored the copy
+// (bus.ErrUnacknowledged or publishPastInProcess's Resent) and the copy carries this keep's event
+// id. A different event id belongs to another send, which made this keep's send a duplicate.
 //
 // A new copy's hour counts from its store time, read back at its acknowledged sequence, which is
 // what the walk measures its age against. A read that fails counts it from the listener's clock
@@ -588,28 +590,34 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	subject := bus.KeptRoleSubject(role)
 	first := bus.KeptMsgID(item.DedupeKey, role)
 	msgID := first
+	// ownSend records whether an unanswered send under msgID may have stored this keep's copy,
+	// so a later failure still says maybe stored and a duplicate is read back as possibly its own.
+	ownSend := false
+	fail := func(err error) (keptRoleCopy, error) {
+		if ownSend && !mayHaveStored(err) {
+			err = fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
+		}
+		return keptRoleCopy{}, err
+	}
 	for {
 		published := cfg.now()
 		ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) { return publish(ctx, subject, item, msgID) })
+		ownSend = ownSend || ack.Resent || mayHaveStored(err)
+		if bus.Reconnected(ctx, err) {
+			continue
+		}
 		if err != nil {
-			return keptRoleCopy{}, fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err)
+			return fail(fmt.Errorf("keep the role %s message on its kept lane under %s: %w", role, msgID, err))
 		}
 		if !ack.Duplicate {
 			return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published), sequence: ack.Sequence}, nil
 		}
-		// A duplicate that came back Resent may name the copy a send of this keep under msgID
-		// stored, so a read of it that fails says so, and a copy still inside its hour is this
-		// keep's own rather than a repeat.
 		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
 		if err != nil {
-			err = fmt.Errorf("keep the role %s message under %s: %w", role, msgID, err)
-			if ack.Resent && !mayHaveStored(err) {
-				err = fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
-			}
-			return keptRoleCopy{}, err
+			return fail(fmt.Errorf("keep the role %s message under %s: %w", role, msgID, err))
 		}
 		if inside {
-			held.repeat = !ack.Resent
+			held.repeat = !ownSend || held.item.EventID != item.EventID
 			return held, nil
 		}
 		msgID = first + ":after:" + strconv.FormatUint(ack.Sequence, 10)
