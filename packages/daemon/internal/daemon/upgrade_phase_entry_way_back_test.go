@@ -374,7 +374,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		var found string
 		for _, m := range allMigrations {
 			if strings.HasSuffix(m.Name, suffix) {
-				found, err = migrations.WayBack(m.SQL)
+				found, err = migrations.WayBack(m.Version)
 				if err != nil {
 					t.Fatalf("read the way back of %s: %v", m.Name, err)
 				}
