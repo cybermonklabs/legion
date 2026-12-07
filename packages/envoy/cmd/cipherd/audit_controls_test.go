@@ -81,6 +81,15 @@ var requiredAuditControls = map[string]auditControlDeclaration{
 	"backfill-id-only-generationtie.patch":       {check: "c-legacy-backfill", fail: []string{"backfill-generation-tie-single-walk"}},
 	"backfill-restricted-insert.seed":            {check: "c-legacy-backfill", fail: []string{"backfill-authority"}, pass: []string{"seed-fault-observed"}, seed: "backfill-restricted-insert"},
 	"backfill-deferred-commit.seed":              {check: "c-legacy-backfill", pass: []string{"backfill-batch-atomicity", "seed-fault-observed"}, seed: "backfill-deferred-commit"},
+
+	"generation-plain-snapshot.patch":              {check: "c-generation-lock", fail: []string{"rr-stale-snapshot"}},
+	"generation-cached-generation.patch":           {check: "c-generation-lock", fail: []string{"rc-rotation-race"}},
+	"partition-missing-statement-protection.patch": {check: "c-keep-rows", fail: []string{"every-partition-refuses"}},
+	"partition-reset-sequence.patch":               {check: "c-keep-rows", fail: []string{"sequence-progress"}},
+	"partition-missing-parent-key.seed":            {check: "c-keep-rows", fail: []string{"partition-parent-key"}, pass: []string{"seed-fault-observed"}, seed: "partition-missing-parent-key"},
+	"partition-missing-secondary-index.seed":       {check: "c-keep-rows", fail: []string{"partition-secondary-index"}, pass: []string{"seed-fault-observed"}, seed: "partition-missing-secondary-index"},
+	"architecture-uncovered-notes.seed":            {check: "c-component-file", fail: []string{"coverage"}, pass: []string{"validity", "parse", "seed-fault-observed"}, seed: "architecture-uncovered-notes"},
+	"architecture-invalid-front-matter.seed":       {check: "c-component-file", fail: []string{"validity", "parse"}, pass: []string{"seed-fault-observed"}, seed: "architecture-invalid-front-matter"},
 }
 
 func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {

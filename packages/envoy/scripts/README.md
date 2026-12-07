@@ -4,10 +4,10 @@
 
 Builds the audit, maintenance and advisory-registry runtime inputs once.
 The shared runner uses the same real-process driver for the head and its causal controls.
-Its modes are `build`, `writer`, `judged`, `redaction`, `facts`, `backfill`, `maintenance`, `locks` and `schema`.
+Its modes are `build`, `writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`, `architecture`, `maintenance`, `locks` and `schema`.
 
 Run the full build and real-process scenarios in `broker-multiprocess` CI, not an issue pod.
-Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server.
+Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server for every mode but `architecture`, which needs no database.
 `DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
 All path arguments are absolute.
 
@@ -34,6 +34,14 @@ bash packages/envoy/scripts/audit-check.sh backfill \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/backfill" \
   --previous-broker "$TMPDIR/audit-build/previous/broker"
+bash packages/envoy/scripts/audit-check.sh generation-lock \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/generation-lock"
+bash packages/envoy/scripts/audit-check.sh partitions \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/partitions"
+bash packages/envoy/scripts/audit-check.sh architecture \
+  --binaries "$TMPDIR/audit-build/head" --out "$TMPDIR/audit-evidence/architecture"
 bash packages/envoy/scripts/audit-check.sh maintenance \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance" \
@@ -139,6 +147,38 @@ It takes the same build's release captures as `writer` does, made once per build
 It runs `psql`, `pg_dump` and `pg_restore` in the container `AUDIT_PG_SERVICE_CONTAINER` names, CI's PostgreSQL service, or else from `PATH`; a password goes in their environment, never in an argument.
 Its eight mutants must fail their declared properties.
 The restricted-INSERT seed must fail `backfill-authority`; the deferred-COMMIT seed is a handled fault that must pass `backfill-batch-atomicity` after a real SQLSTATE 23514 at COMMIT.
+
+`generation-lock` (check `c-generation-lock`) runs the real `envoy-broker audit-generation rotate` command against the real `audit_source_generation()` default.
+A READ COMMITTED writer that holds an append when a rotation starts finishes in the predecessor generation, and a real `agent-secrets` request queued behind the rotation appends in the fresh one.
+The rotation waits for its `audit` fence before it locks the registry row.
+A REPEATABLE READ transaction whose snapshot predates a rotation fails with SQLSTATE 40001 and appends no row.
+The catalogs show the default's `FOR SHARE` read of the registry row in a VOLATILE, pinned SECURITY DEFINER function, and the rotation holds the `audit` fence while it waits for that row.
+A retry with the same UUID answers `already-active`, a sealed UUID is refused with exit 4, and neither changes the registry, the generations or the cursors.
+A fence held past the five-second lock bound ends the rotation with exit 3 and changes nothing.
+A release whose `grant.used` append waits on that fence until its request deadline gives the CLI no value, gives back both minted tokens and writes no row; the next release succeeds.
+A plain snapshot read in the default must fail `rr-stale-snapshot`.
+A generation cached outside the insert transaction must fail `rc-rotation-race`.
+
+`partitions` (check `c-keep-rows`) applies the conversion `internal/cipher/store/testdata/audit_partition_by_month.sql` with `psql` under `ON_ERROR_STOP`, once at the default bound and once before an explicit past bound, each to its own database.
+A real broker started before the conversion keeps serving after it, and the request connection it prepared before the conversion survives.
+The driver judges the converted table with the store tests' own oracles (`internal/cipher/store/auditpartitiontest`): every source tuple, the shape, owner and privileges, the parent key `(at, id)`, the secondary indexes on every partition and the id sequence's state and next value.
+The real writer, the grant-log HTTP reader, the backfill command and the exporter then run across history, month, default and later-created partitions, and the verifier finds every source identity in the archive once.
+Every UPDATE, DELETE and TRUNCATE is refused on every relation, a later month whose rows the default holds is refused with nothing changed, and the backfill's frozen facts stay immutable.
+Leaving out one partition's statement protection must fail `every-partition-refuses`, and a sequence reset below the retained ids must fail `sequence-progress`.
+Two seeds run the head broker on a scratch copy of the conversion (`auditpartitiontest.SeededSQL`, which the store tests' controls apply too): one drops the parent's primary key and must fail `partition-parent-key`, and one drops the parent's `request_id` index and must fail `partition-secondary-index`.
+Each records `seed-fault-observed` from the converted catalogs.
+
+`architecture` (check `c-component-file`) checks two surfaces apart.
+The unchanged `architecture-check` binary judges the note set's validity.
+Its package's test binary runs the coverage helper `TestNotesCoverPackagesChild` through `go tool test2json`, so no broker package imports the notes parser.
+A front-matter path covers a package directory only when it equals that directory or is its ancestor at a slash: no glob expands, a backslash is no separator, and a file path covers no package.
+A full `build` makes both binaries from the head and lists the inventory with `go list` (`GOWORK=off`) as directories relative to the source root.
+The head manifest's `architecture` object records both binaries, the `go list` patterns, the inventory, the driver and the control manifest, so the scenario takes only `--binaries` and `--out`.
+It needs no database, `BASELINE_SHA` or previous broker.
+The script requires the helper's own pass event; a skip, a package pass or a missing event is UNKNOWN, and so is a run that judged no package.
+The uncovered-notes seed removes from a scratch copy of the notes every path that covers `internal/cipher/audit` or `internal/cipher/auditexport`, and must fail `coverage` while the checker still passes.
+The invalid-front-matter seed adds an unknown key to the front matter of a note that covers them, and must fail `validity` and `parse` before any coverage claim.
+Each seed records `seed-fault-observed` from the scratch notes on disk and from the checker's and the helper's own output.
 
 `maintenance` proves preserved migration history, bigint/timestamp order, interruption and INVALID-index repair.
 It holds a concurrent build beyond 300 seconds while the pinned previous broker serves within its existing startup bound.

@@ -4454,14 +4454,16 @@ harness's separately pinned previous-serving image.
 Before the tagged run, this job checks the shared parser and calls `audit-check.sh build` once,
 with `--integration-base` set to the same `BASELINE_SHA`.
 That build makes the head broker, client, driver and source-invariant test, the integration-base
-broker and client, and a broker for each code mutant under `testdata/audit-mutants`.
+broker and client, the unchanged architecture checker and its test binary with the `go list`
+package inventory the architecture scenario judges, and a broker for each code mutant under
+`testdata/audit-mutants`.
 It extracts the pinned previous-serving image's binaries when the runner's container runtime can
 pull that image; a seeded fault under `testdata/audit-seeds` runs the unchanged head broker.
 The normal tagged discovery still chooses the tests, and the step then requires a pass event from
-each of the seven audit entry points.
-`writer`, `judged`, `redaction`, `facts`, `maintenance`, `locks` and `schema` use the same
-event/property/control runner and retain each mutant's own source and binary identity through
-`AUDIT_SOURCE_ROOT`.
+each of the eleven audit entry points.
+`writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`,
+`architecture`, `maintenance`, `locks` and `schema` use the same event/property/control runner
+and retain each mutant's own source and binary identity through `AUDIT_SOURCE_ROOT`.
 The result-writer target observes uncertain-unlock backend disposal before the command's
 deferred `Store.Close`; the relay suppresses rows without closing its transport.
 An always-run upload keeps safe evidence, and explicit named terminal-event checks refuse
@@ -4469,8 +4471,9 @@ a missing or skipped runtime entry point.
 The job's bound is 60 minutes and the tagged step's `-timeout` is 45 minutes, raised from 30 and 20:
 the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
 once for the old-boot control, and runs the scenario again for each of its controls.
-The head broker and client, control brokers, integration-base broker and client, copied maintenance
-brokers, archived lock/schema baseline broker, storetest bootstraps and copied-source test targets use `-trimpath`.
+The head broker and client, control brokers, integration-base broker and client, the architecture
+checker and its test binary, copied maintenance brokers, archived lock/schema baseline broker,
+storetest bootstraps and copied-source test targets use `-trimpath`.
 With matching Go toolchain, flags and environment, those builds reuse unchanged packages across source paths.
 The audit driver keeps ordinary `go test -c -tags multiprocess` flags, without `-trimpath`, to match gotestsum's compile flags.
 The source-invariant test is also built without `-trimpath`.

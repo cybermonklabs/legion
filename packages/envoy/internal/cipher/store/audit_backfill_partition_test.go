@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/auditpartitiontest"
 )
 
 // TestBackfillBreaksAGenerationTieAtAPageBoundary: on the month-partitioned form
@@ -24,8 +25,7 @@ import (
 // would pass over the second row and need a second walk to find it.
 func TestBackfillBreaksAGenerationTieAtAPageBoundary(t *testing.T) {
 	ctx := t.Context()
-	databaseURL := expandedURL(t)
-	mustConvert(t, databaseURL, conversionSQL(t))
+	databaseURL := auditpartitiontest.ConvertedURL(t)
 	trace := &store.BackfillTrace{}
 	st, err := store.Open(ctx, databaseURL, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
 	if err != nil {

@@ -1,0 +1,7 @@
+# architecture-uncovered-notes: TestAuditRuntimeArchitecture copies the head's .dispatch/architecture and removes every front-matter path that covers internal/cipher/audit or internal/cipher/auditexport, packages/envoy in envoy.md among them. Every note, parent and depends_on stays, so the unchanged checker still passes. The coverage helper must fail and name both packages.
+# check: c-component-file
+# seed: architecture-uncovered-notes
+# must fail: coverage
+# must pass: validity
+# must pass: parse
+# must pass: seed-fault-observed

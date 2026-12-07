@@ -266,6 +266,7 @@ packages/envoy:
       - internal/cipher/groups
       - internal/cipher/reread
       - internal/cipher/store/storetest
+      - internal/cipher/store/auditpartitiontest
       - internal/cipher/config
       - internal/cipher/answer
       - internal/cipher/projectaccess

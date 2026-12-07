@@ -142,7 +142,8 @@ func auditScriptsDir(t *testing.T) string {
 
 func runAuditScenario(t *testing.T, mode string) {
 	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" && os.Getenv("DEV_BROKER_POSTGRES_URL") == "" {
+	// architecture runs the architecture checker and its coverage helper over note files alone.
+	if mode != "architecture" && os.Getenv(storetest.DatabaseURLEnv) == "" && os.Getenv("DEV_BROKER_POSTGRES_URL") == "" {
 		t.Fatalf("audit %s requires %s; missing runtime proof cannot skip", mode, storetest.DatabaseURLEnv)
 	}
 	scripts := auditScriptsDir(t)

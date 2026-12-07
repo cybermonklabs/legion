@@ -8,10 +8,13 @@ usage() {
 	cat <<'EOF'
 usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-only]
                            [--integration-base SHA]
-       audit-check.sh maintenance|locks|schema|judged|writer|redaction|facts|backfill --binaries DIR --driver FILE --out DIR
+       audit-check.sh maintenance|locks|schema|judged|writer|redaction|facts|backfill|generation-lock|partitions
+                      --binaries DIR --driver FILE --out DIR
                       [--control-manifest FILE] [--previous-broker FILE]
                       [--writer-catalog FILE] [--compat-base FILE] [--compat-previous FILE]
                       [--capture-baseline DIR]
+       audit-check.sh architecture --binaries DIR --out DIR
+                      [--driver FILE] [--control-manifest FILE] [--previous-broker FILE]
 
 All paths must be absolute. build emits AUDIT_BINARIES, AUDIT_DRIVER,
 AUDIT_PREVIOUS_BROKER and AUDIT_CONTROLS. BASELINE_SHA independently names the
@@ -28,6 +31,10 @@ explicitly. --capture-baseline is writer's alone: capture-only writer runs the r
 producers without head-only assertions or controls.
 backfill runs psql, pg_dump and pg_restore of the server's PostgreSQL major version:
 inside the container AUDIT_PG_SERVICE_CONTAINER names, or else from PATH.
+architecture needs no database, BASELINE_SHA or previous broker. It runs the unchanged
+architecture-check binary and its test binary's coverage helper, which a full build
+makes from the head with the go list package inventory, and takes the driver and the
+control manifest that the head manifest names when they are not given.
 Exit 0: head properties and causal controls passed; 1: failure; 2: usage; 3: unjudged.
 Full builds, real-process scenarios and controls run in CI, not an issue pod.
 EOF
@@ -160,6 +167,22 @@ build_mode() (
 			go test -p=1 -c -o "$out/driver/audit-source.test" ./internal/cipher/store); then return 1; fi
 		binary_record "$driver" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","go test -p=1 -c","-tags","multiprocess"]' >"$out/driver/manifest.json" || return 1
 		binary_record "$out/driver/audit-source.test" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","go test -p=1 -c","./internal/cipher/store"]' >"$out/driver/source-check.json" || return 1
+		# The architecture scenario's inputs, made once from the head: the unchanged checker, its
+		# package's test binary, which holds the coverage helper TestNotesCoverPackagesChild, and the
+		# go list inventory of the packages this change delivers, added ones included, as
+		# directories relative to the source root.
+		local -a architecture_patterns=(./internal/cipher/... ./cmd/cipher... ./cmd/architecture-check ./internal/gcstest/... ./internal/metrics ./internal/dispatch/files/... ./internal/pgmigrate/... ./internal/cmdtest ./internal/testpg/... ./migrationid)
+		if ! (cd "$module" && go build -p=1 -trimpath -o "$out/head/architecture-check" ./cmd/architecture-check &&
+			go test -p=1 -c -trimpath -o "$out/head/architecture-check.test" ./cmd/architecture-check); then return 1; fi
+		binary_record "$out/head/architecture-check" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","-p=1","-trimpath"]' >"$work/architecture-check.json" || return 1
+		binary_record "$out/head/architecture-check.test" "$source_root" "$head" '["CGO_ENABLED=0","GOWORK=off","GOMAXPROCS=1","go test -p=1 -c","-trimpath"]' >"$work/architecture-helper.json" || return 1
+		printf '%s\n' "${architecture_patterns[@]}" | jq -Rn '[inputs]' >"$work/architecture-patterns.json" || return 1
+		(cd "$module" && go list -f '{{.Dir}}' "${architecture_patterns[@]}") >"$work/architecture-dirs" || return 1
+		jq -Rn --arg root "$source_root/" '[inputs | if startswith($root) then ltrimstr($root) else error("go list named a directory outside the source root: \(.)") end] | sort | unique' \
+			<"$work/architecture-dirs" >"$work/architecture-packages.json" || return 1
+		if ! jq -e '(map(select(. == "packages/envoy/internal/cipher/audit" or . == "packages/envoy/internal/cipher/auditexport")) | length) == 2' "$work/architecture-packages.json" >/dev/null; then
+			echo 'audit-check: the architecture inventory lacks internal/cipher/audit or internal/cipher/auditexport' >&2; return 1
+		fi
 		controls="$out/controls/manifest.json"
 		printf '[]\n' >"$controls"
 		shopt -s nullglob
@@ -227,9 +250,15 @@ build_mode() (
 		# The build owns its release captures (build_capture). A reused --out must not keep another
 		# build's captures.
 		rm -rf -- "$out/captures" && mkdir -p "$out/captures" || return 1
+		# architecture names the driver and the control manifest beside its own inputs, so the
+		# architecture scenario needs only --binaries and --out.
 		jq --slurpfile source_check "$out/driver/source-check.json" --arg catalog "$module/internal/cipher/store/audit_writer_test.go" \
 			--arg base "$base_binaries" --arg previous "$out/previous" --arg captures "$out/captures" \
-			'. + {source_check:$source_check[0],writer:{catalog:$catalog,base_binaries:$base,previous_binaries:$previous,captures:$captures}}' \
+			--slurpfile checker "$work/architecture-check.json" --slurpfile helper "$work/architecture-helper.json" \
+			--slurpfile patterns "$work/architecture-patterns.json" --slurpfile packages "$work/architecture-packages.json" \
+			--slurpfile driver "$out/driver/manifest.json" --arg controls "$controls" \
+			'. + {source_check:$source_check[0],writer:{catalog:$catalog,base_binaries:$base,previous_binaries:$previous,captures:$captures},
+			 architecture:{checker:$checker[0],helper:$helper[0],patterns:$patterns[0],packages:$packages[0],driver:$driver[0],control_manifest:$controls}}' \
 			"$out/head/manifest.json" >"$work/head.json" || return 1
 		mv "$work/head.json" "$out/head/manifest.json" || return 1
 	fi
@@ -247,7 +276,7 @@ run_child() { # <broker> <client> <driver> <label> <out> <source> <test> <proper
 	(cd "$SCRIPT_DIR/../cmd/cipherd" && AUDIT_CHILD=1 AUDIT_BROKER="$broker" AUDIT_AGENT_SECRETS="$client" \
 		AUDIT_EVIDENCE_FILE="$out/evidence.jsonl" AUDIT_LABEL="$label" AUDIT_SCRIPTS="$SCRIPT_DIR" \
 		AUDIT_SOURCE_ROOT="$source" AUDIT_PROPERTIES="$properties" AUDIT_PREVIOUS_BROKER="$previous" \
-		AUDIT_SEED="$seed" \
+		AUDIT_SEED="$seed" AUDIT_ARCHITECTURE_MANIFEST="${architecture_manifest:-}" \
 		AUDIT_WRITER_CATALOG="${catalog:-}" AUDIT_COMPAT_BASE="${compat_base:-}" AUDIT_COMPAT_PREVIOUS="${compat_previous:-}" \
 		AUDIT_SOURCE_CHECK="${source_check:-}" AUDIT_SOURCE_ID="$source_id" AUDIT_CAPTURE_BASELINE="${capture:-}" \
 		AUDIT_CAPTURE_COMMAND="audit-check.sh writer --binaries $(dirname "$broker") --driver $driver --writer-catalog ${catalog:-} --capture-baseline ${capture:-}" \
@@ -333,7 +362,7 @@ fill_capture_slot() { # <release> <release binary directory> <driver> <attempt d
 scenario_mode() {
 	local mode="$1"; shift
 	local binaries="" driver="" controls="" out="" previous="" check test properties
-	local catalog="" compat_base="" compat_previous="" capture="" source_check=""
+	local catalog="" compat_base="" compat_previous="" capture="" source_check="" architecture_manifest=""
 	case "$mode" in
 	maintenance) check=c-maintenance-prerequisite; test=TestAuditRuntimeMaintenancePrerequisite; properties=migration-history,old-boot-during-index,invalid-index-retry,work-pool-capacity-auth,migration-runner-exclusion,migration-runner-idle,migration-runner-backend-disposal ;;
 	locks) check=c-ci-multiprocess; test=TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass; properties=cross-release-lock-exclusion,advisory-try-hold-bounded ;;
@@ -343,6 +372,9 @@ scenario_mode() {
 	redaction) check=c-caller-text; test=TestAuditRuntimeRedaction; properties=redaction-request-reason,redaction-legacy-raw,authority-unchanged,redaction-new-rows,redaction-release-values,redaction-caller-fields,redaction-log-lines,redaction-export,sentinel-across-cuts ;;
 	facts) check=c-frozen-facts; test=TestAuditRuntimeFacts; properties=facts-at-append,facts-unchanged,facts-legacy-null,facts-factless-empty,facts-atomic,facts-expansion-identity,facts-previous-writer,xid-before-clock,facts-reader-contract ;;
 	backfill) check=c-legacy-backfill; test=TestAuditRuntimeBackfill; properties=backfill-projection,backfill-redaction,backfill-winner,backfill-null-eligibility,backfill-rollout-row,backfill-completion,backfill-authority,backfill-cancel,backfill-batch-atomicity,backfill-byte-cut-single-walk,backfill-generation-tie-single-walk,backfill-original-bytes,backfill-archive-v1,backfill-reader-contract,backfill-database-only,backfill-partitioned,backfill-copied-timing ;;
+	generation-lock) check=c-generation-lock; test=TestAuditRuntimeGenerationLock; properties=rc-rotation-race,rr-stale-snapshot,generation-lock-order,generation-rotation-retry,generation-timeout,generation-release-no-value ;;
+	partitions) check=c-keep-rows; test=TestAuditRuntimePartitions; properties=partition-keeps-rows,partition-parent-key,partition-secondary-index,partition-privileges,sequence-progress,every-partition-refuses,partition-runtime-paths,partition-backfill-immutable ;;
+	architecture) check=c-component-file; test=TestAuditRuntimeArchitecture; properties=validity,parse,coverage ;;
 	*) return 2 ;;
 	esac
 	while [[ $# -gt 0 ]]; do
@@ -354,6 +386,15 @@ scenario_mode() {
 		esac
 		shift 2
 	done
+	# architecture's driver reads the checker, the helper and the inventory from the head manifest,
+	# which also names the driver and the control manifest of the same build.
+	if [[ "$mode" == architecture ]]; then
+		need jq && absolute --binaries "$binaries" || return 2
+		architecture_manifest="$binaries/manifest.json"
+		[[ -s "$architecture_manifest" ]] || { echo 'UNKNOWN: head manifest missing'; return 3; }
+		if [[ -z "$driver" ]]; then driver="$(jq -er .architecture.driver.path "$architecture_manifest")" || { echo 'UNKNOWN: the head manifest names no architecture driver'; return 3; }; fi
+		if [[ -z "$controls" ]]; then controls="$(jq -er .architecture.control_manifest "$architecture_manifest")" || { echo 'UNKNOWN: the head manifest names no control manifest'; return 3; }; fi
+	fi
 	absolute --binaries "$binaries" && absolute --driver "$driver" && absolute --out "$out" || return 2
 	[[ -z "$controls" ]] || absolute --control-manifest "$controls" || return 2
 	[[ -z "$previous" ]] || absolute --previous-broker "$previous" || return 2
@@ -369,7 +410,9 @@ scenario_mode() {
 	out="$(cd "$out" && pwd -P)"
 	if [[ -n "${DEV_BROKER_POSTGRES_URL:-}" ]]; then export BROKER_TEST_DATABASE_URL="$DEV_BROKER_POSTGRES_URL"; fi
 	local property head broker client source verdict status failure=0 unknown=0 head_ok=true
-	if [[ ! -s "$binaries/manifest.json" || ! -x "$driver" || -z "${BROKER_TEST_DATABASE_URL:-}" ]]; then echo 'UNKNOWN: manifest, driver or database missing'; return 3; fi
+	if [[ ! -s "$binaries/manifest.json" || ! -x "$driver" ]]; then echo 'UNKNOWN: manifest or driver missing'; return 3; fi
+	# architecture runs the checker and its coverage helper over note files alone.
+	if [[ "$mode" != architecture && -z "${BROKER_TEST_DATABASE_URL:-}" ]]; then echo 'UNKNOWN: database missing'; return 3; fi
 	if [[ "$mode" == locks || "$mode" == schema ]] && [[ -z "${BASELINE_SHA:-}" ]]; then echo 'UNKNOWN: BASELINE_SHA is required for lock/schema comparisons'; return 3; fi
 	head="$(jq -er .head "$binaries/manifest.json")" && broker="$(jq -er .broker.path "$binaries/manifest.json")" && client="$(jq -er .agent_secrets.path "$binaries/manifest.json")" && source="$(jq -er .broker.source_root "$binaries/manifest.json")" || return 3
 	if ! binary_matches "$(jq -c .broker "$binaries/manifest.json")" || ! binary_matches "$(jq -c .agent_secrets "$binaries/manifest.json")" ||
@@ -411,6 +454,13 @@ scenario_mode() {
 		printf '%s: head %s (test=%s)\n' "$status" "$property" "$verdict"
 		case "$status" in FAIL) failure=1; head_ok=false ;; UNKNOWN) unknown=1; head_ok=false ;; esac
 	done
+	# architecture also requires the coverage helper's own exact test to pass: a skip, a package
+	# pass or a missing event is no pass.
+	if [[ "$mode" == architecture ]]; then
+		status="$(test_verdict "$out/head/architecture-helper-events.jsonl" github.com/sjawhar/envoy/cmd/architecture-check TestNotesCoverPackagesChild 2>/dev/null)" || status=unknown
+		if [[ "$status" == pass ]]; then echo 'PASS: head architecture-check TestNotesCoverPackagesChild (test=pass)'
+		else printf 'UNKNOWN: head architecture-check TestNotesCoverPackagesChild (test=%s)\n' "$status"; unknown=1; head_ok=false; fi
+	fi
 	if [[ -n "$capture" ]]; then
 		[[ "$failure" == 0 ]] || return 1
 		[[ "$unknown" == 0 ]] || return 3
@@ -464,6 +514,6 @@ scenario_mode() {
 main() {
 	[[ $# -gt 0 ]] || { usage >&2; return 2; }
 	local mode="$1"; shift
-	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema|judged|writer|redaction|facts|backfill) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
+	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema|judged|writer|redaction|facts|backfill|generation-lock|partitions|architecture) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
 }
 main "$@"

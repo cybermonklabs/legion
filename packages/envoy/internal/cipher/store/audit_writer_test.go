@@ -548,8 +548,9 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 // withhold's write is compared with (requests/grant_readers_test.go), the previous release's
 // own writer, whose rows take the expansion's defaults and no facts (store/audit_facts_test.go),
 // the rows of past, current and future months the partition conversion keeps and routes,
-// which AppendAudit, whose rows take the clock's time, cannot date (store/audit_partition_test.go's
-// insertAuditAt, which store/audit_keep_test.go calls), the rows a restore copies from another
+// which AppendAudit, whose rows take the clock's time, cannot date (insertAuditAt in the shared
+// test-only store/auditpartitiontest/partition.go, which the store's partition tests and the
+// broker's runtime partition driver call), the rows a restore copies from another
 // history with that history's transaction ids (auditexport/export_test.go's copyRows), the
 // rows the projection source reads of shapes no writer produces, a root string detail, JSON null
 // facts and deep and huge values (store/audit_projection_test.go), and the backfill's fixtures:
@@ -564,15 +565,16 @@ var auditTestFixtures = []string{
 	"store/audit_backfill_partition_test.go",
 	"store/audit_backfill_test.go",
 	"store/audit_facts_test.go",
-	"store/audit_partition_test.go",
 	"store/audit_projection_test.go",
+	"store/auditpartitiontest/partition.go",
 	"store/grantlog_test.go",
 }
 
 // TestOnlyTheAuditWriterInsertsIntoAudit scans every Go file of internal/cipher for an INSERT
 // into the audit table: of the production files only store/audit.go, AppendAudit's, may hold
-// one, and must; of the test files exactly those auditTestFixtures lists. The migrations are SQL,
-// not Go, and their historical inserts stay as written.
+// one, and must; of the test files and the test-only partition fixture
+// (store/auditpartitiontest/partition.go) exactly those auditTestFixtures lists. The migrations
+// are SQL, not Go, and their historical inserts stay as written.
 func TestOnlyTheAuditWriterInsertsIntoAudit(t *testing.T) {
 	root := ".."
 	var production, fixtures []string
@@ -592,7 +594,7 @@ func TestOnlyTheAuditWriterInsertsIntoAudit(t *testing.T) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if strings.HasSuffix(rel, "_test.go") {
+		if strings.HasSuffix(rel, "_test.go") || rel == "store/auditpartitiontest/partition.go" {
 			fixtures = append(fixtures, rel)
 		} else {
 			production = append(production, rel)
