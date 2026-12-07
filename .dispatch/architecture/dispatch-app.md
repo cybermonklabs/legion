@@ -1,0 +1,11 @@
+---
+title: Dispatch application assembly
+parent: dispatch-server
+depends_on: {dispatch-lib: build, dispatch-platform: build, dispatch-projects: build, dispatch-identity: build, dispatch-github: build, dispatch-graph: build, dispatch-issues: build, dispatch-documents: build, dispatch-architecture: build, dispatch-priorities: build, dispatch-deploys: build, dispatch-legion: build, dispatch-asks: build, dispatch-posts: build, dispatch-checks: build, dispatch-agents: build, dispatch-search: build, dispatch-going: build, dispatch-usecases: build, dispatch-api: build, dispatch-model: build}
+paths:
+  - packages/envoy/cmd/dispatch
+  - packages/envoy/cmd/dispatch-seed
+  - packages/envoy/internal/dispatch/app
+  - packages/envoy/internal/dispatch/api/apitest
+  - packages/envoy/internal/dispatch/cmd/seed-issue-shape
+---

@@ -1,0 +1,12 @@
+---
+title: Dispatch documents
+parent: dispatch-server
+depends_on: {dispatch-issues: build, dispatch-graph: build, dispatch-projects: build, dispatch-lib: build, dispatch-platform: build}
+paths:
+  - packages/envoy/internal/dispatch/texttrees
+  - packages/envoy/internal/dispatch/texttreefill
+  - packages/envoy/internal/dispatch/specform
+  - packages/envoy/dispatchblocks
+  - packages/envoy/dispatchwire/documents
+  - packages/envoy/dispatchwire/events/documents.go
+---
