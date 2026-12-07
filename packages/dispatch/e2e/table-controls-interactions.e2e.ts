@@ -70,6 +70,7 @@ import { modKey } from "./keyboard-palette";
 import { goOffline } from "./offline-writes";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
+import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
   closeControlPanel,
@@ -2663,7 +2664,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     {
       name: "the search bar's Project",
       reach: async () => {
-        await page.goto("/");
+        await navigateInApp(page, "/");
         await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
         await page.locator("body").focus();
         await page.keyboard.press(`${await modKey(page)}+k`);
@@ -2709,7 +2710,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     {
       name: "an epic's Merge into another epic",
       reach: async () => {
-        await page.goto("/projects/CORE/issues?group=epic");
+        await navigateInApp(page, "/projects/CORE/issues?group=epic");
         await page
           .getByRole("row")
           .filter({ has: page.getByRole("button", { name: /Lease epic/ }) })
@@ -2759,7 +2760,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       // reading view's.
       name: "the Inbox's Hand this question to",
       reach: async () => {
-        await page.goto("/?assignee=everyone");
+        await navigateInApp(page, "/?assignee=everyone");
         await selectRow(page, question);
       },
       trigger: handOn,
@@ -2774,7 +2775,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       // head of its pane draws its Snooze.
       name: "the Inbox's Snooze of a row",
       reach: async () => {
-        await page.goto("/");
+        await navigateInApp(page, "/");
         await expect(inboxRow(page, snoozed.row)).toBeVisible();
         await selectRow(page, snoozed.row);
         await headControls(page);
@@ -2812,7 +2813,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       // its priority.
       name: "the Inbox's Priority of a question",
       reach: async () => {
-        await page.goto("/");
+        await navigateInApp(page, "/");
         await expect(inboxRow(page, prioritized.ask)).toBeVisible();
         await selectRow(page, prioritized.ask);
         await headControls(page);
@@ -2826,7 +2827,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     {
       name: "the Agents composer's Issue",
       reach: async () => {
-        await page.goto("/agents");
+        await navigateInApp(page, "/agents");
         const toggle = agent.locator("[data-agent-toggle]");
         await expect(toggle).toBeVisible();
         if ((await expandedState("the agent row", toggle)) === "shut") await toggle.click();
@@ -2845,7 +2846,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       // The broadcast composer opens with a session ticked for it.
       name: "the Agents page's Delivery mode",
       reach: async () => {
-        await page.goto("/agents");
+        await navigateInApp(page, "/agents");
         await main
           .getByRole("checkbox", { name: /^Select .* for broadcast$/ })
           .first()
@@ -2860,7 +2861,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     {
       name: "the Spec tab's Version",
       reach: async () => {
-        await page.goto(`/issues/${seed.documented}/spec`);
+        await navigateInApp(page, `/issues/${seed.documented}/spec`);
       },
       trigger: version,
       value: shown(version),
@@ -2872,7 +2873,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       // From starts on the older version and To on the newer, so each word picks the other.
       name: "a document page's compare From",
       reach: async () => {
-        await page.goto(notesPage);
+        await navigateInApp(page, notesPage);
         // The editor draws the document's text after the page has drawn the rest, and that text
         // is above the compare: in Firefox at 1440 a press made while it was still to come
         // opened nothing, and the trace's next snapshot held the text the press came before.
@@ -2907,7 +2908,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     {
       name: "the issue header's Assignee",
       reach: async () => {
-        await page.goto(`/issues/${seed.header}`);
+        await navigateInApp(page, `/issues/${seed.header}`);
       },
       trigger: assignee,
       value: shown(assignee),
@@ -2951,7 +2952,11 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       // that they are loading.
       name: "the Settings page's Default assignee of OPS",
       reach: async () => {
-        await page.goto("/settings");
+        // The list before this one leaves the Create issue dialog open, and a route change, unlike
+        // a load, keeps the shell's open dialog: close it first.
+        await page.keyboard.press("Escape");
+        await expect(createIssueDialog).toHaveCount(0);
+        await navigateInApp(page, "/settings");
         await expect(opsDefault).toBeEnabled();
       },
       trigger: opsDefault,
@@ -2961,7 +2966,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: new RegExp(`^${person}$`),
     },
     {
-      // The New project form's, which starts on the viewer, alice, at each load of the page.
+      // The New project form's, which starts on the viewer, alice, at each visit to the page.
       name: "the Settings page's New project Default assignee",
       trigger: newProjectDefault,
       value: shown(newProjectDefault),
@@ -2980,7 +2985,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     {
       name: "the Delivery page's Window",
       reach: async () => {
-        await page.goto(deliveryPage);
+        await navigateInApp(page, deliveryPage);
       },
       trigger: deliveryWindow,
       value: shown(deliveryWindow),
@@ -2992,7 +2997,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       // Read over the fixture's range again, which draws its merges and the list beside them.
       name: "the Delivery page's Color merges by",
       reach: async () => {
-        await page.goto(deliveryPage);
+        await navigateInApp(page, deliveryPage);
       },
       trigger: colorBy,
       value: shown(colorBy),
@@ -3045,10 +3050,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 test("every list of options a reader picks from holds a text box that narrows it, at 1440 and 390 @webkit", async ({
   page,
 }) => {
-  // Sixteen page loads and a dialog at each width, with the lists read between them. Measured in
-  // an issue pod (two cores), with each of the eighteen lists it then read opened three times: the
-  // row took 2.3 min in Chromium (2026-11-17), and 41.9 s in CI's Chromium (full-lane run
-  // 44206548149). Six minutes kept the pod's time under two thirds of the budget then.
+  // Pages after the first are reached by route change (`navigateInApp`), not a load: a load at each
+  // reach spent 40.1 s on WebKit in a two-core issue pod against 24.0 s on Chromium, and with route
+  // changes the row took 119 to 123 s on WebKit and 72 to 73 s on Chromium there.
   test.setTimeout(360_000);
   const seed = await seedPickLists();
   /** The lists the row could not read: no trigger, a trigger that names no list of its own, or
@@ -3096,6 +3100,7 @@ test("every list of options a reader picks from holds a text box that narrows it
     await page.keyboard.press("Escape");
     return undefined;
   };
+  await page.goto("/");
 
   for (const [step, size] of [
     { height: 900, width: 1440 },
@@ -3215,7 +3220,7 @@ test("every list of options a reader picks from holds a text box that narrows it
       step === 0
         ? ["queue", /^#\d+ Cut the review queue$/]
         : ["ledger", /^#\d+ Retire the old ledger$/];
-    await page.goto(`/issues/${seed.header}`);
+    await navigateInApp(page, `/issues/${seed.header}`);
     // Edit priorities and the chips are the Advances row of the header's Details.
     await openIssueDetails(page);
     const header = page.getByTestId("issue-header");
