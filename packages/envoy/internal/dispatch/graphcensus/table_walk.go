@@ -50,16 +50,28 @@ func (r *tableWalkReport[R]) Equal() bool {
 
 // Write prints the census summary and up to reportedDifferences disagreements per direction.
 func (r *tableWalkReport[R]) Write(w io.Writer) {
+	r.writeSides(w)
+	r.writeVerdict(w, r.Differences())
+}
+
+// writeSides prints the census summary and the differences found of each side, which Write
+// follows with the verdict, and PriorityMembersReport.Write with the rows whose fields differ first.
+func (r *tableWalkReport[R]) writeSides(w io.Writer) {
 	fmt.Fprintf(w, "census: %s table=%s walk=%s table_md5=%s walk_md5=%s only_in_table=%s only_in_walk=%s\n",
 		r.table, pgmigrate.Thousands(r.TableCount), pgmigrate.Thousands(r.WalkCount),
 		r.TableDigest, r.WalkDigest,
 		pgmigrate.Thousands(r.OnlyInTable), pgmigrate.Thousands(r.OnlyInWalk))
 	r.writeDifferences(w, "only_in_table", r.OnlyInTable, r.ReportedOnlyInTable)
 	r.writeDifferences(w, "only_in_walk", r.OnlyInWalk, r.ReportedOnlyInWalk)
-	if r.Equal() {
+}
+
+// writeVerdict prints the census's last line: ok where differences is zero, and REFUSED with their
+// count where it is not.
+func (r *tableWalkReport[R]) writeVerdict(w io.Writer, differences int64) {
+	if differences == 0 {
 		fmt.Fprintf(w, "census: %s ok\n", r.table)
 	} else {
-		fmt.Fprintf(w, "census: %s REFUSED (%s difference(s))\n", r.table, pgmigrate.Thousands(r.Differences()))
+		fmt.Fprintf(w, "census: %s REFUSED (%s difference(s))\n", r.table, pgmigrate.Thousands(differences))
 	}
 }
 
@@ -69,12 +81,18 @@ func (r *tableWalkReport[R]) writeDifferences(w io.Writer, side string, total in
 	for _, d := range found {
 		fmt.Fprintf(w, "census: %s %s %s\n", r.table, side, d.censusFields())
 	}
-	if total > int64(len(found)) {
-		fmt.Fprintf(w, "census: %s and %s more %s not printed\n", r.table, pgmigrate.Thousands(total-int64(len(found))), side)
+	r.writeNotPrinted(w, side, total, len(found))
+}
+
+// writeNotPrinted prints how many more of side's total than the printed it does not print, where
+// there are more.
+func (r *tableWalkReport[R]) writeNotPrinted(w io.Writer, side string, total int64, printed int) {
+	if total > int64(printed) {
+		fmt.Fprintf(w, "census: %s and %s more %s not printed\n", r.table, pgmigrate.Thousands(total-int64(printed)), side)
 	}
 }
 
-// The terms of a census's statement that the census itself defines and reads (censusTableWalk),
+// The terms of a census's statement that the census itself defines and reads (censusTableWalkIn),
 // whatever projection it takes: the walk's rows (walkTerm) and the table's (tableTerm), and the
 // rows each of the two holds that the other does not hold with the same values (onlyInTableTerm,
 // onlyInWalkTerm).
@@ -85,7 +103,8 @@ const (
 	onlyInWalkTerm  = "only_walk"
 )
 
-// tableWalkCensus is what the census of one stored projection names of its own (censusTableWalk).
+// tableWalkCensus is what the census of one stored projection names of its own (censusTableWalk,
+// censusTableWalkIn).
 type tableWalkCensus struct {
 	// table is the stored projection, which the report names.
 	table string
@@ -96,7 +115,7 @@ type tableWalkCensus struct {
 	// keys are the columns of a row's key, the table's primary key and the walk's group by, and
 	// values the columns the census compares beside them, each side's by the same name. The report
 	// prints the differences, and both digests read the rows, in the key's order under collate "C"
-	// (censusTableWalk).
+	// (censusTableWalkIn).
 	keys, values []string
 	// digest is a row's fields as text, each null written as \N, which each side's digest reads
 	// (tableWalkSummary), and sample the select list a difference's row is read with, in R's order.
@@ -145,19 +164,9 @@ func qualifiedColumns(alias string, columns []string) string {
 	return strings.Join(qualified, ", ")
 }
 
-// censusTableWalk takes census, the census of a stored projection against its walk, on database,
-// in one repeatable-read read-only transaction. The census counts the differences from
-// onlyInTableTerm and onlyInWalkTerm and takes its samples from them, so the counts and the
-// samples read one predicate. Both digests read the rows, and the report prints the samples, in
-// order, each column of the key in byte order (collate "C"), so the two sides' digests of the same
-// rows are the same digest whatever the database's collation.
-func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store, census tableWalkCensus) (*tableWalkReport[R], error) {
-	table := census.table
-	byKey := make([]string, len(census.keys))
-	for i, key := range census.keys {
-		byKey[i] = key + ` collate "C"`
-	}
-	order := strings.Join(byKey, ", ")
+// beginCensus begins the one read-only repeatable-read transaction a census of table reads both
+// sides in, so both read one snapshot.
+func beginCensus(ctx context.Context, database *store.Store, table string) (pgx.Tx, error) {
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{
 		IsoLevel:   pgx.RepeatableRead,
 		AccessMode: pgx.ReadOnly,
@@ -165,7 +174,33 @@ func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store,
 	if err != nil {
 		return nil, fmt.Errorf("begin %s census transaction: %w", table, err)
 	}
+	return tx, nil
+}
+
+// censusTableWalk takes census, the census of a stored projection against its walk, on database,
+// in one repeatable-read read-only transaction (beginCensus, censusTableWalkIn).
+func censusTableWalk[R tableWalkRow](ctx context.Context, database *store.Store, census tableWalkCensus) (*tableWalkReport[R], error) {
+	tx, err := beginCensus(ctx, database, census.table)
+	if err != nil {
+		return nil, err
+	}
 	defer tx.Rollback(ctx)
+	return censusTableWalkIn[R](ctx, tx, census)
+}
+
+// censusTableWalkIn takes census, the census of a stored projection against its walk, in tx, a
+// transaction beginCensus began. The census counts the differences from onlyInTableTerm and
+// onlyInWalkTerm and takes its samples from them, so the counts and the samples read one
+// predicate. Both digests read the rows, and the report prints the samples, in order, each column
+// of the key in byte order (collate "C"), so the two sides' digests of the same rows are the same
+// digest whatever the database's collation.
+func censusTableWalkIn[R tableWalkRow](ctx context.Context, tx pgx.Tx, census tableWalkCensus) (*tableWalkReport[R], error) {
+	table := census.table
+	byKey := make([]string, len(census.keys))
+	for i, key := range census.keys {
+		byKey[i] = key + ` collate "C"`
+	}
+	order := strings.Join(byKey, ", ")
 	with := census.with()
 	report := tableWalkReport[R]{table: table}
 	if err := tx.QueryRow(ctx, with+`,

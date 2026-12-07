@@ -10,15 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cursorFillCase is one boot fill of this release on cursorFill, with what the tests below need
-// of it. Each test runs one body over every case, so each fill's own wiring - its progress row, its
-// recompute, its lines and the exported calls the boot loop makes - runs under the same
-// assertions.
+// cursorFillCase is one boot fill of this release on CursorFill, with what the tests below need
+// of it. The log test runs one body over every case, and the wait test over every case that has a
+// wait fixture (seedWaiting), so each fill's own wiring - its progress row, its recompute, its
+// lines and the exported calls the boot loop makes - runs under the same assertions.
 type cursorFillCase struct {
 	name string
 	// fill is the package's instance of the fill. The log test makes its pass on a copy with a
 	// smaller batch and progress period; every other pass is the exported call's (run).
-	fill cursorFill
+	fill CursorFill
 	// run makes the fill's pass and done reads its record, the calls the boot loop makes.
 	run  func(*Store, context.Context) (int64, error)
 	done func(*Store, context.Context) (bool, error)
@@ -36,7 +36,8 @@ type cursorFillCase struct {
 	// filled, where set, holds the projection's rows after the log test's pass.
 	filled func(t *testing.T, ctx context.Context, database *Store, count int)
 
-	// seedWaiting writes the wait test's fixture before the fill's migrations run.
+	// seedWaiting writes the wait test's fixture before the fill's migrations run. The wait test
+	// runs no case that has none: the fill of the fields priority_members stores has none.
 	seedWaiting func(t *testing.T, ctx context.Context, database *Store)
 	// whileWaiting, where set, holds the projection while the pass waits; inOlderTransaction, where
 	// set, writes in the transaction older than the migration before it commits; and waited, where
@@ -55,29 +56,33 @@ func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql s
 	}
 }
 
-// cursorFillCases are the fills of priority_members (priorityMembersFill) and issue_resolved
-// (issueResolvedFill).
+// seedPriorityMembersLogged is the log test's fixture of the two fills of priority_members: a
+// project, count issues, a priority tuple of the first, and no row of priority_members.
+func seedPriorityMembersLogged(t *testing.T, ctx context.Context, database *Store, count int) {
+	execFixture(t, ctx, database, "seed project", `insert into projects (key, name, default_assignee) values ('PMFL', 'Priority Fill', 'alice@d.example')`)
+	execFixture(t, ctx, database, "seed issues", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'PMFL-' || lpad(n::text, 2, '0'), 'PMFL', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series(1, $1::int) n
+	`, count)
+	execFixture(t, ctx, database, "seed priority tuple", `
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('issue', 'PMFL-01', 'advances', 'priority', 'prio-a', now(), '{"kind":"user","id":"alice"}', 0, true)
+	`)
+	execFixture(t, ctx, database, "clear priority_members", `delete from priority_members`)
+}
+
+// cursorFillCases are the fills of priority_members (PriorityMembersFill), of the fields it
+// stores (PriorityMembersFieldsFill) and of issue_resolved (IssueResolvedFill).
 var cursorFillCases = []cursorFillCase{
 	{
-		name: "priority_members", fill: priorityMembersFill,
+		name: "priority_members", fill: PriorityMembersFill,
 		run: (*Store).FillPriorityMembers, done: (*Store).PriorityMembersFillDone, batch: PriorityMembersBatch,
 		beganLine: priorityMembersFillBeganLine, waitingLine: priorityMembersFillWaitingLine,
 		fillingLine: priorityMembersFillFillingLine, finishedLine: priorityMembersFillFinishedLine,
 		nothingLine:  priorityMembersFillNothingLine,
 		tableVersion: priorityMembersTableVersion,
-		seedLogged: func(t *testing.T, ctx context.Context, database *Store, count int) {
-			execFixture(t, ctx, database, "seed project", `insert into projects (key, name, default_assignee) values ('PMFL', 'Priority Fill', 'alice@d.example')`)
-			execFixture(t, ctx, database, "seed issues", `
-		insert into issues (key, project_key, number, title, created_by, rank)
-		select 'PMFL-' || lpad(n::text, 2, '0'), 'PMFL', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
-		from generate_series(1, $1::int) n
-	`, count)
-			execFixture(t, ctx, database, "seed priority tuple", `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		values ('issue', 'PMFL-01', 'advances', 'priority', 'prio-a', now(), '{"kind":"user","id":"alice"}', 0, true)
-	`)
-			execFixture(t, ctx, database, "clear priority_members", `delete from priority_members`)
-		},
+		seedLogged:   seedPriorityMembersLogged,
 		seedWaiting: func(t *testing.T, ctx context.Context, database *Store) {
 			execFixture(t, ctx, database, "seed project", `insert into projects (key, name, default_assignee) values ('XIDW', 'Xid Wait', 'alice@d.example')`)
 			execFixture(t, ctx, database, "seed issue", `
@@ -87,7 +92,15 @@ var cursorFillCases = []cursorFillCase{
 		},
 	},
 	{
-		name: "issue_resolved", fill: issueResolvedFill,
+		name: "priority_members_fields", fill: PriorityMembersFieldsFill,
+		run: (*Store).FillPriorityMembersFields, done: (*Store).PriorityMembersFieldsFillDone, batch: PriorityMembersBatch,
+		beganLine: priorityMembersFieldsFillBeganLine, waitingLine: priorityMembersFieldsFillWaitingLine,
+		fillingLine: priorityMembersFieldsFillFillingLine, finishedLine: priorityMembersFieldsFillFinishedLine,
+		nothingLine: priorityMembersFieldsFillNothingLine,
+		seedLogged:  seedPriorityMembersLogged,
+	},
+	{
+		name: "issue_resolved", fill: IssueResolvedFill,
 		run: (*Store).FillIssueResolved, done: (*Store).IssueResolvedFillDone, batch: IssueResolvedBatch,
 		beganLine: issueResolvedFillBeganLine, waitingLine: issueResolvedFillWaitingLine,
 		fillingLine: issueResolvedFillFillingLine, finishedLine: issueResolvedFillFinishedLine,
@@ -172,12 +185,12 @@ var cursorFillCases = []cursorFillCase{
 // progress lines, and its finish with issue and batch counts and duration, and that the exported
 // pass logs its single nothing-to-do line when called again after done is true.
 func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
-	// Not parallel, and neither are its subtests: each swaps the default logger
-	// (logtest.SetDefault), whose lines it reads.
+	// Not parallel: it swaps the default logger (logtest.SetDefault), whose lines it reads, and so
+	// does each of its subtests.
 	for _, fill := range cursorFillCases {
 		t.Run(fill.name, func(t *testing.T) {
 			ctx := context.Background()
-			database := migratedEmptyStore(t)
+			database := openMigratedTestStore(t, latestVersion)
 			const issueCount = 12
 			fill.seedLogged(t, ctx, database, issueCount)
 
@@ -190,7 +203,7 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 			if done, err := fill.done(database, ctx); err != nil || done {
 				t.Fatalf("%s.done = %t (%v) before the fill ran, want false", fill.fill.table, done, err)
 			}
-			processed, err := paced.run(ctx, database)
+			processed, err := paced.Run(ctx, database)
 			if err != nil {
 				t.Fatalf("fill %s: %v", fill.name, err)
 			}
@@ -261,9 +274,12 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 // first migration, as a deployment stands before its release, and the fixture written there fires
 // no trigger of the fill's projection.
 func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
-	// Not parallel, and neither are its subtests: each swaps the default logger
-	// (logtest.SetDefault), whose waiting line it reads.
+	// Not parallel: it swaps the default logger (logtest.SetDefault), whose waiting line it reads,
+	// and so does each of its subtests.
 	for _, fill := range cursorFillCases {
+		if fill.seedWaiting == nil {
+			continue
+		}
 		t.Run(fill.name, func(t *testing.T) {
 			ctx := context.Background()
 			database := openMigratedTestStore(t, migrationBefore(t, fill.tableVersion))
