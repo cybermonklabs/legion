@@ -985,6 +985,60 @@ func TestAVersionRowReadsItsMarkdownWhateverItsFormRowHolds(t *testing.T) {
 	}
 }
 
+// IsWhole is true of a version row that holds its markdown, whatever its form row records, and
+// false of a delta row and of a file row. Version 1 is a delta row against version 2, which holds
+// its markdown beside a form row that records a delta of other text, and version 3 is a file. The
+// newest version IsWhole selects is the newest one IsDocument selects, version 2: a delta applies
+// to the version after it, so the newest document version holds its markdown.
+func TestIsWholeIsTrueOfTheRowsThatHoldTheirMarkdown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "WHO", "WHO-1", 1, "spec")
+	insertWholeVersion(t, db, artifactID, 1, "first\n", 1)
+	insertWholeVersion(t, db, artifactID, 2, "second\n", 1)
+	convertToDelta(t, db, artifactID, 1, "second\n", "first\n")
+	other := sha256.Sum256([]byte("other\n"))
+	if tag, err := db.Pool.Exec(ctx, `
+		update artifact_version_forms f
+		   set text_form = 2, delta_base = 3, delta = '["other\n"]'::jsonb, text_sha256 = $2, text_length = 6
+		  from artifact_versions v
+		 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 2
+	`, artifactID, other[:]); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record a delta in version 2's form row: (%v, %v)", tag, err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		values ($1::uuid, 3, '\x0102'::bytea, 'application/octet-stream', 2, 'abcd', '[]')
+	`, artifactID); err != nil {
+		t.Fatalf("store a file version: %v", err)
+	}
+
+	for number, want := range map[int]bool{1: false, 2: true, 3: false} {
+		var whole bool
+		if err := db.Pool.QueryRow(ctx, `
+			select `+versions.IsWhole("v")+` from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2
+		`, artifactID, number).Scan(&whole); err != nil {
+			t.Fatalf("read whether version %d is whole: %v", number, err)
+		}
+		if whole != want {
+			t.Errorf("IsWhole of version %d = %v, want %v", number, whole, want)
+		}
+	}
+	var newestWhole, newestDocument *int
+	if err := db.Pool.QueryRow(ctx, `
+		select (select v.number from artifact_versions v
+		         where v.artifact_id = $1::uuid and `+versions.IsWhole("v")+` order by v.number desc limit 1),
+		       (select v.number from artifact_versions v
+		         where v.artifact_id = $1::uuid and `+versions.IsDocument("v")+` order by v.number desc limit 1)
+	`, artifactID).Scan(&newestWhole, &newestDocument); err != nil {
+		t.Fatalf("read the newest whole and the newest document version: %v", err)
+	}
+	if pointed(newestWhole) != "2" || pointed(newestDocument) != "2" {
+		t.Errorf("the newest whole version is %s and the newest document version %s, want 2 and 2", pointed(newestWhole), pointed(newestDocument))
+	}
+}
+
 // DeleteVersionsOf deletes every version of the document it names with the form row of each, a
 // delta row's among them, and no version or form row of another document.
 func TestDeleteVersionsOfDeletesOneDocumentsVersionsWithTheirFormRows(t *testing.T) {
@@ -1085,7 +1139,7 @@ func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 	})
 
 	t.Run("on the schema before the version form", func(t *testing.T) {
-		db := storetest.OpenThrough(t, storetest.BeforeVersionForm(t))
+		db := storetest.OpenBeforeVersionForm(t)
 		if form, err := versions.ReadForm(ctx, db.Pool); err != nil || form != versions.BaseForm {
 			t.Fatalf("ReadForm before the version form = (%+v, %v), want BaseForm", form, err)
 		}

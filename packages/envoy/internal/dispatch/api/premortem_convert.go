@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // PremortemConverter is the actor `envoy-dispatch premortem-convert` writes as: the server's own
@@ -422,7 +423,8 @@ type premortemSource struct {
 	markdown            string
 }
 
-// readPremortemSource reads the newest version of the document slug of the issue key.
+// readPremortemSource reads the newest version of the document slug of the issue key, its text
+// through the version text accessor (versions.TextOf), which answers null for a file version.
 func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (premortemSource, error) {
 	source := premortemSource{refKey: graphstore.ArtifactRefKey(key, "", "", slug)}
 	var markdown *string
@@ -431,7 +433,7 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 	err := tx.QueryRow(ctx, `
 		select a.id::text, a.kind, a.is_primary,
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
-		       v.number, v.markdown
+		       v.number, `+versions.TextOf("v")+`
 		from artifacts a join artifact_versions v on v.artifact_id = a.id
 		where a.ref_key = $1 and a.issue_key = $2
 		order by v.number desc limit 1

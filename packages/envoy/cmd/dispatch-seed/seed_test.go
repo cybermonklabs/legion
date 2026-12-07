@@ -422,19 +422,21 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 
 // TestSeedOnTheSchemaBeforeTheVersionForm seeds, with --no-migrate, the schema the release before
 // the version form leaves, which the measurement protocol's "before" side seeds (Seed): this
-// tree's runner migrated the database through the migration before
-// 20261203203220_artifact_versions_text_form (storetest.BeforeVersionForm), so it holds neither
-// the table that gives a document version its form nor the functions that read one, and the
-// trigger bodies the version form's migrations replace as they were before it. The seed reads the
-// form from the catalogue (versions.ReadForm), and its writes, the two store passes it settles
-// with (the document_search fill and the search table's drain) and its report are written for it.
-// The command runs whole, as the protocol runs it: it succeeds, settles what it owes, and
-// reports every table it names at the count the database holds, and the database is still the
-// one it was given, migrated no further and holding none of the form's tables.
+// tree's runner migrated the database with every migration but the three of the version form
+// (storetest.OpenBeforeVersionForm), so it holds neither the table that gives a document version
+// its form nor the functions that read one, and the trigger bodies the version form's migrations
+// replace as they were before it, and it holds every other migration, main's later ones among
+// them. The seed reads the form from the catalogue (versions.ReadForm), and its writes, the two
+// store passes it settles with (the document_search fill and the search table's drain) and its
+// report are written for it. The command runs whole, as the protocol runs it: it succeeds, settles
+// what it owes by the rule of a schema that carries reference_excerpt_freshness
+// (staleExcerptCounts), and reports every table it names at the count the database holds, and the
+// database is still the one it was given, migrated no further and holding none of the form's
+// tables.
 func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.OpenThrough(t, storetest.BeforeVersionForm(t))
+	database := storetest.OpenBeforeVersionForm(t)
 	requireBeforeTheVersionForm(t, database, "before the seed")
 	var stdout, stderr bytes.Buffer
 	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(testScale), "--no-migrate"},
@@ -442,7 +444,7 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
 	}
 	requireBeforeTheVersionForm(t, database, "after the seed")
-	assertNoOwedWork(t, database, staleExcerptCountsBeforeFreshness)
+	assertNoOwedWork(t, database, staleExcerptCounts)
 
 	report := stdout.String()
 	for _, settled := range []string{"\n  document_search fill rows ", "\n  search items queue rows "} {
@@ -478,16 +480,17 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
 
 // requireBeforeTheVersionForm holds database to the schema before the version form, at when: its
-// newest applied migration sorts before storetest.VersionForm, it holds none of the version form's
-// columns on artifact_versions, none of the tables the version form's migrations create
-// (artifact_version_forms, server_process_version_forms), none of the functions they create, and
-// none of the trigger functions they replace has its replaced body yet: one that reads text_form
-// or artifact_version_forms, or keeps old.search, as artifact_versions_search does once replaced.
+// schema_migrations records none of the version form's migrations (storetest.VersionFormMigrations),
+// it holds none of the version form's columns on artifact_versions, none of the tables the version
+// form's migrations create (artifact_version_forms, server_process_version_forms), none of the
+// functions they create, and none of the trigger functions they replace has its replaced body yet:
+// one that reads text_form or artifact_version_forms, or keeps old.search, as
+// artifact_versions_search does once replaced.
 func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
 	t.Helper()
-	var newest, columns, tables, functions, replaced int
+	var recorded, columns, tables, functions, replaced int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select max(version) from schema_migrations),
+		select (select count(*) from schema_migrations where version = any($1)),
 		       (select count(*) from information_schema.columns
 		         where table_schema = 'public'
 		           and table_name = 'artifact_versions'
@@ -497,12 +500,13 @@ func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when strin
 		       (select count(*) from pg_proc where proname in ('artifact_version_text', 'artifact_version_search')),
 		       (select count(*) from pg_proc
 		         where proname in ('artifact_version_text_sha256', 'artifact_versions_search', 'artifact_versions_issues_search')
-		           and (prosrc like '%text_form%' or prosrc like '%artifact_version_forms%' or prosrc like '%old.search%'))`).Scan(&newest, &columns, &tables, &functions, &replaced); err != nil {
+		           and (prosrc like '%text_form%' or prosrc like '%artifact_version_forms%' or prosrc like '%old.search%'))`,
+		storetest.VersionFormMigrations).Scan(&recorded, &columns, &tables, &functions, &replaced); err != nil {
 		t.Fatalf("%s: read the schema: %v", when, err)
 	}
-	if newest >= storetest.VersionForm || columns != 0 || tables != 0 || functions != 0 || replaced != 0 {
-		t.Fatalf("%s: the newest migration is %d, and the database holds %d of the version form's columns, %d of its tables, %d of its functions and %d trigger function(s) as its migrations replace them; want one before %d and none",
-			when, newest, columns, tables, functions, replaced, storetest.VersionForm)
+	if recorded != 0 || columns != 0 || tables != 0 || functions != 0 || replaced != 0 {
+		t.Fatalf("%s: schema_migrations records %d of the version form's migrations %v, and the database holds %d of the version form's columns, %d of its tables, %d of its functions and %d trigger function(s) as its migrations replace them; want none",
+			when, recorded, storetest.VersionFormMigrations, columns, tables, functions, replaced)
 	}
 }
 

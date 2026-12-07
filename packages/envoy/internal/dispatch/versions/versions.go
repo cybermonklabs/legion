@@ -207,6 +207,18 @@ func IsFile(alias string) string {
 		" and version_form.text_form is not null))"
 }
 
+// IsWhole returns a SQL boolean predicate true only for whole version rows, those whose markdown
+// holds their text, and false for delta and file version rows. It reads the version row alone and
+// no form row. A document's newest document version is always whole: a delta row's text is its
+// delta applied to the version after it, so every chain ends at a whole row of a higher number.
+// So a read of a document's newest document version may select the newest whole row in place of
+// the newest IsDocument row, and its text through TextOf is then the row's markdown, so the read
+// reads no form row: the question map (refs.documentQuestions), whose cached answers move only on
+// writes to the tables its triggers watch, and artifact_version_forms is not one, reads it so.
+func IsWhole(alias string) string {
+	return "(" + colPrefix(alias) + "markdown is not null)"
+}
+
 // SchemaVersionOf returns a SQL expression for the schema version the row's form row records,
 // null where the row has no form row or its form row records none.
 func SchemaVersionOf(alias string) string {

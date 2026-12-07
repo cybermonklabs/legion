@@ -1270,13 +1270,13 @@ var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_doc
 // and writes its two reads of a version for it: the replay of the moved parents, which reads each
 // version's text, and the dates of the backlog, which reads which versions hold document text.
 //
-// The test seeds one history on a database this tree's runner migrated through the migration
-// before the form (storetest.BeforeVersionForm) and on one it migrated whole. The sizing passes on
-// both, and reads on the first what it reads on the second: the same terms, the three versions of
-// the document replayed and none unreadable, and the same documents owed.
+// The test seeds one history on a database this tree's runner migrated with every migration but
+// the three of the version form (storetest.OpenBeforeVersionForm) and on one it migrated whole.
+// The sizing passes on both, and reads on the first what it reads on the second: the same terms,
+// the three versions of the document replayed and none unreadable, and the same documents owed.
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
-	before, head := storetest.OpenThrough(t, storetest.BeforeVersionForm(t)), storetest.Open(t)
+	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)
 	for _, c := range []struct {
 		name     string
 		database *store.Store
