@@ -17,7 +17,10 @@
 // called directly, and no model takes part: what the part reads is the daemon's alone. Each round
 // is the implementer's completion at its head, the tester's pass, the reviewer's technical
 // completion and then the review App's request for changes at that head, with the Legion footer
-// naming the reviewer's session, as Envoy relays GitHub's review. The conflict round is the same,
+// naming the reviewer's session, as Envoy relays GitHub's review. Each round after the first moves
+// the head, so the daemon starts the reviewer's process again at that head, on its session, before
+// it sends the review task (supervise's ReviewHeadMoved), and the driver registers that launch as
+// the reviewer's pane does (reviewerAgain). The conflict round is the same,
 // but GitHub answers the head conflicting with the base before the reviewer completes, which the
 // daemon reads twice a minute apart, and the reviewer's technical completion then has the daemon
 // ask the implementer to merge the base forward (asksMergeAfterTechnicalReview's path): the
@@ -289,12 +292,16 @@ func (r *stalledRounds) test(head string) {
 }
 
 // review is the reviewer's turn: it takes the review task and completes its technical review of
-// head. In a conflict round GitHub first answers head conflicting with the base, which the daemon
-// reads twice, and the reviewer's completion then has it ask the implementer to merge forward.
+// head. In every round but the first the reviewer's pane is the launch the daemon started again at
+// head (reviewerAgain). In a conflict round GitHub first answers head conflicting with the base,
+// which the daemon reads twice, and the reviewer's completion then has it ask the implementer to
+// merge forward.
 func (r *stalledRounds) review(head string, conflict bool) {
 	t := r.t
 	if r.reviewer == nil {
 		r.reviewer = r.claimantWithin(claim.RoleReviewer, "ses_reviewer")
+	} else {
+		r.reviewer = r.reviewerAgain()
 	}
 	r.reviewer.takeTask("Phase: reviewing")
 	if conflict {
@@ -322,6 +329,27 @@ func (r *stalledRounds) review(head string, conflict bool) {
 		r.note("the daemon asked the implementer to merge %s forward after the technical review: the request for changes meets it open", head)
 	}
 	r.reviewer.endTurn()
+}
+
+// reviewerAgain is the reviewer as the daemon starts it again at a round's head: the daemon hands a
+// reviewer nothing at a head its process was not launched at, so once the head has moved it
+// replaces the reviewer's process with a launch on the same session that reads the record's head
+// (supervise's ReviewHeadMoved), and sends the round's task to that launch once it is ready. The
+// fake runtime records the launch and leaves the old pane's stream open, so the old shim is closed
+// and its connection awaited gone before the new launch registers on the reviewer's session and
+// reports ready, as handoffRecordsLive.relaunchClaimant does. No launch past the old one within a
+// minute fails the step at relaunch-reviewer, with the daemon's claims and the issue.
+func (r *stalledRounds) reviewerAgain() *liveClaimant {
+	previous := r.reviewer
+	if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
+		return lastLaunch(r.t, r.rt, previous.token).Generation > previous.generation
+	}) {
+		r.fail("relaunch-reviewer", "the daemon started the reviewer again at no launch after generation %d; its claims %+v; issue %+v",
+			previous.generation, r.d.claims(), r.issue(r.key))
+	}
+	_ = previous.sh.conn.Close()
+	testwait.Eventually(r.t, "the reviewer's old shim to disconnect", func() bool { return !r.built.connected(previous.token) })
+	return r.claimant(claim.RoleReviewer, previous.session)
 }
 
 // keep notes the run's report: each pr-blocked notice the architect took, with the round it

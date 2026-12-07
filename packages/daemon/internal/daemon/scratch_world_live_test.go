@@ -935,7 +935,7 @@ func (s *worldStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		bytes.Contains(body, []byte("Compress into one routing hint")):
 		got.kind = "aux"
 	}
-	got.seen = readStandinRequest(body, got.at, "\x00scratch-world-runs-no-subagent")
+	got.seen = readStandinRequest(body, got.at, worldNoSubagent)
 	var request struct {
 		Stream bool `json:"stream"`
 	}
@@ -1064,12 +1064,18 @@ func worldPrompted(text string) func(*worldRequest) bool {
 	return func(got *worldRequest) bool { return got.seen.prompt && got.carrying(text) }
 }
 
-// worldTask matches a request whose newest message is a prompt that itself holds text: the task or
-// the message that began the turn, and not an earlier one the session's conversation still carries,
-// so a rule of one round is not taken by the prompt of the next.
+// worldTask matches a request whose newest message is a prompt, on the text the turn began on
+// (seenRequest.recent): the task, or the Envoy card, or the cards that pi-envoy's wake names above
+// it when an idle session was given them with no turn. It does not match an earlier prompt the
+// session's conversation still carries, so the prompt of the next round does not take a rule of an
+// earlier one.
 func worldTask(text string) func(*worldRequest) bool {
-	return func(got *worldRequest) bool { return got.seen.prompt && strings.Contains(got.seen.last, text) }
+	return func(got *worldRequest) bool { return got.seen.prompt && strings.Contains(got.seen.recent, text) }
 }
+
+// worldNoSubagent is a system-prompt mark no request carries: the stand-in answers a subagent's
+// request by its pane's rules, as it answers the pane's own.
+const worldNoSubagent = "\x00scratch-world-runs-no-subagent"
 
 // ---- a fresh reader -----------------------------------------------------------------------------------
 
