@@ -321,9 +321,9 @@ export function shapesFromCensus(census: unknown): Readonly<Record<ShapeName, Sh
   const ci = resolved(
     {
       ...hundredth,
-      // `block_asks` is the question blocks `A_BLOCKS` that `question-map-load.e2e.ts` writes
-      // into its spec, which takes no count from here: nothing holds the two equal, so change both
-      // together.
+      // `question-map-load.e2e.ts` reads this line's other counts, but its spec always holds its
+      // own three question blocks, `A_BLOCKS`; nothing checks that `block_asks`, the question
+      // blocks `dispatch-seed` writes into the subject spec, equals `A_BLOCKS.length`.
       subject_issue: { comments: 24, candidates: 12, asks: 4, block_asks: 3, spec_bytes: 4_096 },
       // The copies' waiting asks wait on the reader.
       reader_waiting_asks: Math.max(hundredth.reader_waiting_asks, copiesWaiting(hundredth.copies)),
