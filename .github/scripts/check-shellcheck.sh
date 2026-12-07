@@ -18,9 +18,10 @@
 #
 # One ShellCheck process per file: one process holds the memory of every file it read, and the
 # largest shell files take gigabytes alone. So a file of 400 KiB or more runs alone, one after
-# another, and the rest run 32 to a process group, as many groups at once as the available memory
-# holds in 4 GiB parts, at least one and no more than the CPUs. A file with a finding prints it in
-# gcc form; any other status of ShellCheck on a file prints an error naming the file and the status.
+# another. The rest run from a per-file queue, starting the next file as soon as a slot is free,
+# with as many files at once as the available memory holds in 4 GiB parts, at least one and no
+# more than the CPUs. A file with a finding prints it in gcc form; any other status of ShellCheck
+# on a file prints an error naming the file and the status.
 #
 # Usage: .github/scripts/check-shellcheck.sh <base commit>
 # ShellCheck is the one first on PATH (the target holds the pinned one, bazel/tools/defs.bzl).
@@ -56,5 +57,5 @@ jobs=$((jobs > $(nproc) ? $(nproc) : jobs))
 check='for f; do shellcheck --norc --severity=error --format=gcc -- "$f" || { s=$?; [ "$s" = 1 ] || echo "::error file=$f::ShellCheck exited $s on this file"; r=1; }; done; exit "${r:-0}"'
 alone=0
 xargs -0 -r -n 1 -a "$scratch/alone" bash -c "$check" sh || alone=$?
-xargs -0 -r -n 32 -P "$jobs" -a "$scratch/together" bash -c "$check" sh
+xargs -0 -r -n 1 -P "$jobs" -a "$scratch/together" bash -c "$check" sh
 exit "$alone"

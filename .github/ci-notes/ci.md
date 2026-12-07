@@ -994,9 +994,10 @@ ShellCheck process holds the memory of every file it read, so a process over man
 past what the runner holds and is killed with no finding printed. A process per file holds only
 that file, but the largest shell files still need more than a share of the runner: each of the
 two largest takes gigabytes alone, one of them more than 4 GiB. So a file of 400 KiB or more runs
-alone, one after another, and every other file runs in groups of 32, as many groups at once as the
-available memory holds in 4 GiB parts, at least one and no more than the CPUs. No cap holds a
-process to its share: the Docker run that capped each one is gone with the image. A file with a
+alone, one after another. The rest run from a per-file queue, starting the next file as soon as a
+slot is free, with as many files at once as the available memory holds in 4 GiB parts, at least
+one and no more than the CPUs. No cap holds a process to its share: the Docker run that capped
+each one is gone with the image. A file with a
 finding prints it in gcc form, and its status 1 needs no other line; any other status prints an
 error naming the file and the status. With no changed `shell` file, xargs runs nothing and the
 check passes.
