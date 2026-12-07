@@ -560,10 +560,12 @@ func TestCensusRefusesABoundedWriteBesideATriggerItCannotRuleOut(t *testing.T) {
 // could change the row first; the same beside a trigger in a catalog that holds an = of two texts
 // outside pg_catalog, and in one that holds a type named text there, each in a database of the
 // row's own, since the census reads both across the catalog; the same beside a trigger whose
-// column has a nondeterministic collation, under which other bytes can compare equal; and a row
+// column has a nondeterministic collation, under which other bytes can compare equal; a row
 // that gives the compared column NULL, a cast of a string ('x'::text) or no value, so that the
 // column takes its default, none of which the census reads as a value that makes the comparison
-// false. Each refusal names the trigger, as those of
+// false; and an insert with no column list, whose rows give the compared column, by its place in
+// the table, a string of other bytes, since the census finds a row's value only through the
+// column list (meetsClause). Each refusal names the trigger, as those of
 // TestCensusRefusesABoundedWriteBesideATriggerItCannotRuleOut do, and the reason that follows its
 // name says what the census could not rule out, with the number of the row where a row is why.
 func TestCensusRefusesABoundedWriteBesideATriggerItCannotBeSureOf(t *testing.T) {
@@ -597,6 +599,8 @@ func TestCensusRefusesABoundedWriteBesideATriggerItCannotBeSureOf(t *testing.T) 
 		{"a row that gives the compared column a cast of a string", "insert into defaulted (id, kind) values (11, 'x'), (12, 'x'::text)", "defaulted", "",
 			"defaulted_copied", []string{"insert", "row 2"}},
 		{"rows that leave the compared column to its default", "insert into defaulted (id) values (11), (12)", "defaulted", "",
+			"defaulted_copied", []string{"insert", "row 1"}},
+		{"an insert with no column list", "insert into defaulted values (11, 'x'), (12, 'y')", "defaulted", "",
 			"defaulted_copied", []string{"insert", "row 1"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -12,6 +12,7 @@ import type {
   ResultCommitStands,
 } from "../../api/types";
 import { dangerText, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { NO_PULL_REQUEST_ON_BRANCHES_REASON, NOT_YET_DUE_REASON } from "../issue-page/check-facts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 
@@ -359,6 +360,7 @@ test("a check names what the server compared its results with", async () => {
 });
 
 test("a deferred check reads as not yet due, and a scoped check names its branches", async () => {
+  const branches = ["legion/ACME-1-p1", "legion/ACME-1-p2"];
   const { getIssueResults, view } = renderTab(verification, [
     check("c-deferred", [], {
       compared_nothing: "not_yet_due",
@@ -366,7 +368,7 @@ test("a deferred check reads as not yet due, and a scoped check names its branch
       pass_stands: { answer: "no", reason: "not_yet_due" },
     }),
     check("c-missing-head", [], {
-      branches: ["legion/ACME-1-p1", "legion/ACME-1-p2"],
+      branches,
       compared_nothing: "no_pull_request_on_branches",
       compared_with: [],
       pass_stands: { answer: "no", reason: "no_pull_request_on_branches" },
@@ -387,10 +389,17 @@ test("a deferred check reads as not yet due, and a scoped check names its branch
   expect(deferredPill.className).not.toContain(dangerText);
   expect(deferredPill.textContent).not.toBe(controlPill.textContent);
   expect(controlPill.className).toContain(dangerText);
-  expect(deferred.queryByTestId("verification-check-compared-with")).not.toBeNull();
+  expect(deferred.getByTestId("verification-check-compared-with").textContent).toBe(
+    NOT_YET_DUE_REASON
+  );
   expect(deferred.queryByTestId("verification-check-branches")).toBeNull();
-  expect(missingHead.queryByTestId("verification-check-branches")).not.toBeNull();
-  expect(missingHead.queryByTestId("verification-check-compared-with")).not.toBeNull();
+  const branchesFact = missingHead.getByTestId("verification-check-branches").textContent;
+  for (const branch of branches) {
+    expect(branchesFact).toContain(branch);
+  }
+  expect(missingHead.getByTestId("verification-check-compared-with").textContent).toBe(
+    NO_PULL_REQUEST_ON_BRANCHES_REASON
+  );
 });
 
 test("a check whose work has not merged says so", async () => {

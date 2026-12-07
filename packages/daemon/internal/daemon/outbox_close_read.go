@@ -96,10 +96,8 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue, mergeHead string) (
 }
 
 // needsReadAtHead says whether a check of results has subjects and is one the close reads at
-// mergeHead, the newest merge's final head (record.ReadAtMergeHead): a before_merge check that
-// names no branch and none of whose subjects is at that head, so another pull request of the
-// issue is open and the state at that head is read with ?at=. A check that names branches never
-// asks for it, and before the first merge there is no head to read.
+// mergeHead, the newest merge's final head (record.ReadAtMergeHead), so that the state at that
+// head is read with ?at=.
 func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
 	for _, check := range results.Checks {
 		if len(check.PassStands.Subjects) > 0 && record.ReadAtMergeHead(check, mergeHead) {

@@ -278,7 +278,7 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // TestTheAttributeMergesIsUnknownToABuildOneVersionBack,
 // TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion,
 // TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack,
-// TestCheckBranchesAreReadAtNAndWrittenFromNPlusOne).
+// TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
 	added := []string{"requirement", "plan_task", "check"}
@@ -454,22 +454,25 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 
 // The plan_role block, which manifest version 13 adds (a role a plan defines: the block's id is the
 // role's name, its type and model attributes are the role's type and model, and its body, in
-// Markdown, is the role's prompt), is read from version 13, N, and created from version 17, a later
-// one: none of the raises to 14, 15 and 16 came from a change that writes plan_role, and a raise of
-// the version to V by a change that is not an element's writer sets that element's
-// creatable_since to V+1 where it stands at V or below
+// Markdown, is the role's prompt), is read from version 13, N, and created from the version after
+// this build's: this build is not its writer, no raise since N came from a change that writes
+// plan_role, and a raise of the version to V by a change that is not an element's writer sets that
+// element's creatable_since to V+1 where it stands at V or below
 // (TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo). A build at each version from N
-// to 16 reads a stored plan_role, with the headings, lists and code a prompt holds, and writes one
-// only into a document that already holds it, so no write of one of them puts one into a document
-// that holds none; a build at 17 writes one into a document that holds none; and a build at N-1,
-// the release before, declares no plan_role, so it creates none and reads a stored document holding
-// one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT;
-// requireReadFromAndWrittenFrom), while it still reads a plan task carrying parent. Each build is
-// the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
-// build is 16 or later.
+// to this build's reads a stored plan_role, with the headings, lists and code a prompt holds, and
+// writes one only into a document that already holds it, so no write of one of them puts one into
+// a document that holds none; a build at the version after this build's writes one into a document
+// that holds none; and a build at N-1, the release before, declares no plan_role, so it creates
+// none and reads a stored document holding one as an element it does not know (ErrUnknownElement,
+// answered 409 DOC_NEWER_CONTENT; requireReadFromAndWrittenFrom), while it still reads a plan task
+// carrying parent. Each build is the embedded manifest as of its version (manifestAsOf), so each
+// assertion holds whatever this build's version is.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at six versions.
-	const n, creates = 13, 17
+	// Not parallel: it installs the process-wide manifest at each version from N-1 to the one after
+	// this build's.
+	// n is the version that added plan_role, which no raise moves.
+	const n = 13
+	creates := SchemaVersion() + 1
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
 	stored := requireReadFromAndWrittenFrom(t, element, n, creates, markdown, "More.\n")
@@ -533,20 +536,23 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 }
 
 // The check block's branches attribute (the branches whose pull requests a before_merge check
-// compares with, a string) is read from manifest version 16, N, and created from version 17, N+1:
-// this build reads branches and is not its writer. A build at N reads a stored check carrying
-// branches and edits a document that already holds one, and it refuses a write that puts one into
-// a document that holds none, saying it cannot write it yet. A build at N+1 writes one into a
-// document that holds none. A build at N-1, the release before, does not declare the attribute,
-// and reads a stored check carrying one as an element it does not know (ErrUnknownElement,
-// answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version
-// (manifestAsOf), so each assertion holds whether this build is N or N+1.
-func TestCheckBranchesAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at three versions.
+// compares with, a string) is read from manifest version 16, N, and created from the version after
+// this build's: this build reads branches and is not its writer. A build at each version from N to
+// this build's reads a stored check carrying branches and edits a document that already holds one,
+// and it refuses a write that puts one into a document that holds none, saying it cannot write it
+// yet. A build at the version after this build's writes one into a document that holds none. A
+// build at N-1, the release before, does not declare the attribute, and reads a stored check
+// carrying one as an element it does not know (ErrUnknownElement, answered 409
+// DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version (manifestAsOf), so each
+// assertion holds whatever this build's version is.
+func TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion(t *testing.T) {
+	// Not parallel: it installs the process-wide manifest at each version from N-1 to the one after
+	// this build's.
+	// n is the version that added branches, which no raise moves.
 	const n = 16
 	const markdown = ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
 	element := Element{Kind: AttributeElement, Block: "check", Name: "branches"}
-	requireReadFromAndWrittenFrom(t, element, n, n+1, markdown,
+	requireReadFromAndWrittenFrom(t, element, n, SchemaVersion()+1, markdown,
 		":::check{#c2 branches=\"legion/ACME-1-p2\"}\nCheck another part.\n:::\n")
 }
 
@@ -796,14 +802,16 @@ const (
 	checkWithCIRepo    = ":::check{#k ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"
 )
 
-// Version 14 reads check.ci_repo without creating it, and only version 17 creates it (this build,
-// at 16, does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo): it reads a
-// stored check that names a repository and edits a document that holds one, and refuses a write
-// that puts ci_repo into a document that holds none, saying it cannot write it yet. Version 13
-// reads and writes a check, but it cannot read or write one that holds ci_repo.
+// Version 14 reads check.ci_repo without creating it, and only the version after this build's
+// creates it (this build does not: TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo):
+// it reads a stored check that names a repository and edits a document that holds one, and refuses
+// a write that puts ci_repo into a document that holds none, saying it cannot write it yet. Version
+// 13 reads and writes a check, but it cannot read or write one that holds ci_repo.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at two versions.
-	const reads, creates = 14, 17
+	// reads is the version that added ci_repo, which no raise moves.
+	const reads = 14
+	creates := SchemaVersion() + 1
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
 		t.Fatalf("attribute ci_repo of check = %+v, %t; want since %d and creatable_since %d", versions, declared, reads, creates)

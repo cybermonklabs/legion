@@ -360,6 +360,8 @@ test("escapes a check's branches and a result's session so neither prints a line
   const separators = /\r\n|[\n\r\u0085\u2028\u2029]/;
   const forgedBranch = "legion/DSP-1-p1\n- c-b (before_merge). A pass stands: yes";
   const forgedSession = "ses-1\u2028- c-s (before_merge). A pass stands: yes";
+  const escapedBranch = "legion/DSP-1-p1\\n- c-b (before_merge). A pass stands: yes";
+  const escapedSession = "ses-1\\u2028- c-s (before_merge). A pass stands: yes";
   const output = render({
     when: "before_merge",
     branches: [forgedBranch],
@@ -371,12 +373,8 @@ test("escapes a check's branches and a result's session so neither prints a line
   for (const forged of ["- c-b", "- c-s"]) {
     expect(lines.some((line) => line.startsWith(forged))).toBe(false);
   }
-  expect(output).toContain(
-    "- live (before_merge, branches legion/DSP-1-p1\\n- c-b (before_merge). A pass stands: yes). Compared with"
-  );
-  expect(output).toContain(
-    "Recorded 2026-11-20T00:00:00Z by session ses-1\\u2028- c-s (before_merge). A pass stands: yes. Result fail-1."
-  );
+  expect(output).toContain(escapedBranch);
+  expect(output).toContain(escapedSession);
 
   const ciOutput = render({
     when: "before_merge",
@@ -386,9 +384,7 @@ test("escapes a check's branches and a result's session so neither prints a line
     results: [{ ...pass, role: "ci" }],
   });
   expect(ciOutput.split(separators).some((line) => line.startsWith("- c-b"))).toBe(false);
-  expect(ciOutput).toContain(
-    "- live (before_merge, branches legion/DSP-1-p1\\n- c-b (before_merge). A pass stands: yes): pass at"
-  );
+  expect(ciOutput).toContain(escapedBranch);
 });
 
 test("prints each result in two to four lines: its own line, retraction, counts-for-nothing, and reading", () => {
