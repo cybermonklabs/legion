@@ -9,4 +9,4 @@ body: |-
   holds white space or a control character, the command's refusal now names both credentials.
 time: 2026-12-07T08:21:01Z
 custom:
-    Issue: INFRA-6586
+    Issue: pr7742

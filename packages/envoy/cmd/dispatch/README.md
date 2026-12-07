@@ -7541,6 +7541,8 @@ Each item below names a path with its method and identity, then its purpose.
 
     - `403 REPOSITORY_NOT_THE_PROJECTS`: the token's `repository` is not the project's default repository, compared as for a results token.
 
+    - `403 PULL_REQUEST_BASE_NOT_DEFAULT`: on a `pull_request` run, the token's `base_ref` is not the repository's default branch, which Dispatch reads with its own App (`403 DEFAULT_BRANCH_NOT_SHOWN` or `503 DEFAULT_BRANCH_UNREADABLE` where GitHub refuses that read or does not answer it), and the refusal names both branches: a run of a pull request into another branch tests its head merged into code the default branch does not hold, and its check run's `head_sha` can be the head of another pull request, so its result would stand at a commit whose own code it did not test.
+
     - `403 COMMIT_NOT_THE_CHECK_RUNS`: `commit` is not the `head_sha` of the check run the token's `check_run_id` names, which Dispatch reads with its own App (`403 CHECK_RUN_NOT_SHOWN` or `503 CHECK_RUN_UNREADABLE` where GitHub refuses that read or does not answer it): for a `pull_request` run that is the pull request's head, not the merge commit the run tested, the token's `sha`.
 
     - `403 CHECK_RUN_NOT_THE_RUNS`: on a `merge_group` or `schedule` run, that `head_sha` is not the token's `sha`.

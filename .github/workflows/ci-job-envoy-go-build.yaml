@@ -404,14 +404,6 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
-      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
-      - name: Report the results of this job's spec checks
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: ./.github/actions/dispatch-results
-        with:
-          config: ${{ secrets.dispatch_results }}
-          report: ${{ runner.temp }}/go-test-events/*.jsonl
       # When each pooled command wrote each line of its log: the pool stamps every line of every
       # command's log with the time it was written, and this keeps that record for 90 days, the
       # repository's default (.github/actions/harness-times-upload, docs/testing.md). GitHub stamps
@@ -427,6 +419,14 @@ jobs:
         uses: ./.github/actions/harness-times-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: ${{ runner.temp }}/go-test-events/*.jsonl
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

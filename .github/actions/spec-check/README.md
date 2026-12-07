@@ -82,7 +82,7 @@ The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
   `go doc ./internal/dispatch/specgraph Validate` in `packages/envoy` lists each rule.
 
 - **Model selectors.**
-  A program check whose runner is `models` names a model and one of its properties, `<model id> <property>`, and `bad-selector` refuses a selector of another form.
+  A program check whose runner is `models` names a model and one of its properties or checks, `<model id> <property>`, the second word a letter or `_` and then letters, digits, `_` and `-`, and `bad-selector` refuses a selector of another form.
 
 ## What it does not check
 
@@ -94,6 +94,9 @@ The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
   The action reads only the files of the caller's checkout.
 
 - Whether the test or the model property that a check names exists, or whether any check ran and passed.
+
+- Whether a check of runner `models` is cited at the commit.
+  `spec-check citations` judges no such check, since its test is the step `check-<check id>` of its job, not a go test of a report: `.github/scripts/model-outcomes.sh` fails that job where a check of the job has no such step or a check step has no check, and the job's results step writes `could_not_run` for a step that ended neither success nor failure.
 
 ## Inputs
 

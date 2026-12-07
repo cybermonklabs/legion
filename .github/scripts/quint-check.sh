@@ -40,11 +40,13 @@
 # it for a run. To replay a run, pass the seed its log prints as --seed.
 #
 # On a violation, hold and violate print each state of the run's trace (--out-itf, in the Informal Trace Format)
-# and keep it at $RUNNER_TEMP/traces/<model>-hold-<seed>.itf.json or
-# $RUNNER_TEMP/traces/<model>-violate-<property>-<seed>.itf.json, each run of the property's characters other than
-# letters, digits and _ made one -, and print that path; a run that breaks nothing leaves no file there. $TMPDIR,
-# else /tmp, stands in for an unset RUNNER_TEMP. Where GITHUB_OUTPUT is set, test, hold and violate write
-# `seed=<seed>` to it, and hold and violate `itf=<that path>`, so that a later step can name and upload the trace.
+# and keep it at $RUNNER_TEMP/traces/<model>-hold-<property>-<seed>.itf.json where hold is given one property,
+# at $RUNNER_TEMP/traces/<model>-hold-<seed>.itf.json where it is given several, since one run of several does not
+# say which broke, or at $RUNNER_TEMP/traces/<model>-violate-<property>-<seed>.itf.json, each run of the property's
+# characters other than letters, digits and _ made one -, and print that path; a run that breaks nothing leaves no
+# file there. $TMPDIR, else /tmp, stands in for an unset RUNNER_TEMP. Where GITHUB_OUTPUT is set, test, hold and
+# violate write `seed=<seed>` to it, and hold and violate `itf=<that path>`, so that a later step can name and
+# upload the trace.
 #
 # A TLC run transpiles the main module once, `quint compile --target=tlaplus --main <module> --invariant
 # <invariant>`, which calls the Apalache command that `quint verify --backend=tlc` calls and writes the same TLA+.
@@ -96,8 +98,8 @@ usage() {
 }
 # A command as a shell would read it back, each word quoted where it needs to be.
 shown() {
-  local word line=
-  for word in "$@"; do line+="$(printf '%q' "$word") "; done
+  local line
+  printf -v line '%q ' "$@"
   printf '%s' "${line% }"
 }
 
@@ -266,6 +268,15 @@ choose_seed() {
   if [[ -n ${GITHUB_OUTPUT-} ]]; then printf 'seed=%s\n' "$seed" >>"$GITHUB_OUTPUT"; fi
 }
 
+# Sets label to a property as part of a file's name: each run of its characters other than letters, digits and _
+# made one -, trimmed, or `property` where nothing is left.
+label_of() {
+  label=$(printf '%s' "$1" | tr -cs 'A-Za-z0-9_' '-')
+  label=${label#-}
+  label=${label%-}
+  label=${label:-property}
+}
+
 # Runs a command, printed first, and sets code to its exit status.
 run() {
   say "run: $(shown "$@")"
@@ -312,13 +323,14 @@ simulate() {
   read_status "$work/run.json"
 }
 
-# One TLC run, which the tlc kind and violate's --tlc-fallback share: transpiles the module with the --invariant
-# its first argument gives, writes a .cfg with one line of the keyword its second gives (INVARIANT or PROPERTY) for
-# each name the rest give, keeps a violation's trace at trace, and passes only on the one exit status that expected
-# and the keyword name: 0 for hold, 12 for the violation of an invariant, 13 for that of a temporal property.
+# One TLC run, which the tlc kind and violate's --tlc-fallback share, with the arguments <expected> <trace>
+# <invariant> <keyword> <name>...: transpiles the module with that --invariant, writes a .cfg with one line of the
+# keyword (INVARIANT or PROPERTY) for each name, keeps a violation's trace at the trace file, and passes only on the
+# one exit status that expected (hold or violation) and the keyword name: 0 for hold, 12 for the violation of an
+# invariant, 13 for that of a temporal property.
 check_tlc() {
-  local invariant=$1 keyword=$2 entry pass=0
-  shift 2
+  local expected=$1 trace=$2 invariant=$3 keyword=$4 entry pass=0
+  shift 4
   if [[ $expected == violation && $keyword == INVARIANT ]]; then pass=12; fi
   if [[ $expected == violation && $keyword == PROPERTY ]]; then pass=13; fi
   trace=$(realpath -m -- "$trace")
@@ -411,7 +423,13 @@ case $kind in
   hold)
     say "hold: ${properties[*]}, together, in $samples samples of $steps steps on one thread"
     choose_seed
-    itf=$temp/traces/$model-hold-$seed.itf.json
+    # One run of several properties does not say which broke, so only a run of one names its property.
+    if [[ ${#properties[@]} == 1 ]]; then
+      label_of "${properties[0]}"
+      itf=$temp/traces/$model-hold-$label-$seed.itf.json
+    else
+      itf=$temp/traces/$model-hold-$seed.itf.json
+    fi
     simulate --invariants "${properties[@]}"
     case $status in
       ok) say "status ok, expected ok: pass" ;;
@@ -434,10 +452,8 @@ case $kind in
     then_tlc=${fallback:+, then in TLC where they give no verdict}
     say "violate: $property, in $samples samples of $steps steps on one thread$then_tlc"
     choose_seed
-    label=$(printf '%s' "$property" | tr -cs 'A-Za-z0-9_' '-')
-    label=${label#-}
-    label=${label%-}
-    itf=$temp/traces/$model-violate-${label:-property}-$seed.itf.json
+    label_of "$property"
+    itf=$temp/traces/$model-violate-$label-$seed.itf.json
     simulate --invariant="$property"
     case $status in
       violation)
@@ -460,18 +476,16 @@ case $kind in
     fi
     say "so TLC decides (--tlc-fallback): the transpile writes $property as q_inv, the one INVARIANT TLC checks"
     need_tlc
-    expected=violation
-    trace=$temp/traces/$model-violate-${label:-property}-tlc.json
-    check_tlc "$property" INVARIANT q_inv
+    check_tlc violation "$temp/traces/$model-violate-$label-tlc.json" "$property" INVARIANT q_inv
     ;;
 
   tlc)
     need_tlc
     # A temporal property is checked alone, with no INVARIANT line, so that no broken invariant stands for it.
     if [[ -n $temporal ]]; then
-      check_tlc true PROPERTY "${properties[@]}"
+      check_tlc "$expected" "$trace" true PROPERTY "${properties[@]}"
     else
-      check_tlc true INVARIANT "${properties[@]}"
+      check_tlc "$expected" "$trace" true INVARIANT "${properties[@]}"
     fi
     ;;
 esac

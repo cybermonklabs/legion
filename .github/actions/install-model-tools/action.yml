@@ -1,8 +1,9 @@
 name: Install model tools
 description: >-
   Installs Quint and its Rust evaluator, and optionally Temurin and Apalache. It puts Quint's
-  directory on PATH, and with Java the JRE's bin directory too, since Quint runs TLC as the `java`
-  that PATH finds.
+  directory on PATH, and with Java the JRE's bin directory too, since Apalache's server runs as the
+  `java` that PATH finds; .github/scripts/quint-check.sh runs TLC itself, as $JAVA_HOME/bin/java
+  with Apalache's jar on its class path.
 inputs:
   java:
     description: Install the Java runtime and Apalache for Quint's exhaustive checks.

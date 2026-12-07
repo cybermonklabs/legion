@@ -1,11 +1,12 @@
 // Package specresults is what every recorder of a result of a check of the spec files shares (R12
-// of the spec): the reads of GitHub a result is judged by, each held for the life of the process
-// (Reads), which are the check run a job's run names (Reads.CheckRun), what the spec files at a
-// commit hold (Reads.FilesAt), whether the workflow file a job ran shows a check run to be a run
-// of a check's job (Reads.JobOfCheckRun) and the jobs that file holds (Reads.JobsAt); whether a
-// run's repository is its project's default repository, and which projects default to a
-// repository (IsProjectsDefaultRepository, DefaultRepositoryProjects); what a result keeps of what
-// the job observed
+// of the spec): the reads of GitHub a result is judged by, which the process holds (Reads): the
+// check run a job's run names (Reads.CheckRun), what the spec files at a commit hold
+// (Reads.FilesAt), whether the workflow file a job ran shows a check run to be a run of a check's
+// job (Reads.JobOfCheckRun) and the jobs that file holds (Reads.JobsAt), each for the life of the
+// process, and the default branch of a repository, for a few minutes (Reads.DefaultBranch);
+// whether a run's repository is its project's default repository, and which projects default to
+// a repository (IsProjectsDefaultRepository, DefaultRepositoryProjects); what a result keeps of
+// what the job observed
 // (CutObserved); the one writer of spec_check_results (Insert), which writes each result with the
 // recorder its row names, and its read (Results); and the record of Dispatch's own reads of
 // CI-results runs, one for each run and attempt, with the results each read wrote or its refusal
@@ -26,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -120,31 +122,44 @@ type workflowJobs checkrunjob.Jobs
 
 // Reads keeps what a recorder reads of GitHub for the life of the process, since none of it
 // changes: a check run's name and commit, by repository and id, what the spec files hold, by
-// repository and commit, and the jobs of a workflow file, by repository, commit and path. Each is
-// held as JSON in a byte-bounded cache, so many runs and commits cannot grow it without bound
-// (bytelru). The zero value is ready: its first read makes the caches. The API's server holds one
-// for the results route (package api's server.specReads).
+// repository and commit, and the jobs of a workflow file, by repository, commit and path. A
+// repository's default branch is the one read that can change, since its owner can rename it or
+// name another, so it is kept by repository and the defaultBranchWindow it was read in, and read
+// again in the next (DefaultBranch). Each is held as JSON in a byte-bounded cache, so many runs
+// and commits cannot grow it without bound (bytelru). The zero value is ready: its first read
+// makes the caches. The API's server holds one for the results route (package api's
+// server.specReads).
 type Reads struct {
-	once      sync.Once
-	checkRuns *bytelru.Cache[string, []byte]
-	checks    *bytelru.Cache[string, []byte]
-	workflows *bytelru.Cache[string, []byte]
+	once            sync.Once
+	checkRuns       *bytelru.Cache[string, []byte]
+	checks          *bytelru.Cache[string, []byte]
+	workflows       *bytelru.Cache[string, []byte]
+	defaultBranches *bytelru.Cache[string, []byte]
 }
 
-// The bounds of the three caches: a check run is a hundred bytes, a commit's checks a few hundred
+// The bounds of the four caches: a check run is a hundred bytes, a commit's checks a few hundred
 // bytes each, and a workflow file's jobs a name each. The names are a part of a file of at most
-// notes.MaxFileSize, so the jobs of every file within that bound fit the workflow cache.
+// notes.MaxFileSize, so the jobs of every file within that bound fit the workflow cache. A default
+// branch is a name of a few bytes, charged its JSON alone, so its cache holds some thousands of
+// reads, a repository's reads of earlier windows among them until newer ones push them out.
 const (
-	specCheckRunCacheBytes = 1 << 20
-	specChecksCacheBytes   = 16 << 20
-	specWorkflowCacheBytes = 4 << 20
+	specCheckRunCacheBytes      = 1 << 20
+	specChecksCacheBytes        = 16 << 20
+	specWorkflowCacheBytes      = 4 << 20
+	specDefaultBranchCacheBytes = 16 << 10
 )
+
+// defaultBranchWindow is how long DefaultBranch holds what GitHub named a repository's default
+// branch: a rename reaches the results route within it, and GitHub is asked once a window for a
+// repository whose pull requests' jobs write results.
+const defaultBranchWindow = 5 * time.Minute
 
 func (c *Reads) init() {
 	c.once.Do(func() {
 		c.checkRuns = bytelru.New[string, []byte](specCheckRunCacheBytes)
 		c.checks = bytelru.New[string, []byte](specChecksCacheBytes)
 		c.workflows = bytelru.New[string, []byte](specWorkflowCacheBytes)
+		c.defaultBranches = bytelru.New[string, []byte](specDefaultBranchCacheBytes)
 	})
 }
 
@@ -207,6 +222,24 @@ func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (git
 			return githubapp.CheckRun{}, err
 		}
 		return reader.github.CheckRun(ctx, token, reader.owner, reader.name, id)
+	})
+}
+
+// DefaultBranch is the name of the default branch of reader's repository: the process's answer
+// cached within this defaultBranchWindow, or GitHub's (githubapp.Client.DefaultBranch, whose 403
+// or 404 is githubapp.ErrRepositoryUnreadable, which the caller judges). Each answer is kept under
+// the window it was read in, so a read in a later window asks GitHub again, and a rename of the
+// default branch reaches the reader within one window. The results route reads it for a
+// pull_request run, whose base must be that branch (package api's spec_results.go).
+func (c *Reads) DefaultBranch(ctx context.Context, reader *Repository) (string, error) {
+	c.init()
+	window := time.Now().Truncate(defaultBranchWindow).Unix()
+	return readCached(c.defaultBranches, reader.full+"@"+strconv.FormatInt(window, 10), func() (string, error) {
+		token, err := reader.installationToken(ctx)
+		if err != nil {
+			return "", err
+		}
+		return reader.github.DefaultBranch(ctx, token, reader.owner, reader.name)
 	})
 }
 

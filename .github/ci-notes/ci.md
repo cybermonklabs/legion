@@ -935,26 +935,37 @@ that run the tests: the chat client and the router.
 The gate (.github/ci-gates/model-fixture.py) reads the model's directory, tests/models/fixture,
 its planted fault among it, the install of the pinned tools and the rows of .github/ci-tools.yaml
 it reads, and the Go closure of its replay test, which holds the code path its README names,
-packages/envoy/modelreplay/fixturelock, and the replay harness it imports. A pull request whose
-changes select it needs no label (#what-model-fixture-runs).
+packages/envoy/modelreplay/fixturelock, and the replay harness it imports. It reads
+.github/scripts/quint-check.sh, which each Quint step calls, and for the outcomes and results
+steps .github/scripts/model-outcomes.sh, the spec files under .dispatch/spec, whose checks of the
+job the script lists with spec-check, the dispatch-results action, and the Go closure of the
+script's build of spec-check. A pull request whose changes select it needs no label
+(#what-model-fixture-runs).
 
 ## model_airlock: The Lean model of the airlock and the code it covers
 
 The gate (.github/ci-gates/model-airlock.py) reads the model's directory,
 packages/envoy/internal/cipher/proxyrules/lean, its lean-toolchain among it, the axioms script,
 the mutants, the install of elan and the rows it reads, and the Go closure of the comparison,
-which holds the code paths its README names, airlock.go and internal/fold. A pull request whose
-changes select it needs no label (#what-model-airlock-runs).
+which holds the code paths its README names, airlock.go and internal/fold. For the outcomes and
+results steps it reads .github/scripts/model-outcomes.sh, the spec files under .dispatch/spec,
+whose checks of the job the script lists with spec-check, the dispatch-results action, and the Go
+closure of the script's build of spec-check. A pull request whose changes select it needs no
+label (#what-model-airlock-runs).
 
 ## formal_models_deep: The deep parts of the formal models
 
 The gate (.github/ci-gates/formal-models-deep.py) reads what formal-models-deep's legs read: the
-fixture model's directory, the airlock model's directory, the installs of the model tools and of
-elan and the rows they read, and the Go closure of the deep fuzz run of FuzzAirlock. It selects
-no run of the job: the job runs on the daily schedule, whose every-job term sets this output, and
-on a deep dispatch, and on no pull request or merge group whatever this filter says
-(#what-formal-models-deep-runs). The gate is what holds the job's go command to the closure it
-compiles, as rule 4 of .github/scripts/check-ci-filters.sh holds every go command of ci.yaml's run.
+fixture model's directory and .github/scripts/quint-check.sh, which the fixture's legs call, the
+airlock model's directory, the installs of the model tools and of elan and the rows they read,
+the Go closure of the deep fuzz run of FuzzAirlock, and for the outcomes and results steps
+.github/scripts/model-outcomes.sh, the spec files under .dispatch/spec, whose checks of the job
+the script lists with spec-check, the dispatch-results action, and the Go closure of the script's
+build of spec-check. It selects no run of the job: the job runs on the daily schedule, whose
+every-job term sets this output, and on a deep dispatch, and on no pull request or merge group
+whatever this filter says (#what-formal-models-deep-runs). The gate is what holds the job's two go
+commands, the fuzz run and the outcomes step's build of spec-check, to the closures they compile,
+as rule 4 of .github/scripts/check-ci-filters.sh holds every go command of ci.yaml's run.
 
 ## envoy_smoke: Every file packages/envoy/docker/Dockerfile builds from
 
@@ -1690,7 +1701,7 @@ A dispatch with `two-builds-previous` selects only the two-build job
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone). A dispatch with
 `formal-models-deep` selects no job through an output, and formal-models-deep runs on the input
 itself (#a-dispatch-can-run-the-formal-models-at-deep-depth).
-The scope step writes `two_builds_alone` or `formal_models_deep` instead.
+The scope step writes `two_builds_alone` or `steps.scope.outputs.formal_models_deep` instead.
 When a scope output is off, the step writes an empty string, not `false`, which an expression reads as true.
 Every gated output opens with `steps.scope.outputs.every_job && 'true' ||`. The filter step runs on
 `${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep }}`.
@@ -1777,13 +1788,14 @@ dispatch-two-builds-same admits no dispatch, so the run skips it.
 on that branch's head, and `-f formal-models-models='<id> ...'` limits them to the models it names
 (every model when it is empty): the formal-models-deep job (#what-formal-models-deep-runs), the
 job the daily schedule runs on main. So a branch's own deep parts run before it merges, through
-the copy of the workflow on that branch. The scope step writes `formal_models_deep` for such a
-dispatch of a branch, and refuses tags and combinations with `every-job` or `two-builds-previous`;
-a refusal fails the changes job, which formal-models-deep needs, so no part runs then.
+the copy of the workflow on that branch. The scope step writes
+`steps.scope.outputs.formal_models_deep` for such a dispatch of a branch, and refuses tags and
+combinations with `every-job` or `two-builds-previous`; a refusal fails the changes job, which
+formal-models-deep needs, so no part runs then.
 A deep dispatch skips the base step, the paths filter and the slow-suite statement, and no output
-of the changes job reads `formal_models_deep`, so it runs no job a change selects, the fast check
-of no model among them (#what-model-fixture-runs, #what-model-airlock-runs): formal-models-deep
-runs on the input itself.
+of the changes job reads `steps.scope.outputs.formal_models_deep`, so it runs no job a change
+selects, the fast check of no model among them (#what-model-fixture-runs,
+#what-model-airlock-runs): formal-models-deep runs on the input itself.
 The router's always-run jobs and final checks still run, and none of them waits for the deep job.
 On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
 Each deep router dispatch has its own workflow-level group, keyed on its run id
@@ -1878,8 +1890,8 @@ event. A reopen within about a minute of the close can race tests-closed.yaml's 
 tests-closed.yaml says what happens and what to do. A merge group is a group of its own per
 commit (its head) and is never cancelled: the queue waits for its ci-ok. A `formal-models-deep`
 dispatch uses its run ID in the workflow-level concurrency key, so that group cancels nothing.
-See [the deep dispatch section](#a-dispatch-can-run-the-formal-models-at-deep-depth) for the
-legs' own groups. Other dispatches of a ref other than main key on that ref
+No leg of formal-models-deep has a concurrency group of its own. Other dispatches of a ref
+other than main key on that ref
 (`ci-refs/heads/<branch>`) and cancel the ref's older dispatched run, waiting or running:
 the newer dispatch tests the ref's newer state, and the
 older run's `ci-ok (dispatch)` is required by nothing
@@ -1919,28 +1931,41 @@ jobs whose scopes differ declare them in blocks of their own: pr-title (what che
 and find-pr-payload.sh read, and neither of the two above, since it posts nothing),
 priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
 ci-images (the ghcr.io push its copy makes), worker-image (the image
-push and its attestation's scopes) and the Go test jobs (`id-token: write` beside the three
-scopes, for the results step's token: the next section). docs-pages.yaml publishes the site to
-GitHub Pages.
+push and its attestation's scopes) and the Go test jobs and the model jobs (`id-token: write`
+beside the three scopes, for the results step's token: the next section). docs-pages.yaml
+publishes the site to GitHub Pages.
 
 ## Why each Go test job ends by reporting the results of its spec checks
 
 Each job that uploads go test events (.github/actions/go-test-events-upload) runs
-.github/actions/dispatch-results right after the upload and before its ci-ok report, which rule
-7 of check-ci-filters.sh holds last. The step writes to Dispatch the result of each check of
-.dispatch/spec whose test part names the job its check run maps to, from the job's go test -json
-files, with the job's own GitHub Actions token: a job reports what it ran itself, and Dispatch
-takes such a result only for the job and the commit the token names. Its `if:` is
-`!cancelled()`, so a job whose tests failed still writes its failures and its passes.
-model-fixture, model-airlock and formal-models-deep (.github/workflows/ci-job-models.yaml) have no
-such step: they upload no go test events, and none of their go test steps passes -json.
+.github/actions/dispatch-results after the upload, as the step just before its ci-ok report,
+which rule 7 of check-ci-filters.sh holds last. The step writes to Dispatch the result of each
+check of .dispatch/spec whose test part names the job its check run maps to, from the job's go
+test -json files, with the job's own GitHub Actions token: a job reports what it ran itself, and
+Dispatch takes such a result only for the job the token's check run maps to and the commit that
+check run names, its head_sha. Its `if:` is `!cancelled()`, so a job whose tests failed still
+writes its failures and its passes.
+model-fixture, model-airlock and formal-models-deep (.github/workflows/ci-job-models.yaml), which
+upload no go test events, end with the same step, given `outcomes` in place of `report`: the lines
+that the step before it, .github/scripts/model-outcomes.sh, writes from the job's steps context.
+Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
+selector is `<model id> <check id>`, and its line is `<check id>=<outcome>`, its outcome as GitHub
+gives it; the results step gives success a pass, failure a fail, and any other outcome, skipped
+and cancelled among them, could_not_run. The script fails the job, after it writes the lines,
+where a check step that ran has no check or a check of the job has no
+step. Each leg of formal-models-deep runs it with `--leg <part>`, so it takes the leg's one check
+step, `check-<part>`, and none of the other legs', which the leg skips and whose lines would write
+could_not_run over the results of the legs that ran them; a skipped step of no check of the leg is
+passed over. The step hands the script the steps context in its env: as STEPS, a name
+`.github/scripts/ci_filter_coverage.py#ENV_ALLOWED` holds, since each model gate holds a Run of the
+script's build of spec-check, and every step's env: of such a job could move what it compiles.
 
 It is `continue-on-error: true`: a write Dispatch refuses, a tailnet that does not answer or a
 secret that is not set shows as a red step on the run, and never fails the job or blocks a
 merge, since the job's verdict is its tests'. The calling jobs of ci.yaml grant `id-token: write`
 for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
 inherit`. Their scopes and the secret are one YAML anchor each, `go_test_permissions` and
-`dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 17
+`dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 20
 blocks written out would take ci.yaml over check-workflow-files.sh's 64,000 bytes.
 
 A job no check names pays the token request, one read of its check run from GitHub's API, and a
@@ -1948,7 +1973,10 @@ A job no check names pays the token request, one read of its check run from GitH
 module cache warm, and then stops with a notice: it installs no Bun, joins no tailnet and
 builds no ci-report. On a pull request's run it also pays, before spec-check's build, a fetch of
 the pull request's head, one commit deep, since the checkout holds only the merge commit. A run of
-another event, and a fork's pull request, stop before any of that.
+another event, and a fork's pull request, stop before any of that. So does a pull request into
+another branch than the repository's default branch, with a notice that names both, since its run
+tests its head merged into code the default branch does not hold and Dispatch takes none of its
+results.
 
 ## ci-ok's classes are read off each job's if
 
@@ -4549,13 +4577,18 @@ the script keeps TLC's trace of it. It does not go through `quint verify --backe
 breaks would pass a step that must find a violation of the invariant. The simulator runs take the
 seed 0x51a7, 10000 samples, 12 steps and one thread, so two runs at one commit give the same
 verdicts.
+Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
+test.job names this job's check run, and the job ends with the outcomes step, which writes one line
+for each, and the results step, before its ci-ok report
+(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 
-hold-tlc is the script's `tlc` kind, TLC's own command on the module Quint transpiles, which
-formal-models-deep's fixture-tlc part runs too, and not `quint verify --backend=tlc --invariants`.
-Both pass only where TLC exits 0; the `tlc` kind also prints TLC's output and keeps TLC's trace of
-a violation, where Quint's TLC path prints nothing under `--out` and deletes its output. And a
-change to the script selects this job, which a merge waits for, so a change that breaks the `tlc`
-kind fails its own pull request rather than the next deep run.
+check-fixture-mutex-holds-in-tlc is the script's `tlc` kind, TLC's own command on the module Quint
+transpiles, which formal-models-deep's fixture-tlc part runs too, and not
+`quint verify --backend=tlc --invariants`. Both pass only where TLC exits 0; the `tlc` kind also
+prints TLC's output and keeps TLC's trace of a violation, where Quint's TLC path prints nothing
+under `--out` and deletes its output. And a change to the script selects this job, which a merge
+waits for, so a change that breaks the `tlc` kind fails its own pull request rather than the next
+deep run.
 
 Each of the script's TLC runs passes on one exit status of TLC alone, the one for the kind of
 property it checks: 0 for a run that must hold; 12, VIOLATION_SAFETY, for one that must break an
@@ -4603,6 +4636,10 @@ an AIRLOCK_MODEL that names none, since a test that finds no model skips. The jo
 elan home (ci-caches.md#the-elan-home) and the fuzz corpus formal-models-deep's fuzz part keeps
 (ci-caches.md#the-fuzz-corpus-family), and saves nothing; its fuzz step starts from the committed
 seeds and that corpus.
+Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
+test.job names this job's check run, and the job ends with the outcomes step, which writes one line
+for each, and the results step, before its ci-ok report
+(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 
 The job runs in no legs: its checks took 3 min 37 s in a pod, 2 min 20 s of it the fuzz step, within
 the five minutes a model's fast check has on the CI runner. Its timeout-minutes is 10, room for the
@@ -4640,8 +4677,9 @@ request or merge group runs it, and no verdict, gate or merge waits for it
   draws a seed from /dev/urandom, prints it and hands it to `--seed`. Quint 0.35.0 prints the seed
   of a run only where the run finds a violation, so without `--seed` a passing run's log would
   name no seed; with one thread the seed alone replays the run. On a violation the script prints
-  the states of the run's trace and keeps it at `$RUNNER_TEMP/traces/fixture-hold-<seed>.itf.json`,
-  and it writes the seed and that path to the step's outputs, which the upload reads.
+  the states of the run's trace and keeps it at
+  `$RUNNER_TEMP/traces/fixture-hold-mutex-<seed>.itf.json`, named by its one property, and it
+  writes the seed and that path to the step's outputs, which the upload reads.
 - `fixture-tlc`: the hold properties through TLC's own command, 2 workers and a 4 GB heap, the
   script's `tlc` kind. It transpiles the model with `quint compile --target=tlaplus --main fixture
   --invariant true`, against the pinned Apalache server a step before it starts, writes a wrapper
@@ -4658,13 +4696,21 @@ request or merge group runs it, and no verdict, gate or merge waits for it
 
 Each check step prints the model, the commit (`git rev-parse HEAD`), its bounds and, for the
 simulator, the seed before the checker runs, and the result after it. A leg that fails uploads its
-trace as an artifact of the run named like its file: `fixture-hold-<seed>`, `fixture-hold-tlc`, or
-`airlock-FuzzAirlock-<hash>`. TLC searches every state, so its trace is named by the checker
+trace as an artifact of the run: `fixture-mutex-<seed>`, named by the model, the property and the
+seed; `fixture-hold-tlc`; or `airlock-FuzzAirlock-<hash>`, named by the model, the fuzz test and
+the hash of the input it failed on. TLC searches every state, so its trace is named by the checker
 rather than a seed. A failed leg fails the job and so the run, and that
 failed run is the alert: the Envoy listener publishes each completed workflow run of the default
 branch on a topic of its own
 (`packages/envoy/internal/contracts/normalize.go#githubDefaultBranchWorkflowCopy`), so a failed
-scheduled run reaches Envoy as an event. The run has no Slack step and no secret.
+scheduled run reaches Envoy as an event. The run has no Slack step, and its one secret is
+DISPATCH_RESULTS, the config of its results step.
+Each part's one check step is `check-<part>`. Its check in .dispatch/spec/models.yaml has the
+part's name as its id and, as its test.job, the job's check run with no leg,
+`formal-models-deep / formal-models-deep`. Each leg ends with the outcomes step, which takes that
+leg's check step alone (`--leg <part>`), and the results step
+(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks); every leg installs the Go
+that packages/envoy/go.mod names, since both steps build commands of it.
 
 Each leg's timeout-minutes is its own, read off the part by name, since a matrix value beside the
 part would join the part in the check run's name: 15 for `fixture-simulate`, whose 200000 samples

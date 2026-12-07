@@ -39,10 +39,17 @@ func TestTheModelsRunnerTakesItsSelectorBesideGo(t *testing.T) {
 
 func TestParseModelSelector(t *testing.T) {
 	t.Parallel()
-	if id, name, err := ParseModelSelector("lock-fixture2 _goAgrees_2"); id != "lock-fixture2" || name != "_goAgrees_2" || err != nil {
-		t.Errorf("ParseModelSelector = %q, %q, %v; want lock-fixture2, _goAgrees_2, nil", id, name, err)
+	for selector, want := range map[string][2]string{
+		"lock-fixture2 _goAgrees_2":  {"lock-fixture2", "_goAgrees_2"},
+		"fixture fixture-typecheck":  {"fixture", "fixture-typecheck"},
+		"fixture both-entered":       {"fixture", "both-entered"},
+		"fixture fixture-simulate-2": {"fixture", "fixture-simulate-2"},
+	} {
+		if id, name, err := ParseModelSelector(selector); id != want[0] || name != want[1] || err != nil {
+			t.Errorf("ParseModelSelector(%q) = %q, %q, %v; want %q, %q, nil", selector, id, name, err, want[0], want[1])
+		}
 	}
-	for _, selector := range []string{"", "fixture", "fixture  mutex", "fixture\tmutex", " fixture mutex", "fixture mutex ", "fixture mutex\n", "Fixture mutex", "lock--fixture mutex", "lock_fixture mutex", "fixture 2mutex", "fixture both-entered", "fixture mutex/sub"} {
+	for _, selector := range []string{"", "fixture", "fixture  mutex", "fixture\tmutex", " fixture mutex", "fixture mutex ", "fixture mutex\n", "Fixture mutex", "Fixture x", "lock--fixture mutex", "lock_fixture mutex", "fixture 2mutex", "fixture -x", "fixture a b", "fixture mutex/sub"} {
 		if _, _, err := ParseModelSelector(selector); !errors.Is(err, ErrSelector) {
 			t.Errorf("ParseModelSelector(%q) = %v; want ErrSelector", selector, err)
 		}

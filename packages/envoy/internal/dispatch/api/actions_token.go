@@ -24,14 +24,16 @@ import (
 
 // actionsTokenClaims are the claims of a GitHub Actions OIDC token the results route reads, as
 // GitHub names them: workflow_ref is the workflow file the run entered through and
-// job_workflow_ref the file the job is written in, which differ for a job of a called workflow.
-// Every one is a string, the run's three numbers among them, as GitHub writes them.
+// job_workflow_ref the file the job is written in, which differ for a job of a called workflow,
+// and base_ref is the base branch of a pull_request run's pull request, empty on every other
+// event. Every one is a string, the run's three numbers among them, as GitHub writes them.
 type actionsTokenClaims struct {
 	Repository        string `json:"repository"`
 	WorkflowRef       string `json:"workflow_ref"`
 	JobWorkflowRef    string `json:"job_workflow_ref"`
 	JobWorkflowSHA    string `json:"job_workflow_sha"`
 	Ref               string `json:"ref"`
+	BaseRef           string `json:"base_ref"`
 	SHA               string `json:"sha"`
 	EventName         string `json:"event_name"`
 	RunID             string `json:"run_id"`
@@ -94,7 +96,10 @@ func (s *server) actionsTokenActor(r *http.Request, token string) (model.Actor, 
 // integer holds, with no sign and no leading zero, as GitHub writes them. These are the forms
 // oauthwire.ParseCIRun holds a broker's run to, but for the job_workflow_ref, which it takes only
 // at a branch (oauthwire.JobWorkflowPath): a pull request's run names refs/pull/<n>/merge, and the
-// results route reads both workflow refs at the run's own ref, whatever kind of ref that is.
+// results route reads both workflow refs at the run's own ref, whatever kind of ref that is. The
+// base_ref has no form to refuse: GitHub writes it empty on every event but pull_request, and the
+// results route holds a pull_request run's to the repository's default branch, so it is taken as
+// it is, empty included.
 func actionsRunOf(claims actionsTokenClaims) (model.ActionsRun, error) {
 	for _, field := range []struct{ claim, value string }{
 		{"repository", claims.Repository}, {"workflow_ref", claims.WorkflowRef}, {"job_workflow_ref", claims.JobWorkflowRef},
@@ -111,8 +116,8 @@ func actionsRunOf(claims actionsTokenClaims) (model.ActionsRun, error) {
 	}
 	run := model.ActionsRun{
 		Repository: claims.Repository, WorkflowRef: claims.WorkflowRef, JobWorkflowRef: claims.JobWorkflowRef,
-		JobWorkflowSHA: claims.JobWorkflowSHA, Ref: claims.Ref, SHA: claims.SHA, EventName: claims.EventName,
-		RunnerEnvironment: claims.RunnerEnvironment,
+		JobWorkflowSHA: claims.JobWorkflowSHA, Ref: claims.Ref, BaseRef: claims.BaseRef, SHA: claims.SHA,
+		EventName: claims.EventName, RunnerEnvironment: claims.RunnerEnvironment,
 	}
 	for _, field := range []struct {
 		claim, value string

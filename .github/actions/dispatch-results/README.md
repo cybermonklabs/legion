@@ -21,6 +21,11 @@ It writes nothing, and succeeds, in these cases:
   Dispatch takes results of these runs alone.
   The action prints a notice and stops before it reads `config`.
 
+- **The pull request is into another branch than the repository's default branch.**
+  Its run tests the pull request's head merged into code the default branch does not hold, and Dispatch takes no result of such a run.
+  The action compares `GITHUB_BASE_REF` with the default branch that the event's payload names (`.repository.default_branch` of the file at `GITHUB_EVENT_PATH`).
+  It prints a notice that names both branches, and stops before it asks for the token and before it reads `config`.
+
 - **The runner gives the job no token.**
   A fork's pull request gets no token and no secret.
   The action prints a notice and stops before it reads `config`.
@@ -68,7 +73,7 @@ The action takes `report` or `outcomes`, exactly one.
 
 ## How a job calls it
 
-The step runs right after the job's `Upload the go test events` step, and before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step:
+The step runs after the job's `Upload the go test events` step, as the step just before its `Report ci-ok when this job decides a merge-group run` step, which stays the job's last step:
 
 ```yaml
       - name: Report the results of this job's spec checks

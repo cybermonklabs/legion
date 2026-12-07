@@ -141,17 +141,27 @@ func runCitations(args []string, stdout, stderr io.Writer) int {
 	for _, f := range faults {
 		say(stderr, "%s:%d: %s: %s", filepath.Join(*dir, f.Pos.File), f.Pos.Line, f.Check, f.Detail)
 	}
-	programs := 0
+	// A check of runner models is no check Citations judges (specgraph.Citations), so the line
+	// counts those apart, and says nothing of them where there are none.
+	programs, models := 0, 0
 	for _, c := range j.tree.Checks {
 		if c.Procedure == specgraph.ProcedureProgram {
 			programs++
+			if c.Test != nil && c.Test.Runner == "models" {
+				models++
+			}
 		}
 	}
+	counted, cited := count(programs, "program check"), "each is cited"
+	if models > 0 {
+		counted += fmt.Sprintf("; %d of runner models, which their job's outcomes step judges", models)
+		cited = "each of the others is cited"
+	}
 	if len(faults) > 0 {
-		say(stdout, "%s: %s; %d refused", *dir, count(programs, "program check"), len(faults))
+		say(stdout, "%s: %s; %d refused", *dir, counted, len(faults))
 		return 1
 	}
-	say(stdout, "%s: %s; each is cited", *dir, count(programs, "program check"))
+	say(stdout, "%s: %s; %s", *dir, counted, cited)
 	return 0
 }
 

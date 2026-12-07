@@ -139,11 +139,11 @@ jobs:
 	})
 }
 
-// A job with no `name:` is named by its key, the shape of a file whose jobs take the id of the
-// ci.yaml job that calls them as their key (ci-job-models.yaml in cybermonklabs/legion#7722):
-// GitHub names the check run of such a job with no matrix `<caller> / <key>`, which maps to
-// itself, and a leg of such a matrix job `<caller> / <key> (<value>)`, which maps to
-// `<caller> / <key>`. Its bare key makes no check run.
+// A job with no `name:` is named by its key: these rows hold a called file whose two jobs have no
+// `name:`, a job with no matrix and a matrix job. GitHub names the check run of the job with no
+// matrix `<caller> / <key>`, which maps to itself, and a leg of the matrix job `<caller> / <key>
+// (<value>)`, which maps to `<caller> / <key>`. The matrix job's key with no leg makes no check
+// run, and the job with no matrix makes no leg, so neither name is a job's.
 func TestJobOfNamesAJobWithNoNameByItsKey(t *testing.T) {
 	t.Parallel()
 	expectRows(t, `
@@ -246,6 +246,74 @@ jobs:
 	})
 	if _, err := JobOf("a (b) (c)", ReadJobs([]byte(yaml))); err == nil || !strings.Contains(err.Error(), "does not say which job ran") {
 		t.Errorf("JobOf(a (b) (c)) refuses with %v; want words that say the name does not say which job ran", err)
+	}
+}
+
+// A leg of a matrix job named <P> beside a job with no matrix named <P> would map to the name of
+// that job's own check run, so a check of the job would take the results of both: the leg maps to
+// no job, and the job's own check run maps to itself. The first file is an example of that shape,
+// which no workflow of this repository holds: a job formal-models with no `name:` beside
+// formal-models-legs, named `formal-models (${{ matrix.model.id }})`; the second names its matrix
+// job plainly.
+func TestJobOfRefusesALegOfAMatrixJobNamedAsAJobWithNoMatrix(t *testing.T) {
+	t.Parallel()
+	const yaml = `
+on:
+  workflow_call:
+jobs:
+  formal-models:
+    runs-on: ubuntu-24.04-arm
+  formal-models-legs:
+    needs: formal-models
+    name: formal-models (${{ matrix.model.id }})
+    strategy:
+      matrix:
+        model: ${{ fromJSON(needs.formal-models.outputs.models) }}
+`
+	expectRows(t, yaml, []row{
+		{"formal-models / formal-models", "formal-models / formal-models"},
+		{"formal-models / formal-models (fixture-simulate)", ""},
+	})
+	if _, err := JobOf("formal-models / formal-models (fixture-simulate)", ReadJobs([]byte(yaml))); err == nil ||
+		!strings.Contains(err.Error(), `a job with no matrix of it is named "formal-models" too`) {
+		t.Errorf("JobOf(formal-models / formal-models (fixture-simulate)) refuses with %v; want words that name the job with no matrix named formal-models", err)
+	}
+	expectRows(t, `
+jobs:
+  test:
+    strategy:
+      matrix:
+        kind: [race, short]
+  test-alone:
+    name: test
+`, []row{
+		{"ci / test", "ci / test"},
+		{"ci / test (race)", ""},
+	})
+}
+
+// Two jobs with no matrix of one name make check runs of one name, which does not say which job
+// ran: the name maps to no job, by itself or after a calling job, and the name of one job with no
+// matrix beside them still maps to itself.
+func TestJobOfRefusesTheNameOfTwoJobsWithNoMatrix(t *testing.T) {
+	t.Parallel()
+	const yaml = `
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+  lint-again:
+    name: lint
+    runs-on: ubuntu-24.04
+  test:
+    runs-on: ubuntu-24.04
+`
+	expectRows(t, yaml, []row{
+		{"lint", ""},
+		{"ci / lint", ""},
+		{"test", "test"},
+	})
+	if _, err := JobOf("ci / lint", ReadJobs([]byte(yaml))); err == nil || !strings.Contains(err.Error(), `"lint" is the name of 2 jobs with no matrix`) {
+		t.Errorf("JobOf(ci / lint) refuses with %v; want words that say two jobs with no matrix are named lint", err)
 	}
 }
 

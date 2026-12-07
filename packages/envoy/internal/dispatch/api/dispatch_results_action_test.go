@@ -154,6 +154,10 @@ const (
 // resultsActionCalledPath is the file the job of a leg ran, as its job_workflow_ref names it.
 const resultsActionCalledPath = ".github/workflows/ci-job-envoy-go.yaml"
 
+// resultsActionDefaultBranch is the scratch repository's default branch as the event payload of
+// each run names it, and the base of the pull request whose run writes results.
+const resultsActionDefaultBranch = "main"
+
 // resultsActionStep is one step of a composite action, as this test reads it.
 type resultsActionStep struct {
 	ID   string            `yaml:"id"`
@@ -484,20 +488,29 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	// runAction runs the action's steps as a runner runs them, in checkout, for a run of event
 	// whose token carries claims, with inputs. A run: step runs under `bash --noprofile --norc -eo
 	// pipefail`, in an environment written here and none of this process's but PATH and TMPDIR,
-	// with the runner's variables and the step's env:; a step whose if: is resultsActionJoin runs
-	// only where plan's output join is true; the steps bun and tailnet are recorded and not run;
-	// and a step that fails ends the run, as the runner skips the later steps of a failed one.
+	// with the runner's variables and the step's env:; GITHUB_BASE_REF is the token's base_ref, as
+	// the runner sets it from the same run, and GITHUB_EVENT_PATH a payload that names
+	// resultsActionDefaultBranch the repository's default branch. A step whose if: is
+	// resultsActionJoin runs only where plan's output join is true; the steps bun and tailnet are
+	// recorded and not run; and a step that fails ends the run, as the runner skips the later steps
+	// of a failed one.
 	runAction := func(t *testing.T, rig *actionsResultsRig, checkout, event string, claims []func(map[string]any), inputs map[string]string, withToken bool) resultsActionRun {
 		t.Helper()
 		token := rig.actionsToken(t, actionsProbeCalledClaims, claims...)
+		base, _ := rig.actionsClaims(t, actionsProbeCalledClaims, claims...)["base_ref"].(string)
 		github := &resultsActionGitHub{}
 		githubURL := github.serve(t, rig, token)
 		runnerTemp, home := t.TempDir(), t.TempDir()
 		goLog, bunLog := filepath.Join(t.TempDir(), "go.log"), filepath.Join(t.TempDir(), "bun.log")
+		payload := filepath.Join(t.TempDir(), "event.json")
+		if err := os.WriteFile(payload, fmt.Appendf(nil, `{"repository":{"full_name":%q,"default_branch":%q}}`, actionsRepository, resultsActionDefaultBranch), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		env := []string{
 			"PATH=" + fakes + string(os.PathListSeparator) + os.Getenv("PATH"),
 			"TMPDIR=" + os.TempDir(), "HOME=" + home, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 			"GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=" + event, "GITHUB_REPOSITORY=" + actionsRepository,
+			"GITHUB_BASE_REF=" + base, "GITHUB_EVENT_PATH=" + payload,
 			"GITHUB_API_URL=" + githubURL, "GITHUB_WORKSPACE=" + checkout, "RUNNER_TEMP=" + runnerTemp,
 			"RESULTS_ACTION_BIN=" + bin, "RESULTS_ACTION_GO_LOG=" + goLog, "RESULTS_ACTION_BUN_LOG=" + bunLog,
 			"RESULTS_ACTION_BUN=" + bun, "RESULTS_ACTION_DISPATCH=" + dispatchEntry,
@@ -592,15 +605,15 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		run.tokens = len(github.audiences)
 		// The token is asked for only by a run Dispatch takes results of, with the audience the
 		// config names, and masked before any other line; no line of any step but the mask quotes
-		// it. A run Dispatch takes results of masks each string value of the config first, before
-		// any line that could print one.
+		// it. A run Dispatch takes results of, a pull request's only into the default branch, masks
+		// each string value of the config first, before any line that could print one.
 		for _, audience := range github.audiences {
 			if audience != actionsAudience {
 				t.Errorf("the action asked GitHub for a token of the audience %q, want %q", audience, actionsAudience)
 			}
 		}
 		masked := run.leadingMasks()
-		if slices.Contains([]string{"pull_request", "merge_group", "schedule"}, event) && withToken {
+		if slices.Contains([]string{"pull_request", "merge_group", "schedule"}, event) && (event != "pull_request" || base == resultsActionDefaultBranch) && withToken {
 			for _, value := range configStrings(t, inputs["config"]) {
 				if value != "" && !slices.Contains(masked, value) {
 					t.Errorf("step plan does not mask the config's value %q before it prints anything:\n%s", value, run.stdout["plan"])
@@ -637,6 +650,11 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	)
 	queueRunOf := func(checkRun int64) []func(map[string]any) {
 		return []func(map[string]any){eventRun("merge_group", actionsQueueRef, repo.queue, checkRun), workflowRefs(resultsActionCalledPath)}
+	}
+	// pullRunInto is the claims of the pull request's run of the leg, a pull request into base.
+	pullRunInto := func(base string) []func(map[string]any) {
+		return []func(map[string]any){eventRun("pull_request", "refs/pull/7706/merge", repo.merged, pullLegCheckRun), workflowRefs(resultsActionCalledPath),
+			func(claims map[string]any) { claims["base_ref"] = base }}
 	}
 	tailnetPairs := map[string]map[string]string{
 		"pull_request": {"oauth-client-id": "pull-request-client", "audience": "tailnet.example.test/dispatch-results-pr"},
@@ -785,11 +803,22 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("a pull request's leg writes at its check run's head_sha, from the spec files there", func(t *testing.T) {
 		rig, served := newRig(t)
 		checkout := repo.checkout(t, "pull")
-		claims := []func(map[string]any){eventRun("pull_request", "refs/pull/7706/merge", repo.merged, pullLegCheckRun), workflowRefs(resultsActionCalledPath)}
-		run := runAction(t, rig, checkout, "pull_request", claims, inputsOf(served, actionsProject, map[string]string{"report": report}), true)
+		run := runAction(t, rig, checkout, "pull_request", pullRunInto(resultsActionDefaultBranch), inputsOf(served, actionsProject, map[string]string{"report": report}), true)
 		wrote(t, rig, run, "pull_request", repo.head, legs("leg 3"))
 		if read := rig.readAt(t, repo.merged); len(read) != 0 {
 			t.Errorf("Dispatch holds %d results at the merge commit, want none", len(read))
+		}
+	})
+
+	// R5 takes a pull request's run only where its base is the default branch: a run of a pull
+	// request into another branch tests its head merged into code the default branch does not
+	// hold, so the action stops before it asks GitHub for a token or reads config.
+	t.Run("a pull request into another branch asks GitHub for nothing, writes nothing and never reaches the join", func(t *testing.T) {
+		rig, served := newRig(t)
+		run := runAction(t, rig, repo.checkout(t, "pull"), "pull_request", pullRunInto("feature"), inputsOf(served, actionsProject, map[string]string{"report": report}), true)
+		wroteNothing(t, rig, run, "this pull request's base is feature, and Dispatch takes the results of a pull request into "+resultsActionDefaultBranch+", the repository's default branch, alone, so nothing is written")
+		if len(run.built) != 0 || run.tokens != 0 {
+			t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
 		}
 	})
 
@@ -813,7 +842,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 
 	t.Run("a job the runner gives no token, as a fork's pull request, writes nothing and never reaches the join", func(t *testing.T) {
 		rig, served := newRig(t)
-		claims := []func(map[string]any){eventRun("pull_request", "refs/pull/7706/merge", repo.merged, pullLegCheckRun), workflowRefs(resultsActionCalledPath)}
+		claims := pullRunInto(resultsActionDefaultBranch)
 		run := runAction(t, rig, repo.checkout(t, "pull"), "pull_request", claims, inputsOf(served, actionsProject, map[string]string{"report": report}), false)
 		wroteNothing(t, rig, run, "the runner gives this job no GitHub OIDC token (a fork's pull request, or a job without id-token: write), so nothing is written")
 	})

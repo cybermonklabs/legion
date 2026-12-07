@@ -837,11 +837,9 @@ jobs:
   model-fixture:
     needs: changes
     if: needs.changes.outputs.model_fixture == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-models.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: model-fixture
@@ -851,11 +849,9 @@ jobs:
   model-airlock:
     needs: changes
     if: needs.changes.outputs.model_airlock == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
-      actions: read
-      checks: write
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-models.yaml
+    secrets: *dispatch_results_secret
     with:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: model-airlock
@@ -865,8 +861,7 @@ jobs:
   formal-models-deep:
     needs: changes
     if: (github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep) && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    permissions:
-      contents: read
+    permissions: *go_test_permissions
     uses: ./.github/workflows/ci-job-models.yaml
     secrets: *dispatch_results_secret
     with:
