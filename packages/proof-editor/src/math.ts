@@ -606,21 +606,9 @@ export function mathCreatable(schema: BlockSchema | undefined): boolean {
  */
 export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
   if (doc.isLeaf) return doc;
-  let children: ProseMirrorNode[] | undefined;
-  for (let index = 0; index < doc.childCount; index++) {
-    const child = doc.child(index);
-    const next = emptyInlineFormula(child) ? null : withoutEmptyInlineMath(child);
-    if (next === child) {
-      children?.push(child);
-      continue;
-    }
-    if (children === undefined) {
-      children = [];
-      for (let earlier = 0; earlier < index; earlier++) children.push(doc.child(earlier));
-    }
-    if (next !== null) children.push(next);
-  }
-  return children === undefined ? doc : doc.copy(Fragment.fromArray(children));
+  return mapChildren(doc, (child) =>
+    emptyInlineFormula(child) ? null : withoutEmptyInlineMath(child)
+  );
 }
 
 /**
@@ -631,25 +619,39 @@ export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
  */
 export function withTextGroupSoftBreaksAsSpaces(doc: ProseMirrorNode): ProseMirrorNode {
   if (doc.isLeaf || (doc.isTextblock && !holdsTextGroupFormula(doc))) return doc;
-  let children: ProseMirrorNode[] | undefined;
-  for (let index = 0; index < doc.childCount; index++) {
-    const child = doc.child(index);
-    const next = !doc.isTextblock
+  return mapChildren(doc, (child) =>
+    !doc.isTextblock
       ? withTextGroupSoftBreaksAsSpaces(child)
       : child.type.name === "hardbreak" && child.attrs.isInline === true
         ? doc.type.schema.text(" ")
-        : child;
+        : child
+  );
+}
+
+/**
+ * `parent` with each child replaced by what `replace` gives for it, and left out where that is
+ * null. Where every child comes back the same node, `parent` itself comes back, so a document a
+ * write leaves alone keeps its identity.
+ */
+function mapChildren(
+  parent: ProseMirrorNode,
+  replace: (child: ProseMirrorNode) => ProseMirrorNode | null
+): ProseMirrorNode {
+  let children: ProseMirrorNode[] | undefined;
+  for (let index = 0; index < parent.childCount; index++) {
+    const child = parent.child(index);
+    const next = replace(child);
     if (next === child) {
       children?.push(child);
       continue;
     }
     if (children === undefined) {
       children = [];
-      for (let earlier = 0; earlier < index; earlier++) children.push(doc.child(earlier));
+      for (let earlier = 0; earlier < index; earlier++) children.push(parent.child(earlier));
     }
-    children.push(next);
+    if (next !== null) children.push(next);
   }
-  return children === undefined ? doc : doc.copy(Fragment.fromArray(children));
+  return children === undefined ? parent : parent.copy(Fragment.fromArray(children));
 }
 
 /** Whether `textblock` holds a formula whose canonical source holds `\text{`. */
