@@ -1722,3 +1722,64 @@ test("nothing went out: a kept Change's Retry holds while the form's Send reads 
     documentText.mockRestore();
   }
 });
+
+// A Retry pressed on the controls' own kept Change is a press in the page: where Dispatch refuses
+// it, the decision's controls keep their line of the Change, which says Dispatch's refusal as the
+// one alert, inside the controls, while Pending changes still names the write with no alert of its
+// own (b-c-refused-retry).
+test("nothing went out: a kept Change's refused own Retry is the controls' one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf({ held: true });
+
+    // Page 2, after the reload: the decision's controls beside Pending changes.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PendingWritesIndicator />
+          <div data-testid="controls">
+            <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+          </div>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const controls = screen.getByTestId("controls");
+      const line = (await within(controls).findByText(ANSWER_LINES.change_interrupted))
+        .parentElement as HTMLElement;
+      expect(screen.queryByRole("alert")).toBeNull();
+      const refused = Promise.withResolvers<never>();
+      posted.mockImplementation(() => refused.promise);
+      await userEvent
+        .setup()
+        .click(within(line).getByRole("button", { name: CONTROL_LABELS.retry }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      expect(posted.mock.calls[0]?.[2].key).toBe(key);
+      const words = "the comment cannot be posted";
+      await act(async () => {
+        refused.reject(new ApiError(422, { code: "COMMENT_INVALID", error: words }));
+      });
+      await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain(words);
+      expect(controls).toContainElement(alert);
+      const corner = screen.getByTestId("pending-writes");
+      expect(corner).not.toContainElement(alert);
+      expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+      expect(
+        within(corner).getByText(`Not saved: Change One tree, five presets — ${words}`)
+      ).toBeInTheDocument();
+      expect(within(corner).queryByRole("alert")).toBeNull();
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});

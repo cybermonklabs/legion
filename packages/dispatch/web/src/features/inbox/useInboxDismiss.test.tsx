@@ -13,7 +13,7 @@ import type { ReactNode } from "react";
 
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { InboxDismissResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
@@ -180,6 +180,54 @@ test("unknown outcome: a dismissal a reload interrupted after its request went o
     await act(async () => landed.resolve({ dismissed: 1 } as InboxDismissResponse));
     await waitFor(() => expect(document.querySelector("[data-inbox-dismiss-kept]")).toBeNull());
     expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+// A Retry pressed on the list's own kept dismissal is a press in the page: where Dispatch refuses
+// it, the list keeps its line of the dismissal, which says Dispatch's refusal as the one alert,
+// while Pending changes still names the write with no alert of its own (b-c-refused-retry).
+test("a kept dismissal's refused own Retry is the list's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  const dismissed = answerInboxDismisses().mockImplementation(() => new Promise<never>(() => {}));
+  const before = seededPage(signedInClient());
+  const first = renderInbox(before);
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await dismissRow("reply:c1");
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+    key = dismissed.mock.calls[0]?.[1].key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = renderInbox(seededPage(client), "/", <PendingWritesIndicator />);
+  try {
+    const line = await keptLine();
+    expect(line.querySelector("p")?.textContent).toBe(S3_DISMISS);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const refused = Promise.withResolvers<never>();
+    dismissed.mockImplementation(() => refused.promise);
+    await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
+    const words = "these threads cannot be dismissed";
+    await act(async () => {
+      refused.reject(new ApiError(422, { code: "DISMISS_INVALID", error: words }));
+    });
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(words);
+    expect(await keptLine()).toContainElement(alert);
+    const corner = screen.getByTestId("pending-writes");
+    expect(corner).not.toContainElement(alert);
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(corner).getByText(`Not saved: Threads dismissed — ${words}`)).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
   } finally {
     second.unmount();
     writes.clear();

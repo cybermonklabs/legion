@@ -9,7 +9,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../../api/types";
@@ -527,6 +527,61 @@ test("a kept reply's Retry holds the composer as Replying… while it is out, an
     await waitFor(() => expect(screen.getByRole("button", { name: "Reply" })).toBeInTheDocument());
     expect(posted).toHaveBeenCalledTimes(2);
     expect(writes.rows()).toEqual([]);
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
+// A Retry pressed on the composer's own kept reply is a press in the page: where Dispatch refuses
+// it, the composer keeps its note of the reply, which says Dispatch's refusal as the one alert,
+// inside the composer, while Pending changes still names the write with no alert of its own
+// (b-c-refused-retry).
+test("a kept reply's refused own Retry is the composer's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(replyPage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await pressReply(first, "Shipped on Friday.");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    key = posted.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(replyPage(client));
+  try {
+    const note = await screen.findByText(S3_REPLY);
+    const composer = screen.getByRole("textbox", { name: "Reply" }).closest("form");
+    if (composer === null) throw new Error("the reply composer draws no form");
+    expect(composer).toContainElement(note);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const refused = Promise.withResolvers<never>();
+    posted.mockImplementation(() => refused.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    const words = "the reply cannot be posted";
+    await act(async () => {
+      refused.reject(new ApiError(422, { code: "COMMENT_INVALID", error: words }));
+    });
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(words);
+    expect(composer).toContainElement(alert);
+    const corner = screen.getByTestId("pending-writes");
+    expect(corner).not.toContainElement(alert);
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(/^Not saved: Reply on .* — the reply cannot be posted$/)
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
   } finally {
     second.unmount();
     writes.clear();

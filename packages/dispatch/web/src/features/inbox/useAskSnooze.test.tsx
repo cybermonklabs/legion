@@ -1075,6 +1075,69 @@ test("unknown outcome: a snooze a reload interrupted after its request went out 
   }
 });
 
+// A Retry pressed on the control's own kept snooze is a press in the page: where Dispatch refuses
+// it, the control keeps its note of the snooze, which says Dispatch's refusal as the one alert,
+// inside the control, while Pending changes still names the write with no alert of its own
+// (b-c-refused-retry).
+test("a kept snooze's refused own Retry is the control's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const before = signedInClient();
+  const first = render(snoozePage(before));
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await snoozeTillTomorrow();
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(1));
+    key = snoozed.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    first.unmount();
+    writesOf(before).clear();
+  }
+
+  // Page 2, after the reload: the control beside Pending changes.
+  const { client, writes } = reloadWith(key, kept);
+  const second = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+        <SnoozeWrites>
+          <div data-testid="snooze">
+            <SnoozeControl askId="ask-1" label="CORE-1" snoozedUntil={null} />
+          </div>
+        </SnoozeWrites>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const control = screen.getByTestId("snooze");
+    const note = await within(control).findByText(S3_SNOOZE);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const refused = Promise.withResolvers<never>();
+    snoozed.mockImplementation(() => refused.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
+    const words = "this ask cannot be snoozed";
+    await act(async () => {
+      refused.reject(new ApiError(422, { code: "SNOOZE_INVALID", error: words }));
+    });
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(words);
+    expect(control).toContainElement(alert);
+    const corner = screen.getByTestId("pending-writes");
+    expect(corner).not.toContainElement(alert);
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(corner).getByText(`Not saved: Ask snoozed — ${words}`)).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+  } finally {
+    second.unmount();
+    writes.clear();
+  }
+});
+
 /** What the tab keeps of a save of ask-1's snooze made from `request`, as the control makes one
  *  (`snooze:ask-1`), once its request went out and while Dispatch has not answered it: the test
  *  answers its route with an answer that never comes. */

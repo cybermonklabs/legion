@@ -4,15 +4,16 @@ import {
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { precedes } from "../../__tests__/document-order";
 import { pickNamed } from "../../__tests__/list-picks";
-import { answerAskHandOns } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
+import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
@@ -23,6 +24,8 @@ import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/write-store";
 import { AskBody } from "./AskBody";
 import { type AskTextRenderer, markdownText } from "./ask-text";
 
@@ -650,5 +653,81 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
     expect(within(body).queryByText("Medium", { exact: true })).toBe(null);
   } finally {
     med.unmount();
+  }
+});
+
+/** `client` with what its cache holds kept fresh, as `draw`'s is, so the body reads nothing. */
+function heldReads(client: QueryClient): QueryClient {
+  client.setDefaultOptions({
+    mutations: { retry: false },
+    queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+  });
+  return client;
+}
+
+// A Retry pressed on the body's own kept question back is a press in the page: where Dispatch
+// refuses it, the body keeps its note of the question back, which says Dispatch's refusal as the
+// one alert, inside the body, while Pending changes still names the write with no alert of its own
+// (b-c-refused-retry).
+test("a kept question back's refused own Retry is the body's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  const ask = openAsk();
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  // Page 1: Ask back goes out, and Dispatch never answers it.
+  const before = heldReads(signedInClient());
+  const first = renderCard(<Body ask={ask} />, before);
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    const user = userEvent.setup();
+    const body = within(bodyOf(first.view.container));
+    await user.click(await body.findByRole("textbox", { name: "Your answer" }));
+    await user.paste("Ship what, exactly?");
+    await user.click(body.getByRole("button", { name: "Ask back" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    key = posted.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(key);
+    expect(kept.subject).toBe(`clarification:${ask.id}`);
+  } finally {
+    first.view.unmount();
+    writesOf(before).clear();
+  }
+
+  // Page 2, after the reload: the body beside Pending changes.
+  const { client, writes } = reloadWith(key, kept);
+  const second = renderCard(
+    <>
+      <PendingWritesIndicator />
+      <Body ask={ask} />
+    </>,
+    heldReads(client)
+  );
+  try {
+    const body = bodyOf(second.view.container);
+    const note = await within(body).findByText(/^Dispatch has not confirmed your clarification:/);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const refused = Promise.withResolvers<never>();
+    posted.mockImplementation(() => refused.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    const words = "the comment cannot be posted";
+    await act(async () => {
+      refused.reject(new ApiError(422, { code: "COMMENT_INVALID", error: words }));
+    });
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(words);
+    expect(bodyOf(second.view.container)).toContainElement(alert);
+    const corner = screen.getByTestId("pending-writes");
+    expect(corner).not.toContainElement(alert);
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    expect(
+      within(corner).getByText(/^Not saved: Question back on .* — the comment cannot be posted$/)
+    ).toBeInTheDocument();
+    expect(within(corner).queryByRole("alert")).toBeNull();
+  } finally {
+    second.view.unmount();
+    writes.clear();
   }
 });

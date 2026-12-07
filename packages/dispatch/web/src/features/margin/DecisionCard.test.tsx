@@ -994,3 +994,65 @@ test("nothing went out: a kept Change's Retry on the card holds while its form's
     documentText.mockRestore();
   }
 });
+
+// A Retry pressed on the card's own kept Change is a press in the page: where Dispatch refuses it,
+// the card keeps its line of the Change, which says Dispatch's refusal as the one alert, inside the
+// card, while Pending changes still names the write with no alert of its own (b-c-refused-retry).
+test("nothing went out: a kept Change's refused own Retry on the card is its one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
+    documentAnswer()
+  );
+  const card = item({});
+  try {
+    const { key, kept } = await keptCardChange(card, { held: true });
+
+    // Page 2, after the reload: the card beside Pending changes.
+    const { client, writes } = reloadWith(key, kept);
+    const second = renderPlain(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <PendingWritesIndicator />
+          <DecisionCard
+            isClosed={false}
+            issueKey="CORE-1"
+            item={card}
+            onSelect={() => {}}
+            selected={false}
+            statementExcerpt={NO_EXCERPT}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    try {
+      const article = await screen.findByRole("article");
+      const retry = await within(article).findByRole("button", { name: "Retry" });
+      expect(screen.queryByRole("alert")).toBeNull();
+      const refused = Promise.withResolvers<never>();
+      posted.mockImplementation(() => refused.promise);
+      await userEvent.setup().click(retry);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      expect(posted.mock.calls[0]?.[2].key).toBe(key);
+      const words = "the comment cannot be posted";
+      await act(async () => {
+        refused.reject(new ApiError(422, { code: "COMMENT_INVALID", error: words }));
+      });
+      await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain(words);
+      expect(article).toContainElement(alert);
+      const corner = screen.getByTestId("pending-writes");
+      expect(corner).not.toContainElement(alert);
+      expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+      expect(
+        within(corner).getByText(/^Not saved: Change to .* — the comment cannot be posted$/)
+      ).toBeInTheDocument();
+      expect(within(corner).queryByRole("alert")).toBeNull();
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    documentText.mockRestore();
+  }
+});

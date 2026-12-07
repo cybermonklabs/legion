@@ -472,3 +472,79 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
     realClock();
   }
 });
+
+// A Retry pressed on the column's own kept Approve is a press in the page: Dispatch's refusal of
+// it is the column's one alert, in Dispatch's words, inside the column and not in Pending changes,
+// which holds no row of the refused write (b-c-refused-retry).
+test("a kept approval's refused own Retry is the column's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const ask = approvalRow();
+  const doc = leadDocument();
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+
+  // Page 1: Approve goes out, and Dispatch never answers it.
+  const beforeClient = signedInClient();
+  const before = render(
+    <QueryClientProvider client={beforeClient}>
+      <ApprovalRequestReview
+        artifact={doc}
+        ask={ask}
+        documents={waitingDocuments}
+        onAnswered={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  let originalKey = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    originalKey = answerAsk.mock.calls[0]?.[2].key ?? "";
+    kept = keptWriteOf(originalKey);
+  } finally {
+    writesOf(beforeClient).clear();
+    before.unmount();
+  }
+
+  // Page 2, after the reload: the column beside Pending changes.
+  const { client: afterClient, writes: afterWrites } = reloadWith(originalKey, kept);
+  const page = render(
+    <QueryClientProvider client={afterClient}>
+      <PendingWritesIndicator />
+      <div data-testid="column">
+        <ApprovalRequestReview
+          artifact={doc}
+          ask={ask}
+          documents={waitingDocuments}
+          onAnswered={() => undefined}
+        />
+      </div>
+    </QueryClientProvider>
+  );
+  try {
+    const column = screen.getByTestId("column");
+    const note = await within(column).findByText(S3_APPROVAL);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const retried = Promise.withResolvers<never>();
+    answerAsk.mockImplementation(() => retried.promise);
+    await user.click(
+      within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    const words = "this request cannot be approved";
+    await act(async () => {
+      retried.reject(new ApiError(422, { code: "APPROVAL_INVALID", error: words }));
+    });
+    await tick(0);
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(words);
+    expect(column).toContainElement(alert);
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    afterWrites.clear();
+    page.unmount();
+    realClock();
+  }
+});

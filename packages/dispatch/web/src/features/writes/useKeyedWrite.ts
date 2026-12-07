@@ -12,6 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import {
   apiErrorMessage,
+  NETWORK_ERROR_MESSAGE,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -87,7 +88,8 @@ export interface SubjectWriteOptions<TData> {
    *  Dispatch's verdict (`SendStoppedError`). Every surface drawn for the subject shows it as
    *  plain text (no `alert` or `status` role) with Retry and Discard, acting on the one write
    *  under its one key, and Pending changes shows it too; it becomes an `alert` (`kept.alert`)
-   *  only on the surface whose own `kept.retry()` ended stopped in this page. */
+   *  only on the surface whose own `kept.retry()` ended stopped in this page, or that Dispatch
+   *  refused there (`KeptSurfaceWrite.refused`). */
   readonly drawnFor?: string;
   /** Called when a write of `drawnFor` that this hook instance did not press lands while this
    *  surface is still drawn for that subject - after `kept.retry()`, a reload's resume, Pending
@@ -100,9 +102,9 @@ export interface SubjectWriteOptions<TData> {
   /** Called when a kept write of `drawnFor` that this hook retried via `kept.retry()` is refused
    *  by Dispatch while still drawn for that subject (not a `SendStoppedError`, which shows as
    *  `kept` again with `alert: true`). The surface says that refusal itself, so the store lets the
-   *  refused write go first (`Writes.supersede`) and Pending changes never says it a second time;
-   *  a surface that leaves Dispatch's refusals to Pending changes names no `onKeptError`, and the
-   *  row stays there. */
+   *  refused write go first (`Writes.supersede`) and Pending changes never says it a second time.
+   *  A surface that names no `onKeptError` says the refusal in its kept note instead
+   *  (`KeptSurfaceWrite.refused`), and the row stays in Pending changes. */
   readonly onKeptError?: (error: Error, write: Write) => void;
 }
 
@@ -159,16 +161,28 @@ export interface LateWrite {
 
 /** A refused write of `drawnFor` that this hook instance did not press and that ended without
  *  Dispatch's verdict (`SendStoppedError`: stopped, interrupted, key spent), read straight from
- *  the store by every surface drawn for `drawnFor`. Shown as plain text (`alert: false`) unless
- *  this surface's own `kept.retry()` ended stopped in this page (`alert: true`). The surface never
- *  claims it: Pending changes shows the same write, and every surface acts on the one write under
- *  its one key. */
+ *  the store by every surface drawn for `drawnFor`, or the one whose Retry this surface pressed and
+ *  Dispatch refused (`refused`). Shown as plain text (`alert: false`) unless this surface's own
+ *  `kept.retry()` ended in this page (`alert: true`). The surface never claims it: Pending changes
+ *  shows the same write, and every surface acts on the one write under its one key. */
 export interface KeptSurfaceWrite {
   /** Whether this note should carry `role="alert"`: `true` only after this surface's own
-   *  `kept.retry()` ended stopped in this page, `false` at load or after another surface's act. */
+   *  `kept.retry()` ended stopped, or was refused (`refused`), in this page, `false` at load or
+   *  after another surface's act. */
   readonly alert: boolean;
   readonly id: number;
+  /** The `SendStoppedError` the write ended with, which says what it may have done and what its
+   *  Retry does; where `refused` is set, the one it had when this surface's Retry was pressed. */
   readonly refusal: SendStoppedError;
+  /** Dispatch's refusal of this surface's own `kept.retry()`, where the surface names no
+   *  `onKeptError`. The surface where that Retry was pressed goes on showing the write, with the
+   *  line and controls `refusal` gives it, and says this refusal there (`keptNote`) as its one
+   *  `alert`; the row of the write in Pending changes has no `alert` role, and no other surface
+   *  drawn for the subject shows the write. It holds while the store holds the write refused with
+   *  this very error: the surface's Retry, which makes the write again under a new key and whose
+   *  outcome is again this surface's own, clears it, and so does its Discard. `undefined` for a
+   *  write that ended without Dispatch's verdict. */
+  readonly refused?: Error;
   readonly method: WriteMethod;
   /** The body of the request it was kept as (`Writes.requestOf`), which a surface reads the
    *  reader's own words back from; `undefined` where it names none. */
@@ -177,10 +191,11 @@ export interface KeptSurfaceWrite {
    *  `retriesUnderItsKey` holds). */
   readonly retry: () => void;
   /** Drops this kept write through `Writes.discard(id)` while the store still holds it as the
-   *  stopped write this surface showed: the row `id`, still ended without Dispatch's verdict
-   *  (`isStoppedRow`) under this `refusal`. Answers `true` where it dropped it, and `false`,
-   *  dropping nothing, where the store holds it no more or it was made again since, whether that
-   *  attempt is still out, Dispatch refused it or it ended stopped under a new refusal. */
+   *  write this surface showed: the row `id`, still refused with the error this surface shows it
+   *  under, `refused` where set and else `refusal`. Answers `true` where it dropped it, and
+   *  `false`, dropping nothing, where the store holds it no more or it was made again since,
+   *  whether that attempt is still out, Dispatch refused it or it ended stopped under a new
+   *  refusal. */
   readonly discard: () => boolean;
 }
 
@@ -190,6 +205,25 @@ type StoppedRow = Write & { readonly status: "refused"; readonly refusal: SendSt
 
 function isStoppedRow(row: Write): row is StoppedRow {
   return row.status === "refused" && row.refusal instanceof SendStoppedError;
+}
+
+/** A kept write whose Retry a surface pressed and Dispatch refused in this page, which that
+ *  surface goes on showing (`KeptSurfaceWrite.refused`): the row `id`, the `SendStoppedError` it
+ *  was kept under when that Retry was pressed, and Dispatch's refusal. */
+interface RefusedRetry {
+  readonly id: number;
+  readonly refusal: SendStoppedError;
+  readonly refused: Error;
+}
+
+/** The `SendStoppedError` a surface shows `row` under as a kept write: its own, where it ended
+ *  without Dispatch's verdict (`isStoppedRow`); where `row` is the write `refused` names and the
+ *  store holds it refused with that very refusal, the one it was kept under; else `undefined`. */
+function keptRefusal(row: Write, refused: RefusedRetry | undefined): SendStoppedError | undefined {
+  if (row.status !== "refused") return undefined;
+  if (row.refusal instanceof SendStoppedError) return row.refusal;
+  if (refused === undefined || row.id !== refused.id) return undefined;
+  return row.refusal === refused.refused ? refused.refusal : undefined;
 }
 
 /** The end of each press's hold on the reads it writes over (`KeyedWriteOptions.holds`), by the
@@ -282,7 +316,8 @@ export interface SubjectWrites {
   readonly stop: () => void;
   /** The newest refused write of `drawnFor` that this instance did not press and that ended
    *  without Dispatch's verdict (`SendStoppedError`), read straight from the store by every
-   *  surface drawn for `drawnFor`, and shown by Pending changes too; `undefined` when there is
+   *  surface drawn for `drawnFor`, and shown by Pending changes too, or the one whose Retry this
+   *  surface pressed and Dispatch refused (`KeptSurfaceWrite.refused`); `undefined` when there is
    *  none or when the store holds no request for it. */
   readonly kept: KeptSurfaceWrite | undefined;
   /** Whether any write of `drawnFor` that this instance did not press is out in the store -
@@ -341,13 +376,16 @@ export function stoppedNote<
 
 /** The sentence a surface shows for the write it took up (`KeptSurfaceWrite`), under its Retry
  *  and Discard: `stoppedWriteNote` of `what` and `made`, with the kept write's own method and
- *  refusal, as `stoppedNote` gives it for a press's own stop. */
+ *  refusal, as `stoppedNote` gives it for a press's own stop; or, where Dispatch refused the
+ *  surface's own Retry of it (`refused`), Dispatch's words of why (`apiErrorMessage`). */
 export function keptNote(
-  kept: Pick<KeptSurfaceWrite, "method" | "refusal">,
+  kept: Pick<KeptSurfaceWrite, "method" | "refusal" | "refused">,
   what: string,
   made: string
 ): string {
-  return stoppedWriteNote(what, made, { method: kept.method, stopped: kept.refusal });
+  return kept.refused === undefined
+    ? stoppedWriteNote(what, made, { method: kept.method, stopped: kept.refusal })
+    : apiErrorMessage(kept.refused, NETWORK_ERROR_MESSAGE);
 }
 
 /** The sentence a surface shows for its write Dispatch refused, naming the press it refused -
@@ -744,7 +782,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
  *
  * The surface's own Retry of the kept write (`kept.retry()`) is followed while it is out, as
  * `late`, `keptPending` and `onKeptSuccess` say, and the kept note becomes an `alert` on this
- * surface alone where that Retry ends stopped in this page.
+ * surface alone where that Retry ends stopped in this page, or where Dispatch refuses it there
+ * and the surface names no `onKeptError` (`KeptSurfaceWrite.refused`).
  */
 export function useSubjectWrites<TData>({
   drawnFor,
@@ -756,19 +795,26 @@ export function useSubjectWrites<TData>({
   const ownRef = useRef(own);
   ownRef.current = own;
   // Track the id of any kept write this surface retried via `kept.retry()`, so `late`/`stop`,
-  // `keptPending` and `onKeptSuccess` follow it while it is out, and the body of the request it
-  // was kept as, which `onKeptSuccess` hands on: the store lets the request go as it lands.
+  // `keptPending` and `onKeptSuccess` follow it while it is out; the body of the request it was
+  // kept as, which `onKeptSuccess` hands on, since the store lets the request go as it lands; and
+  // the refusal it was kept under, which it is shown under again where Dispatch refuses that
+  // Retry (`KeptSurfaceWrite.refused`).
   const [retriedKeptId, setRetriedKeptId] = useState<number | undefined>(undefined);
   const retriedKeptRef = useRef<number | undefined>(undefined);
   retriedKeptRef.current = retriedKeptId;
   const retriedKeptBodyRef = useRef<unknown>(undefined);
+  const retriedKeptRefusalRef = useRef<SendStoppedError | undefined>(undefined);
   // The id of a kept write whose Retry THIS surface pressed and which ended stopped in this page:
-  // only that note carries `role="alert"` (`kept.alert`), and only on this surface.
+  // that note carries `role="alert"` (`kept.alert`), and only on this surface.
   const [alertedKeptId, setAlertedKeptId] = useState<number | undefined>(undefined);
+  // The kept write whose Retry THIS surface pressed and Dispatch refused in this page, where the
+  // surface names no `onKeptError`: only this surface goes on showing it, and as an alert.
+  const [refusedRetry, setRefusedRetry] = useState<RefusedRetry | undefined>(undefined);
   const [alertedDrawnFor, setAlertedDrawnFor] = useState<string | undefined>(drawnFor);
   if (drawnFor !== alertedDrawnFor) {
     setAlertedDrawnFor(drawnFor);
     if (alertedKeptId !== undefined) setAlertedKeptId(undefined);
+    if (refusedRetry !== undefined) setRefusedRetry(undefined);
   }
   const drawnForRef = useRef<string | undefined>(drawnFor);
   drawnForRef.current = drawnFor;
@@ -836,17 +882,18 @@ export function useSubjectWrites<TData>({
     if (lateIdRef.current !== undefined) writes.stop(lateIdRef.current);
   }, [writes]);
 
-  // The newest refused write of `drawnFor` that this surface did not press, ended without
-  // Dispatch's verdict (`SendStoppedError`), and has a kept request in the store. Every surface
-  // drawn for `drawnFor` reads it straight from the store and never claims it; a surface that
-  // pressed it says it through its own error (`stoppedNote`).
-  const keptRow = useWriteSelection(`kept:${drawnFor ?? ""}`, (rows) => {
+  // The newest refused write of `drawnFor` that this surface did not press and that has a kept
+  // request in the store, with the `SendStoppedError` it is shown under (`keptRefusal`): one that
+  // ended without Dispatch's verdict, or the one whose Retry this surface pressed and Dispatch
+  // refused (`refusedRetry`). Every surface drawn for `drawnFor` reads it straight from the store
+  // and never claims it; a surface that pressed it says it through its own error (`stoppedNote`).
+  const keptRow = useWriteSelection(`kept:${drawnFor ?? ""}:${refusedRetry?.id ?? ""}`, (rows) => {
     if (drawnFor === undefined) return undefined;
     for (let i = rows.length - 1; i >= 0; i -= 1) {
       const row = rows[i];
       if (
         row !== undefined &&
-        isStoppedRow(row) &&
+        keptRefusal(row, refusedRetry) !== undefined &&
         row.subject === drawnFor &&
         !own.owns(row.pressedKey) &&
         writes.requestOf(row.id) !== undefined
@@ -857,41 +904,52 @@ export function useSubjectWrites<TData>({
     return undefined;
   });
   const kept = useMemo<KeptSurfaceWrite | undefined>(() => {
-    if (keptRow === undefined) return undefined;
-    const { id, refusal } = keptRow;
+    if (keptRow?.status !== "refused") return undefined;
+    // `held` is what the store holds the write refused with as this surface shows it, which its
+    // Discard drops it under alone: the `SendStoppedError` it ended with, or Dispatch's refusal
+    // of this surface's Retry of it (`refused`).
+    const { id, refusal: held } = keptRow;
+    const refusal = keptRefusal(keptRow, refusedRetry);
     // A kept write is shown and made again as the request it was kept as, whose method its
     // sentence reads: one the store holds no request of is no write a surface can say.
     const keptRequest = writes.requestOf(id);
-    if (keptRequest === undefined) return undefined;
+    if (refusal === undefined || keptRequest === undefined) return undefined;
+    const refused = isStoppedRow(keptRow) ? undefined : held;
     return {
-      alert: id === alertedKeptId,
+      alert: id === alertedKeptId || refused !== undefined,
       body: keptRequest.body,
       discard: () => {
         const row = writes.rows().find((candidate) => candidate.id === id);
-        if (row === undefined || !isStoppedRow(row) || row.refusal !== refusal) return false;
+        if (row?.status !== "refused" || row.refusal !== held) return false;
         setAlertedKeptId(undefined);
+        setRefusedRetry(undefined);
         return writes.discard(id);
       },
       id,
       method: keptRequest.method,
       refusal,
+      refused,
       retry: () => {
         retriedKeptRef.current = id;
         retriedKeptBodyRef.current = keptRequest.body;
+        retriedKeptRefusalRef.current = refusal;
         setRetriedKeptId(id);
         setAlertedKeptId(undefined);
+        setRefusedRetry(undefined);
         writes.retry(id);
       },
     };
-  }, [alertedKeptId, keptRow, writes]);
+  }, [alertedKeptId, keptRow, refusedRetry, writes]);
 
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
         if (outcome.write.id === retriedKeptRef.current) {
           const body = retriedKeptBodyRef.current;
+          const refusal = retriedKeptRefusalRef.current;
           retriedKeptRef.current = undefined;
           retriedKeptBodyRef.current = undefined;
+          retriedKeptRefusalRef.current = undefined;
           setRetriedKeptId(undefined);
           if (drawnForRef.current !== undefined && outcome.write.subject === drawnForRef.current) {
             const onKeptRefusal = onKeptErrorRef.current;
@@ -903,15 +961,19 @@ export function useSubjectWrites<TData>({
               setAlertedKeptId(outcome.write.id);
             } else if (outcome.kind === "refused" && onKeptRefusal !== undefined) {
               // The surface says Dispatch's refusal itself, so the refused write goes before it
-              // does: Pending changes, which shows every refusal it holds as an alert, never says
-              // it a second time beside the surface's own.
+              // does: Pending changes never says it a second time beside the surface's own.
               writes.supersede(outcome.write.id);
               onKeptRefusal(outcome.refusal, outcome.write);
+            } else if (outcome.kind === "refused" && refusal !== undefined) {
+              // The surface says no refusal of its own, so its kept note says Dispatch's, as an
+              // alert on this surface alone, while the store holds the write refused with it.
+              setRefusedRetry({ id: outcome.write.id, refusal, refused: outcome.refusal });
             }
           }
           return;
         }
         setAlertedKeptId((current) => (current === outcome.write.id ? undefined : current));
+        setRefusedRetry((current) => (current?.id === outcome.write.id ? undefined : current));
         // Any non-own write of `drawnFor` that lands in the store: a reload's resume, Pending
         // changes' Retry, or another surface's press or Retry.
         if (

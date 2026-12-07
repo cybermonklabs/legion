@@ -827,6 +827,40 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
   }
 });
 
+// A Retry pressed on the card's own kept answer is a press in the page: Dispatch's refusal of it
+// is the card's one alert, in Dispatch's words, inside the card and not in Pending changes, which
+// holds no row of the refused write (b-c-refused-retry).
+test("a kept answer's refused own Retry is the card's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const { key, kept } = await sentAnswer(open, "Ship", "Ship it today.");
+  const answerAsk = answerAskAnswers();
+  const { client, writes } = reloadWith(key, kept);
+  const page = render(answerPage(client, open));
+  try {
+    const card = await screen.findByTestId(`ask-${open.id}`);
+    const note = await within(card).findByText(S3_ANSWER);
+    expect(screen.queryByRole("alert")).toBeNull();
+    const retried = Promise.withResolvers<never>();
+    answerAsk.mockImplementation(() => retried.promise);
+    await userEvent
+      .setup()
+      .click(within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    const words = "the answer's document would be too large to load";
+    await act(async () => {
+      retried.reject(new ApiError(400, { code: "CAP_EXCEEDED", error: words }));
+    });
+    await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(words);
+    expect(card).toContainElement(alert);
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    writes.clear();
+    page.unmount();
+  }
+});
+
 // A kept answer the card made again is refused as a press of the card is: a question that changed
 // under it (`ASK_EDITED`) says so over the form and reads the thread again.
 test("a kept answer's Retry refused because the question changed says so and reads the thread again", async () => {
