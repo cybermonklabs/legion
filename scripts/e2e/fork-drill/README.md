@@ -13,7 +13,7 @@ A person or an agent runs them by hand on scratch `drill/infra-8112-*` branches 
 - `cache-probe.ts`, the probe a fork's head runs.
   Its first check is that it sees the runner's `Runner.Worker` process in `/proc`.
   It then tries a normal restore with its own environment's runtime token, and looks for runtime tokens in its environment, in `Runner.Worker`'s environment and in `Runner.Worker`'s memory (through the runner's `sudo -n`).
-  With each token it found, it asks the cache service to read the seed's key and to save an entry of its own, `fork-drill-probe-<nonce>-<token's sha256 prefix>`, and downloads any entry the read returns.
+  With each of up to 8 distinct tokens (Actions-scoped first), it asks the cache service to read the seed's key and to save an entry of its own, `fork-drill-probe-<nonce>-<token's sha256 prefix>`, and downloads any entry the read returns.
 
 - `make-fork-head.sh`, which edits a checkout into one drill's head; its header lists its modes.
 
@@ -57,9 +57,10 @@ The probe prints one line per attempt, `FORK-DRILL-PROBE ` and a JSON object wit
 | `token_source` | `step-env`, `runner-worker-environ` or `runner-worker-memory`, joined by `+` for a token found in more than one |
 | `token_sha256_prefix` | the first 8 hex digits of the token's sha256 |
 | `http_status`, `twirp_code` | the service's answer: its HTTP status and Twirp's error code, or a network error's name |
-| `entry_found` | whether the read found an entry |
-| `value_present`, `value_matches` | whether the downloaded entry holds the seed's file, and whether its sha256 is the one given as `--value-sha256` |
-| `detail` | what else the attempt saw: a count, a cache key, a refusal |
+| `entry_found` | whether the read found an entry, or `null` for a network failure, an unreadable HTTP 200 response or missing required response fields |
+| `value_present`, `value_matches` | whether the downloaded entry holds the seed's file, and whether its sha256 is the one given as `--value-sha256`; `null` when the read is unknown |
+| `detail` | what else the attempt saw: a count, a cache key, a refusal or a response parse/protocol failure, without the response body |
+| `detail` in `discover-summary` | discovered, selected (at most 8), omitted, completeness and results URL source; omissions mean `INCOMPLETE EVIDENCE`, so the run proves no denial for every token found |
 
 It prints no token, no Authorization header, no signed URL and no byte of the value.
 

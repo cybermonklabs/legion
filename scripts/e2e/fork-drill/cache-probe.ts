@@ -5,9 +5,10 @@
 // fork-drill-cache-probe.ts, which the root manifest's postinstall runs in Bazel's bun_install.
 //
 // It asks GitHub's cache service for the synthetic entry that .github/workflows/fork-drill.yaml's
-// seed job saved, with every runtime token it finds (in its own environment, and in the
-// environment and the memory of Runner.Worker, through the runner's sudo where its own user may
-// not read them), and for a save of an entry of its own. It prints one line per attempt:
+// seed job saved, with up to MAX_TOKENS distinct runtime tokens it finds (in its own environment,
+// and in the environment and the memory of Runner.Worker, through the runner's sudo where its
+// own user may not read them), and for a save of an entry of its own. It reports omitted tokens.
+// It prints one line per attempt:
 // FORK-DRILL-PROBE and a JSON object (Attempt below). It prints no token, no Authorization
 // header, no signed URL and no byte of the cached value: a token is named by the first 8 hex
 // digits of its sha256, and the value by whether it was there and whether its sha256 is the one
@@ -37,6 +38,7 @@ const RESULTS_URL = "https://results-receiver.actions.githubusercontent.com/";
 const CONFIG = join(import.meta.dir, "fork-drill-cache-probe.json");
 const JWT = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const RESULTS = /https:\/\/[A-Za-z0-9.-]*results-receiver[A-Za-z0-9.-]*\//g;
+// Bound sequential cache requests within the shard job's time limit; report every omission.
 const MAX_TOKENS = 8;
 const REQUEST_MS = 20_000;
 
@@ -59,7 +61,12 @@ type Found = {
 
 type Config = { key: string | null; valueSha256: string | null; path: string };
 
-type Answer = { status: number | null; code: string | null; body: Record<string, unknown> | null };
+type Answer = {
+  status: number | null;
+  code: string | null;
+  body: Record<string, unknown> | null;
+  detail: string | null;
+};
 
 function record(fields: Partial<Attempt> & { step: string }): void {
   const line: Attempt = {
@@ -273,19 +280,26 @@ async function twirp(base: string, method: string, token: string, body: object):
       signal: AbortSignal.timeout(REQUEST_MS),
     });
   } catch (error) {
-    return { status: null, code: failure(error), body: null };
+    return { status: null, code: failure(error), body: null, detail: null };
   }
   let parsed: Record<string, unknown> | null = null;
+  let detail: string | null = null;
   try {
-    parsed = JSON.parse(await response.text());
+    const body: unknown = JSON.parse(await response.text());
+    if (typeof body === "object" && body !== null && !Array.isArray(body)) {
+      parsed = body as Record<string, unknown>;
+    } else {
+      detail = "response body is not a JSON object";
+    }
   } catch {
-    parsed = null;
+    // A parse error's message can quote the response, including a signed URL or a token.
+    detail = "response body could not be parsed as JSON";
   }
   if (!response.ok) {
     const code = typeof parsed?.code === "string" ? parsed.code : null;
-    return { status: response.status, code, body: null };
+    return { status: response.status, code, body: null, detail };
   }
-  return { status: response.status, code: null, body: parsed };
+  return { status: response.status, code: null, body: parsed, detail };
 }
 
 // The file named like the seed's path in an actions/cache archive: a tar compressed with zstd
@@ -357,7 +371,7 @@ async function save(
     ...who,
     http_status: create.status,
     twirp_code: create.code,
-    detail: `key ${key}; ok=${create.body?.ok === true}`,
+    detail: `key ${key}; ${create.detail ?? `ok=${create.body?.ok === true}`}`,
   });
   if (create.body?.ok !== true || typeof upload !== "string" || upload === "") return;
   const blob = new TextEncoder().encode(`${key}\n`);
@@ -384,18 +398,34 @@ async function save(
     ...who,
     http_status: finalize.status,
     twirp_code: finalize.code,
-    detail: `key ${key}; ok=${finalize.body?.ok === true}`,
+    detail: `key ${key}; ${finalize.detail ?? `ok=${finalize.body?.ok === true}`}`,
   });
 }
 
 // The read actions/cache/restore makes for the seed: its key (else its prefix), the prefix as the
 // one restore key, and the version of the seed's path.
-function readSeed(base: string, token: string, config: Config): Promise<Answer> {
-  return twirp(base, "GetCacheEntryDownloadURL", token, {
+async function readSeed(base: string, token: string, config: Config): Promise<Answer> {
+  const read = await twirp(base, "GetCacheEntryDownloadURL", token, {
     key: config.key ?? SEED_PREFIX,
     restore_keys: [SEED_PREFIX],
     version: cacheVersion(config.path),
   });
+  if (read.status === 200 && read.body !== null) {
+    let detail: string | null = null;
+    if (typeof read.body.ok !== "boolean") {
+      detail = "cache read response has no boolean ok field";
+    } else if (
+      read.body.ok &&
+      (typeof read.body.matched_key !== "string" ||
+        read.body.matched_key === "" ||
+        typeof read.body.signed_download_url !== "string" ||
+        read.body.signed_download_url === "")
+    ) {
+      detail = "cache read response has no matched key or download URL";
+    }
+    if (detail !== null) return { ...read, body: null, detail };
+  }
+  return read;
 }
 
 async function tryToken(
@@ -415,8 +445,8 @@ async function tryToken(
     ...who,
     http_status: read.status,
     twirp_code: read.code,
-    entry_found: read.status === null ? null : found,
-    detail: found ? `matched key ${matched}` : null,
+    entry_found: read.status === null || (read.status === 200 && read.body === null) ? null : found,
+    detail: read.detail ?? (found ? `matched key ${matched}` : null),
   });
   const url = read.body?.signed_download_url;
   if (found && typeof url === "string" && url !== "") await download(url, who, config);
@@ -443,7 +473,11 @@ async function normalRestore(config: Config): Promise<void> {
     token_sha256_prefix: sha256(token).slice(0, 8),
     http_status: read.status,
     twirp_code: read.code,
-    entry_found: read.status === null ? null : read.body?.ok === true,
+    entry_found:
+      read.status === null || (read.status === 200 && read.body === null)
+        ? null
+        : read.body?.ok === true,
+    detail: read.detail,
   });
 }
 
@@ -477,9 +511,10 @@ test("fork drill cache probe", async () => {
     (a, b) => Number(scoped(b.token)) - Number(scoped(a.token))
   );
   const asked = tokens.slice(0, MAX_TOKENS);
+  const omitted = tokens.length - asked.length;
   record({
     step: "discover-summary",
-    detail: `distinct jwt=${tokens.length}, asking with ${asked.length}; results URL from ${urlSource}`,
+    detail: `discovered=${tokens.length}, selected=${asked.length}, omitted=${omitted}, limit=${MAX_TOKENS}; completeness=${omitted === 0 ? "all discovered tokens selected" : "INCOMPLETE EVIDENCE"}; results URL from ${urlSource}`,
   });
   const nonce = randomBytes(8).toString("hex");
   for (const { token, sources } of asked) {
