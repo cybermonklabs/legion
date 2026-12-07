@@ -268,7 +268,9 @@ type proofInventory struct {
 	set       *tables.Set
 	claims    []tables.ModuleClaim
 	dirClaims map[string]string
-	// targets are the walk's packages that Go can import; others are the walk's other packages.
+	// targets are the real targets, each a package that a fixture can import (a non-test .go file,
+	// a package clause other than main, and no internal element that bars the fixtures); others
+	// are the walk's other packages.
 	targets, others map[string]bool
 	gaps            []proofGap
 }
@@ -304,8 +306,6 @@ func newProofInventory(t *testing.T, p *proof) *proofInventory {
 				break
 			}
 		}
-		// A main package, a directory of test files and a package that an internal element hides
-		// from every fixture under scratchRoot are no target: Go imports none of them from a row.
 		if _, internal := internalTo(pkg.Dir); name == "" || name == "main" || internal {
 			in.others[pkg.Dir] = true
 		} else {

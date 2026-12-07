@@ -24,8 +24,8 @@ type recoveryPoint interface {
 // recoveryHandle owns the stored shape of T. The route binding supplies it to the writer and
 // uses it to decode the point before calling the route's replay or refusal code. Each route that
 // keeps a point binds one handle, which reads and writes the point (recoveryPointRead, bind,
-// queue) and, for a status change, owns its step records and its finish mark
-// (resumedStatusChange, markStatusChangeFinished).
+// queue) and, for a status change, owns its step records, which queueStatusChangeStep writes and
+// resumedStatusChange reads, and its finish mark (markStatusChangeFinished).
 type recoveryHandle[T recoveryPoint] struct {
 	server *server
 	repeat recoveryReplay
