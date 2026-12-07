@@ -226,18 +226,15 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // outbox_kinds and replace the check with a foreign key to it. The database the test builds
 // records none of them, and the upgrade applies all of them whatever the newest version that
 // baseline recorded is: Store.apply asks each migration whether its own version is recorded. A
-// version above migrations.OutboxKinds (such as 20261203085337_phase_step_key,
-// 20261204000400_tree_run and 20261204085751_cap_prompt) is skipped with no line of its own: a
-// migration that adds a kind after 20261203030347 inserts its row into outbox_kinds, which the
-// baseline database lacks, so the test leaves out each such version too, and the upgrade applies
-// it.
+// version above migrations.OutboxKinds is skipped with no line of its own: a migration that adds a
+// kind after 20261203030347 inserts its row into outbox_kinds, which the baseline database lacks,
+// so the test leaves out each such version too, and the upgrade applies it.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	// The baseline predates the stacked merge record, which writes no kind list.
 	mergedIntoIssueBaseVersion: true,
 
-	// The outbox kinds write no kind list of the old kind; their table holds the last list.
-	// Migrations above migrations.OutboxKinds (such as 20261203085337_phase_step_key and
-	// 20261204000400_tree_run) are skipped below without a line of their own.
+	// The outbox kinds write no kind list of the old kind; their table holds the last list. Every
+	// migration above migrations.OutboxKinds is skipped below without a line of its own.
 	migrations.OutboxKinds: true,
 
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,

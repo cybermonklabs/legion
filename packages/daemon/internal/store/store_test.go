@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1107,32 +1108,25 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // the givers of a plan version (20261124033010), the parent of a plan task (20261124022547) and the
 // task copies (20261202072600) add a column to 20261117034837's issue_plans and plan_tasks, and
 // the design news agents' 20261201070351 adds three to 20261119203047's design_news_told: applied
-// as ones outside the list, before that table exists, each fails on the missing table. So would
-// the held task's 20261204000100, which writes plan_tasks' state check again, adds
-// plan_tasks.hold_reason and the three columns of a task's held start, and holds the running task
-// of each held issue from issues, the step wait's 20261204000200, which adds plan_tasks.step_wait,
-// step_wait_since and start_reason, and the waited starts' 20261204000201, which add
-// plan_tasks.step_wait_from, start_report, start_task and start_moved_back; each stands above
-// 20261203030347, so each is this release's with no line of its own (inThisRelease, below). So do
-// the launch totals' 20261125171320 and the owner's told columns' 20261128211638, which alter
+// as ones outside the list, before that table exists, each fails on the missing table. So do the
+// launch totals' 20261125171320 and the owner's told columns' 20261128211638, which alter
 // step_starts (20261117004117), and the mark of the line each run walks, 20261201090000, which
 // alters run_retros (20261126164240).
 // 20261202072600 is the last migration that writes outbox_kind_check: it stands above the
 // close wait's 20261201223438 and 20261201223437, which stand above 20261201022639, which
 // stands above 20261129041016, which stands above 20261126164240, which stands above
 // 20261126163320, which stands above 20261126110259, and those, 20261122154643,
-// 20261119203047 and 20261119003157 write it too, while 20261111090000, 20261111091500,
-// 20261116144907, 20261123212127, 20261129151407, 20261130050204, 20261130114611,
-// 20261130141605, 20261130141611, 20261201022640, 20261201070351, 20261201074923,
-// 20261202072700, 20261202160500 and 20261203030000 write none. The outbox kinds' 20261203030347
-// stands above all of them, puts 20261202072600's list in the table outbox_kinds and replaces the
-// check with a foreign key to it, and it is in the list too: left out, it would be applied first
-// in the case of a database of every migration outside thisRelease, and each list of this release
-// applied after it would write the check again beside the key. A migration above 20261203030347 is
-// this release's with no line of its own (inThisRelease), though one that adds a kind inserts its
-// row into outbox_kinds, the table 20261203030347 creates: a database that lacks the table lacks
-// each such migration too, and a line in the list for each would be the line two of them change in
-// common. The cache trimmer's two, 20261111090000 and 20261111091500, read no column a version of
+// 20261119203047 and 20261119003157 write it too: the migrations that write it are those
+// internal/store/migrations' kindCheckWriters names, and every other writes none. The outbox
+// kinds' 20261203030347 stands above all of them, puts 20261202072600's list in the table
+// outbox_kinds and replaces the check with a foreign key to it, and it is in the list too: left
+// out, it would be applied first in the case of a database of every migration outside
+// thisRelease, and each list of this release applied after it would write the check again beside
+// the key. A migration above 20261203030347 is this release's with no line of its own
+// (inThisRelease), though one that adds a kind inserts its row into outbox_kinds, the table
+// 20261203030347 creates: a database that lacks the table lacks each such migration too, and a
+// line in the list for each would be the line two of them change in common. The cache trimmer's
+// two, 20261111090000 and 20261111091500, read no column a version of
 // the list adds either, so neither is in the list, and nor are the four of
 // cybermonklabs/legion#3712 (20261112012123, 20261112215432, 20261118073048 and 20261122212816):
 // none writes outbox_kind_check, and each changes only tables and columns that versions outside
@@ -1179,19 +1173,54 @@ func inThisRelease(version int) bool {
 	return thisRelease[version] || version > migrations.OutboxKinds
 }
 
+// insertedOutboxKinds is a statement that inserts rows into outbox_kinds, which is how a migration
+// above migrations.OutboxKinds adds a kind, with its values; quotedKind is each kind those values
+// name.
+var (
+	insertedOutboxKinds = regexp.MustCompile(`(?is)\binsert\s+into\s+outbox_kinds\s*\(\s*kind\s*\)\s*values\b([^;]*);`)
+	quotedKind          = regexp.MustCompile(`'([^']+)'`)
+)
+
 // kindsAboveOutboxKinds is each outbox kind a migration above migrations.OutboxKinds adds by
-// inserting its row into outbox_kinds (20261204085751_cap_prompt). No kind check that a migration
-// at or below migrations.OutboxKinds writes names one of them.
-var kindsAboveOutboxKinds = []record.OutboxKind{record.OutboxKindCapPrompt}
+// inserting its row into outbox_kinds, read from the statements, not the comments, of each such
+// migration the binary ships: so a migration that adds a kind is one of them with no edit here.
+// No kind check that a migration at or below migrations.OutboxKinds writes names one of them.
+func kindsAboveOutboxKinds(t *testing.T) []record.OutboxKind {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var kinds []record.OutboxKind
+	for _, migration := range all {
+		if migration.Version <= migrations.OutboxKinds {
+			continue
+		}
+		var statements []string
+		for _, line := range strings.Split(migration.SQL, "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+				statements = append(statements, line)
+			}
+		}
+		for _, insert := range insertedOutboxKinds.FindAllStringSubmatch(strings.Join(statements, "\n"), -1) {
+			for _, kind := range quotedKind.FindAllStringSubmatch(insert[1], -1) {
+				kinds = append(kinds, record.OutboxKind(kind[1]))
+			}
+		}
+	}
+	return kinds
+}
 
 // laneKindsThroughOutboxKinds is every kind the outbox's lanes run but those of
 // kindsAboveOutboxKinds: the kinds a test of a kind check at or below migrations.OutboxKinds asks
 // of the lanes.
-func laneKindsThroughOutboxKinds() []record.OutboxKind {
+func laneKindsThroughOutboxKinds(t *testing.T) []record.OutboxKind {
+	t.Helper()
+	above := kindsAboveOutboxKinds(t)
 	var kinds []record.OutboxKind
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
-			if !slices.Contains(kindsAboveOutboxKinds, kind) {
+			if !slices.Contains(above, kind) {
 				kinds = append(kinds, kind)
 			}
 		}

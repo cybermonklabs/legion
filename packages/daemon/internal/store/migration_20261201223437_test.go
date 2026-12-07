@@ -83,6 +83,43 @@ func (w *wayBackConn) run(t *testing.T, block, project string) ([]string, error)
 	return slices.Clone(w.notices), err
 }
 
+// runTheWaysBackAbove runs on conn, newest first, the way back of each embedded migration above
+// version, as a rollback to the release whose newest migration is version runs them on a store
+// that holds every migration (migrations.WaysBackAbove). The chain is read from the migrations the
+// binary ships, so a migration that lands above version joins it with no edit here: one whose
+// header says it carries no way back has none to run, and one whose header is missing its way back
+// fails the test by its version and its file.
+//
+// Two exceptions stand, each of a migration that exists. The chain runs no way back of
+// 20261204085751_cap_prompt (capPromptVersion), which no test that walked the ways back above an
+// older migration on a store of every migration has run since it landed: no such test queues a
+// cap_prompt row, so that way back would delete only the kind's row of outbox_kinds and its own
+// version row. And it runs each way back once and for no project: one that names <PROJECT> runs
+// in each project's session, so the chain refuses it by name rather than run it for none.
+func runTheWaysBackAbove(t *testing.T, conn *wayBackConn, version int) {
+	t.Helper()
+	chain, err := migrations.WaysBackAbove(version)
+	if err != nil {
+		t.Fatalf("read the ways back above %d: %v", version, err)
+	}
+	after := ""
+	for _, wayBack := range chain {
+		if wayBack.Version == capPromptVersion {
+			continue
+		}
+		if strings.Contains(wayBack.Block, "<PROJECT>") {
+			t.Fatalf("the way back of %s names <PROJECT>, so it runs once for each project, which a chain run once runs for none", wayBack.Name)
+		}
+		if _, err := conn.run(t, wayBack.Block, ""); err != nil {
+			if after == "" {
+				t.Fatalf("run the way back of %s, the first of those above %d: %v", wayBack.Name, version, err)
+			}
+			t.Fatalf("run the way back of %s, which runs after the way back of %s: %v", wayBack.Name, after, err)
+		}
+		after = wayBack.Name
+	}
+}
+
 // schemaShape is what a daemon reads of a schema: each column with its type, nullability and
 // default, each constraint, each function with its definition, each index, and the versions
 // recorded, each as one line, sorted.
@@ -355,21 +392,17 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Eighteen migrations stand above
-// this one. The test migrates the store through 20261204000400_tree_run, so it holds thirteen of
-// them, and a rollback to a release before this one runs their ways back first, newest first:
-// those from the tree run's down to the task copies'
-// (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), the tree run's among them giving each pod row
-// of the outbox its root's generation, 3, and then 20261201223438_merged_new_work's, which changes
-// this migration's table of defects. The store holds no migration above 20261204000400, so none of
-// the five above it, 20261204000500_stacked_merge_snapshots, 20261204085751_cap_prompt,
-// 20261205154717_claim_starting_since, 20261205174728_release_cyber_policy_holds and
-// 20261205212853_claim_launch_failure_times, whose own ways back would run before theirs, newest
-// first. Block B then leaves the store exactly as the store of every migration below this one,
-// which is the store the release before boots on: each column, constraint, function, index and
-// version recorded. That includes 20261201022639's outbox check, with project_controller_publish
-// among its kinds. A difference shows what the block leaves of this migration or what it takes
-// from the earlier store.
+// the rows the release before cannot decode and keeps every other. The test migrates the store
+// through 20261204000400_tree_run, and a rollback to a release before this one first runs the way
+// back of each migration above this one that the store recorded, newest first: those from the tree
+// run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), the tree run's
+// among them giving each pod row of the outbox its root's generation, 3, and then
+// 20261201223438_merged_new_work's, which changes this migration's table of defects. The store
+// holds no migration above 20261204000400, so no way back of one runs here. Block B then leaves
+// the store exactly as the store of every migration below this one, which is the store the release
+// before boots on: each column, constraint, function, index and version recorded. That includes
+// 20261201022639's outbox check, with project_controller_publish among its kinds. A difference
+// shows what the block leaves of this migration or what it takes from the earlier store.
 //
 // Block A also deletes each branch-refused notice, which this release writes and the release before
 // does not decode. The way back of 20261202160500_branch_refusals deletes them too, but a rollback
@@ -441,26 +474,15 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	t.Parallel()
 	blockA, blockB := doneByChecksWayBack(t)
-	// The store holds every migration, and seeded runs the ways back of those above this one first,
-	// newest first, as a rollback past them runs them. This test compares the store only with itself
-	// before block B.
+	// The store holds every migration, and seeded runs the way back of each above this one first,
+	// newest first, as a rollback past them runs them (runTheWaysBackAbove). This test compares the
+	// store only with itself before block B.
 	seeded := func(t *testing.T) (*Store, *wayBackConn) {
 		store := migratedStore(t)
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
-		if _, err := conn.run(t, wayBackOf(t, claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs first of them: %v", claimLaunchFailureTimesRelease, err)
-		}
-		runTheReleaseHoldsWayBack(t, conn)
-		if _, err := conn.run(t, wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs before this one: %v", claimStartingSinceRelease, err)
-		}
-		runTheStackedMergeSnapshotsWayBack(t, conn)
-		runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
-		if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
-		}
+		runTheWaysBackAbove(t, conn, doneByChecksVersion)
 		return store, conn
 	}
 	phases := func(t *testing.T, store *Store) []string {
@@ -531,27 +553,10 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The migrations it lacks are this one and the eighteen above it,
-// merged_new_work, task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base,
-// the outbox kinds', 20261203085337_phase_step_key, 20261203110224_claim_session_agent, the held
-// task's 20261204000100_task_held, the step wait's 20261204000200_step_wait, the waited starts'
-// 20261204000201_waited_starts, the delivery branch's 20261204000300_delivery_branch,
-// 20261204000400_tree_run, 20261204000500_stacked_merge_snapshots, the cap prompt's
-// 20261204085751_cap_prompt, the starting time's 20261205154717_claim_starting_since, the release
-// holds' 20261205174728_release_cyber_policy_holds and the claim launch failure times'
-// 20261205212853_claim_launch_failure_times, with any later one, and the upgrade applies them in
-// version order, as a fresh database does. A database of every migration below
-// 20261202072600_task_copies is compared in migration_20261202072600_test.go,
-// migration_20261202072700_test.go builds a database through the version below
-// 20261202072700_pull_requests_by_task and migrates it, a database that lacks the outbox kinds
-// alone, as their way back leaves one, is rolled forward and compared with the store migrated
-// through them in migration_20261203030347_test.go, and migration_20261204000100_test.go,
-// migration_20261204000200_test.go, migration_20261204000201_test.go,
-// migration_20261204000300_test.go, migration_20261205154717_test.go and
-// migration_20261205212853_test.go build databases through the versions below
-// 20261204000100_task_held, 20261204000200_step_wait, 20261204000201_waited_starts,
-// 20261204000300_delivery_branch, 20261205154717_claim_starting_since and
-// 20261205212853_claim_launch_failure_times and migrate them.
+// version recorded. The migrations it lacks are this one and each migration above it, and the
+// upgrade applies them in version order, as a fresh database does. The test of a migration above
+// this one that builds a database through the version below it and migrates it is in that
+// migration's own file (migration_<version>_test.go).
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)

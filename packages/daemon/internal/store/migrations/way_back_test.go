@@ -1,6 +1,7 @@
 package migrations
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -57,9 +58,11 @@ func TestAWayBackIsTheLastParagraphOfItsHeader(t *testing.T) {
 	}
 }
 
-// A header whose last paragraph is prose carries no way back, even where a paragraph above it is a
-// block, and a version the set does not hold has none: each answers an error, so no caller runs an
-// empty block, or a block the header does not offer as its way back, against a store.
+// A header whose last paragraph is prose that does not say the migration carries no way back is
+// missing its way back, even where a paragraph above it is a block, and a version the set does not
+// hold has none: each answers an error, which is not ErrNoWayBack, so no caller runs an empty
+// block, or a block the header does not offer as its way back, against a store, and no chain
+// leaves the migration out as one with nothing to run.
 func TestAWayBackThatIsNotThereIsAnError(t *testing.T) {
 	set := []Migration{{Version: 20990101000002, Name: "20990101000002_no_way_back.up.sql",
 		SQL: "-- 20990101000002_no_way_back.up.sql — nothing to undo.\n--\n" +
@@ -72,9 +75,65 @@ func TestAWayBackThatIsNotThereIsAnError(t *testing.T) {
 		{20990101000002, "20990101000002_no_way_back.up.sql"},
 		{20990101000003, "20990101000003"},
 	} {
-		if got, err := wayBack(set, tc.version); err == nil || got != "" || !strings.Contains(err.Error(), tc.names) {
-			t.Errorf("the way back of %d = %q, %v; want no block and an error naming %s", tc.version, got, err, tc.names)
+		got, err := wayBack(set, tc.version)
+		if err == nil || got != "" || !strings.Contains(err.Error(), tc.names) || errors.Is(err, ErrNoWayBack) {
+			t.Errorf("the way back of %d = %q, %v; want no block and an error naming %s that is not ErrNoWayBack", tc.version, got, err, tc.names)
 		}
+	}
+}
+
+// A header whose last paragraph is prose that holds the words "carries no way back", read with its
+// lines joined, says the migration has no way back: WayBack answers ErrNoWayBack, naming the file,
+// and no block, where the words stand on one line and where a line break splits them.
+func TestAHeaderThatSaysItCarriesNoWayBackHasNone(t *testing.T) {
+	t.Parallel()
+	for _, last := range []string{
+		"-- It carries no way back: a release before this one reads the table the same with the index in place.",
+		"-- It carries no\n--   way back: a release before this one reads the table the same with the index in place.",
+	} {
+		set := []Migration{{Version: 20990101000004, Name: "20990101000004_an_index.up.sql",
+			SQL: "-- 20990101000004_an_index.up.sql — an index.\n--\n" + last + "\ncreate index on issues (tree);\n"}}
+		got, err := wayBack(set, 20990101000004)
+		if got != "" || !errors.Is(err, ErrNoWayBack) || !strings.Contains(err.Error(), "20990101000004_an_index.up.sql") {
+			t.Errorf("the way back of a header whose last paragraph is %q = %q, %v; want no block and ErrNoWayBack naming the file", last, got, err)
+		}
+	}
+}
+
+// The ways back above a version are those of the migrations above it, newest first, as a rollback
+// runs them: a migration at or below the version is none of them, and one whose header says it
+// carries no way back is left out. A migration above the version whose header is missing its way
+// back fails the whole chain, by its version and its file, so no chain runs without it. The
+// control is the same set without that migration, whose chain is the two blocks above the version.
+func TestTheWaysBackAboveAVersionRunNewestFirst(t *testing.T) {
+	t.Parallel()
+	migration := func(version int, last string) Migration {
+		name := fmt.Sprintf("%d_example.up.sql", version)
+		return Migration{Version: version, Name: name, SQL: "-- " + name + " — what it does.\n--\n" + last + "\nselect 1;\n"}
+	}
+	deleteOf := func(version int) string {
+		return fmt.Sprintf("delete from schema_version where version = %d;", version)
+	}
+	below := migration(20990101000010, "-- "+deleteOf(20990101000010))
+	older := migration(20990101000011, "-- "+deleteOf(20990101000011))
+	none := migration(20990101000012, "-- It carries no way back: a rollback leaves its index standing.")
+	newer := migration(20990101000013, "-- "+deleteOf(20990101000013))
+	missing := migration(20990101000014, "-- A rollback leaves its column standing.")
+
+	chain, err := waysBackAbove([]Migration{below, older, none, newer}, below.Version)
+	var got []string
+	for _, step := range chain {
+		got = append(got, step.Name+": "+step.Block)
+	}
+	if want := []string{newer.Name + ": " + deleteOf(newer.Version), older.Name + ": " + deleteOf(older.Version)}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("the ways back above %d = %q, %v; want %q, newest first, and none of %s, which carries none",
+			below.Version, got, err, want, none.Name)
+	}
+
+	chain, err = waysBackAbove([]Migration{below, older, none, newer, missing}, below.Version)
+	if chain != nil || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("version %d", missing.Version)) || !strings.Contains(err.Error(), missing.Name) {
+		t.Fatalf("the ways back above %d with %s missing its way back = %v, %v; want no chain and an error naming its version and its file",
+			below.Version, missing.Name, chain, err)
 	}
 }
 

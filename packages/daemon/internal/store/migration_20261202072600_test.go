@@ -98,7 +98,7 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	// Every kind the check admits before the migration, asked of the schema by queueing each kind
 	// the lanes run that a kind check at or below migrations.OutboxKinds can name
 	// (laneKindsThroughOutboxKinds), including the three close kinds.
-	kinds := laneKindsThroughOutboxKinds()
+	kinds := laneKindsThroughOutboxKinds(t)
 	var before []string
 	for _, kind := range kinds {
 		if err := queue(string(kind)); err == nil {
@@ -252,7 +252,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	}
 	// Every kind of 20261201223438's list: each kind the lanes run but task_branch and those no kind
 	// check names (laneKindsThroughOutboxKinds), including the three close kinds.
-	for _, kind := range laneKindsThroughOutboxKinds() {
+	for _, kind := range laneKindsThroughOutboxKinds(t) {
 		if kind == record.OutboxKindTaskBranch {
 			continue
 		}

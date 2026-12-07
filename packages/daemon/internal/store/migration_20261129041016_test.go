@@ -91,7 +91,7 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	}
 	refused("after the migration")
 	var lanes []string
-	for _, kind := range laneKindsThroughOutboxKinds() {
+	for _, kind := range laneKindsThroughOutboxKinds(t) {
 		if kind != record.OutboxKindTaskBranch {
 			lanes = append(lanes, string(kind))
 		}
@@ -149,12 +149,11 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 		t.Fatalf("migrate through every migration above 20261129041016: %v", err)
 	}
 	// After every migration outbox_kinds holds each lane kind, those a migration above
-	// migrations.OutboxKinds inserts into it (kindsAboveOutboxKinds: 20261204085751's cap_prompt)
-	// among them.
+	// migrations.OutboxKinds inserts into it (kindsAboveOutboxKinds) among them.
 	held := rowsAsText(t, store, `select kind from outbox_kinds`)
 	slices.Sort(held)
 	whole := slices.Clone(every)
-	for _, kind := range kindsAboveOutboxKinds {
+	for _, kind := range kindsAboveOutboxKinds(t) {
 		whole = append(whole, string(kind))
 	}
 	slices.Sort(whole)
