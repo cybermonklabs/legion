@@ -52,9 +52,14 @@
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
 #                              of every package under its directory, each context_tree aggregate
-#                              their context_files, and each go_tree aggregate the go_library
-#                              targets under its directory: the script's --check mode passes, and
-#                              the script with no argument writes what they lack.
+#                              their context_files, each go_tree aggregate the go_files of every
+#                              package under its directory outside a Go module of its own below
+#                              it, and each go_tree_srcs the go_library targets there: the
+#                              script's --check mode passes, and the script with no argument
+#                              writes what they lack. The script's nested(), which says whether a
+#                              package is in a Go module of its own below a directory, gives each
+#                              of the ROWS of the NESTED program below its answer over a scratch
+#                              tree.
 #   lock-inputs                bun.lock, the root package.json, each workspace package.json, each
 #                              file: tarball a manifest installs and each patch under patches/ are
 #                              inputs of every Bun test target that installs (rdeps): one tagged
@@ -889,6 +894,11 @@ STEP_TRANSITIVE_READS = [
         "dispatch-modules-mode.sh fetches the first parent of the run's commit through it",
     ),
     (
+        "//.github/ci/jobs:lint_boundary_steps",
+        "packages/envoy/cmd/cipherd/test_time_unit.go",
+        "dispatch-modules' check reads every non-test Go file of packages/envoy whatever its build constraint, and Gazelle reads this one's tag, cipher_test_time_unit, as false, so it is in no go_library (packages/envoy's go_tree holds it by its globs)",
+    ),
+    (
         "//.github/ci/jobs:dispatch-two-builds-same_steps",
         "bun.lock",
         "build-dispatch-build.sh runs `bun install --frozen-lockfile` in the archive of HEAD",
@@ -1007,6 +1017,53 @@ for mode in modes:
     (out_dir / f"{mode}.status").write_text("1" if problems else "0")
 PY
 
+# bazel/tree-aggregates.sh's nested(), read out of the script's program and run over a scratch
+# tree in which d holds a go.mod (the module whose directory the aggregate is for), d/n holds one
+# (a module of its own below d), and d/a/b holds none: each row is a package and its answer.
+read -r -d '' NESTED <<'PY' || true
+import ast
+import sys
+import tempfile
+from pathlib import Path
+
+script = Path("bazel/tree-aggregates.sh").read_text()
+program = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+found = [node for node in ast.parse(program).body if isinstance(node, ast.FunctionDef) and node.name == "nested"]
+if len(found) != 1:
+    sys.exit("bazel/tree-aggregates.sh: its program defines no one nested() to test")
+namespace = {"Path": Path}
+exec(compile(ast.Module(body=found, type_ignores=[]), "bazel/tree-aggregates.sh", "exec"), namespace)
+nested = namespace["nested"]
+
+ROWS = [
+    ("d", False, "the directory itself, whose go.mod is its own module's"),
+    ("d/a/b", False, "a package with no go.mod between it and the directory"),
+    ("d/n", True, "a package that holds a go.mod of its own"),
+    ("d/n/p", True, "a package below a go.mod under the directory"),
+]
+failed = False
+with tempfile.TemporaryDirectory() as root:
+    for directory in ("d/a/b", "d/n/p"):
+        Path(root, directory).mkdir(parents=True)
+    for module in ("d", "d/n"):
+        Path(root, module, "go.mod").write_text("module example.com/m\n")
+    for package, want, what in ROWS:
+        got = nested(f"{root}/d", f"{root}/{package}")
+        if got != want:
+            print(f"bazel/tree-aggregates.sh: nested(d, {package}) is {got}, not {want}: {what}")
+            failed = True
+sys.exit(1 if failed else 0)
+PY
+
+# tree_aggregates_complete: NESTED's rows, then bazel/tree-aggregates.sh --check; fails when either
+# fails.
+tree_aggregates_complete() {
+  local status=0
+  env PYTHONDONTWRITEBYTECODE=1 python3 -c "$NESTED" || status=1
+  bazel/tree-aggregates.sh --check || status=1
+  return "$status"
+}
+
 # run_case <case> <command…>: runs one case, prints what it found, and counts it.
 run_case() {
   local name=$1 out status
@@ -1055,7 +1112,7 @@ fi
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
-    tree-aggregates-complete) run_case "$name" bazel/tree-aggregates.sh --check ;;
+    tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
     step-transitive-reads | ignored-directories-untracked) ;&
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | lock-inputs | pin-inputs | step-directories-declared)

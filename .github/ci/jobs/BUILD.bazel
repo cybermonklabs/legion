@@ -1308,38 +1308,32 @@ job_steps_test(
     ],
 )
 
-# lint's boundary step, "Dispatch reaches Envoy through public packages"
-# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages), run from packages/envoy:
-# it reads golangci-lint's version from tools/quality/internal/tools/golangci.go and installs it;
-# .github/scripts/dispatch-modules-mode.sh, which fetches the first parent through
-# fetch-depth-if-shallow.sh, chooses check or check --exact; go run ./cmd/dispatch-modules runs that
-# check, prove and patterns; and golangci-lint runs with .golangci-boundaries.yml over the patterns
-# of internal/dispatch/tables/lint-packages.txt, which loads and type-checks those packages and
-# every package they import, their tests aside. check and prove read the module notes under
-# .dispatch/architecture (//:dispatch_architecture), the lint file, the list, cmd/dispatch-modules'
-# baseline.txt and packages/envoy/go.mod's ignore lines, and check walks every package of
-# packages/envoy, reading each non-test Go file's name, build constraint and imports, as prove's
-# scratch trees copy them. The target holds packages/envoy's go_tree aggregate, the sources of
-# every Go package under packages/envoy (cmd/dispatch-modules and internal/dispatch/tables, the
-# module reader it builds from, among them) and of every package of this repository they import;
-# the tree aggregates of internal/dispatch and cmd/dispatch, every file under them, the files where
-# a denied import or a raw NATS handle would be written, lint-packages.txt and the tests included
-# (bazel/tree-aggregates.sh holds each aggregate to the packages under its directory, so a package
-# added there fails the tree-aggregates-complete case until the script writes it in); the workspace
-# and module files the host go reads; the notes; the baseline; the configuration; the pin file; and
-# the two scripts.
+# lint's boundary step, "Dispatch reaches Envoy through public packages": this data is the list of
+# what the step reads, and .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+# says why.
 job_steps_test(
     name = "lint_boundary_steps",
     data = [
+        # The module notes, which check and prove read and prove copies whole.
         "//:dispatch_architecture",
         "//.github/scripts:dispatch-modules-mode.sh",
+        # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
         "//.github/scripts:fetch-depth-if-shallow.sh",
+        # The workspace and module files the host go reads, packages/envoy/go.mod among them, whose
+        # ignore lines check reads.
         "//:go_work",
         "//packages/envoy:.golangci-boundaries.yml",
+        # Every non-test Go file of the module, whatever its build constraint, which check reads,
+        # and the files those packages embed and the sources of the packages they import, which
+        # golangci-lint loads and `go run ./cmd/dispatch-modules` builds.
         "//packages/envoy:go_tree",
+        # This tree and internal/dispatch's, below, every file of Dispatch's server: where a denied
+        # import or a raw NATS handle would be written, and the list of the packages golangci-lint
+        # loads, internal/dispatch/tables/lint-packages.txt.
         "//packages/envoy/cmd/dispatch:tree",
         "//packages/envoy/cmd/dispatch-modules:baseline.txt",
         "//packages/envoy/internal/dispatch:tree",
+        # The pin the step reads golangci-lint's version from (GolangciVersion).
         "//tools/quality/internal/tools:golangci.go",
     ],
 )

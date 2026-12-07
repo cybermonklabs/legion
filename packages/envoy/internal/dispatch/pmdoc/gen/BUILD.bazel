@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "GO_FILES", "GO_FILES_EXCLUDED")  # keep
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): `bun run check` (gen.ts renders the
 # corpus through the proof editor and compares each fixture and schema copy it writes with the
@@ -72,6 +72,17 @@ filegroup(
     srcs = glob(
         ["**"],
         exclude = CONTEXT_EXCLUDED,
+    ),
+    visibility = ["//visibility:public"],
+)
+
+# This package's non-test Go files, whatever their build constraint (bazel/go/defs.bzl, go_files).
+filegroup(
+    name = "go_files",
+    srcs = glob(
+        GO_FILES,
+        allow_empty = True,
+        exclude = GO_FILES_EXCLUDED,
     ),
     visibility = ["//visibility:public"],
 )

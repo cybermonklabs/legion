@@ -9,22 +9,27 @@
 #   the testdata the root .dockerignore drops. An image target whose build copies the directory
 #   whole holds its context_tree in its data, so a change to those files alone reaches no image
 #   target.
-# - `go_tree`, for each directory GO_TREES names: a go_srcs (bazel/go/srcs.bzl) over every
-#   go_library under that directory, a main package's by its go_binary (Gazelle makes a main
-#   package's go_library private to its own package, and the binary embeds it), as `bazel query`
-#   lists them, sorted, but those of a Go module of its own below the directory (a directory with
-#   a go.mod, which go's ./... from the directory does not reach). Its files are the sources of
-#   those packages and of every package of this repository they import, which a step that
-#   type-checks or walks the directory's packages reads.
+# - `go_tree`, for each directory GO_TREES names: a filegroup of the go_files of every Bazel
+#   package under that directory outside a Go module of its own below it (a directory with a
+#   go.mod, which go's ./... from the directory does not reach), its own among them, and of the
+#   `go_tree_srcs` beside it. A package's go_files (bazel/go/defs.bzl) are its non-test Go files,
+#   whatever their build constraint, by a glob, since a go_library's srcs leave out each file whose
+#   constraint Gazelle reads as false. go_tree_srcs is a go_srcs (bazel/go/srcs.bzl) over every
+#   go_library under that directory outside a Go module of its own below it, a main package's by
+#   its go_binary (Gazelle makes a main package's go_library private to its own package, and the
+#   binary embeds it), as `bazel query` lists them, sorted: it holds what the globs miss, the files
+#   those packages embed and the sources of every package of this repository they import. A step
+#   that type-checks or walks the directory's packages reads these files.
 # A package added under such a directory is missing from its lists until this script runs again,
 # and .github/scripts/ci-bazel-jobs.test.sh's tree-aggregates-complete case fails until it does.
 #
-# Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's and go_tree's list
-#                                           into its BUILD.bazel
+# Usage: bazel/tree-aggregates.sh           writes each tree's, context_tree's, go_tree's and
+#                                           go_tree_srcs' list into its BUILD.bazel
 #        bazel/tree-aggregates.sh --check   writes nothing, and fails naming each tree or
 #                                           context_tree whose list is not the packages under it,
-#                                           and each go_tree whose list is not the Go packages
-#                                           under it
+#                                           and each go_tree or go_tree_srcs whose list is not the
+#                                           packages, or the Go packages, under it outside a Go
+#                                           module of its own below it
 # BAZEL names the Bazel command to run (default: bazel).
 set -euo pipefail
 
@@ -69,9 +74,10 @@ TREES=(
 )
 
 # The directories whose Go packages some step type-checks or walks whole, each a Bazel package:
-# lint's boundary step, whose dispatch-modules check walks every package of the packages/envoy
-# module and whose golangci-lint loads the packages of internal/dispatch/tables/lint-packages.txt
-# and every package they import (//.github/ci/jobs:lint_boundary_steps).
+# lint's boundary step, whose dispatch-modules check reads every non-test Go file of the
+# packages/envoy module, whatever its build constraint, and whose golangci-lint loads the packages
+# of internal/dispatch/tables/lint-packages.txt and every package they import
+# (//.github/ci/jobs:lint_boundary_steps).
 GO_TREES=(
   packages/envoy
 )
@@ -100,7 +106,7 @@ for dir in "${GO_TREES[@]}"; do
 done
 if ! "$bazel" query --output=label_kind "kind(\"go_library|go_binary\", set(${patterns[*]}))" \
   > "$scratch/go-targets" 2> "$scratch/query.err"; then
-  echo "::error::bazel query of the Go packages under ${GO_TREES[*]} failed, so each go_tree's list is unknown:" >&2
+  echo "::error::bazel query of the Go packages under ${GO_TREES[*]} failed, so each go_tree_srcs' list is unknown:" >&2
   cat "$scratch/query.err" >&2
   exit 1
 fi
@@ -138,10 +144,19 @@ CONTEXT_HEADER = (
     "# keep\n"
 )
 GO_HEADER = (
-    "# The sources of every Go package under this directory and of every package of this repository\n"
-    "# they import, for the steps that type-check the directory's packages: bazel/tree-aggregates.sh\n"
-    "# writes the list, and the tree-aggregates-complete case of .github/scripts/ci-bazel-jobs.test.sh\n"
-    "# holds it to the go_library targets under this directory.\n"
+    "# The non-test Go files of every package under this directory outside a Go module of its own\n"
+    "# below it, whatever their build constraints, and go_tree_srcs, for the steps that read or\n"
+    "# type-check the directory's packages: bazel/tree-aggregates.sh writes the list, and the\n"
+    "# tree-aggregates-complete case of .github/scripts/ci-bazel-jobs.test.sh holds it to the packages\n"
+    "# under this directory outside a Go module of its own below it.\n"
+    "# keep\n"
+)
+GO_SRCS_HEADER = (
+    "# What go_tree's globs miss: the files the Go packages under this directory outside a Go module\n"
+    "# of its own below it embed, and the sources of every package of this repository they import.\n"
+    "# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of\n"
+    "# .github/scripts/ci-bazel-jobs.test.sh holds it to the go_library targets under this directory\n"
+    "# outside a Go module of its own below it.\n"
     "# keep\n"
 )
 GO_SRCS_LOAD = 'load("//bazel/go:srcs.bzl", "go_srcs")  # keep\n'
@@ -161,9 +176,10 @@ def items(labels):
     return "".join(f'        "{label}",\n' for label in sorted(labels, key=order))
 
 
-def tree_labels(tree, files="all_files"):
-    """The all_files, or the files named, of every package under tree."""
-    return [f":{files}" if p == tree else f"//{p}:{files}" for p in under(tree, packages)]
+def tree_labels(tree, files="all_files", names=None):
+    """The all_files, or the files named, of every package under tree, or of each package names
+    lists."""
+    return [f":{files}" if p == tree else f"//{p}:{files}" for p in under(tree, packages if names is None else names)]
 
 
 def block(labels, header=HEADER, name="tree"):
@@ -172,22 +188,28 @@ def block(labels, header=HEADER, name="tree"):
 
 
 def nested(directory, package):
-    """Whether package, under directory, is in a Go module of its own below directory: a directory
-    between them, or the package's own, holds a go.mod."""
-    base = directory
-    for part in package[len(directory):].strip("/").split("/"):
-        base = f"{base}/{part}" if base else part
-        if Path(base, "go.mod").is_file():
+    """Whether package, at or under directory, is in a Go module of its own below directory: a
+    directory on the way down from directory to package, or package itself, holds a go.mod.
+    directory itself is never nested, whatever go.mod it holds."""
+    base = Path(directory)
+    for part in Path(package).relative_to(directory).parts:
+        base /= part
+        if (base / "go.mod").is_file():
             return True
     return False
 
 
-def go_labels(directory):
-    """Every go_library under directory outside a Go module of its own below it, a main package's
-    go_binary in place of its library."""
+def module_packages(directory):
+    """Every package under directory outside a Go module of its own below it."""
+    return [p for p in under(directory, packages) if not nested(directory, p)]
+
+
+def go_srcs_labels(directory, names):
+    """The go_library of each Go package names lists, a main package's go_binary in place of its
+    library."""
     labels = []
-    for package in under(directory, sorted(go_targets)):
-        if package != directory and nested(directory, package):
+    for package in names:
+        if package not in go_targets:
             continue
         kinds = go_targets[package]
         for name in sorted(kinds.get("go_binary") or kinds.get("go_library", [])):
@@ -200,8 +222,8 @@ def go_labels(directory):
     return labels
 
 
-def go_block(labels):
-    return (GO_HEADER + 'go_srcs(\n    name = "go_tree",\n    visibility = ["//visibility:public"],\n'
+def go_srcs_block(labels):
+    return (GO_SRCS_HEADER + 'go_srcs(\n    name = "go_tree_srcs",\n'
             "    deps = [\n" + items(labels) + "    ],\n)\n")
 
 
@@ -264,31 +286,43 @@ for kind, names, directories in (("tree", "TREES", trees), ("context_tree", "CON
             continue
         path = Path(directory, "BUILD.bazel") if directory else Path("BUILD.bazel")
         text = path.read_text()
+        where = directory or "the repository"
+        # Each block of the kind: (rule, name, labels, the block as written, what the labels are).
         if kind == "tree":
-            rule, labels = "filegroup", tree_labels(directory)
-            wanted = splice(text, block(labels), rule, kind)
-            what = "the all_files of every package"
+            labels = tree_labels(directory)
+            blocks = [("filegroup", kind, labels, block(labels), f"the all_files of every package under {where}")]
         elif kind == "context_tree":
-            rule, labels = "filegroup", tree_labels(directory, "context_files")
-            wanted = splice(text, block(labels, CONTEXT_HEADER, kind), rule, kind)
-            what = "the context_files of every package"
+            labels = tree_labels(directory, "context_files")
+            blocks = [("filegroup", kind, labels, block(labels, CONTEXT_HEADER, kind),
+                       f"the context_files of every package under {where}")]
         else:
-            rule, labels = "go_srcs", go_labels(directory)
-            wanted = with_load(splice(text, go_block(labels), rule, kind))
-            what = "the go_library targets of every Go package"
+            outside = f"under {where} outside a Go module of its own below it"
+            names = module_packages(directory)
+            srcs, files = go_srcs_labels(directory, names), [":go_tree_srcs"] + tree_labels(directory, "go_files", names)
+            blocks = [("go_srcs", "go_tree_srcs", srcs, go_srcs_block(srcs),
+                       f"the go_library targets of every Go package {outside}"),
+                      ("filegroup", kind, files, block(files, GO_HEADER, kind),
+                       f"go_tree_srcs and the go_files of every package {outside}")]
+        wanted = text
+        for rule, name, _, new, _ in blocks:
+            wanted = splice(wanted, new, rule, name)
+        if kind == "go_tree":
+            wanted = with_load(wanted)
         if wanted == text:
             continue
         if mode == "write":
             path.write_text(wanted)
-            print(f"wrote //{directory}:{kind}")
-        else:
-            difference = differs(set(labels), held(text, rule, kind))
-            if difference is None:
-                print(f"::error file={path}:://{directory}:{kind} holds {what} under {directory or 'the repository'}, "
-                      f"but not in the form this script writes (its comment, its attributes or the load of its rule): run bazel/tree-aggregates.sh")
-            else:
-                print(f"::error file={path}:://{directory}:{kind} is not {what} under {directory or 'the repository'} "
-                      f"({difference}): run bazel/tree-aggregates.sh")
-            failed = True
+            print("wrote " + " and ".join(f"//{directory}:{name}" for _, name, _, _, _ in blocks))
+            continue
+        for rule, name, labels, new, what in blocks:
+            difference = differs(set(labels), held(text, rule, name))
+            if difference is not None:
+                print(f"::error file={path}:://{directory}:{name} is not {what} ({difference}): run bazel/tree-aggregates.sh")
+            elif splice(text, new, rule, name) != text:
+                print(f"::error file={path}:://{directory}:{name} holds {what}, "
+                      f"but not in the form this script writes (its comment or its attributes): run bazel/tree-aggregates.sh")
+        if kind == "go_tree" and with_load(text) != text:
+            print(f"::error file={path}::{path} does not load go_srcs, the rule of //{directory}:go_tree_srcs: run bazel/tree-aggregates.sh")
+        failed = True
 sys.exit(1 if failed else 0)
 PY
