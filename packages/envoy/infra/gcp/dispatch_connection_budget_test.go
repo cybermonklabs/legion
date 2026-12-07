@@ -55,6 +55,7 @@ var dispatchProvidersOnly = []string{gcpProviderType, randomProviderType, tailsc
 // fill is taken. The two variables render last in the container's environment, and nothing else
 // of the render changes.
 func TestTheConnectionBudgetRendersBothSettingsCountingTerminatingPods(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name      string
 		replicas  int
@@ -112,6 +113,7 @@ func TestTheConnectionBudgetRendersBothSettingsCountingTerminatingPods(t *testin
 // and connections, the server's total against roles.server, and the instance's terms, total and
 // budget, and it comes before anything registers.
 func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T) {
+	t.Parallel()
 	server := fmt.Sprintf("the server's new pods 2 × %[1]d + surge pods 1 × %[1]d + terminating pods 2 × %[1]d = %[2]d", perPod, 5*perPod)
 	// fits is the otherDatabases whose instance budget, 800 less it less PostgreSQL's 3, holds the
 	// five pods with the lock watch's 1 and the census Job's 2 exactly; one more is one connection
@@ -149,6 +151,7 @@ func TestTheConnectionBudgetRefusesARollWhoseTerminatingPodsPassIt(t *testing.T)
 // two roles and the other processes fill exactly is taken and one connection more is refused,
 // naming the role.
 func TestTheConnectionBudgetTakesABudgetForASecondRole(t *testing.T) {
+	t.Parallel()
 	// otherDatabases leaves the instance a budget of the five pods, worker's 100, the lock watch's
 	// 1 and the census Job's 2.
 	otherDatabases := 800 - 3 - (5*perPod + 100 + 3)
@@ -190,6 +193,7 @@ func TestTheConnectionBudgetTakesABudgetForASecondRole(t *testing.T) {
 // in a role's budget, or in a process's count or connections, a negative otherDatabases, a role
 // with no name, and a process with no kind.
 func TestTheConnectionBudgetRefusesAnIncompleteBlock(t *testing.T) {
+	t.Parallel()
 	// The block every row edits is taken as it is: one recreated pod in roles.server perPod.
 	_, err := gcp.ResolveDispatch(connectionBudgetArgs(1, false, exampleConnectionBudget(perPod, 0)))
 	require.NoError(t, err)
@@ -248,6 +252,7 @@ func TestTheConnectionBudgetRefusesAnIncompleteBlock(t *testing.T) {
 // one it always was (dispatch-pod.golden). Nothing is checked, so a roll no budget is given for,
 // three replicas rolling seven pods, renders with neither too.
 func TestNoConnectionBudgetRendersNeitherSetting(t *testing.T) {
+	t.Parallel()
 	settings, err := gcp.ResolveDispatch(dispatchArgs())
 	require.NoError(t, err)
 	require.Zero(t, settings.ConnectionBudget)

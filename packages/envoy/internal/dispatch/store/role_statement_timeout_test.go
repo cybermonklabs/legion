@@ -150,6 +150,7 @@ func TestTheServersRoleStartsEverySessionAtAThirtySecondStatementTimeout(t *test
 // bound of its own on a pooled connection. Each row waits half a second of real time past a bound
 // of 200 ms, so the test runs serial.
 func TestAMigrationRunsUnderTheRolesDefaultUnlessItDeclaresALongerBound(t *testing.T) {
+	// Not parallel: each row waits half a second of real time past a role default of 200 ms (pg_sleep, a held lock), and its bound must end only the statements it names.
 	ctx := context.Background()
 	const (
 		roleDefault = 200 * time.Millisecond
