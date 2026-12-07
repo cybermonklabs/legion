@@ -49,6 +49,7 @@ legion project clear-p0-bound	--config string	--json bool	--operator-token-file 
 legion project pause	--config string	--json bool	--operator-token-file string	--port int	--reason string
 legion project resume	--config string	--json bool	--operator-token-file string	--port int
 legion project set-p0-bound	--bound int	--config string	--json bool	--none bool	--operator-token-file string	--port int	--reason string
+legion rank-readers	--config string	--dispatch-token-file string	--dispatch-url string	--since string
 legion restart
 legion sessions
 legion sessions import	--claims string	--dsn-file string	--tree string	--tree-volume string
