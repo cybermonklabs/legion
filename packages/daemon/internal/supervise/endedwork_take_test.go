@@ -138,24 +138,21 @@ func TestStreamingReconnectAfterAFalseCompactionDeathCutsTheTakesTurn(t *testing
 	wantTakeAfterDeath(h, sent, true)
 }
 
-func TestStreamingSweepAfterAFalseCompactionDeathCutsTheTurnOfATakeWorkerWithAPushRow(t *testing.T) {
-	h, finish := compactOverARestoredPushRow(t)
-	dropCompactionAtFalseDeath(h, errUnanswered)
-	finish(ErrCompactProcessGone)
-	h.wantState(StateWorking)
-	generation := h.generation()
-	h.conn.SetStreaming(true)
-	h.observe(runtime.Alive)
-	h.observe(runtime.Gone)
-
-	h.wantState(StateLaunching)
-	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
-		if e := c.EndedWork; !e.Died || e.Generation != generation || !e.Turn || e.TaskTurn {
-			t.Errorf("ended work = %+v; want the death of generation %d with a turn cut off but no task turn", e, generation)
-		}
-	}
-}
-
+// A take after a false death during a compaction is the take of a claim the running verdict gave
+// back, and a real death in the take's turn cuts that turn. The compaction is taken over a restored
+// push row, which a numbered take row replaces while it runs; the gone verdict drops the compaction
+// with the process (compactionLostProcess); the store does not answer the relaunch's lifecycle
+// check, so the claim stands working over its process; and the compaction's end comes while the
+// compaction is dropped and is kept on it (Machine.fence, compacting.ended). The running verdict
+// gives the claim back ready, as the compaction found it (judge, returnDroppedCompaction,
+// compactionOver), the worker's take is accepted from that ready claim and leaves it ready, and a
+// death in the take's turn records the turn and the task's turn as cut and gives the task back
+// interrupted (wantTakeAfterDeath).
+//
+// The negative control is judge without its call of returnDroppedCompaction: the claim stays
+// working over the dropped compaction, the sweep asks whether a turn runs (observe, askTurnOver),
+// the agent's answer that none does idles the claim, and the claim is idle after the running
+// verdict rather than ready.
 func TestTakeIntoAFalseCompactionDeathLetsItsTurnBeCut(t *testing.T) {
 	h, finish := compactOverARestoredPushRow(t)
 	replaceRestoredPushRow(h)
@@ -163,10 +160,13 @@ func TestTakeIntoAFalseCompactionDeathLetsItsTurnBeCut(t *testing.T) {
 	finish(ErrCompactProcessGone)
 	h.wantState(StateWorking)
 	h.observe(runtime.Alive)
+	h.wantState(StateReady)
 
 	h.mustTake()
-	h.wantState(StateIdle)
-	wantTurnCutAfterTheIdleTake(h)
+	h.wantState(StateReady)
+	p := h.pending()
+	h.must(StreamTurnStart{Claim: h.token})
+	wantTakeAfterDeath(h, taken{DeliveryID: p.ID, Number: p.Number}, true)
 }
 
 func TestTakeWaitsForLiveCompactionThenRuns(t *testing.T) {
@@ -368,13 +368,6 @@ func dropCompactionAtFalseDeath(h *takeHarness, want error) {
 	}
 }
 
-func wantTurnCutAfterTheIdleTake(h *takeHarness) {
-	h.t.Helper()
-	p := h.pending()
-	h.must(StreamTurnStart{Claim: h.token})
-	wantTakeAfterDeath(h, taken{DeliveryID: p.ID, Number: p.Number}, true)
-}
-
 func takeAfterFalseCompactionDeath(t *testing.T) (*takeHarness, taken) {
 	t.Helper()
 	return takeAfterFalseCompactionDeathOf(t, nil)
@@ -506,6 +499,19 @@ func TestHeldSuspensionDoesNotCutAnUnstartedTakeAfterCompactionLostItsProcess(t 
 	}
 }
 
+// A held suspension's deadline over a take claim whose compaction a false death dropped runs the
+// stop as one with no turn, compaction or report of a take left: no compaction is in flight, so
+// the deadline stops nothing mid-compaction (suspendTakeAtTimeout). The gone verdict drops the
+// compaction with the process (compactionLostProcess), the store does not answer the relaunch's
+// lifecycle check, so the claim stands working over its process, and the compaction's end comes
+// while the compaction is dropped. The running verdict's write of what it cleared is owed, which
+// ends that verdict before its give-back (judge, writeCleared, returnDroppedCompaction), so the
+// claim still stands working over the dropped compaction while its task is retired, the next one
+// is queued and the operator's suspension is held for that working (holdSuspension).
+//
+// The negative control is suspendTakeAtTimeout's mid-compaction case read from the dropped
+// compaction as well as from the one in flight (m.compacting != nil || m.lostCompaction != nil):
+// the deadline logs a stop mid-compaction and logs no line of a stop with no work left.
 func TestTakeSuspensionDeadlineDoesNotStopAMissingCompaction(t *testing.T) {
 	h := newBareTakeHarness(t)
 	h.manualTakes()
@@ -529,7 +535,14 @@ func TestTakeSuspensionDeadlineDoesNotStopAMissingCompaction(t *testing.T) {
 		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
 	}
 	store.failing = false
-	h.observe(runtime.Alive)
+	unavailable := brokenConnection()
+	h.store.fail("PutClaim", unavailable)
+	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now(),
+	}}); !errors.Is(err, unavailable) {
+		t.Fatalf("running verdict answered %v, want the owed write of what it cleared", err)
+	}
+	h.store.fail("PutClaim", nil)
 	retireFixturePhaseTask(h)
 	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 	holdsTakeSuspension(h)

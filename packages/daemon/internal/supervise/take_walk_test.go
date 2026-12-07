@@ -22,6 +22,10 @@ func TestTakeLifecycleWalk(t *testing.T) {
 	}
 }
 
+// Each kept seed is a walk (walkTake) that opens with the events its comment names, so the path
+// that comment describes runs on every build. The negative control is a seed whose walk no longer
+// opens with its prefix: it fails by name, since the walk's draws or the machine's answers have
+// moved it off the path its comment names.
 func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 	for _, tc := range []struct {
 		seed   uint64
@@ -88,14 +92,14 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 			walkTurnStart, walkTakeTask, walkTurnEnd, walkTakeTask}},
 		// A running verdict without a repeat gone report puts the retry sentence on the next take.
 		{3331, []takeWalkEvent{walkTakeTask, walkRefuseCharge, walkRestart, walkRunningVerdict, walkTakeTask}},
-		// Model rule: a second compaction before a dropped handoff's bound is refused.
-		{5653, []takeWalkEvent{walkTakeTask, walkCompactStart, walkFalseDeath, walkTurnStart,
-			walkTurnEnd, walkTakeTask, walkCompactRefused}},
 		// Boot replay does not turn a late start into a cut of the returned task.
 		{8713, []takeWalkEvent{walkTakeTask, walkRefuseDeath, walkRestart, walkTurnStart, walkReplayDeath}},
 		// Model rule: an untyped death over an idle process that ran a turn still records its end.
 		{9797, []takeWalkEvent{walkTurnStart, walkStreaming, walkTakeTask, walkTurnEnd, walkTakeTask,
 			walkRefuseDeath, walkDisplacePod}},
+		// Model rule: an unanswered handoff a false death dropped refuses a second compaction of the retake before its bound.
+		{28144, []takeWalkEvent{walkStreaming, walkTurnEnd, walkTakeTask, walkCompactStart, walkFalseDeath,
+			walkStreaming, walkTakeTask, walkTurnEnd, walkTakeTask, walkCompactRefused}},
 	} {
 		t.Run(fmt.Sprintf("seed-%d", tc.seed), func(t *testing.T) {
 			history := walkTake(t, tc.seed)
