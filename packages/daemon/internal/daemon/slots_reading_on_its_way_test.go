@@ -130,7 +130,7 @@ func (r *onItsWayRig) released(role claim.Role) {
 // (store.Store.TakePodWake), and answers its resume's id.
 func (r *onItsWayRig) woken(role claim.Role, at time.Time) int64 {
 	r.t.Helper()
-	taken, err := r.st.TakePodWake(r.ctx, "legion", onItsWayHolder, r.token("LEGION", onItsWayHolder, role), pods.WakeRoleMessage, at, 0)
+	taken, err := r.st.TakePodWake(r.ctx, "legion", onItsWayHolder, r.token("LEGION", onItsWayHolder, role), role, pods.WakeRoleMessage, at, 0)
 	r.must("the wake of "+onItsWayHolder+"'s "+string(role), err)
 	if !taken {
 		r.t.Fatalf("seed the wake of %s's %s: the store took none", onItsWayHolder, role)
