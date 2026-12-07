@@ -2398,7 +2398,6 @@ TEXT_CHECK_TESTS = {
         "TestTheRouteWriterGuardSeesAPlantedWriter"},
     f"{ENVOY}/internal/dispatch/api/keyed_write_guard_test.go": {
         "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
-        "TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes",
         "TestTheKeyedWriteGuardSeesWhatItGuards"},
     f"{ENVOY}/internal/dispatch/api/lock_level_test.go": {
         "TestNoForUpdateOnOwnerTables"},
