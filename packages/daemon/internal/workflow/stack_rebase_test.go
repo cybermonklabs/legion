@@ -67,11 +67,9 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				if got := issuePhase(t, pool); got != at.phase {
 					t.Fatalf("after the rebase the issue is in %s, want it left in %s", got, at.phase)
 				}
-				if got := phaseCounts(t, pool, "LEGION-208", claim.RoleImplementer); got.Rounds != 0 || got.ConflictRounds != 0 || len(got.BackwardMoves) != 0 {
-					t.Fatalf("after the rebase the implementer's row counts %d rounds, %d conflict rounds and moves %v, want none", got.Rounds, got.ConflictRounds, got.BackwardMoves)
-				}
-				if got := phaseRowOf(t, pool, claim.RoleImplementer); got.Pass != 0 {
-					t.Fatalf("after the rebase the implementer's row counts %d passes, want none", got.Pass)
+				if got := returnCountsOf(t, pool, "LEGION-208"); got.Pass != 0 || got.Rounds != 0 || got.ConflictRounds != 0 || len(got.BackwardMoves) != 0 {
+					t.Fatalf("after the rebase the task counts %d passes, %d rounds, %d conflict rounds and moves %v, want none",
+						got.Pass, got.Rounds, got.ConflictRounds, got.BackwardMoves)
 				}
 				// The rebase and the read queue nothing at all: no message to a role or to the
 				// architect, no worker start, no write to Dispatch.

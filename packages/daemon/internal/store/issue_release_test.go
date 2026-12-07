@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -16,17 +17,13 @@ import (
 )
 
 // seedRunningRoot is the state an idle release binds to, and the opposite of a close's: the
-// root's issue row in the workflow at generation, not lingering.
+// root's issue row in the workflow at generation, not lingering, standing in implementing as its
+// walk leaves it there (putRunIssue): the task default at the implementer's step, the planner's
+// run ended and the implementer's run open.
 func seedRunningRoot(t *testing.T, store *Store, generation int) {
 	t.Helper()
-	_, err := store.Pool().Exec(context.Background(), `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ($1, $1, 'LEGION', 'root', 'implementing', $2, 'in_progress', 'A', 1)
-		on conflict (key) do update set generation = excluded.generation, status = excluded.status,
-			phase = excluded.phase, linger_until = null`, rootIssue, generation)
-	if err != nil {
-		t.Fatalf("seed running root: %v", err)
-	}
+	putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: phase.Implementing,
+		Generation: uint64(generation), Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
 }
 
 // openRunningTree is a workflow tree admitted at epoch one whose root is still running: the one
@@ -71,8 +68,11 @@ func markReleaseOf(t *testing.T, store *Store, issue string, first, boundary, la
 func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		change    string
+		name   string
+		change string
+		// moved moves the root before the release reads it, as the workflow's move leaves it
+		// (moveRunIssue), nil for no move.
+		moved     func(t *testing.T, st *Store)
 		state     supervise.ClaimState
 		lastStart int64
 		noMark    bool
@@ -96,7 +96,9 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 		{
 			name: "the issue is done", state: supervise.StateSuspended, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
-			change:    "update issues set phase='done', status='done' where key='LEGION-208'",
+			moved: func(t *testing.T, st *Store) {
+				moveRunIssue(t, st, rootIssue, phase.Done, func(root *record.Issue) { root.Status = "done" })
+			},
 		},
 		{
 			name: "the tree lingers", state: supervise.StateSuspended, want: ReleaseCancel,
@@ -106,7 +108,9 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 		{
 			name: "a re-admission moved the generation", state: supervise.StateSuspended, want: ReleaseCancel,
 			wantCause: ReleaseCauseUnauthorized,
-			change:    "update issues set generation=2 where key='LEGION-208'",
+			moved: func(t *testing.T, st *Store) {
+				moveRunIssue(t, st, rootIssue, phase.Implementing, func(root *record.Issue) { root.Generation = 2 })
+			},
 		},
 		{
 			name: "the tree's cleanup is reserved", state: supervise.StateSuspended, want: ReleaseCancel,
@@ -188,6 +192,9 @@ func TestIssueReleaseAuthorizesAnIssueInTheWorkflowAndWaitsForAllStoredRoles(t *
 				if _, err := st.Pool().Exec(ctx, tc.change); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc.moved != nil {
+				tc.moved(t, st)
 			}
 			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
 			decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)

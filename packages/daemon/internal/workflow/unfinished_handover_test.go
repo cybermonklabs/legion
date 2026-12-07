@@ -80,9 +80,9 @@ func TestTheHeldGrandchildIsHandedOverWhateverBecomesOfItsAcceptedParent(t *test
 			seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 7,
 				Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
-			seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Merging, Generation: 7,
-				Status: "retro", DispatchStatus: "retro", Rank: "V1", LastDispatchSeq: 1})
+				Status: "retro", DispatchStatus: "retro", Rank: "V1", LastDispatchSeq: 1}, phase.Merging)
 			seedIssue(t, pool, record.Issue{Key: held, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: root, Parent: &childKey, Project: "LEGION", Title: "held", Phase: phase.Admitted, Generation: 7,
 				Status: "todo", DispatchStatus: "todo", Rank: "V2", LastDispatchSeq: 1})
@@ -121,9 +121,9 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	until := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	root, parent, openChild := "LEGION-208", "LEGION-209", "LEGION-300"
 	rootKey := root
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done",
-		DispatchStatus: "done", Rank: "U", LingerUntil: &until})
+		DispatchStatus: "done", Rank: "U", LingerUntil: &until}, phase.Done)
 	seedIssue(t, pool, record.Issue{Key: parent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "a parent of its own", Phase: phase.Admitted, Generation: 4,
 		Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
@@ -322,9 +322,9 @@ func TestLingerHandsOver(t *testing.T) {
 		engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
 			Clock: func() time.Time { return now }}, nil)
 		rootKey := handsOverRoot
-		seedIssue(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,
-			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Planning)
 		for _, member := range []struct {
 			key   string
 			rank  string
@@ -334,9 +334,9 @@ func TestLingerHandsOver(t *testing.T) {
 			{key: "LEGION-213", rank: "W", state: record.PullRequestMerged},
 			{key: "LEGION-214", rank: "X", state: record.PullRequestClosed},
 		} {
-			seedIssue(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: handsOverRoot, Parent: &rootKey, Project: "LEGION", Title: member.key, Phase: phase.Merging,
-				Generation: handsOverGeneration, Status: "retro", DispatchStatus: "retro", Rank: member.rank, LastDispatchSeq: 1})
+				Generation: handsOverGeneration, Status: "retro", DispatchStatus: "retro", Rank: member.rank, LastDispatchSeq: 1}, phase.Merging)
 			if member.state == "" {
 				continue
 			}
@@ -369,9 +369,9 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
 		Clock: func() time.Time { return now }}, slog.New(slog.NewTextHandler(logged, nil)))
 	rootKey := handsOverRoot
-	seedIssue(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: handsOverRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: handsOverRoot, Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: handsOverGeneration,
-		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Planning)
 	// The member one merge from landing, the member a person took out of the workflow where it
 	// stood at the same phase, and the member still working.
 	for _, member := range []struct {
@@ -385,10 +385,10 @@ func handsOverFixture(t *testing.T) (*pgxpool.Pool, *bytes.Buffer, func(id strin
 		{key: handsOverParkedAtTheMerge, at: phase.Merging, status: "backlog", rank: "W", number: 45},
 		{key: handsOverWorking, at: phase.Implementing, status: "in_progress", rank: "X"},
 	} {
-		seedIssue(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: handsOverRoot, Parent: &rootKey, Project: "LEGION", Title: member.key, Phase: member.at,
 			Generation: handsOverGeneration, Status: member.status, DispatchStatus: member.status, Rank: member.rank,
-			LastDispatchSeq: 1})
+			LastDispatchSeq: 1}, member.at)
 		if member.number == 0 {
 			continue
 		}
@@ -453,9 +453,9 @@ func TestALateLabelledTodoAgainstACancelledHandoverKeepsTheNewerRecord(t *testin
 		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "U", HandedOver: true, LastDispatchSeq: 1})
 	seedTreeLifecycle(t, pool, root)
-	seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
+	seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
 		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Planning, Generation: 2, Status: "in_progress",
-		DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
+		DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1}, phase.Planning)
 	// The linger of generation 1 handed the child over, and the root's reopen cancelled that.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()

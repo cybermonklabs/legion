@@ -30,7 +30,8 @@ type planTask struct {
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
 // block is "Do <id>.", and each step takes the type its role has among Legion's own roles. The
-// store writes it directly, since register_plan refuses a plan of several tasks.
+// store writes it directly, since register_plan refuses a plan of several tasks. It writes the copy
+// of where those rows put key last (standAsRows), so key must be recorded first.
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -48,6 +49,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPlan(t.Context(), tx, v, rows, steps) })
+	standAsRows(t, pool, key)
 }
 
 // onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key
@@ -68,8 +70,10 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 }
 
 // taskMoves runs one transition of task of key on trigger, as a completion of the step task
-// stands at moves it: on the copy of key read for task, with the phases row of that step's role
-// and the issue's pull request, and reason for the move's notice and the step its work returns to.
+// stands at moves it: on the scope of key read for task, with the phases row of the role whose step
+// the task stands at (TaskScope.at, never the issue's copy, which a plan of several tasks writes at
+// the phase of its least finished task) and the issue's pull request, and reason for the move's
+// notice and the step its work returns to.
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -77,7 +81,7 @@ func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 		if err != nil {
 			return err
 		}
-		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.issue.Phase))
+		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.at()))
 		if err != nil {
 			return err
 		}

@@ -52,6 +52,10 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 		LastDispatchSeq: 3})
 	newLiveClaim(t, h, root, claim.RoleArchitect)
 	seedEntry(t, h, root, claim.RoleTester, 1)
+	// The tester's run of its step, step 3 of task a under the version before (`implementer reviewer
+	// tester`), which the daemon ended when version 3 took that step off the line: the run its late
+	// fail is of (record.Store.RunOfClaim), at a place no step of the line names now.
+	ranStep(t, h, root, "a", 3, freshSessionToken(t, root, claim.RoleTester), false)
 	tester := newLiveClaim(t, h, root, claim.RoleTester)
 	written := tester.writeHandoff("test", 1)
 	fail := func(returnTo *int) HandoffCompleteRequest {

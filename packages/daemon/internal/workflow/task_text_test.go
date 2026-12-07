@@ -587,7 +587,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, reviewer)
+		return namingTheReviewRound(compose(issue, at), record.TodaysRole(p), p, reviewer)
 	}
 	start := func(issue record.Issue, at Standing) string {
 		return task(issue, at, handoff, &record.PullRequest{Number: 42}, reason)
@@ -775,7 +775,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					work, err = engine.withBaseMergeRun(ctx, tx, issue, returned)
+					work, err = engine.withBaseMergeRun(ctx, tx, issue, held.Start, returned)
 					return err
 				})
 				return work
@@ -870,13 +870,11 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 		if twice, err = engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, nil, false); err != nil {
 			return err
 		}
-		inTesting := issue
-		inTesting.Phase = phase.Testing
-		if sent, err = engine.withBaseMergeRun(ctx, tx, inTesting, once); err != nil {
+		if sent, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, once); err != nil {
 			return err
 		}
 		bare := record.Issue{Key: key, Title: "root", Phase: phase.Testing}
-		unplanned, err = engine.withBaseMergeRun(ctx, tx, inTesting, task(bare, WorkingCopy(bare, nil), record.PhaseRow{}, nil, "the reviewer asked again"))
+		unplanned, err = engine.withBaseMergeRun(ctx, tx, issue, phase.Testing, task(bare, WorkingCopy(bare, nil), record.PhaseRow{}, nil, "the reviewer asked again"))
 		return err
 	})
 	// retold is task with text in place of "Text one" in its owner's part, in the fence the

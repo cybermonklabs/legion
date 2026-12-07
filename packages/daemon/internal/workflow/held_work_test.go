@@ -156,9 +156,10 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
 		for _, h := range heldWorks {
 			t.Run(h.name, func(t *testing.T) {
-				rig := newWakeRig(t)
-				h.stand(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-					Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+					h.stand(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+				})
 				if h.role() != claim.RoleImplementer {
 					seedReleasedClaim(t, rig.pool, h.role(), "session-"+string(h.role()))
 				}

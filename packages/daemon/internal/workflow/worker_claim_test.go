@@ -23,11 +23,12 @@ import (
 var stepTypes = map[claim.Role]plan.Type{claim.RolePlanner: "planning", claim.RoleImplementer: "implementation", claim.RoleTester: "testing",
 	claim.RoleReviewer: "review"}
 
-// seedStepRun gives key, at generation, a plan of one task a whose steps are line, the task running
-// at the step place, and starts the run of that step under token as the daemon's start writes it
-// (startStep: a run inserted at the place's next count, with the claim and the moment). The plan
-// names the role of the step at place, so the record names token the claim of the open run that
-// role works (record.Run.Role), a keyed agent's claim on a step of another role among them.
+// seedStepRun gives key, recorded already, at generation, a plan of one task a whose steps are
+// line, the task running at the step place, and starts the run of that step under token as the
+// daemon's start writes it (startStep: a run inserted at the place's next count, with the claim and
+// the moment), then writes the copy of where those rows put key (standAsRows). The plan names the
+// role of the step at place, so the record names token the claim of the open run that role works
+// (record.Run.Role), a keyed agent's claim on a step of another role among them.
 func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, line []claim.Role, place int, token claim.Token) {
 	t.Helper()
 	at := stepClock
@@ -50,6 +51,7 @@ func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 			}})
 		return err
 	})
+	standAsRows(t, pool, key)
 }
 
 // seedRun starts the run of task's step at position on key, whose plan the test wrote, under token
@@ -226,8 +228,9 @@ func TestAWakeStartsTheWorkerOfTheRolesStep(t *testing.T) {
 	agent := wakeToken(t, claim.RoleTester)
 	seed := func(t *testing.T, agentState string) wakeRig {
 		t.Helper()
-		rig := newWakeRig(t)
-		setWakeIssuePhase(t, rig.pool, phase.Reviewing)
+		rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+			seedStepRun(t, pool, "LEGION-208", wakeIssueGeneration, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 3, agent)
+		})
 		seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
 		suspendedBy := "released"
 		if agentState != "suspended" {
@@ -240,7 +243,6 @@ func TestAWakeStartsTheWorkerOfTheRolesStep(t *testing.T) {
 			t.Fatalf("seed the claim on the reviewer's step: %v", err)
 		}
 		seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: agent, StepTask: "a", StepPlace: 3, Entry: 1})
-		seedStepRun(t, rig.pool, "LEGION-208", wakeIssueGeneration, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 3, agent)
 		return rig
 	}
 
@@ -287,11 +289,17 @@ func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 		{name: "the tester's own claim", want: []string{string(wakeToken(t, claim.RoleArchitect)), string(wakeToken(t, claim.RoleTester)), string(implementer)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newWakeRig(t)
-			setWakeIssuePhase(t, rig.pool, phase.Testing)
+			var ownPlan func(pool *pgxpool.Pool)
+			if tc.one {
+				ownPlan = func(pool *pgxpool.Pool) {
+					seedStepRun(t, pool, "LEGION-208", wakeIssueGeneration, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, implementer)
+				}
+			}
+			rig := newWakeRigOn(t, ownPlan)
 			if tc.one {
 				seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: implementer, StepTask: "a", StepPlace: 2, Entry: 1})
-				seedStepRun(t, rig.pool, "LEGION-208", wakeIssueGeneration, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, implementer)
+			} else {
+				setWakeIssuePhase(t, rig.pool, phase.Testing)
 			}
 			rig.apply("settled", settlement("head1", "build"))
 			if got := roleMessageTokens(t, rig.pool); !slices.Equal(got, tc.want) {
@@ -310,9 +318,10 @@ func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := newWakeRig(t)
-	setWakeIssuePhase(t, rig.pool, phase.Reviewing)
 	old, worker := wakeToken(t, claim.RoleReviewer), wakeToken(t, claim.RoleTester)
+	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+		seedStepRun(t, pool, "LEGION-208", wakeIssueGeneration, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 3, worker)
+	})
 	for _, c := range []struct {
 		token   claim.Token
 		serving int64
@@ -325,7 +334,6 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 		}
 	}
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: worker, StepTask: "a", StepPlace: 3, Entry: 1})
-	seedStepRun(t, rig.pool, "LEGION-208", wakeIssueGeneration, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 3, worker)
 	st, err := store.Open(ctx, rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
@@ -410,6 +418,11 @@ func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: keyed, Entry: 1})
 			if tc.onStep {
 				seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
+			} else {
+				// The issue stands in testing on today's plan, its tester's step started under the
+				// release before, which counted no start of it: the tester works no open run.
+				seedAt(t, pool, root, phase.Testing)
+				startedUncounted(t, pool, root.Key, placeOf("step", 3))
 			}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				return engine.everyClaim(ctx, tx, root, "suspend", "a test", tc.except...)

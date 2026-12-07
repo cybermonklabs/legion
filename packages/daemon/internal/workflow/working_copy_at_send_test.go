@@ -104,7 +104,7 @@ func TestATaskSentToAProcessOfAnotherRepositoryNamesThatProcessesWorkingCopy(t *
 
 	// A text an earlier release composed: the continue line and no working copy line, with the
 	// owner's text after it, whose planted line is the owner's.
-	earlier := continueLine(composed) + " Resume the existing phase work." + step.owners
+	earlier := continueLine(composed, phase.Reviewing) + " Resume the existing phase work." + step.owners
 	if sent := engine.WorkingCopyAtSend(earlier, composed.Key, corrected, claim.RoleReviewer); sent != earlier {
 		t.Fatalf("the earlier release's task sent after the correction = %q, want it as it was kept, %q", sent, earlier)
 	}

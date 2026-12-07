@@ -40,9 +40,10 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 				until := stepClock.Add(time.Hour)
 				root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
 			}
-			seedIssue(t, pool, root)
+			seedAt(t, pool, root, root.Phase)
 			seedTreeLifecycle(t, pool, root.Key)
 			stepChild(t, pool, "LEGION-209", phase.Testing, nil)
+			countedNone(t, pool, "LEGION-208", "LEGION-209")
 			engine := stepEngine(nil)
 			// The running root's own run of implementing is open too; the lingering root runs none.
 			want, member := 2, 1
@@ -85,7 +86,8 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 				if tc.promoted {
 					carried.Status, carried.HandedOverFrom = "in_progress", ""
 				}
-				seedIssue(t, pool, carried)
+				seedAt(t, pool, carried, phase.Testing)
+				countedNone(t, pool, "LEGION-300")
 				seedTreeLifecycle(t, pool, "LEGION-300")
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					store := record.NewStore()
@@ -118,10 +120,11 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 			pool := migratedPool(t)
 			// The re-admission put the root back at admitted in todo at its next generation, with
 			// its linger cleared, and left the lifecycle of the run that ended standing.
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-				Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "U", LastDispatchSeq: 1, HandedOver: true})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+				Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "U", LastDispatchSeq: 1, HandedOver: true}, phase.Admitted)
 			seedTreeLifecycle(t, pool, "LEGION-208")
 			stepChild(t, pool, "LEGION-209", phase.Testing, nil)
+			countedNone(t, pool, "LEGION-209")
 			if slotted {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: stepClock})
@@ -161,6 +164,15 @@ func countStepStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return count
 }
 
+// countedNone deletes every run of keys, as the release before this one left the store, which
+// counted no start: the seed of an issue in a step (seedAt) writes the runs this release's starts
+// write, an ended run of each place before the one it stands at and an open run there, and these
+// cases are of runs no start of this release counted.
+func countedNone(t *testing.T, pool *pgxpool.Pool, keys ...string) {
+	t.Helper()
+	execSQL(t, pool, `delete from step_starts where issue = any($1)`, keys)
+}
+
 // A run that no start of this release counted — one the release before this one started, with no
 // row, or one an earlier release started after a rollback, whose row the roll forward marked
 // uncounted — gets an open row at the daemon's boot (OpenUncountedRuns): at the count its end
@@ -184,7 +196,7 @@ func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			stepRoot(t, pool, phase.Implementing)
+			seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 			move(t, pool, stepEngine(nil), "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			raised := stepClock.Add(30 * time.Minute)
 			execSQL(t, pool, `update phases set entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, raised)
@@ -195,8 +207,9 @@ func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 			}
 			stepChild(t, pool, "LEGION-209", phase.Accepting, nil)
 			stepChild(t, pool, "LEGION-210", phase.Admitted, nil)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300",
-				Project: "LEGION", Title: "operator", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1})
+			seedAt(t, pool, record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300",
+				Project: "LEGION", Title: "operator", Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "W", LastDispatchSeq: 1}, phase.Testing)
+			countedNone(t, pool, "LEGION-209", "LEGION-300")
 			seedOperatorTree(t, pool, "LEGION-300")
 			written := len(stepWrites(t, pool, "LEGION-208"))
 

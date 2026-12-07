@@ -416,9 +416,15 @@ func retroStep(w Walk, issue record.Issue) (standing, bool) {
 // rows still holds the place its task stood at then, and the retro's task, which standingPart
 // composes from where the walk's task stands (Walk.workPhase, Walk.placeIn), would find no retro
 // there. A walk with no plan rows finds the retro on today's line by its phase, and takes the
-// retro's place too, so the phase its task names is the retro's (Walk.workPhase).
+// retro's place too, so the phase its task names is the retro's (Walk.workPhase). The close moved
+// the task done (or left), which record.PhaseAt reads as done whatever its place, so the retro's
+// walk stands its task running at the retro: the retro is the work its worker does there. A held
+// or stopped task keeps its state, which PhaseAt reads at its place.
 func retroWalk(w Walk) Walk {
 	w.Place = record.TaskPlace{Kind: record.PlaceRetro}
+	if w.State == record.TaskDone || w.State == record.TaskLeft {
+		w.State = record.TaskRunning
+	}
 	return w
 }
 

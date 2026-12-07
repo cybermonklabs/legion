@@ -38,16 +38,16 @@ func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) 
 	issues := make([]record.Issue, len(s.issues))
 	for i, issue := range s.issues {
 		if issue.Running == nil {
-			issue.Running = record.RunningOf(issue, false, nil)
+			issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, false, nil)
 		}
 		issues[i] = issue
 	}
 	return issues, nil
 }
 
-// StoppedStep is the store's answer for the fixture's issues, none of which a stop of its task
-// holds: no step a stop ended.
-func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue) (record.RunningStep, bool, error) {
+// StoppedStep is the store's answer for the fixture's issues, none of whose tasks a stop holds: no
+// step a stop ended.
+func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue, string) (record.RunningStep, bool, error) {
 	return record.RunningStep{}, false, nil
 }
 
@@ -235,10 +235,14 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 }
 
 // strandedRuns is the open runs of key as the store reads them once its tester's step, step 2 of a
-// plan of one task a, `implementer tester`, at generation, runs under token (seedStepRun).
+// plan of one task a, `implementer tester`, at generation, runs under token (seedStepRun, over key
+// recorded as strandedIssue records it).
 func strandedRuns(t *testing.T, key string, generation uint64, token claim.Token) []record.Run {
 	t.Helper()
 	pool := migratedPool(t)
+	issue := strandedIssue(key, key, phase.Testing)
+	issue.Generation = generation
+	seedIssue(t, pool, issue)
 	seedStepRun(t, pool, key, generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, token)
 	var runs []record.Run
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
@@ -333,8 +337,8 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 		// A finished phase's worker is started again only when its phase comes.
 		strandedClaim(t, "LEGION-1", "LEGION-1", claim.RolePlanner, supervise.StateSuspended),
 		suspendedArchitect,
-		// A failed sub-architect the operator started, and one on a child in accepting, where
-		// phase.RoleFor gives the tree's architect, not the sub-architect.
+		// A failed sub-architect the operator started, and one on a child in accepting, whose
+		// step's role on today's line (record.TodaysRole) is the tree's architect, not the sub-architect.
 		strandedClaim(t, "LEGION-1", "LEGION-2", claim.RoleArchitect, supervise.StateFailed),
 		strandedClaim(t, "LEGION-1", "LEGION-12", claim.RoleArchitect, supervise.StateFailed),
 		retro,

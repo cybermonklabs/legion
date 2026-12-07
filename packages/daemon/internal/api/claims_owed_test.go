@@ -834,8 +834,8 @@ func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing
 	const head = "c0de"
 	pr := &record.PullRequest{State: record.PullRequestOpen, Number: 42, HeadSHA: head,
 		MergeForward: &record.MergeForward{Head: head, Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}
-	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerAtStep, Generation: 1},
-		pullRequest: pr}
+	position := positionOf(&record.Issue{Key: "LEGION-208", Phase: phase.Step, Running: checkerAtStep, Generation: 1})
+	position.pullRequest = pr
 	checker := supervise.Claim{Role: "checker", ServingGeneration: 1}
 	if got := owedBy(checker, position, ""); got.Owes || got.Work != "" {
 		t.Errorf("the checker held at its step by the implementer's merge forward owes %+v, want nothing", got)
@@ -855,6 +855,13 @@ func issueReadAt(key string, p phase.Phase, generation uint64) *record.Issue {
 	issue := record.Issue{Key: key, Phase: p, Generation: generation}
 	issue.Running = record.RunningOf(record.PhaseCopy{Phase: p}, false, nil)
 	return &issue
+}
+
+// positionOf is the position handoffPosition reads for issue, an issue with no plan rows or a plan
+// of one task: the issue itself, its completing task standing where the issue's record stands it
+// (completionPosition's phase and hold, which owedBy reads the phase a role owes from).
+func positionOf(issue *record.Issue) completionPosition {
+	return completionPosition{issue: issue, phase: issue.Phase, hold: issue.Hold}
 }
 
 // The merger merges (dispatch://INFRA-714): merging is its working phase, with no wait for the
@@ -952,13 +959,14 @@ func TestClaimOwedReadsTheRelaunchDeliveryAsNoWork(t *testing.T) {
 			t.Fatalf("%s reads as a task of the claim's, want the daemon's own delivery of a relaunch's record", relaunch.ID)
 		}
 		serving := supervise.Claim{Role: claim.RoleTester, Pending: relaunch, ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: opened}}
-		done := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Done},
-			check: &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, Role: claim.RoleTester, Looks: 2, LookOpen: true}}
+		done := positionOf(&record.Issue{Key: "LEGION-208", Phase: phase.Done})
+		done.check = &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, Role: claim.RoleTester, Looks: 2, LookOpen: true}
 		if got, want := owedBy(serving, done, ""), (OwedResponse{Owes: true, Work: "the production check of LEGION-208"}); got != want {
 			t.Errorf("a tester serving a look and holding %s (confirmed %v) owes %+v, want %+v", relaunch.ID, !confirmed.IsZero(), got, want)
 		}
 		working := supervise.Claim{Role: claim.RoleTester, Pending: relaunch}
-		inPhase := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Testing, Generation: 1}}
+		// The tester works testing there (issueReadAt), so the run it serves alone decides.
+		inPhase := positionOf(issueReadAt("LEGION-208", phase.Testing, 1))
 		if serving := working.ServingRun(); serving != 0 {
 			t.Fatalf("a tester holding %s (confirmed %v) serves run %d, want none: the case's own premise", relaunch.ID, !confirmed.IsZero(), serving)
 		}
@@ -983,9 +991,10 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 		t.Fatalf("the tester's confirmed testing task serves look %d, want the look it served before, 2, kept in place", served.Look)
 	}
 	check := func(closedAt *time.Time) completionPosition {
-		return completionPosition{issue: issueReadAt("LEGION-208", phase.Testing, 2),
-			rows:  []record.PhaseRow{{Issue: "LEGION-208", Role: claim.RoleTester, Entry: 3}},
-			check: &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, ClosedAt: closedAt, Role: claim.RoleTester, Looks: 2, LookOpen: closedAt == nil}}
+		position := positionOf(issueReadAt("LEGION-208", phase.Testing, 2))
+		position.rows = []record.PhaseRow{{Issue: "LEGION-208", Role: claim.RoleTester, Entry: 3}}
+		position.check = &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, ClosedAt: closedAt, Role: claim.RoleTester, Looks: 2, LookOpen: closedAt == nil}
+		return position
 	}
 	if got, want := owedBy(tester, check(&closed), ""), (OwedResponse{Owes: true, Work: "the testing phase of LEGION-208"}); got != want {
 		t.Errorf("a tester whose served look's check closed, holding a confirmed testing task in testing, owes %+v, want %+v", got, want)
@@ -1067,7 +1076,7 @@ func TestClaimOwedIsAFailureWhereTheDaemonCannotReadTheIssueRecord(t *testing.T)
 // an issue in testing on run 1, which its tree root's architect owns, so the fixture the contracts
 // mirror is held to is the handler's own body.
 func TestClaimOwedResponseGolden(t *testing.T) {
-	position := completionPosition{issue: issueReadAt("LEGION-208", phase.Testing, 1)}
+	position := positionOf(issueReadAt("LEGION-208", phase.Testing, 1))
 	golden(t, "owed.json", owedBy(supervise.Claim{Role: claim.RoleTester, ServingGeneration: 1}, position, "legion-legion-legion-208-architect"))
 }
 

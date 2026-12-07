@@ -152,8 +152,14 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	if want := []string{"LEGION-208 retro with "}; !reflect.DeepEqual(seen, want) {
 		t.Fatalf("the seam saw %q, want Dispatch at retro and no fact applied yet: %q", seen, want)
 	}
-	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token}) {
-		t.Fatalf("facts = %#v, want the sign-off", got)
+	// The fact names the run of the step the record stands LEGION-208 in (openStep), the planner's
+	// open run of planning, which the seed's start opened (seedTree, recordtest.SeedAt).
+	entry := openStepOf(t.Context(), t, h, "LEGION-208")
+	if entry == (record.StepEntry{}) {
+		t.Fatal("the record of LEGION-208 holds no open run of a step; the sign-off names none and this proves nothing of it")
+	}
+	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Entry: entry}) {
+		t.Fatalf("facts = %#v, want the sign-off naming the run %+v", got, entry)
 	}
 
 	// close_root is judged as its own act and refused by Dispatch the same way, naming its act.
@@ -474,6 +480,21 @@ func recordedPhase(t *testing.T, h *harness, issue string) phase.Phase {
 	return phase.Phase(at)
 }
 
+// openStepOf is the run of the step issue stands in, read as the routes of an architect's request
+// about that step read it (openStep, record.Store.OpenStep), in a read-only transaction of its own.
+func openStepOf(ctx context.Context, t *testing.T, h *harness, issue string) record.StepEntry {
+	t.Helper()
+	var entry record.StepEntry
+	if err := store.TransactWith(ctx, h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		entry, err = record.NewStore().OpenStep(ctx, tx, issue)
+		return err
+	}); err != nil {
+		t.Fatalf("read the run %s stands in: %v", issue, err)
+	}
+	return entry
+}
+
 // Two sign-offs of one issue can both pass the judgement before either records. Here the other
 // one's fact takes the issue to retro while this one waits between its Dispatch write and its own
 // fact, which the workflow then refuses: the run of accepting it read no longer stands
@@ -483,14 +504,7 @@ func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
 	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, engine *workflow.Engine) {
 		// The other sign-off is built as the route builds it: its architect's claim and the run of
 		// accepting it read (openStep).
-		var entry record.StepEntry
-		if err := store.TransactWith(ctx, h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			entry, err = record.NewStore().OpenStep(ctx, tx, "LEGION-208")
-			return err
-		}); err != nil {
-			t.Fatalf("read the run LEGION-208 stands in: %v", err)
-		}
+		entry := openStepOf(ctx, t, h, "LEGION-208")
 		result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "the-other-sign-off",
 			intake.SignOff{Issue: "LEGION-208", By: rootArchitect208, Entry: entry}, engine)
 		if err != nil || result.Refusal != nil {

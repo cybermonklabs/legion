@@ -293,12 +293,17 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		return defaultTask
 	}
 	for n, issue := range issues {
-		seeded := record.Issue{Key: issue.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: issue.key,
-			Project: "LEGION", Title: issue.key, Phase: issue.at, Generation: 1, Status: PhaseStatus(issue.at), Rank: "U", LastDispatchSeq: 1}
+		// The issue is written in the release before's columns, as that release writes it: its
+		// phase, and the phase its hold is from, which that release writes itself. This release's
+		// write of one names the issue's own state (record.Store.PutIssue writes issue_state), a
+		// column the step runs add.
+		stands, heldFrom := issue.at, any(nil)
 		if issue.held {
-			seeded.Phase, seeded.Hold = phase.Held, &record.Hold{From: issue.at}
+			stands, heldFrom = phase.Held, string(issue.at)
 		}
-		seedIssue(t, pool, seeded)
+		execSQL(t, pool, `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq,
+			repo, default_branch, github_repo) values ($1, $1, 'LEGION', $1, $2, $3, 1, $4, 'U', 1, 'sjawhar/legion', 'main', 'sjawhar/legion')`,
+			issue.key, string(stands), heldFrom, PhaseStatus(issue.at))
 		seedTreeLifecycle(t, pool, issue.key)
 		// The pull request is written in the release before's columns: this release's write of one
 		// names the run's columns of step_starts (record.Store.PutPullRequest), which that release

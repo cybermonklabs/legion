@@ -38,7 +38,7 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			stepRoot(t, pool, phase.Implementing)
+			seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 			move(t, pool, stepEngine(nil), "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			if !tc.open {
 				move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{})
@@ -50,18 +50,25 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 			rollBackTo := databaseNow(t, pool)
 			// The earlier release runs the tester again, from its own transitions: the tester's
 			// second entry, raised at secondRun, and for the run still open at the rollback, its
-			// fail and the implementer's round that brought the work back to testing first.
+			// fail and the implementer's round that brought the work back to testing first. It
+			// writes the issue's phase itself, and moves the task to the tester's step on the plan
+			// rows as this release does (record.Store.MoveTask, whose columns the way back keeps).
 			secondRun := stepClock.Add(time.Hour)
 			execSQL(t, pool, `update issues set phase = 'testing' where key = 'LEGION-208'`)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "default", stepPlace(3), record.TaskRunning)
+			})
 			execSQL(t, pool, `update phases set entry = entry + 1, entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, secondRun)
 			rollForwardStepRecords(t, pool)
 			// The run open at the rollback is the one the earlier release ended first: the
 			// implementer's, which the tester's fail had started, where the tester's run had
-			// ended, and the tester's own where it was still open. The roll forward ends it.
+			// ended, and the tester's own where it was still open. The roll forward ends it. The
+			// implementer's run the tester's fail started is the second of its place: the first is
+			// the run the seed at implementing opened (seedAt), which the move into testing ended.
 			counted := StepID("LEGION-208", 1, placeOf("step", 3), 1)
 			abandoned, abandonedStep, abandonedRole := counted, 3, claim.RoleTester
 			if !tc.open {
-				abandoned, abandonedStep, abandonedRole = StepID("LEGION-208", 1, placeOf("step", 2), 1), 2, claim.RoleImplementer
+				abandoned, abandonedStep, abandonedRole = StepID("LEGION-208", 1, placeOf("step", 2), 2), 2, claim.RoleImplementer
 			}
 			ended := stepWrites(t, pool, "LEGION-208")[before:]
 			if len(ended) != 1 {
@@ -123,6 +130,7 @@ func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) 
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	stepChild(t, pool, "LEGION-209", phase.Retro, nil)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43,
 		Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
@@ -164,15 +172,9 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	pool := migratedPool(t)
 	seedReview(t, pool, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	// The start this release counted is in the store before the daemon boots, so it is written
-	// with no boot pass before it (factTx); the boot then finds the run open and opens nothing.
-	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
-		if err != nil {
-			return err
-		}
-		return engine.StartStepRecord(ctx, tx, *issue)
-	})
+	// The start this release counted is in the store before the daemon boots: the reviewer's run
+	// the seed at reviewing opened (seedAt), as the entry into reviewing opens it, so the boot finds
+	// the run open and opens nothing.
 	apply := applyFacts(t, pool, engine)
 	apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
 		Body: reviewBody("the review", headOne)})
@@ -181,8 +183,12 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	}
 	rollBackStepRecords(t, pool)
 	// The earlier release signs the issue off: accepting moves to the retro, whose start raises
-	// the implementer's entry.
+	// the implementer's entry. It writes the issue's phase itself, and moves the task to its retro
+	// on the plan rows as this release does (record.Store.MoveTask).
 	execSQL(t, pool, `update issues set phase = 'retro' where key = 'LEGION-208'`)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "default", record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning)
+	})
 	execSQL(t, pool, `update phases set entry = entry + 1 where issue = 'LEGION-208' and role = 'implementer'`)
 	rollForwardStepRecords(t, pool)
 	before := len(stepWrites(t, pool, "LEGION-208"))

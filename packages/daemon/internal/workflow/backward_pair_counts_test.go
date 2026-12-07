@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -41,20 +40,12 @@ func seedWorkBackIssue(t *testing.T, pool *pgxpool.Pool, head string) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 }
 
-// backwardMoves is the implementer row's count of the issue's moves back, each under the
-// "<from>-<to>" pair it was made by (record.PhaseRow.BackwardMoves).
+// backwardMoves is the count of the issue's moves back, each under the "<from>-<to>" pair it was
+// made by, on its one task where the workflow keeps them (record.ReturnCounts.BackwardMoves,
+// returnCountsOf).
 func backwardMoves(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	t.Helper()
-	var encoded []byte
-	if err := pool.QueryRow(context.Background(),
-		"select backward_moves from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&encoded); err != nil {
-		t.Fatalf("read the implementer's backward moves: %v", err)
-	}
-	moves := map[string]int{}
-	if err := json.Unmarshal(encoded, &moves); err != nil {
-		t.Fatalf("decode the implementer's backward moves %s: %v", encoded, err)
-	}
-	return moves
+	return returnCountsOf(t, pool, "LEGION-208").BackwardMoves
 }
 
 // testerFails is the tester's fail of the round named, which sends the work back from testing.
@@ -286,7 +277,7 @@ func TestAReviewersOwnMoveBackCountsItsPairAndNoReviewRound(t *testing.T) {
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 0 || conflicts != 0 {
 		t.Fatalf("after the reviewer's three moves back the implementer's row counts %d review rounds of which %d conflict rounds, want none: only a review that requested changes opens a round", rounds, conflicts)
 	}
-	if counts := taskCounts(t, pool, engine, "LEGION-208", 1); counts.CapTold != 0 {
+	if counts := returnCountsOf(t, pool, "LEGION-208"); counts.CapTold != 0 {
 		t.Fatalf("the cap mark after the reviewer's three moves back = %d, want 0: no round reached review_round_cap 1", counts.CapTold)
 	}
 	if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 0 {
@@ -319,9 +310,9 @@ func testerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 // `implementer reviewer tester`, the reviewer's approval moves the task on from reviewing to
 // testing and counts nothing, though testing comes before reviewing in phase.Order, and the
 // tester's move back to reviewing is a move back of the task and counts its pair, testing-reviewing,
-// and a pass. The tester's fail after it adds its own pair. The twin: an issue with no plan rows
-// walks today's line, where the tester's pass into reviewing counts nothing and the reviewer's
-// move back to testing counts reviewing-testing.
+// and a pass. The tester's fail after it adds its own pair. The twin: an issue on today's plan
+// (seedWorkBackIssue) walks today's line, where the tester's pass into reviewing counts nothing and
+// the reviewer's move back to testing counts reviewing-testing.
 func TestAReturnInAnyOrderCountsItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -345,17 +336,17 @@ func TestAReturnInAnyOrderCountsItsPair(t *testing.T) {
 		t.Fatalf("after the tester's fail the task counts %+v, want pass 2, testing-reviewing 1 and testing-implementing 1", counts)
 	}
 
-	// The twin: an issue with no plan rows counts by today's line.
+	// The twin: an issue on today's plan counts by today's line.
 	todays := migratedPool(t)
 	seedWorkBackIssue(t, todays, headOne)
 	move(t, todays, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, todays, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	if moves := backwardMoves(t, todays); len(moves) != 0 {
-		t.Fatalf("with no plan rows the tester's pass into reviewing counted %v, want nothing", moves)
+		t.Fatalf("on today's plan the tester's pass into reviewing counted %v, want nothing", moves)
 	}
 	applyRefusingNothing(t, todays, engine, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing, Reason: "test it again"})
 	if moves := backwardMoves(t, todays); !maps.Equal(moves, map[string]int{"reviewing-testing": 1}) {
-		t.Fatalf("with no plan rows the reviewer's move back to testing counted %v, want reviewing-testing 1", moves)
+		t.Fatalf("on today's plan the reviewer's move back to testing counted %v, want reviewing-testing 1", moves)
 	}
 }
 

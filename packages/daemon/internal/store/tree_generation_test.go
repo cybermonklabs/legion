@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -34,6 +37,38 @@ func runIssue(key string, at phase.Phase, status string) record.Issue {
 func putRunIssue(t *testing.T, st *Store, issue record.Issue) {
 	t.Helper()
 	recordtest.Seed(t, st.Pool(), issue, issue.Phase)
+}
+
+// moveRunIssue seeds key again as the store holds it, with shape applied to its record first (nil
+// for none), standing at at (moveIssueTx), in a transaction of its own.
+func moveRunIssue(t *testing.T, st *Store, key string, at phase.Phase, shape func(*record.Issue)) {
+	t.Helper()
+	if err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return moveIssueTx(ctx, tx, key, at, shape)
+	}); err != nil {
+		t.Fatalf("move %s to %s: %v", key, at, err)
+	}
+}
+
+// moveIssueTx is the move of key, an issue a test seeded, to at in tx: its record as the store
+// holds it, with shape applied first (nil for none), seeded again at at (recordtest.SeedAt), which
+// moves its task to at's place with the runs that place needs and ends the open runs of the places
+// it left, as the workflow's move leaves them. A move that writes other rows in the same
+// transaction, as one fact does, calls it there.
+func moveIssueTx(ctx context.Context, tx pgx.Tx, key string, at phase.Phase, shape func(*record.Issue)) error {
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if issue == nil {
+		return fmt.Errorf("the store holds no %s to move", key)
+	}
+	if shape != nil {
+		shape(issue)
+	}
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, at)
+	return err
 }
 
 // runTreeGeneration is the tree_generation the record holds for key.

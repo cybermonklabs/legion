@@ -157,8 +157,8 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 // (startReady, Walk.endingRole), the step's own role.
 //
 // The fault it catches is a gate's opening that starts no worker where the phase of the first step
-// names no role (its control: startReady reading the role of the phase alone,
-// phase.RoleFor(steps[0]), which is none at step, so no critic starts).
+// names no role (its control: startReady reading the role today's line gives the phase alone,
+// record.TodaysRole(steps[0]), which is none at step, so no critic starts).
 func TestTheGatesOpeningStartsADeploymentRoleThatIsATasksFirstStep(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")

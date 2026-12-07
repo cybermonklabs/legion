@@ -24,7 +24,8 @@ import (
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
 // reviewer's step 2, and c stopped at the tester's step 3, so the store reads the implementer's and
 // the reviewer's steps as running and the tester's as no running step (a stopped task's step is
-// none).
+// none). A test writes it before key's seed (seedPut), which leaves a plan the test wrote first as
+// it stands and writes no runs for a plan of several tasks.
 func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -62,9 +63,9 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 // the owners startMidPhaseMembers starts on their work): a member with task a at the implementer's
 // step and task b at the reviewer's, read as the store reads it, has the implementer and the
 // reviewer as owners while it stands in implementing, and task c stopped at the tester's step adds
-// none. A member with no plan rows standing in testing has its tester, as before; one held from a
-// phase has none, since a held step takes no work; and one at accepting has none, since that step
-// is the architect's own.
+// none. A member on the task default standing in testing, which its seed writes as its first step
+// writes it (seedPut), has its tester, as before; one held from a phase has none, since a held step
+// takes no work; and one at accepting has none, since that step is the architect's own.
 //
 // The promotion is held at its selection here: its start of a step composes the task's work from
 // the walk of the issue, which reads the one task of a plan, so a promotion of a member of two
@@ -83,14 +84,16 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 	held := member("LEGION-703", phase.Held)
 	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 	seeded := []record.Issue{member("LEGION-701", phase.Implementing), member("LEGION-702", phase.Testing), held, member("LEGION-704", phase.Accepting)}
+	// The plan of three tasks is written first, so the seed of LEGION-701 places it in that plan
+	// (seedPut) rather than in the task default it writes for a generation with no plan rows.
+	putThreeTasks(t, pool, "LEGION-701")
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, issue := range seeded {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := seedPut(ctx, tx, records, issue); err != nil {
 				t.Fatalf("seed %s: %v", issue.Key, err)
 			}
 		}
 	})
-	putThreeTasks(t, pool, "LEGION-701")
 
 	for key, want := range map[string][]claim.Role{
 		"LEGION-701": {claim.RoleImplementer, claim.RoleReviewer},
@@ -140,10 +143,10 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	runningTree(t, pool, false)
 	const member = "LEGION-306"
 	parent := rmRoot
+	putThreeTasks(t, pool, member)
 	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
-	putThreeTasks(t, pool, member)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 		putClaimRow(t, pool, rmRoot, member, role, 1, "suspended")
 	}
@@ -188,9 +191,11 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	const root, key = "LEGION-750", "LEGION-751"
+	// The plan of three tasks is written first, so the member's seed places it in that plan
+	// (seedPut) rather than in the task default it writes for a generation with no plan rows.
+	putThreeTasks(t, pool, key)
 	seedTreeAndMember(t, pool, root, key, phase.Implementing, 1, false)
 	takeSlot(t, pool, key)
-	putThreeTasks(t, pool, key)
 	project, err := claim.ProjectToken(testProject)
 	if err != nil {
 		t.Fatal(err)

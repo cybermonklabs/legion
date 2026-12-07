@@ -144,13 +144,13 @@ func TestTheProductionCheckTaskOfAViewNamesTheAncestorsRequirements(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newCheckRig(t)
-			seedIssue(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 7, Status: "retro", Rank: "U",
-				LastDispatchSeq: 1, ViewOf: tc.viewOf})
+				LastDispatchSeq: 1, ViewOf: tc.viewOf}, phase.Merging)
 			parent := "LEGION-208"
-			seedIssue(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, rig.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 3,
-				Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+				Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
 			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 			rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"})

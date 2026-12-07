@@ -33,7 +33,8 @@ type keyedTask struct {
 // with the agent of each step named by the base's one rule of a name (record.NameAgents), where
 // each key the steps name holds its own word as its name: so the steps of key k are one agent, k,
 // in every task, and a step with no key is the agent of its own role (record.RoleName). Taking a
-// key off a step gives that step an agent of its own.
+// key off a step gives that step an agent of its own. It writes the copy of where those rows put
+// key last (standAsRows).
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
 	t.Helper()
 	var steps []record.PlanStep
@@ -58,6 +59,7 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		}
 	}
 	seedTasks(t, pool, key, generation, seeded...)
+	standAsRows(t, pool, key)
 }
 
 // waitEngine is returnEngine logging into a buffer the test reads, on a clock one second later at

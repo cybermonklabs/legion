@@ -477,11 +477,15 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 		{name: "released for a wait at admitted", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
 			releaseForWait(t, pool, rmRoot)
 		}},
+		// The root moves on into accepting as its walk leaves it there (putIssue): the task default
+		// at the owner's acceptance, its run open, and its slot given back.
 		{name: "in accepting with no slot", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
-			if _, err := pool.Exec(context.Background(), `with released as (delete from slots where issue = $1)
-				update issues set phase = 'accepting' where key = $1`, rmRoot); err != nil {
-				t.Fatalf("move %s on into accepting: %v", rmRoot, err)
+			if _, err := pool.Exec(context.Background(), `delete from slots where issue = $1`, rmRoot); err != nil {
+				t.Fatalf("give back the slot of %s: %v", rmRoot, err)
 			}
+			root := issue(t, pool, rmRoot)
+			root.Phase = phase.Accepting
+			putIssue(t, pool, root)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

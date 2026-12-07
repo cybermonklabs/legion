@@ -95,7 +95,9 @@ func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 			issue: "LEGION-208",
 			seed: func(t *testing.T) {
 				// Written before any plan row, the count lands on the implementer's row, which the
-				// key must then not read.
+				// key must then not read. The row is of a recorded issue, so the issue is recorded
+				// first where it stands with no plan rows, admitted (recordtest.SeedAt).
+				seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 				seedImplementerPass(t, h, "LEGION-208", 5)
 				seedTaskPlan(t, h, "LEGION-208", taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
 				seedIssueAt(t, h, "LEGION-208", phase.Testing)

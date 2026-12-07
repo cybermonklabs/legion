@@ -5310,7 +5310,12 @@ func (i Issue) Standing() pods.Standing {
 // orphan. And the promotion never holds a candidate that carries a run by its links, whatever
 // they say (blockers.Exempt); once it holds a slot, blockers.waitsOf reads its links like any
 // other issue's.
-func (i Issue) CarriesRun() bool { return i.Phase != phase.Admitted && i.Phase != phase.Done }
+//
+// A record no read has computed a phase for, a new root built before its first write (admit's
+// putNewRoot), carries no Phase: it stands nowhere yet, which is admitted, so it carries no run.
+func (i Issue) CarriesRun() bool {
+	return i.Phase != "" && i.Phase != phase.Admitted && i.Phase != phase.Done
+}
 
 // LookHolds says whether a production check look's task (look, lookID) still holds against issue
 // and check: lookFails finds no reason. It holds while the issue and check exist, the check is

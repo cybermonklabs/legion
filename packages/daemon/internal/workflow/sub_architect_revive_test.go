@@ -32,11 +32,11 @@ func reviveIssue(key string, at phase.Phase, status string) record.Issue {
 	return issue
 }
 
-// seedReviveTree records reviveRoot's live tree: the root standing at rootAt, its design gate open
-// and its admission slot held, as a running tree's root stands.
+// seedReviveTree records reviveRoot's live tree: the root standing at rootAt (seedAt), its design
+// gate open and its admission slot held, as a running tree's root stands.
 func seedReviveTree(t *testing.T, pool *pgxpool.Pool, rootAt phase.Phase) {
 	t.Helper()
-	seedIssue(t, pool, reviveIssue(reviveRoot, rootAt, PhaseStatus(rootAt)))
+	seedAt(t, pool, reviveIssue(reviveRoot, rootAt, PhaseStatus(rootAt)), rootAt)
 	seedGate(t, pool, record.DesignGate{Issue: reviveRoot, ArtifactID: gateDoc, LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: reviveRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
@@ -179,7 +179,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 			t.Run(move.name+", "+tc.name, func(t *testing.T) {
 				pool := migratedPool(t)
 				seedReviveTree(t, pool, phase.Implementing)
-				seedIssue(t, pool, reviveIssue(reviveChild, move.from, PhaseStatus(move.from)))
+				seedAt(t, pool, reviveIssue(reviveChild, move.from, PhaseStatus(move.from)), move.from)
 				move.seed(t, pool, reviveChild)
 				if tc.state != "" {
 					seedIssuesArchitect(t, pool, reviveChild, tc.state, tc.by)
@@ -217,7 +217,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 	t.Run("a second phase start while the first's architect start is queued", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviveTree(t, pool, phase.Implementing)
-		seedIssue(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)))
+		seedAt(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)), phase.Planning)
 		plannerCompletes.seed(t, pool, reviveChild)
 		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
 		engine := testEngine(config.DesignGateRootIssues, nil)
