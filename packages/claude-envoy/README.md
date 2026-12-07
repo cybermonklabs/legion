@@ -510,18 +510,42 @@ It does not change Envoy's product shutdown or the conversation assertions and b
 
 After release, `scripts/smoke-codex-shared.sh` checks the published plugin with an operator in an interactive terminal.
 Install the requested Codex binary on `PATH`.
-The smoke accepts five environment inputs:
+The smoke accepts six environment inputs:
 
 - `CODEX_SMOKE_VERSION`: required binary version, default `0.171.0`.
 - `CODEX_SMOKE_MODEL`: model for both terminals, the resumed thread and `codex agents`, default `gpt-5.5`.
 - `CODEX_SMOKE_CONFIG`: optional path to a readable, valid Codex `config.toml` for your provider and authentication.
 - `CODEX_ENVOY_VERSION`: optional `@sjawhar/codex-envoy` npm release to install instead of the published marketplace plugin.
 - `CODEX_SMOKE_MISROUTE_SECOND`: default `0`. Set `1` to send the second nonce to the first thread. This negative control must fail.
+- `CODEX_SMOKE_NO_HOLD`: default `0`. Set `1` to leave Codex's automatic app-server updates on. This negative control, run past the updater's switch to a newer release, must read UNKNOWN at the next row and name the new version. Any other value reads UNKNOWN.
 
 The smoke copies the supplied config into its fresh `CODEX_HOME` before plugin installation, without changing the source file.
 With a supplied config, it runs no `codex login` command, including `login status`.
 An unreadable or invalid config stops the smoke without a login attempt.
 Without this input, the smoke retains its interactive Codex login behavior.
+
+Right after it makes its fresh `CODEX_HOME`, before any `codex` command, the smoke writes `{"updater":{"autoUpdateEnabled":false}}` to `app-server-daemon/settings.json` there, which turns Codex's automatic app-server updates off.
+Without that setting, Codex's managed updater installs the newest stable release about five minutes after the shared app server starts and restarts the server on that release, so the later rows would check a version other than the requested one.
+With automatic updates off, a daemon start launches no updater.
+
+Once the first and second threads have answered, the smoke reads the shared app server's PID from `app-server-daemon/daemon.pid`, and its start time and version through `/proc`.
+A version other than `CODEX_SMOKE_VERSION` reads UNKNOWN.
+From then on, each row's verdict line ends with `(app server <version>)`, the version of that server.
+Before a row reads PASS or FAIL, the smoke reads the app server again.
+A row that another app server served, with another PID, start time or version, reads UNKNOWN and names the version that served it.
+
+The smoke reads a thread's reply from the three records of its rollout that hold the assistant's text:
+
+- a `response_item` message with role `assistant`, which Codex writes in every history mode;
+- an `event_msg` record of type `agent_message`, which only the legacy history mode writes;
+- an `event_msg` record of type `item_completed` whose item is an `AgentMessage`, which the default paginated history mode writes.
+
+Text of a user or developer message, a tool, another agent or reasoning never counts, because the Envoy message that carries a nonce reaches the thread as a user message.
+
+For L5, the smoke opens `codex agents` in a window of its own, and the operator starts one new task there, sends it a first prompt and waits for the answer.
+The command center can start that task in the directory of the task selected in its list, so the smoke does not look for it by directory.
+It takes the one thread that has an answer in its rollout and had no rollout before the window opened.
+No such thread, or more than one, reads UNKNOWN.
 
 The smoke requires Linux with readable `/proc` process files, plus `codex`, `dispatch`, `jq` and `tmux`.
 Installing a specific plugin release also requires `npm` and `tar`.
