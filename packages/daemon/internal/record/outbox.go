@@ -546,19 +546,19 @@ type Notice struct {
 	// each other: created_at is the database's now() at the start of the fact's transaction
 	// (store/migrations/0004_record.up.sql), while the row is held from the engine's clock later
 	// in that same transaction (workflow's claimReady). A row the pacer let out at its join waited
-	// no turn (PacedTurns 0), and its line names no wait whatever this pair reads, so the commit
-	// that came between the write and the join, or a restart between an old hold and its join, is
-	// not read as a wait; its PacedAt is still the real let-out moment (ReleaseHeldCatchUp).
+	// no turn (PacedTurns 0, which a re-held copy carries as no count at all), and its line names
+	// no wait whatever this pair reads, so the commit that came between the write and the join, or
+	// a restart between an old hold and its join, is not read as a wait; its PacedAt is still the
+	// real let-out moment (ReleaseHeldCatchUp).
 	PacedFrom time.Time `json:"paced_from,omitzero"`
 	// PacedTurns is how many turns the pacing let out between the row's join of its queue and its
 	// own let-out (wakepace.Let.Turns), which the line its wake writes names beside the queue. The
 	// let-out writes it with PacedAt (ReleaseHeldCatchUp), and it goes where PacedAt goes: dropped
-	// at the publish, kept on a re-held copy. It is nil where no count was recorded — a row a
-	// release before the count reserved its moment in — and a recorded zero stays a zero through
-	// every re-held copy, which is what makes a zero-turn release's wait zero whether or not its
-	// PacedLet survived (the daemon's catchUpWaited). The JSON is the count as before, absent for
-	// nil.
-	PacedTurns *int `json:"paced_turns,omitempty"`
+	// at the publish, kept on a re-held copy. The JSON leaves a zero count out, so a re-held copy
+	// of a zero-turn release, this release's or the previous one's, has no paced_turns, and an
+	// absent count reads as zero turns, as it did in the previous release: a wait is read only for
+	// a count above zero (the daemon's catchUpWaited).
+	PacedTurns int `json:"paced_turns,omitempty"`
 	// PacedLet is the immutable scheduler turn, including its applied priority
 	// observation. It is kept on a re-held copy and dropped at publish with the
 	// older paced fields. Rows written before this field have none: no reader

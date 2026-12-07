@@ -353,8 +353,7 @@ func TestALegacyCatchUpDoesNotInventTurnMetadata(t *testing.T) {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	logs := &syncBuffer{}
 	runner := &outbox{project: "legion", supervisor: sup, log: slog.New(slog.NewJSONHandler(logs, nil)), now: func() time.Time { return wakeOrigin }}
-	turns := 3
-	runner.wakeRan(record.OutboxRow{Issue: "LEGION-1"}, record.Notice{PacedAt: wakeOrigin, PacedFrom: wakeOrigin.Add(-time.Minute), PacedTurns: &turns})
+	runner.wakeRan(record.OutboxRow{Issue: "LEGION-1"}, record.Notice{PacedAt: wakeOrigin, PacedFrom: wakeOrigin.Add(-time.Minute), PacedTurns: 3})
 	lines := wakeLines(t, logs.String())
 	if len(lines) != 1 {
 		t.Fatalf("legacy wake lines = %v, want one", lines)
@@ -367,6 +366,31 @@ func TestALegacyCatchUpDoesNotInventTurnMetadata(t *testing.T) {
 		if _, present := lines[0][field]; present {
 			t.Fatalf("the legacy row invented %s: %v", field, lines[0])
 		}
+	}
+}
+
+// The previous release re-held a catch-up its pacing let out at its join by encoding the notice
+// with json.Marshal, which leaves its count of zero turns out (record.Notice.PacedTurns), and the
+// copy's paced_at is the real let-out moment, here a minute after its paced_from. Its line says it
+// waited nothing and names zero turns, as that release's line did: an absent count and a zero count
+// are one record.
+//
+// The negative control is the nil count read as a wait, as the pointer count before this read it
+// (catchUpWaited answering PacedAt less PacedFrom for a count the notice does not record): the line
+// then says waited=true and names that minute as waitedFor.
+func TestALegacyCatchUpThatRecordsNoTurnCountWaitedNothing(t *testing.T) {
+	t.Parallel()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	logs := &syncBuffer{}
+	runner := &outbox{project: "legion", supervisor: sup, log: slog.New(slog.NewJSONHandler(logs, nil)), now: func() time.Time { return wakeOrigin }}
+	runner.wakeRan(record.OutboxRow{Issue: "LEGION-1"}, record.Notice{PacedAt: wakeOrigin, PacedFrom: wakeOrigin.Add(-time.Minute)})
+	lines := wakeLines(t, logs.String())
+	if len(lines) != 1 {
+		t.Fatalf("legacy wake lines = %v, want one", lines)
+	}
+	got := lines[0]
+	if _, named := got["waitedFor"]; named || got["waited"] != false || got["turnsWaited"] != float64(0) || got["legacyPacing"] != true {
+		t.Fatalf("the line of a re-held zero-turn release with no count = %v, want waited=false, no waitedFor, turnsWaited 0 and legacyPacing", got)
 	}
 }
 
@@ -447,12 +471,14 @@ func TestRestoredOldHeldCatchUpKeepsActualReleaseTimeWithoutPacedLet(t *testing.
 
 // A release that waited no turn waited nothing, also when its row lost its paced_let and its first
 // publish went unconfirmed, so that a re-held copy publishes it (noticeAnswered, reholdNotice): the
-// copy keeps the recorded count of zero turns (record.Notice.PacedTurns), and its line says it
-// waited nothing, not the time since the pre-upgrade hold its paced_from records. The row is one
-// the previous daemon held before the upgrade and this daemon released at once.
+// copy's JSON leaves the count of zero turns out (record.Notice.PacedTurns), as the previous
+// release's copy did, an absent count reads as zero turns, and the copy's line says it waited
+// nothing, not the time since the pre-upgrade hold its paced_from records. The row is one the
+// previous daemon held before the upgrade and this daemon released at once.
 //
-// The negative control is the copy dropping a zero count, as JSON that leaves a zero count out
-// does: the copy's line then reports the ten minutes since that hold as its wait.
+// The negative control is a wait read from a copy that records no count, as the nil count of a
+// pointer read it (catchUpWaited answering PacedAt less PacedFrom where the notice records no
+// count): the copy's line then reports the ten minutes since that hold as its wait.
 func TestAZeroTurnReleaseThatLostItsPacedLetWaitsNothingThroughAReHeldCopy(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

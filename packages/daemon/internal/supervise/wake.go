@@ -901,9 +901,7 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 		fields = append(fields, "dueAtJoin", wait.DueAtJoin, "passedBy", wait.PassedBy, "leftAhead", wait.LeftAhead,
 			"laterThanDue", wait.RanAt.Sub(wait.DueAtJoin))
 	}
-	if late := wait.turnLate(let); rate > 0 && late > time.Minute/time.Duration(rate) {
-		fields = append(fields, "turnLate", late)
-	}
+	fields = appendTurnLate(fields, wait, let, rate)
 	if lateForMessage {
 		fields = append(fields, "lateForMessage", true)
 	}
@@ -913,16 +911,17 @@ func WakeRanFields(kind WakeKind, paced bool, waitedFor time.Duration, let wakep
 // LegacyWakeRanFields is the fields of the line of a catch-up whose turn the previous release's
 // pacing made, which stored no Let of that turn (record.Notice.PacedLet): WakeRanFields for a paced
 // catch-up that names no let-out of the pacer's, then letOutAt, the let-out moment that release
-// stored, turnsWaited, only where it recorded a count, and legacyPacing. The line names no class,
-// queue, priority observation, pre-turn counts or join, which that release did not store, rather
-// than read them from the issue as it stands now. A catch-up carries no Envoy message, so it never
-// came late for one.
-func LegacyWakeRanFields(waitedFor time.Duration, rate, burst int, wait WakeWait, letOutAt time.Time, turns *int) []any {
+// stored, turnsWaited, the turn count it stored (zero where it stored none, as that release read
+// it), turnLate under the rule every wake's line names it by (appendTurnLate), from the turn's
+// lateness that release stored (late, record.Notice.PacedLate) and the time from letOutAt to the
+// moment the work started, and legacyPacing. The line names no class, queue, priority
+// observation, pre-turn counts or join, which that release did not store, rather than read them
+// from the issue as it stands now. A catch-up carries no Envoy message, so it never came late for
+// one.
+func LegacyWakeRanFields(waitedFor time.Duration, rate, burst int, wait WakeWait, letOutAt time.Time, late time.Duration, turns int) []any {
 	fields := WakeRanFields(WakeCatchUp, true, waitedFor, wakepace.Let{}, false, rate, burst, wait)
-	fields = append(fields, "letOutAt", letOutAt)
-	if turns != nil {
-		fields = append(fields, "turnsWaited", *turns)
-	}
+	fields = append(fields, "letOutAt", letOutAt, "turnsWaited", turns)
+	fields = appendTurnLate(fields, wait, wakepace.Let{At: letOutAt, Late: late}, rate)
 	return append(fields, "legacyPacing", true)
 }
 
@@ -963,6 +962,17 @@ func (w WakeWait) turnLate(let wakepace.Let) time.Duration {
 		return 0
 	}
 	return let.Late + max(w.RanAt.Sub(let.At), 0)
+}
+
+// appendTurnLate is fields with turnLate, how late the work of let's turn started
+// (WakeWait.turnLate), where that is more than one interval of the operator's rate: a shorter
+// delay is the clock's own grain. It is the one statement of that rule for every wake's line
+// (WakeRanFields, LegacyWakeRanFields).
+func appendTurnLate(fields []any, wait WakeWait, let wakepace.Let, rate int) []any {
+	if late := wait.turnLate(let); rate > 0 && late > time.Minute/time.Duration(rate) {
+		return append(fields, "turnLate", late)
+	}
+	return fields
 }
 
 // dropWakeFor is an operator's wake never waiting over a claim the gate parked with no process
