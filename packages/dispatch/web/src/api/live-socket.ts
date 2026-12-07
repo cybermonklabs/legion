@@ -49,6 +49,7 @@ import { reachable, unreachable } from "./reachability";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
+  DeliveryLiveResume,
   DeliveryLiveRevs,
   DeliveryLiveSnapshot,
   DeliveryLiveView,
@@ -435,6 +436,13 @@ function resubscribeDelayMs(refusals: number): number {
   return ceiling * (0.75 + Math.random() * 0.5);
 }
 
+/** The resume a delivery or list view is sent with: the seq and revisions of the last frame it
+ *  took, once a snapshot arrived, which Dispatch answers with one delta of what changed; none
+ *  before, which Dispatch answers with a snapshot. */
+function viewResume(sub: ViewSubscription): { readonly resume?: DeliveryLiveResume } {
+  return sub.seq === null || sub.revs === null ? {} : { resume: { seq: sub.seq, revs: sub.revs } };
+}
+
 export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const cache = queryClient.getQueryCache();
   const subs = new Map<string, Subscription>();
@@ -494,19 +502,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
 
   const subscribeFrame = (sub: Subscription): LiveSubscribe => {
     switch (sub.kind) {
-      // A delivery or list view resumes from the last frame it took, once a snapshot arrived,
-      // which Dispatch answers with one delta of what changed; before that it sends no resume,
-      // which Dispatch answers with a snapshot.
+      // `LiveSubscribe` pairs each view kind with its own resume, so a delivery view's subscribe
+      // and a list view's are frames of two kinds, which take the one cursor (`viewResume`).
       case "delivery":
+        return { type: "subscribe", sub: sub.id, view: sub.view, ...viewResume(sub) };
       case "list":
-        return sub.seq === null || sub.revs === null
-          ? { type: "subscribe", sub: sub.id, view: sub.view }
-          : {
-              type: "subscribe",
-              sub: sub.id,
-              view: sub.view,
-              resume: { seq: sub.seq, revs: sub.revs },
-            };
+        return { type: "subscribe", sub: sub.id, view: sub.view, ...viewResume(sub) };
       case "events": {
         const since = sub.handlers.since();
         return since === null
