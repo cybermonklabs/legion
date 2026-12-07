@@ -754,11 +754,14 @@ of any pull request. The repository's own required reviews and checks decide whe
 bypasses none of them and waits for a review only a person can give. The one check the merger reads
 before it merges or enqueues is Dispatch's merge window, `merge-window`: the newest run of the App
 the base's rules require for it, or of any App while the rules name no App for it. Only a success,
-or no run at the head, lets the merge go on. While that run holds the head, its title starting
-`Held by`, `Not judged:`, `Waiting for the queue cap:` or `Waiting for #` (a layer below it in its
-stack must enter the merge queue first), while it is any other run, or while the merger cannot
-read it, the merger merges nothing, sends nothing back and waits; the window's success reaches it
-as a CI settlement. A pull request already in the merge queue stays there. On
+or no run at the head, lets the merge go on. A success whose title starts
+`Could not judge, holds nothing:` is the window giving way: it has had no complete read of the
+repository for 15 minutes, holds no head meanwhile, and the merger merges on it. While that run
+holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the queue cap:` or
+`Waiting for #` (a layer below it in its stack must enter the merge queue first), while it is any
+other run, or while the merger cannot read it, the merger merges nothing, sends nothing back and
+waits; the window's success reaches it as a CI settlement. A pull request already in the merge
+queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
@@ -981,9 +984,14 @@ Only one that needs a decision is a Dispatch ask, so you decide whether it needs
 The record is those results and the pull request.
 Each look's report gives `check_opened_at`, the RFC 3339 opening time its task gives, with the stored microseconds unchanged, and `look_id`, the secret id of that look, which only its task gives.
 The daemon takes the report's look from that id, never from the turn the agent is in, and it refuses a report with no look id, or with an id that is not the current look's, and records nothing.
-`check_opened_at` alone selects a report on that check: without it, `handoff_complete` completes a step, never a look, whatever phase the issue is in.
+`check_opened_at` selects the production check report.
+Without it, `handoff_complete` is a step completion or a report of the retro the agent serves.
+The daemon refuses a step completion with `CHECK_LOOK_NOT_SERVED` in `done`, or in `verifying`
+while the agent's claim serves a look. A refusal records nothing.
 A look's task ends when its look ends, and the daemon sends no task of a look that has ended.
-A child set back to `todo` keeps its open check while it runs again, and the check closes as not run when a later merge's check replaces it or when the run leaves with no merge.
+A child set back to `todo` keeps its open checks while it runs again.
+The earlier run's checks close as not run when its new merge opens a check or when the run leaves with no merge.
+Checks of different merges in the same run stay open together; the close waits for each one.
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
 the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The

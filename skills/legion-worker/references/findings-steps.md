@@ -9,7 +9,7 @@ Read this when `skill://legion-worker/references/findings.md` sends you here for
 ```bash
 dispatch comment --issue '<KEY>' --mention 'role:legion-<project>-controller' --body-file - <<'EOF'
 Action on an agent
-<KEY> <role>: <the action: stop, retry, suspend, resume the agent, compact, or start it in a fresh session>, because <what you observed, with the numbers and when>
+The <role> for the issue that <what it delivers> (dispatch://<KEY>) needs this action: <stop, retry, suspend, resume the agent, compact, or start it in a fresh session>. <What you observed, with the numbers and when.>
 EOF
 ```
 
@@ -27,6 +27,7 @@ dispatch ask --issue '<ASK KEY>' --ref 'dispatch://<ASK KEY>/comment/<id>' --que
   --option 'File it for Legion: Legion works it once it is filed' \
   --option 'Do not file: <what stays as it is, and what that costs>' <<'EOF'
 Finding from <your role token>
-<what went wrong, where and to whom, with dispatch://<KEY> and the numbers; where the fix belongs; what each option does to whom>
+<what went wrong, where and to whom, with the issue in plain words followed by its link (dispatch://<KEY>) and the numbers; where the fix belongs; what each option does to whom>
+The evidence is in <what the comment holds, in plain words> (dispatch://<ASK KEY>/comment/<id>).
 EOF
 ```

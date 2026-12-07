@@ -82,7 +82,7 @@ Where a rule sends the defect to another tree, write to that tree's root archite
 
    ```text
    Clear defect from <your role token>
-   <what went wrong, where and to whom, with the numbers; dispatch://<KEY> it came from; the repository and component; the fix; why you do not make it yourself>
+   <what went wrong, where and to whom, with the numbers; the issue it came from, in plain words, with its dispatch://<KEY> link after them; the repository and component; the fix; why you do not make it yourself>
    ```
 
 To write to your own controller, post the same comment on your project's report issue, and mention `role:legion-<project>-controller`.
@@ -90,8 +90,8 @@ The report issue is the one that the deployment instructions name for Legion's r
 A closed one takes a comment too, and with none, use your own issue.
 Your controller replies under the comment and mentions your role:
 
-- `Filed dispatch://<KEY>` names the issue that it filed.
-- On `Not filed: dispatch://<KEY>; role:<token> is mentioned here`, write nothing.
+- A `Filed` reply names the issue it filed or put the evidence on by its link.
+- On a reply that starts `Not filed: Legion already works on` (or the older `Not filed: dispatch://<KEY>; role:<token> is mentioned here`), write nothing.
 - On `Not filed: it stops your work, so it is yours to fix`, fix it.
 - On any other `Not filed:` reply, open the ask yourself (step 3 of the first section).
 
@@ -111,13 +111,13 @@ Wait for nothing.
 
 ## What the ask says
 
-The question stands alone in at most 2,000 characters, the `Ref:` line `--ref` appends included.
+The question stands alone in at most 2,000 characters, the `Ref:` line `--ref` appends included; `--ref` appends none when the question already holds its link.
 Its first line is `Finding from <your role token>`.
-Then the concrete case: what went wrong, where and to whom (`dispatch://<KEY>`, the machine, file, command or session, the numbers).
+Then the concrete case: what went wrong, where and to whom (the issue in plain words with its `dispatch://<KEY>` link after them, the machine, file, command or session, the numbers).
 Then where the fix belongs, saying plainly when it is not Legion's.
 Then the decision a person must make, and each option's effect.
 `skill://asking-well` says how to write the rest of the ask, and when a recommendation helps.
-Evidence the decision does not need goes in a comment posted first and cited by `--ref`.
+Evidence the decision does not need goes in a comment posted first, named in the question in plain words with its link after them, and cited by `--ref`.
 Read the commands in `skill://legion-worker/references/findings-steps.md#what-the-ask-says` before you post.
 
 ## Tell the controller about the ask
