@@ -748,8 +748,20 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 	return m.restrictedPerson(ctx, deref(e.Operator))
 }
 
-// Create takes the session principal the authentication adapter proved. All policy checks and
-// the request.created audit write use it; live enrollment reads still check the key and lease.
+// Create takes the session principal the authentication adapter proved (ProvedSession), and reads
+// the enrollment row itself. The principal is what the request is decided and audited on: every
+// evaluation of the policy reads its person and service (requesterFor), the project facts are read
+// for its person and named projects (projectFactsFor), and the request.created audit row records
+// its stored actor and the person and service the policy decided under (auditDetail). The live row
+// is read for the checks that must see the enrollment as it is now and for what the principal does
+// not carry: the key the request object must be signed with (its thumbprint); the restricted-member
+// check, which asks about the operator the row recorded (restrictedOperator); the names withheld
+// from it, read by its id inside the transaction (requesterFor); the claim a pod's responsible
+// person is read from (claimAssignee); the enrollment a pending request's record names
+// (createPending); and the request.created grant-log line's session kind, person and claimed
+// service (grantLogEvent), whose person is the operator the row recorded, as on every grant-log
+// line of the enrollment (store.GrantLogEvent.Person). The transaction locks that row live
+// (lockLiveEnrollment).
 //
 // Create verifies the request object (record.VerifyRequestObject, jti replay through the Replay
 // seam), requires iss to be this enrollment's own key and no login_hint (session requests never
@@ -1599,12 +1611,14 @@ func (r newRequest) auditDetail() auditDetail {
 // as the grant-log line Create logs once its transaction has committed. Every field it
 // carries is one the decision itself was made with: the requester the policy saw, the request's
 // names and their decisions in name order — the order store.ReadGrantLog answers them in, so the
-// line and the route's event read the same way round — and the audit row's own detail. It is
-// named for the row it carries, as endedRequestLogEvent is, so a reader at the call site tells
-// it from the package-level grantLogEvent it builds on.
+// line and the route's event read the same way round — and the audit row's own detail. Its
+// person is the operator enr recorded (grantLogEvent), as on every grant-log line of the
+// enrollment (store.GrantLogEvent.Person), and not the requester's: a person's pod that
+// BROKER_POD_OPERATORS no longer maps acts for no person, and its line still names the person
+// whose login enrolled it. It is named for the row it carries, as endedRequestLogEvent is, so a
+// reader at the call site tells it from the package-level grantLogEvent it builds on.
 func (r newRequest) createdRequestLogEvent(enr enrollmentRow) store.GrantLogEvent {
 	ev := grantLogEvent("request.created", r.principal.Actor(), enr)
-	ev.Person = r.principal.Person
 	ev.Session.SessionID = r.principal.Session
 	ev.RequestID = r.id
 	ev.Service = r.requester.Service

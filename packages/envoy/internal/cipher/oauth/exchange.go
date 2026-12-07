@@ -533,7 +533,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.subjectBound(ctx, request, session, subjectTokenType)
 	}
 	if subjectTokenType == tokenTypeAccessToken {
-		if _, err := p.decideWithClaims(ctx, request, session.GetSubjectToken(), subjectClaims); err != nil {
+		if _, err := p.decide(ctx, request, session.GetSubjectToken(), subjectClaims); err != nil {
 			p.writeError(ctx, w, request, err)
 			return
 		}
@@ -847,14 +847,16 @@ func (p *Provider) reserveSessions(ctx context.Context) error {
 }
 
 // decide is the exchange's own decision, and the only one: what the minted token says, and who
-// the session name it says it is writing under belongs to. Both paths into the exchange reach it
-// — the four JWT subject types through Store.ExchangeSubject while the library validates the
-// request, the machine access-token type from exchangeGrant once it has — so one function decides
-// for all five. The one thing it asks outside the request is the machine access-token type's:
-// what kind of member Dispatch calls the login's approver (approverKind), which decides that
-// token's scope, and which it asks before any transaction opens, as exchangeGrant calls it for
-// that type alone. What Dispatch says about the projects it decided is projectAccess's question,
-// asked after it.
+// the session name it says it is writing under belongs to. Both paths into the exchange reach it:
+// the four JWT subject types through Store.ExchangeSubject while the library validates the
+// request, which hands it no claims of the broker's own (subjectClaims is empty), and the machine
+// access-token type from exchangeGrant once the library has validated the request, with the
+// claims exchangeGrant read off that token (subjectClaims, oauthwire.ReadClaims); so one function
+// decides for all five. The one thing it asks outside the request is the machine access-token
+// type's: what kind of member Dispatch calls the login's approver (approverKind), which decides
+// that token's scope, and which it asks before any transaction opens, as exchangeGrant calls it
+// for that type alone. What Dispatch says about the projects it decided is projectAccess's
+// question, asked after it.
 //
 // In order: the projects the request names, which must be a list (oauthwire.ParseProjects) before
 // anything else is read, and the cut, which only a trade asking for oauthwire.ScopeRead may name
@@ -884,19 +886,7 @@ func (p *Provider) reserveSessions(ctx context.Context) error {
 //
 // Every refusal is an OAuth error the caller can act on and none repeats the subject token:
 // RFC 8693 Section 2.2.2 makes a subject token that is unacceptable on policy invalid_request.
-func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
-	var subjectClaims oauthwire.Claims
-	if request.GetRequestForm().Get(FormSubjectTokenType) == tokenTypeAccessToken {
-		var err error
-		subjectClaims, err = oauthwire.ReadClaims(subjectToken)
-		if err != nil {
-			return "", oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
-		}
-	}
-	return p.decideWithClaims(ctx, request, subjectToken, subjectClaims)
-}
-
-func (p *Provider) decideWithClaims(ctx context.Context, request oauth2.Requester, subjectToken map[string]any, subjectClaims oauthwire.Claims) (string, error) {
+func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subjectToken map[string]any, subjectClaims oauthwire.Claims) (string, error) {
 	session, ok := request.GetSession().(*oauthstore.ExchangeSession)
 	if !ok {
 		return "", oauth2.ErrServerError.WithDebugf("the exchange ran on a %T session", request.GetSession())

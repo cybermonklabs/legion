@@ -36,7 +36,9 @@ type AirlockPod interface {
 	// HandOff makes handed the next value generation of grantID on this pod, whose grant ends at
 	// expires (nil for a grant that lasts until its session ends), and reports whether it did. It
 	// does not where the proxy holds a generation of the grant it would still spend, or a
-	// hand-off already, or has shut down: the caller then gives handed back (HandedValues.GiveBack).
+	// hand-off already; where handed's spend deadline has already passed, one minute from the
+	// hand-off, or five minutes before its earliest value expires where that is sooner; or where
+	// the proxy has shut down. The caller then gives handed back (HandedValues.GiveBack).
 	HandOff(grantID string, expires *time.Time, handed *HandedValues) bool
 }
 

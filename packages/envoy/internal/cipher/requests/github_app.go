@@ -357,13 +357,17 @@ func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, nar
 
 // logGitHubAppAnswer writes GitHubAppFieldAnsweredMessage for one answer at at, "request" or
 // "release", of name served as profile to enr, with ids, the request's or the grant's fields. It
-// names two services, as the grant log does (store.GrantLogEvent's Service and ClaimedService):
-// service, the authenticated principal's service, and claimed_service, the
-// one its launcher credential claims. They differ for a pod a login enrolled under a
-// BROKER_SERVICE_ENROLLERS pair, and service is empty where the account proves no service.
+// names the enrollment and its person as the grant log does (store.GrantLogEvent.Person): person is
+// the operator enr recorded, at both answers, so the request's line and its grant's release lines
+// name one person, and a person's pod that BROKER_POD_OPERATORS no longer maps still names the
+// person whose login enrolled it. It names two services, as the grant log does
+// (store.GrantLogEvent's Service and ClaimedService): service, principal's service, the one the
+// policy decided the answer under, and claimed_service, the one its launcher credential claims.
+// They differ for a pod a login enrolled under a BROKER_SERVICE_ENROLLERS pair, and service is
+// empty where the account proves no service.
 func (m *Machine) logGitHubAppAnswer(ctx context.Context, at, name, profile string, principal SessionPrincipal, enr enrollmentRow, narrowing GitHubAppNarrowing, ids ...any) {
 	attrs := append([]any{"at", at, "name", name, "profile", profile}, ids...)
-	attrs = append(attrs, "enrollment", principal.Enrollment, "kind", enr.Kind, "person", principal.Person,
+	attrs = append(attrs, "enrollment", principal.Enrollment, "kind", enr.Kind, "person", deref(enr.Operator),
 		"service", principal.Service, "claimed_service", deref(enr.Service),
 		"owner", narrowing.Owner, "repositories", narrowing.Repositories, "read_only", narrowing.ReadOnly)
 	answer.FromContext(ctx).NoteSecrets(name)

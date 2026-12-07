@@ -7,10 +7,10 @@ import (
 )
 
 // SessionPrincipal is an enrolled session normalized at authentication from the enrollment row
-// its proof verified and the serving broker's settings. Create consumes that value throughout its
-// policy checks and request.created audit write; its live enrollment reads and row locks do not
-// replace the authenticated identity. Each new request authenticates again, and independent
-// approval and release decisions resolve their own current authority.
+// its proof verified and the serving broker's settings. Create decides a request on it and records
+// it on the request.created audit row, beside the checks that read the live enrollment row, which
+// Create's doc names. Each new request authenticates again, and independent approval and release
+// decisions resolve their own current authority.
 type SessionPrincipal struct {
 	// Enrollment is the enrollment the session's proof names.
 	Enrollment string
@@ -30,7 +30,6 @@ type SessionPrincipal struct {
 func (p SessionPrincipal) Actor() string { return sessionActor(p.Enrollment) }
 
 // sessionActor is the one spelling of a session's stored actor: session: and its enrollment's id.
-// It preserves the stored actor spelling.
 func sessionActor(enrollmentID string) string { return "session:" + enrollmentID }
 
 // principalOf is e normalized as the policy reads it: the one place a session's person, service,

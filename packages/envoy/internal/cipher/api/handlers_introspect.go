@@ -31,7 +31,7 @@ type introspectionResponse = oauthwire.Introspection
 // with active false (RFC 7662 Section 2.2), so the answer discloses nothing to a caller holding a
 // string at random; the broker's own failure to read its storage is a refusal, 503, since
 // answering that as "not live" would deny a sound token and hide the outage. A row whose stored
-// project claim this broker could not have written is 500 STORED_CLAIM_MALFORMED, naming the
+// claim this broker could not have written is 500 STORED_CLAIM_MALFORMED, naming the
 // session and launcher credential whose token it is, so an operator looks at that row and not at
 // the database. A live token whose person Dispatch holds is answered active and held; one whose
 // person's hold the gate cannot tell is 503 HOLD_UNCHECKABLE, naming the person and why in fixed

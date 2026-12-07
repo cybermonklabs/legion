@@ -380,3 +380,43 @@ func TestPersonPodGrantsAreThePersonsToSee(t *testing.T) {
 		}
 	}
 }
+
+// TestBothGitHubAppAnswerLinesNameThePersonThePodWasEnrolledFor: the request's and the release's
+// GitHubAppFieldAnsweredMessage lines of a person's pod both name, as person, the operator its
+// enrollment recorded, as the grant log does, whatever BROKER_POD_OPERATORS maps its account to
+// now: that person while the setting maps the account to them, and still that person once it
+// drops the account or maps it to another person, though the pod then acts for no person. Each
+// line is logged as its call site logs it, with the principal the pod is decided as (principalOf).
+//
+// Control: log the principal's person; the rows after the setting changed name nobody.
+func TestBothGitHubAppAnswerLinesNameThePersonThePodWasEnrolledFor(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		operators map[string]string
+	}{
+		{"the setting maps the account to the person", map[string]string{samisPod.account: samisPod.person}},
+		{"the setting drops the account", map[string]string{}},
+		{"the setting maps the account to another person", map[string]string{samisPod.account: otherPerson}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m := &Machine{PodOperators: row.operators}
+			capture := captureRecords(m)
+			person, launcherService, account := samisPod.person, samisPod.service, samisPod.account
+			pod := enrollmentRow{ID: "pod-of-" + samisPod.person, Kind: "pod", Operator: &person, Service: &launcherService, Subject: &account}
+			narrowing := GitHubAppNarrowing{Owner: "example-org", ReadOnly: true}
+			m.logGitHubAppAnswer(context.Background(), "request", "GITHUB_APP_SAMI", "GITHUB_APP_SAMI", m.principalOf(pod), pod, narrowing, "request", "request-1")
+			m.logGitHubAppAnswer(context.Background(), "release", "GITHUB_APP_SAMI", "GITHUB_APP_SAMI", m.principalOf(pod), pod, narrowing, "grant", "grant-1")
+
+			lines := loggedLines(t, capture, GitHubAppFieldAnsweredMessage)
+			if len(lines) != 2 {
+				t.Fatalf("%q was logged %d times, want twice: %+v", GitHubAppFieldAnsweredMessage, len(lines), lines)
+			}
+			for _, line := range lines {
+				if got := line.attrs["person"]; got != samisPod.person {
+					t.Errorf("the at=%v line's person = %v, want %s, the operator the pod's enrollment recorded", line.attrs["at"], got, samisPod.person)
+				}
+			}
+		})
+	}
+}

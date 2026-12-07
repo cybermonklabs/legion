@@ -533,8 +533,7 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 	// grant's next value generation, and back to its upstream where no proxy takes it.
 	m.handOff(grantID, checked, read)
 	if narrowing != nil {
-		principal := SessionPrincipal{Enrollment: checked.enr.ID, Person: deref(checked.enr.Operator), Service: m.serviceOf(checked.enr)}
-		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, principal, checked.enr, *narrowing, "grant", grantID)
+		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, m.principalOf(checked.enr), checked.enr, *narrowing, "grant", grantID)
 	}
 	return release, nil
 }

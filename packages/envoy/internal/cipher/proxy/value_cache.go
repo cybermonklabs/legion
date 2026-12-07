@@ -170,8 +170,11 @@ func (g *grantValues) hasValues() bool {
 }
 
 // handOff makes handed the entry's next generation (Server.HandOff), and reports whether it did:
-// it does not for an entry that has left the cache, one that holds a hand-off already, or one
-// whose held values may still be used, since the proxy spends those and would never spend it.
+// it does not for an entry that has left the cache, one that holds a hand-off already, one whose
+// held values may still be used, since the proxy spends those and would never spend it, or a
+// hand-off whose spend deadline has already passed, which no read could spend (spendableLocked).
+// That deadline is handedSpendWindow from now, or mintAgainBefore before handed's earliest expiry
+// where that is sooner. For each of these the caller gives handed back (HandedValues.GiveBack).
 func (c *valueCache) handOff(g *grantValues, now time.Time, version string, keep bool, handed *requests.HandedValues) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -737,8 +740,9 @@ func (s *Server) HoldsValues(grantID string) bool {
 // value generation of grantID on this pod, whose grant ends at expires (requests.AirlockPod): it
 // makes the grant's entry where the cache holds none, as a request of the grant does, marked used
 // now, and its next read spends handed in place of a mint (valuesFor). It answers false, and keeps
-// nothing, where the entry holds values it would still spend or a hand-off already, or the proxy
-// has shut down: the release then gives handed back.
+// nothing, where the entry holds values it would still spend or a hand-off already, where handed's
+// spend deadline has already passed (valueCache.handOff), or where the proxy has shut down: the
+// release then gives handed back.
 func (s *Server) HandOff(grantID string, expires *time.Time, handed *requests.HandedValues) bool {
 	now := s.clock.Now()
 	held := s.values.take(requests.AirlockConnection{GrantID: grantID, Expires: expires}, now)

@@ -212,7 +212,7 @@ func launcherEndAuth(h func(*server, http.ResponseWriter, *http.Request, enroll.
 // operator and is asked nothing.
 func sessionAuth(h func(*server, http.ResponseWriter, *http.Request, requests.SessionPrincipal)) routeHandler {
 	return routeHandler{auth: authProof, hold: (*server).refuseHeldProof, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
-		h(s, w, r, who.principal(authProof).sessionPrincipal())
+		h(s, w, r, who.session)
 	}}
 }
 

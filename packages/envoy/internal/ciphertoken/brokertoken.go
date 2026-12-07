@@ -712,12 +712,11 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // known is the broker's answer about token with its deadline: the one remembered for it while that
 // deadline has not come, or a fresh introspection's, and the elapsed reading the answer reached
 // this request at, which live checks the deadline against: after the cache lookup, or after the
-// flight ended for this request. Both the outer cache lookup and the flight's own cache lookup
-// check the hit's deadline against a fresh reading taken once the lookup returned. A hit that ran
-// out while waiting on the cache's lock is treated as a miss — the outer lookup joins the flight,
-// and the flight's own lookup falls through to introspect — rather than returning an expired hit.
-// Once a flight finishes, each caller takes its own post-flight reading for live to check against
-// the shared answer's deadline.
+// flight ended for this request. The outer cache lookup and the flight's own cache lookup are one
+// lookup (cached), which treats a hit that ran out while waiting on the cache's lock as a miss —
+// the outer lookup joins the flight, and the flight's own lookup falls through to introspect — so
+// no expired hit is returned. Once a flight finishes, each caller takes its own post-flight
+// reading for live to check against the shared answer's deadline.
 //
 // The cache is read first, because an answer served from it reaches no broker and so spends
 // nothing of the budget the bucket guards. A miss joins the single flight for that token, and the
@@ -764,21 +763,13 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // back, which is what every other lost answer does.
 func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (timedAnswer, time.Duration, error) {
 	key := sha256.Sum256([]byte(token))
-	if kept, ok := v.cache.lookup(key, v.elapsed()); ok {
-		// The lookup drops what ended by the reading taken before it, and it can wait on the
-		// cache's lock past a hit's deadline. Such a hit ran out before it reached this request
-		// and is no answer for it: the request takes the flight path, as for a miss, and the
-		// flight's own look at the cache drops the ended entry.
-		if read := v.elapsed(); read < kept.deadline {
-			return kept, read, nil
-		}
+	if kept, read, ok := v.cached(key); ok {
+		return kept, read, nil
 	}
 	shared, err, _ := v.flight.Do(string(key[:]), func() (any, error) {
 		// The flight's own look at the cache: a request that waited for this flight's
 		// predecessor to finish would otherwise introspect again for an answer just remembered.
-		// A hit whose deadline passed while the lookup waited on the cache's lock is a miss, as
-		// in the outer lookup, so the flight introspects rather than returning an expired hit.
-		if kept, ok := v.cache.lookup(key, v.elapsed()); ok && v.elapsed() < kept.deadline {
+		if kept, _, ok := v.cached(key); ok {
 			return kept, nil
 		}
 		giveBack := func(time.Time) {}
@@ -813,6 +804,24 @@ func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spe
 		return timedAnswer{}, 0, err
 	}
 	return shared.(timedAnswer), v.elapsed(), nil
+}
+
+// cached is the answer the cache keeps for key and the elapsed reading taken once the lookup
+// returned, while that reading is before the answer's deadline, and false for a miss. The lookup
+// drops what ended by the reading taken before it, and it can wait on the cache's lock past a
+// hit's deadline. Such a hit ran out before it reached this request and is no answer for it, so it
+// is a miss: the outer lookup's request joins the flight, and the flight's own lookup introspects.
+// Both of known's lookups read the cache through it.
+func (v *Verifier) cached(key [sha256.Size]byte) (timedAnswer, time.Duration, bool) {
+	kept, ok := v.cache.lookup(key, v.elapsed())
+	if !ok {
+		return timedAnswer{}, 0, false
+	}
+	read := v.elapsed()
+	if read >= kept.deadline {
+		return timedAnswer{}, 0, false
+	}
+	return kept, read, true
 }
 
 // originFor is the origin of Options.Origins that r's proof names in its 'htu', which Verify

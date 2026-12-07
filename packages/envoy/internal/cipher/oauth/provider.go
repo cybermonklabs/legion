@@ -379,7 +379,11 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	// broker's route wiring test inspects it, so there is nothing there to give the decision, the
 	// token types or the fixed names to.
 	if store != nil {
-		store.ExchangeSubject = p.decide
+		// The library asks for the subject only of the JWT subject types, whose tokens carry no
+		// claims of the broker's own; exchangeGrant decides the machine access-token type itself.
+		store.ExchangeSubject = func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
+			return p.decide(ctx, request, subjectToken, oauthwire.Claims{})
+		}
 		// The exchange client may present every type a provider registers, configured or not,
 		// as the client always listed every kind the broker knows.
 		store.ExchangeTypes(c.Exchange.Registry.TokenTypeNames())

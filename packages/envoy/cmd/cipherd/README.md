@@ -363,7 +363,7 @@ It holds the verifier's and the renewer's answers, written before the token's re
 It fails when a holder admits a revoked credential more than 10 s after the revocation was sent.
 It runs serially, since it holds a wall-clock bound.
 `TestEveryIndependentHolderHasARevocationRow` reads registered routes through `api.TokenAnswerRoutes` and fails when a route requiring token introspection has no holder in that test.
-The inventory inspects evaluated power masks, including variable and combined powers, rather than parsing Go source.
+The inventory inspects evaluated power masks, including variable and combined powers.
 `TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass` drives the compiled broker through each kind of credential it accepts: no credential, a missing proof, a service's token login, its launcher credential, a pod's session proof, Dispatch's listed account, an edge listener's token and a person signed in to the approval page.
 For each kind, the test reads the record of one refusal. The record names the caller class, and, after a credential proved its caller, the identity of that caller.
 Where the caller's own action writes an audit row, the test checks that the row's actor names the same identity. These rows are the token login's, the enrollment's, the pod's `request.created` and the person's `request.granted`.

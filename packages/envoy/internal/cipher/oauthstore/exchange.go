@@ -32,25 +32,12 @@ var (
 // knows which name is taken without having to find the request again.
 var ErrSessionHeld = errors.New("oauthstore: another identity holds this session name")
 
-// ErrUnsupportedActorClaim is the sentinel wrapped by *UnsupportedActorClaimError when the
-// delegation act claim built by rfc8693 cannot be represented in the broker's typed Actor schema
-// (oauthwire.ActorFrom), such as a nested subject-token act map with extra members.
+// ErrUnsupportedActorClaim is the issuance failure SetClaimActor records, wrapping the reader's
+// error, when the delegation act claim built by rfc8693 cannot be represented in the broker's
+// typed Actor schema (oauthwire.ActorFrom), such as a nested subject-token act map with extra
+// members. Storage refuses to persist the session, so no token is issued with its actor chain
+// silently dropped.
 var ErrUnsupportedActorClaim = errors.New("oauthstore: delegation act claim cannot be stored")
-
-// UnsupportedActorClaimError is the typed issuance failure recorded by SetClaimActor when
-// oauthwire.ActorFrom rejects an act claim. Storage refuses to persist the session rather than
-// issuing a token with its actor chain silently dropped.
-type UnsupportedActorClaimError struct {
-	Err error
-}
-
-func (e *UnsupportedActorClaimError) Error() string {
-	return fmt.Sprintf("%s: %v", ErrUnsupportedActorClaim, e.Err)
-}
-
-func (e *UnsupportedActorClaimError) Unwrap() []error {
-	return []error{ErrUnsupportedActorClaim, e.Err}
-}
 
 // SessionRetention is how long a session name stays its principal's after the last token minted
 // under it expires: 90 days. Until then the name is refused to every other principal but an
@@ -174,8 +161,10 @@ type ExchangeSession struct {
 	// issuance (SetClaims) and is not serialized directly.
 	Decided oauthwire.Claims `json:"-"`
 
-	// actorErr records a typed failure from SetClaimActor, whose library interface returns no
-	// error. Storage checks it in sessionOf before persisting any token row.
+	// actorErr records a failure of SetClaimActor, whose library interface returns no error:
+	// ErrUnsupportedActorClaim for an act claim the typed schema cannot hold, or the failure to
+	// read the session's own claims. Storage checks it in sessionOf before persisting any token
+	// row.
 	actorErr error
 }
 
@@ -233,28 +222,25 @@ func (s *ExchangeSession) GetActorToken() map[string]any { return s.ActorToken }
 // buildActClaim builds it from the actor token's sub and client_id and copies any nested act map
 // from the subject token whole, including additional members. Because oauthwire.Actor accepts only
 // sub, client_id and nested act and the library's interface returns no error, an act claim that
-// oauthwire.ActorFrom rejects is never silently dropped: SetClaimActor records an
-// *UnsupportedActorClaimError on the session without wiping existing claims, and storage refuses
-// token issuance before writing any row (sessionOf).
+// oauthwire.ActorFrom rejects is never silently dropped: SetClaimActor records
+// ErrUnsupportedActorClaim on the session without wiping existing claims, and storage refuses
+// token issuance before writing any row (sessionOf). A session whose own claims do not read
+// (Claims) has that failure recorded as itself, so issuance is refused naming the malformed
+// claim and not the act claim.
 func (s *ExchangeSession) SetClaimActor(act map[string]any) {
 	actor, err := oauthwire.ActorFrom(act)
 	if err != nil {
-		s.actorErr = &UnsupportedActorClaimError{Err: err}
+		s.actorErr = fmt.Errorf("%w: %w", ErrUnsupportedActorClaim, err)
 		return
 	}
 	claims, err := s.Claims()
 	if err != nil {
-		s.actorErr = &UnsupportedActorClaimError{Err: err}
+		s.actorErr = fmt.Errorf("oauthstore: session claims: %w", err)
 		return
 	}
 	s.actorErr = nil
 	claims.Act = actor
 	s.SetClaims(claims)
-}
-
-// ActorError returns the typed failure recorded by SetClaimActor, or nil when none occurred.
-func (s *ExchangeSession) ActorError() error {
-	return s.actorErr
 }
 
 // Claims are the session's claims, read through the one reader (oauthwire.ReadClaims), the zero

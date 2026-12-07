@@ -125,7 +125,13 @@ func TestK3TradesByDispatchState(t *testing.T) {
 						oauthwire.FormSession:  {"agent-1"},
 						oauthwire.FormProjects: {oauthwire.JoinProjects(trade.projects)},
 					}
-					_, err = p.decide(ctx, request, map[string]any{oauthwire.ExtraCredentialID: "credential-1", "sub": trade.person})
+					// The claims exchangeGrant reads off a machine access token before it decides.
+					token := map[string]any{oauthwire.ExtraCredentialID: "credential-1", "sub": trade.person}
+					claims, readErr := oauthwire.ReadClaims(token)
+					if readErr != nil {
+						t.Fatalf("read the machine access token's claims: %v", readErr)
+					}
+					_, err = p.decide(ctx, request, token, claims)
 					decided = session.Decided
 				} else {
 					decided = oauthwire.Claims{Person: trade.person, ProjectScope: trade.scope, Session: "agent-1",

@@ -41,7 +41,9 @@ func NewCarriedGrants(r *metrics.Registry) *metrics.Gauge {
 //
 // seq orders the joins and the reads: each join and each read's start takes the next number, so a
 // reading applies to a call only when the read began after the call joined (readingFor,
-// publishCarried). A reading that began before a call joined is excluded from that call's checks.
+// publishCarried). The call's own request read its grant before the call joined (serveBound), so
+// a reading that began after the join is no older than what admitted the call; one that began
+// before it may be older, and would judge the call on a state its own request had read past.
 type carriedCalls struct {
 	// calls and grants are Options.CarriedCalls and Options.CarriedGrants, set at each join and
 	// each leave.

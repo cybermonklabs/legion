@@ -3,11 +3,11 @@ package api_test
 import (
 	"context"
 	"crypto/ecdsa"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -228,25 +228,52 @@ func TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest(t *testing.T)
 	}
 }
 
-// A verified enrollment read and the later live read deliberately disagree. The real proof
-// verifier still checks the session's signature; only the database changes between its read and
-// the handler. Policy must use the authenticated person, service and projects, and the audit
-// writer must use that same identity and session. The next HTTP request authenticates afresh.
-func TestAuthenticatedPrincipalSurvivesAnEnrollmentChangeDuringTheRequest(t *testing.T) {
+// TestARequestIsDecidedOnItsProvedPrincipalAndARestrictionReadLive: a person's pod authenticates
+// with its real proof, and its request is decided and audited on the principal the proof's
+// verification normalized from the enrollment row (requests.Machine.ProvedSession): the person
+// the pod acts for, the service its account proves and the projects it named. Where nothing
+// changes after the proof, the policy grants the person's own secret, the service's and a secret
+// of the private project the pod named, and the request.created audit row records the session's
+// stored actor and that person and service. The grant-log line names the operator the enrollment
+// recorded, as every grant-log line of the enrollment does, and the session the enrollment
+// recorded.
+//
+// Whether Dispatch calls the person a restricted member is read when the request is made, never
+// at the proof: where Dispatch makes the person one just after the proof's read of the
+// enrollment, every name is denied restricted-member. It is asked about the operator the
+// enrollment recorded, so a pod BROKER_POD_OPERATORS no longer maps, which acts for no person,
+// is denied all the same, and its grant-log line still names that operator.
+//
+// Controls: decide the restriction from what the proof read, or skip the request's own read of
+// it, and the two restricted rows are not denied; ask about the principal's person in place of
+// the recorded operator (requests.Machine.restrictedOperator), and the unmapped pod's row is not
+// denied; name the principal's person on the grant-log line, and the unmapped pod's line names
+// nobody.
+func TestARequestIsDecidedOnItsProvedPrincipalAndARestrictionReadLive(t *testing.T) {
 	t.Parallel()
-	for _, mutation := range []struct{ name, person string }{
-		{"changed person", mappingPodOther},
-		{"cleared person", ""},
+	for _, row := range []struct {
+		name string
+		// mapped is whether BROKER_POD_OPERATORS maps the pod's account to the person its
+		// enrollment recorded, and restrict whether Dispatch makes that person a restricted
+		// member just after the proof's read of the enrollment.
+		mapped, restrict bool
+	}{
+		{"a mapped pod", true, false},
+		{"a mapped pod whose person is restricted after the proof", true, true},
+		{"an unmapped pod whose person is restricted after the proof", false, true},
 	} {
-		t.Run(mutation.name, func(t *testing.T) {
-			const service, session, changedSession, project = "person-pod", "ses_proved", "ses_changed", "PRIV"
+		t.Run(row.name, func(t *testing.T) {
+			const service, session, project = "person-pod", "ses_proved", "PRIV"
 			dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 				project: {Visibility: "private", Owner: mappingPodPerson},
-			}, map[string]string{mappingPodPerson: projectaccess.MemberFull, mappingPodOther: projectaccess.MemberFull})
+			}, map[string]string{mappingPodPerson: projectaccess.MemberFull})
 			logged := &logtest.Recorder{}
-			var change atomic.Bool
+			var restrict atomic.Bool
 			ts := newTestServerWith(t, func(d *api.Deps) {
-				d.Machine.PodOperators = map[string]string{mappingPodAccount: mappingPodPerson}
+				d.Machine.PodOperators = map[string]string{}
+				if row.mapped {
+					d.Machine.PodOperators[mappingPodAccount] = mappingPodPerson
+				}
 				d.Machine.ServicesByAccount = map[string]string{mappingPodAccount: service}
 				d.Machine.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 				d.Machine.Log = slog.New(logged)
@@ -265,71 +292,73 @@ func TestAuthenticatedPrincipalSurvivesAnEnrollmentChangeDuringTheRequest(t *tes
 				d.Policy, d.Machine.Policy = current, current
 				lookup := d.Proof.Lookup
 				d.Proof.Lookup = func(ctx context.Context, id string) (proof.Enrollment, bool, error) {
-					row, live, err := lookup(ctx, id)
-					if err != nil || !live || !change.CompareAndSwap(true, false) {
-						return row, live, err
+					read, live, err := lookup(ctx, id)
+					if err == nil && live && restrict.CompareAndSwap(true, false) {
+						dispatch.SetMemberKind(mappingPodPerson, projectaccess.MemberRestricted)
 					}
-					_, err = d.Enroll.Store.Pool.Exec(ctx, `with credential as (
-				update launcher_credentials c set service='different-service'
-				from enrollments e where e.id=$1 and c.id=e.launcher_credential_id returning c.id
-			) update enrollments set operator=nullif($2,''), session_id=$3, projects='{}' where id=$1`,
-						id, mutation.person, changedSession)
-					if err != nil {
-						return proof.Enrollment{}, false, fmt.Errorf("change enrollment after the proof read: %w", err)
-					}
-					return row, live, nil
+					return read, live, err
 				}
 			})
 			enrollmentID, key := ts.newPersonPodEnrollment(t, mappingPodAccount, mappingPodPerson, session)
 			if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set projects=$2 where id=$1`, enrollmentID, []string{project}); err != nil {
 				t.Fatal(err)
 			}
-			change.Store(true)
+			person := ""
+			if row.mapped {
+				person = mappingPodPerson
+			}
+			principal := ts.provedSession(t, key, enrollmentID)
+			if principal.Enrollment != enrollmentID || principal.Session != session || principal.Person != person ||
+				principal.Service != service || !slices.Equal(principal.Projects, []string{project}) {
+				t.Fatalf("the pod's principal = %+v, want enrollment %s, session %s, person %q, service %s and projects [%s]",
+					principal, enrollmentID, session, person, service, project)
+			}
+
+			restrict.Store(row.restrict)
 			names := []string{"PERSON_KEY", "SERVICE_KEY", "PROJECT_KEY"}
 			status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
-				map[string]any{"request": signAgentSecretRequest(t, key, ts.URL, "use the proved identity", names...)})
+				map[string]any{"request": signAgentSecretRequest(t, key, ts.URL, "decide on the proved identity", names...)})
 			if status != http.StatusOK {
 				t.Fatalf("the authenticated request = %d %s, want 200", status, body)
 			}
-			created := decode[wireCreateRequestResponse](t, body)
-			if created.State != "granted" || created.GrantID == nil || change.Load() {
-				t.Fatalf("the request after the enrollment changed = %+v, change pending %t; want a grant under the proved person, service and projects", created, change.Load())
+			if restrict.Load() {
+				t.Fatal("the proof's read of the enrollment never ran, so Dispatch never restricted the person")
 			}
-			var actor, person, verifiedService string
+			created := decode[wireCreateRequestResponse](t, body)
+			if row.restrict {
+				if created.State != "denied" || created.GrantID != nil || created.Detail == nil {
+					t.Fatalf("the request after Dispatch restricted %s = %+v; want every name denied %s", mappingPodPerson, created, policy.ReasonRestrictedMember)
+				}
+				for _, name := range names {
+					if !strings.Contains(*created.Detail, name+": "+policy.ReasonRestrictedMember) {
+						t.Fatalf("the denial's detail = %q; want %s denied %s", *created.Detail, name, policy.ReasonRestrictedMember)
+					}
+				}
+			} else if created.State != "granted" || created.GrantID == nil {
+				t.Fatalf("the request = %+v; want a grant under the proved person, service and projects", created)
+			}
+
+			var actor, audited, verifiedService string
 			if err := ts.Store.Pool.QueryRow(t.Context(), `select actor, coalesce(detail->>'person',''), coalesce(detail->>'service','')
-		from audit where kind='request.created' and request_id=$1`, created.RequestID).Scan(&actor, &person, &verifiedService); err != nil {
+		from audit where kind='request.created' and request_id=$1`, created.RequestID).Scan(&actor, &audited, &verifiedService); err != nil {
 				t.Fatal(err)
 			}
-			if actor != "session:"+enrollmentID || person != mappingPodPerson || verifiedService != service {
-				t.Errorf("request.created = actor %q, person %q, service %q; want the authenticated principal", actor, person, verifiedService)
+			if actor != principal.Actor() || actor != "session:"+enrollmentID || audited != person || verifiedService != service {
+				t.Errorf("request.created = actor %q, person %q, service %q; want the principal's stored actor %q, person %q and service %q",
+					actor, audited, verifiedService, principal.Actor(), person, service)
 			}
 			lines := grantLogLines(t, logged)
 			if len(lines) != 1 {
 				t.Fatalf("request.created wrote %d grant-log lines, want 1: %v", len(lines), lines)
 			}
 			if lines[0]["person"] != mappingPodPerson || lines[0]["service"] != service || lines[0]["session"].(store.GrantLogSession).SessionID != session {
-				t.Errorf("the audit log names %v, want the authenticated person, service and session %s", lines[0], session)
-			}
-			var storedPerson, storedSession string
-			var operatorCleared bool
-			var storedProjects []string
-			if err := ts.Store.Pool.QueryRow(t.Context(), `select coalesce(operator,''), operator is null, session_id, projects from enrollments where id=$1`, enrollmentID).
-				Scan(&storedPerson, &operatorCleared, &storedSession, &storedProjects); err != nil {
-				t.Fatal(err)
-			}
-			if storedPerson != mutation.person || operatorCleared != (mutation.person == "") || storedSession != changedSession || len(storedProjects) != 0 {
-				t.Fatalf("the live enrollment = %s (cleared %t), %s, %v; want the deliberate conflicting identity", storedPerson, operatorCleared, storedSession, storedProjects)
-			}
-			status, body = ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
-				map[string]any{"request": signAgentSecretRequest(t, key, ts.URL, "authenticate the next request", names...)})
-			if status != http.StatusOK || decode[wireCreateRequestResponse](t, body).State != "denied" {
-				t.Fatalf("the next HTTP request = %d %s; want denied under its fresh principal", status, body)
+				t.Errorf("the grant-log line names %v; want the person the enrollment recorded, %s, the service %s and the session %s",
+					lines[0], mappingPodPerson, service, session)
 			}
 		})
 	}
 }
 
-// These are handler observations, not another copy of serviceAuth or sessionAuth's values.
 // A refusal after authentication records the proved caller, and an invalid credential records
 // no caller identity. Both public routes are served behind the real answer recorder.
 func TestSelfAuthenticatingHandlersRecordOnlyProvedCallers(t *testing.T) {

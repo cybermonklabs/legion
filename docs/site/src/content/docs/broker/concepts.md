@@ -24,9 +24,11 @@ and URL, signed with the session's key, used once, and valid only within
 `BROKER_PROOF_SKEW_SECONDS` of the broker's clock. There is no bearer token for a session to leak.
 
 The broker's six internal readers accept per-call proofs, credential-request objects and reread DPoP proofs only as compact JWS.
-One shared verifier checks ES256, the caller's protected `typ`, an embedded public P-256 key, the signature and a nonempty string `jti`.
+One shared parse checks ES256, the caller's protected `typ`, an embedded public P-256 key and a nonempty string `jti`; every reader that can admit a caller then verifies the signature with that key.
 Each caller keeps its audience, time, identity, key-binding and replay checks.
-Request pre-reads verify the signature but do not spend replay entries.
+Request pre-reads spend no replay entry.
+The edge's pre-read of a machine login's `login_hint` uses the compact parse alone: it verifies no signature, so the hint authenticates nobody, and it can only refuse a request.
+The device handler then verifies the request object in full.
 The independent replay stores use the logged Postgres tables `proof_jtis` and `oauth_dpop_proofs`.
 
 The client reads only compact ID tokens as unverified email labels.

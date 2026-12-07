@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -307,9 +308,15 @@ func TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds(t *testing.T) 
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		t.Fatalf("the WebSocket was not ended in the %s after the revocation was sent: %v", took.Round(time.Millisecond), err)
 	}
+	// The proxy's cut is a transport end with no close frame: the ends the revocation probe counts
+	// as the cut (scripts/testdata/revocation-probe, socketEnd.cut), and no other read failure.
 	var closeFrame *websocket.CloseError
-	if err == nil || (errors.As(err, &closeFrame) && closeFrame.Code != websocket.CloseAbnormalClosure) {
-		t.Fatalf("the command's read ended with %v; want a transport end with no close frame of any code", err)
+	var transportEnd *net.OpError
+	proxyCut := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		(errors.As(err, &closeFrame) && closeFrame.Code == websocket.CloseAbnormalClosure) ||
+		errors.As(err, &transportEnd)
+	if !proxyCut {
+		t.Fatalf("the command's read ended with %v; want the proxy's cut: EOF, an unexpected EOF, the reader's own 1006 or a transport error, with no close frame of any code", err)
 	}
 	if took > carriedCloseBound {
 		t.Fatalf("the WebSocket ended %s after the revocation was sent; want %s at most", took.Round(time.Millisecond), carriedCloseBound)

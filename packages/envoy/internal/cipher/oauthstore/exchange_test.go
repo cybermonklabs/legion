@@ -613,7 +613,7 @@ func TestTheExchangeStorageNeedsItsWiring(t *testing.T) {
 
 // TestCreateAccessTokenSessionRefusesUnsupportedActorClaim verifies that an ExchangeSession whose
 // SetClaimActor received an act map with an extra member (such as a nested act map copied from a
-// subject token by rfc8693's buildActClaim) fails issuance with *UnsupportedActorClaimError and
+// subject token by rfc8693's buildActClaim) fails issuance with ErrUnsupportedActorClaim and
 // stores no access-token row.
 func TestCreateAccessTokenSessionRefusesUnsupportedActorClaim(t *testing.T) {
 	ctx := context.Background()
@@ -628,10 +628,9 @@ func TestCreateAccessTokenSessionRefusesUnsupportedActorClaim(t *testing.T) {
 			"iss": "https://issuer.example",
 		},
 	})
-	var unsupported *oauthstore.UnsupportedActorClaimError
 	err := s.CreateAccessTokenSession(ctx, "access-unsupported-act", request)
-	if !errors.As(err, &unsupported) || !errors.Is(err, oauthstore.ErrUnsupportedActorClaim) {
-		t.Fatalf("CreateAccessTokenSession = %v, want *UnsupportedActorClaimError wrapping ErrUnsupportedActorClaim", err)
+	if !errors.Is(err, oauthstore.ErrUnsupportedActorClaim) {
+		t.Fatalf("CreateAccessTokenSession = %v, want ErrUnsupportedActorClaim", err)
 	}
 	var rows int
 	if err := pool.QueryRow(ctx, `select count(*) from oauth_access_tokens where signature = 'access-unsupported-act'`).Scan(&rows); err != nil || rows != 0 {

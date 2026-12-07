@@ -130,32 +130,24 @@ func anyProjectTagged(set *policy.Set, granted []requestedSecret) bool {
 	return slices.ContainsFunc(granted, func(g requestedSecret) bool { return set.Secrets[g.name].Project != "" })
 }
 
-// credentialProjects is the person a credential acts for and the projects it names: a person's
-// session names the projects its enrollment recorded, and so does a person's pod while
-// BROKER_POD_OPERATORS still maps its account to its person (personPodGrant, unmappedPersonPod),
-// since it named them when it enrolled as that session does and was checked against that person
-// (enroll.Service.Create); a pod of no person names the one project its operator's entry maps its
-// service account to (exchange.Set.MappedProjects), checked against that entry's person, and so
-// does a person's pod the setting no longer maps, which acts for no person; a machine's own
-// session the one its fleet's Google account maps to; anything else names none. A job entry
-// (BROKER_EXCHANGE_JOB_ACCOUNTS for a pod, BROKER_VM_EXCHANGE_JOB_ACCOUNTS for a machine) maps
-// its identity to its whole list and no person: a named list's one project, or a public list's
+// credentialProjects is the person a credential acts for and the projects it names. principal is
+// enrollment e as the policy reads it (principalOf, or the principal Create was handed), and its
+// person decides, as it decides requester's: a session that acts for a person names the projects
+// its enrollment recorded, and so does a person's pod while BROKER_POD_OPERATORS still maps its
+// account to its person (operatorOf), since it named them when it enrolled as that session does
+// and was checked against that person (enroll.Service.Create). A credential that acts for no
+// person names what e's account maps to: a pod of no person the one project its operator's entry
+// maps its service account to (exchange.Set.MappedProjects), checked against that entry's person,
+// and so does a person's pod the setting no longer maps; a machine's own session the one its
+// fleet's Google account maps to; anything else names none. A job entry
+// (BROKER_EXCHANGE_JOB_ACCOUNTS for a pod, BROKER_VM_EXCHANGE_JOB_ACCOUNTS for a machine) maps its
+// identity to its whole list and no person: a named list's one project, or a public list's
 // private projects, the list its token carries. Such a credential acts for no person, so it sees
 // no private project of its list (collectProjectFacts).
-func (m *Machine) credentialProjects(e enrollmentRow) (person string, projects []string) {
-	switch {
-	case e.Kind == "session" && e.Operator != nil:
-		return *e.Operator, e.Projects
-	case personPodGrant(e) && !m.unmappedPersonPod(e):
-		return *e.Operator, e.Projects
-	default:
-		return m.mappedCredentialProjects(e)
+func (m *Machine) credentialProjects(principal SessionPrincipal, e enrollmentRow) (person string, projects []string) {
+	if principal.Person != "" {
+		return principal.Person, principal.Projects
 	}
-}
-
-// mappedCredentialProjects resolves the account's exchange mapping without treating the live
-// enrollment's operator or projects as the authenticated caller's identity.
-func (m *Machine) mappedCredentialProjects(e enrollmentRow) (person string, projects []string) {
 	switch {
 	case m.Exchange == nil || e.Subject == nil:
 		return "", nil
@@ -172,43 +164,34 @@ func (m *Machine) mappedCredentialProjects(e enrollmentRow) (person string, proj
 }
 
 // projectFacts resolves, on the pool and before any transaction, what Evaluate needs of Dispatch
-// for e asking for names under set: one state per distinct project tag among names
-// (projectaccess.Access.States: present, private or public; Missing, missing), and the projects
-// the credential names that its person may still see, of those tags alone, since Evaluate reads
-// the credential's list for a tagged private secret and for nothing else. Where a requested name
-// carries a project-channels tag, the states of the credential's own named projects are resolved
-// too, because that rule reads them whatever project the secret belongs to
-// (policy.Requester.ListsPrivate). A request holding neither tag asks Dispatch nothing at all. A
-// failure to ask is ErrProjectAccessUnavailable.
+// for e asking for names under set, e read as the policy reads it (principalOf): projectFactsFor.
+func (m *Machine) projectFacts(ctx context.Context, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
+	return m.projectFactsFor(ctx, m.principalOf(e), e, names, set)
+}
+
+// projectFactsFor resolves, on the pool and before any transaction, what Evaluate needs of
+// Dispatch for principal, enrollment e as the policy reads it, asking for names under set: one
+// state per distinct project tag among names (projectaccess.Access.States: present, private or
+// public; Missing, missing), and the projects the credential names (credentialProjects) that its
+// person may still see, of those tags alone, since Evaluate reads the credential's list for a
+// tagged private secret and for nothing else. Where a requested name carries a project-channels
+// tag, the states of the credential's own named projects are resolved too, because that rule reads
+// them whatever project the secret belongs to (policy.Requester.ListsPrivate). A request holding
+// neither tag asks Dispatch nothing at all. A failure to ask is ErrProjectAccessUnavailable.
+// Create reads it for the principal the authentication adapter proved, and every other caller
+// through projectFacts.
 //
-// Every answer the facts rest on is younger than projectaccess.CacheTTL when projectFacts returns
-// (atDecision), and the caller decides on them then: a release (checkRelease) reads the
+// Every answer the facts rest on is younger than projectaccess.CacheTTL when projectFactsFor
+// returns (atDecision), and the caller decides on them then: a release (checkRelease) reads the
 // requester's own rows first and evaluates the names with nothing between, as JudgePolicy and the
 // airlock's connection check (airlockProjectRule) do. A request (Create) and a decision
 // (applyDecisionAttempt) evaluate the names again inside their transaction, where Dispatch is
 // never asked; they release no value, and every grant of a name these facts are read for is
 // checked again on facts of its own at each release (checkRelease's anyProjectTagged and
 // anyChannelLimited).
-func (m *Machine) projectFacts(ctx context.Context, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
-	return atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (projectFacts, time.Time, error) {
-		facts, err := m.collectProjectFacts(ctx, e, names, set)
-		return facts, facts.asked, err
-	})
-}
-
-// projectFactsFor resolves project authority for an authenticated request. A person's session or
-// pod uses the adapter's person and named projects. A credential acting for no person still uses
-// its account's exchange mapping, which is distinct from its enrollment's named projects.
 func (m *Machine) projectFactsFor(ctx context.Context, principal SessionPrincipal, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
-	var person string
-	var named []string
-	if principal.Person != "" {
-		person, named = principal.Person, principal.Projects
-	} else {
-		person, named = m.mappedCredentialProjects(e)
-	}
 	return atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (projectFacts, time.Time, error) {
-		facts, err := m.collectCredentialProjectFacts(ctx, person, named, names, set)
+		facts, err := m.collectProjectFactsFor(ctx, principal, e, names, set)
 		return facts, facts.asked, err
 	})
 }
@@ -217,12 +200,12 @@ func (m *Machine) projectFactsFor(ctx context.Context, principal SessionPrincipa
 // reads Dispatch further before it decides and so checks the age of everything it read at once
 // (atDecision): the approval's decision, the judge's project check and the listings.
 func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
-	person, named := m.credentialProjects(e)
-	return m.collectCredentialProjectFacts(ctx, person, named, names, set)
+	return m.collectProjectFactsFor(ctx, m.principalOf(e), e, names, set)
 }
 
-// collectCredentialProjectFacts asks Dispatch about the credential's resolved person and projects.
-func (m *Machine) collectCredentialProjectFacts(ctx context.Context, person string, named, names []string, set *policy.Set) (projectFacts, error) {
+// collectProjectFactsFor is projectFactsFor without the bound on its answers' age.
+func (m *Machine) collectProjectFactsFor(ctx context.Context, principal SessionPrincipal, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
+	person, named := m.credentialProjects(principal, e)
 	tagged := taggedProjects(set, names)
 	limited := anyChannelLimited(set, names)
 	// A project-channels name read by a credential that names no project is unlimited, and so is
@@ -1018,7 +1001,7 @@ func (m *Machine) judgeMayDecide(ctx context.Context, states map[string]policy.P
 // a service's pod's enrollment row names no project of its own, and reading that column alone
 // showed a private project's pod requests to everyone.
 func (m *Machine) namedProjects(e enrollmentRow) []string {
-	_, named := m.credentialProjects(e)
+	_, named := m.credentialProjects(m.principalOf(e), e)
 	return named
 }
 
