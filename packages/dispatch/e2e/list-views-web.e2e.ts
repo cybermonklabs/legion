@@ -1,7 +1,8 @@
 /** @stack real browser lists follow listener, broker and Dispatch writes over the live socket;
  *  the browser clock exposes obsolete polling timers without waiting five wall-clock minutes */
-import type { LiveClientFrame, LiveServerFrame } from "@legion/contracts";
+import type { DeliveryLiveBody, LiveClientFrame, LiveServerFrame } from "@legion/contracts";
 
+import { listViewName } from "../web/src/api/live-socket";
 import { agentIn, writer } from "./agent-name";
 import { agentRow, boxSession, setLiveSessions } from "./agents";
 import {
@@ -11,9 +12,12 @@ import {
   createBroadcast,
   createIssue,
   createProject,
+  disconnectLiveSockets,
   mintAgentToken,
   patchIssue,
 } from "./api";
+import { insertMergedPR, seedDeliveryFixture } from "./delivery-seed";
+import type { FakePendingRequest } from "./fake-broker";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { inboxRow } from "./inbox-pane";
 import { sidebarInbox } from "./inbox-threads";
@@ -23,7 +27,9 @@ import {
   isListKind,
   LIST_KINDS,
   LIST_ROUTES,
+  type ListView,
   listFrames,
+  pageErrors,
   quietFor,
   reportedListViews,
 } from "./list-views";
@@ -34,7 +40,7 @@ import { commentField, openRefPicker } from "./ref-picker";
 import { setHidden } from "./shell";
 import { type BrowserContext, expect, type Page, test, type WebSocketRoute } from "./test";
 import { asUser } from "./users";
-import { recordWireReads, type WireReads } from "./wire-reads";
+import { AGENTS, CREDENTIALS, INBOX, recordWireReads, STATES, type WireReads } from "./wire-reads";
 
 const LOAD_MS = 30_000;
 const AGENTS_MS = 10_000;
@@ -77,6 +83,22 @@ async function seedPage() {
   );
   await setLiveSessions([initial]);
   return issue;
+}
+
+/** The credential request the fake broker lists for alice, asked now. */
+function webRequest(): FakePendingRequest {
+  return {
+    approve_url: "https://secrets.internal.example/approve/web-request",
+    approver: "alice",
+    dispatch_scopes: null,
+    identifiers: ["WEB_LIST_KEY"],
+    kind: "agent_secret",
+    reason: "",
+    record_id: "web-request",
+    requested_at: new Date().toISOString(),
+    session: { enrollment: null, request: null },
+    state: "pending",
+  };
 }
 
 /** Attaches before navigation, including to every page of a context in the multi-page row. */
@@ -348,20 +370,7 @@ test("web: every drawn list, pane count, claim, ask, credential and sidebar coun
     }
 
     const requested = Date.now();
-    await setPendingCredentialRequests([
-      {
-        approve_url: "https://secrets.internal.example/approve/web-request",
-        approver: "alice",
-        dispatch_scopes: null,
-        identifiers: ["WEB_LIST_KEY"],
-        kind: "agent_secret",
-        reason: "",
-        record_id: "web-request",
-        requested_at: new Date().toISOString(),
-        session: { enrollment: null, request: null },
-        state: "pending",
-      },
-    ]);
+    await setPendingCredentialRequests([webRequest()]);
     await expect(inbox.page.getByRole("region", { name: "Credential requests" })).toContainText(
       "WEB_LIST_KEY",
       { timeout: Math.max(1, BROKER_MS - (Date.now() - requested)) }
@@ -646,86 +655,301 @@ test("web: hiding releases every list view after 15 seconds and showing resumes 
   }
 });
 
-// SLOW(>=2s): a routed socket refuses the scoped subscribe on every connection, and 60 s of
-// retry/backoff timers run on page.clock after the one HTTP fallback.
-test("web: an older server's scoped agents refusal reads states once, not again in 60 seconds", async ({
+/** The route a page reads in place of a list view an older build refused: the view's fallback,
+ *  the states read for a scoped agents view and the agents list for a view of every session. */
+function routeOf(view: ListView): string {
+  if (view.kind === "agents") return "query" in view ? STATES : AGENTS;
+  return view.kind === "inbox" ? INBOX : CREDENTIALS;
+}
+
+/** The rows a list view's body holds, or undefined for a body of no list kind. */
+function listRows(body: DeliveryLiveBody | undefined): number | undefined {
+  if (body === undefined) return undefined;
+  if ("agents" in body) return body.agents.length;
+  if ("asks" in body) return body.asks.length;
+  return "pending" in body ? (body.pending?.length ?? 0) : undefined;
+}
+
+/** The line an Inbox list or a credential requests section draws while its list is not current. */
+const NOT_CURRENT = '[data-list-current="false"]';
+
+/** A page opened on an older build's socket: that socket, how many sockets the row's page had
+ *  opened before it, and how many requests it had sent before it. */
+interface RefusedPage {
+  readonly socket: WebSocketRoute;
+  readonly socketsFrom: number;
+  readonly readsFrom: number;
+}
+
+// SLOW(>=2s): three pages, each with its refused lists' route reads, 60 s of the page's timers on
+// page.clock and a stopped process's close; the Inbox tab also hides past its 15 s grace.
+test("web: an older build's list refusals on an issue page, the Inbox and the Delivery page read each list's route once, keep one socket open for 60 s, send no list again on it, and the next socket's snapshots make each list current", async ({
   browser,
 }) => {
-  test.setTimeout(45_000);
+  test.setTimeout(240_000);
   const issue = await seedPage();
+  await seedDeliveryFixture();
+  await setPendingCredentialRequests([webRequest()]);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.clock.install();
     const requests = requestsOf(page);
     const reads = await recordWireReads(page);
+    const frames = listFrames(page);
+    const errors = pageErrors(page);
     const sockets: RoutedSockets = { all: [], open: new Set() };
-    // The routed sockets this route has refused on, and how each closed first: by which side,
-    // with which code, and whether its refusal came before that close.
-    const refusedOn = new Set<WebSocketRoute>();
+    // Each frame the page sent and took on each routed socket, refusals included, the list views
+    // each socket refused by name, and which side closed each socket first, with what code. A
+    // socket opened while `olderBuild` holds is the older build's: it refuses every list view
+    // subscribed on it, as such a process does, and passes every other frame both ways.
+    const sent: { route: WebSocketRoute; frame: LiveClientFrame }[] = [];
+    const taken: { route: WebSocketRoute; frame: LiveServerFrame; text: string }[] = [];
+    const refused = new Map<WebSocketRoute, Map<string, ListView>>();
     const closes = new Map<
       WebSocketRoute,
-      { by: "page" | "dispatch"; code: number | undefined; afterRefusal: boolean }
+      { by: "page" | "dispatch"; code: number | undefined }
     >();
-    let refused = 0;
+    let olderBuild = true;
     await page.routeWebSocket(isLiveSocketUrl, (route) => {
+      const refusing = olderBuild;
+      const views = new Map<string, ListView>();
+      refused.set(route, views);
       const server = routeToDispatch(route, sockets, (by, code) =>
-        closes.set(route, { afterRefusal: refusedOn.has(route), by, code })
+        closes.set(route, { by, code })
       );
+      server.onMessage((message) => {
+        const text = String(message);
+        taken.push({ frame: JSON.parse(text) as LiveServerFrame, route, text });
+        route.send(message);
+      });
       route.onMessage((message) => {
         const frame = JSON.parse(String(message)) as LiveClientFrame;
-        if (frame.type === "subscribe" && frame.view.kind === "agents" && "query" in frame.view) {
-          refused += 1;
-          refusedOn.add(route);
-          route.send(
-            JSON.stringify({
-              code: "INVALID_FRAME",
-              message: "This build serves no scoped agents view",
-              sub: frame.sub,
-              type: "error",
-            })
-          );
+        sent.push({ frame, route });
+        if (refusing && frame.type === "subscribe" && isListKind(frame.view.kind)) {
+          const view = frame.view as ListView;
+          views.set(listViewName(view), view);
+          const text = JSON.stringify({
+            code: "INVALID_FRAME",
+            message: `This build serves no ${view.kind} view`,
+            sub: frame.sub,
+            type: "error",
+          });
+          taken.push({ frame: JSON.parse(text) as LiveServerFrame, route, text });
+          route.send(text);
         } else server.send(message);
       });
     });
-    await page.goto(`/issues/${issue.key}/conversation`);
+    const refusedOn = (socket: WebSocketRoute) =>
+      refused.get(socket) ?? new Map<string, ListView>();
+    const due = (socket: WebSocketRoute) => [...refusedOn(socket).values()].map(routeOf).sort();
+    const listReads = (from: number) =>
+      requests
+        .map((url, index) => ({ index, path: url.pathname }))
+        .slice(from)
+        .filter(({ path }) => LIST_ROUTES.test(path));
+    const listSubscribes = (socket: WebSocketRoute, from = 0) =>
+      sent
+        .slice(from)
+        .flatMap(({ frame, route }) =>
+          route === socket && frame.type === "subscribe" && isListKind(frame.view.kind)
+            ? [listViewName(frame.view as ListView)]
+            : []
+        );
+
+    /** Opens `path` on the older build's socket, and waits until `ready` holds and each list view
+     *  it refused there has read its route. */
+    const openRefused = async (path: string, ready: () => Promise<void>): Promise<RefusedPage> => {
+      olderBuild = true;
+      const readsFrom = requests.length;
+      const socketsFrom = sockets.all.length;
+      const opened = Date.now();
+      await page.goto(path);
+      await ready();
+      const socket = sockets.all[socketsFrom];
+      if (socket === undefined) throw new Error(`UNKNOWN: ${path} opened no live socket`);
+      await byDeadline(
+        `${path}: each list view the older build refused reads its route`,
+        opened,
+        LOAD_MS,
+        () => ({ read: listReads(readsFrom).map(({ path }) => path), want: due(socket) }),
+        ({ read, want }) => want.length > 0 && [...read].sort().join() === want.join()
+      );
+      return { readsFrom, socket, socketsFrom };
+    };
+
+    /** The 60 s after the refusals, on page.clock: the page's one socket stays open, no list route
+     *  is read again, and no list view is sent again on that socket. */
+    const quietMinute = async (path: string, { readsFrom, socket, socketsFrom }: RefusedPage) => {
+      await pauseClock(page);
+      await reads.settle(WINDOW_READS);
+      const windowStart = requests.length;
+      await runTimerWindow(page, reads, sockets, 60_000);
+      expect(sockets.all.length - socketsFrom, `${path}: the /ws/live sockets it opened`).toBe(1);
+      expect(closes.get(socket), `${path}: the close of its socket`).toBeUndefined();
+      expect(sockets.open.has(socket), `${path}: its socket is open`).toBe(true);
+      // A list view an older build refused reads its route once, and no timer reads it again.
+      expect(
+        listReads(readsFrom)
+          .map(({ path }) => path)
+          .sort(),
+        `${path}: its list route reads`
+      ).toEqual(due(socket));
+      expect(listReads(windowStart), `${path}: list route reads in the 60 s`).toEqual([]);
+      expect(listSubscribes(socket).sort(), `${path}: the list subscribes on its socket`).toEqual(
+        [...refusedOn(socket).keys()].sort()
+      );
+    };
+
+    /** The routed socket closes as a process does when it stops (1012), and the next one reaches
+     *  this build: each list view `socket` refused is subscribed on it, takes a snapshot, and the
+     *  page applies its newest frame. */
+    const nextSocket = async (path: string, { socket, socketsFrom }: RefusedPage) => {
+      await page.clock.resume();
+      olderBuild = false;
+      const stopped = Date.now();
+      await disconnectLiveSockets();
+      await byDeadline(
+        `${path}: each refused list view takes a snapshot on the next socket, applied by the page`,
+        stopped,
+        LOAD_MS,
+        async () => {
+          const reports = await reportedListViews(page);
+          return [...refusedOn(socket)].map(([name, view]) => {
+            const next = frames
+              .of(view.kind)
+              .filter((frame) => frame.at >= stopped && listViewName(frame.view) === name);
+            const last = next.at(-1);
+            return {
+              name,
+              opening: next[0]?.frame.type,
+              report: reports[name],
+              rows: listRows(last?.body),
+              seq:
+                last === undefined || last.frame.type === "error"
+                  ? undefined
+                  : Number(last.frame.seq),
+            };
+          });
+        },
+        (lists) =>
+          lists.every(
+            ({ opening, report, rows, seq }) =>
+              opening === "snapshot" &&
+              seq !== undefined &&
+              report?.seq === seq &&
+              report.rows === rows &&
+              report.projected === rows
+          )
+      );
+      expect(sockets.all.length - socketsFrom, `${path}: its socket and the next one`).toBe(2);
+      expect(closes.get(socket), `${path}: the close of its socket`).toEqual({
+        by: "dispatch",
+        code: 1012,
+      });
+    };
+
+    // The issue page: the drawn session's name reads its state as unknown while its scoped view is
+    // refused. The page draws no credential section, so no list line.
+    const issuePath = `/issues/${issue.key}/conversation`;
+    const name = page.locator(`[data-agent-name="${initial.session_id}"]`).first();
+    const onIssue = await openRefused(issuePath, () =>
+      expect(page.getByRole("form", { name: "Comment composer" })).toBeVisible()
+    );
+    expect(due(onIssue.socket), `${issuePath}: the states read among its route reads`).toContain(
+      STATES
+    );
+    await expect(name).toHaveAttribute("data-agent-state", "unknown");
+    await expect(page.locator(NOT_CURRENT)).toHaveCount(0);
+    await quietMinute(issuePath, onIssue);
+    await nextSocket(issuePath, onIssue);
+    await expect(name).toHaveAttribute("data-agent-state", "running");
+
+    // The Inbox page: the Inbox list and the credential requests section each draw the route's
+    // rows with their line, and the tab hides past its grace and shows.
+    const credentials = page.getByRole("region", { name: "Credential requests" });
+    const onInbox = await openRefused("/", () =>
+      expect(
+        page.locator("[data-inbox-row]").filter({ hasText: "Already open in the margin?" })
+      ).toBeVisible()
+    );
+    await expect(credentials).toContainText("WEB_LIST_KEY");
+    await expect(credentials.locator(NOT_CURRENT)).toHaveCount(1);
+    await expect(page.locator(NOT_CURRENT), "the Inbox list's line and the section's").toHaveCount(
+      2
+    );
+    await quietMinute("/", onInbox);
+    // One heartbeat before the hide, so the page's silence check keeps the socket while the hidden
+    // grace runs on page.clock.
+    for (const socket of sockets.open) socket.send(JSON.stringify({ type: "heartbeat" }));
+    await setHidden(page, true);
+    await page.clock.fastForward(20_000);
+    await page.clock.runFor(1);
+    const shownFrom = sent.length;
+    await setHidden(page, false);
+    await page.clock.runFor(1_000);
+    // The show sends what it sends from its visibilitychange handler or from a page timer the 1 s
+    // run fired, and the route hears each frame within a round trip of the protocol: 250 ms holds
+    // that several times over.
+    await quietFor(
+      "/: the shown tab sends no list view on the socket that refused it",
+      250,
+      () => listSubscribes(onInbox.socket, shownFrom),
+      (again) => again.length === 0
+    );
+    await nextSocket("/", onInbox);
+    await expect(page.locator(NOT_CURRENT)).toHaveCount(0);
+    await expect(credentials).toContainText("WEB_LIST_KEY");
+
+    // The Delivery page: its timeline, a view the older build serves, takes a merge within 5 s on
+    // the socket that refused the lists. The page draws no credential section, so no list line.
+    const onDelivery = await openRefused("/delivery?mode=list", () =>
+      expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible()
+    );
+    await expect(page.locator(NOT_CURRENT)).toHaveCount(0);
+    const timeline = sent.find(
+      ({ frame, route }) =>
+        route === onDelivery.socket && frame.type === "subscribe" && frame.view.kind === "timeline"
+    );
+    if (timeline?.frame.type !== "subscribe")
+      throw new Error("UNKNOWN: the Delivery page subscribed no timeline on its socket");
+    const sub = timeline.frame.sub;
+    const onSocket = () => taken.filter(({ route }) => route === onDelivery.socket);
     await byDeadline(
-      "UNKNOWN: the refusal's states fallback",
+      "the timeline takes its snapshot on the socket that refused the lists",
       Date.now(),
       LOAD_MS,
-      () => requests.filter((url) => url.pathname === "/api/v1/agents/states").length,
-      (count) => count === 1
+      () => onSocket().some(({ frame }) => frame.type === "snapshot" && frame.sub === sub),
+      Boolean
     );
-    atLeastOne(refused, "routed scoped agents refusals");
-    await pauseClock(page);
-    await reads.settle(WINDOW_READS);
-    const windowStart = requests.length;
-    await runTimerWindow(page, reads, sockets, 60_000);
-    // `refused` in web/src/api/live-socket.ts: each INVALID_FRAME refusal makes the page close its
-    // socket with 4000 and open another after the lost socket's backoff, and each new socket sends
-    // the refused view again, which this route refuses again. So every socket but the newest was
-    // let go by the page, with 4000, after its refusal; the newest may still be open, or waiting
-    // out its backoff after the same close.
-    const closed = sockets.all.map((route) => closes.get(route));
-    expect(
-      closed.length,
-      "each refusal closes its socket and the page opens another"
-    ).toBeGreaterThan(1);
-    const letGo = { afterRefusal: true, by: "page", code: 4000 };
-    expect(closed.slice(0, -1), "each socket before the newest").toEqual(
-      closed.slice(0, -1).map(() => letGo)
+    const title = "feat: a merge beside the refused lists";
+    const merged = Date.now();
+    await insertMergedPR(697, title);
+    await byDeadline(
+      "the merge reaches the Delivery timeline within 5 s",
+      merged,
+      INBOX_MS,
+      () =>
+        onSocket().some(
+          ({ frame, text }) =>
+            frame.type === "delta" && frame.sub === sub && text.includes("acme/widgets#697")
+        ),
+      Boolean
     );
-    if (closed.at(-1) !== undefined) expect(closed.at(-1), "the newest socket").toEqual(letGo);
-    expect(requests.filter((url) => url.pathname === "/api/v1/agents/states")).toHaveLength(1);
-    // An INVALID_FRAME shows an older build, so every other list view reads its route once.
-    const otherListReads = requests
-      .map((url, index) => ({ index, path: url.pathname }))
-      .filter(({ path }) => LIST_ROUTES.test(path) && path !== "/api/v1/agents/states");
-    expect(otherListReads.map(({ path }) => path)).toEqual(["/api/v1/credential-requests"]);
+    await expect(page.getByText(title, { exact: true })).toBeVisible({
+      timeout: Math.max(1, INBOX_MS - (Date.now() - merged)),
+    });
+    await quietMinute("/delivery", onDelivery);
+    await nextSocket("/delivery", onDelivery);
+
     expect(
-      otherListReads.filter(({ index }) => index >= windowStart),
-      "other list reads inside the 60 s window"
-    ).toEqual([]);
+      new Set(
+        [...refused.values()].flatMap((views) => [...views.values()].map(({ kind }) => kind))
+      ),
+      "the list kinds the three pages held"
+    ).toEqual(new Set(LIST_KINDS));
+    expect(frames.faults).toEqual([]);
+    expect(errors).toEqual([]);
   } finally {
     await context.close();
   }
