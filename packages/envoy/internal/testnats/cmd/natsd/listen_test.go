@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -161,52 +162,68 @@ func startNatsdWith(t *testing.T, env []string, args ...string) (*exec.Cmd, stri
 	return cmd, address
 }
 
-// natsInfo reports whether a NATS server answers at address with its INFO line within 2 s. It is
-// for the negative check alone: nothing listening refuses a dial at once, so the short span never
-// decides it. A positive check waits with requireNatsInfo.
-func natsInfo(address string) bool {
-	return natsInfoWithin(address, 2*time.Second) == nil
-}
-
 // natsInfoWithin dials address and reads its first line, each step bounded by span (none when
-// span is 0), and says why that line is not a NATS INFO line, or nil when it is.
-func natsInfoWithin(address string, span time.Duration) error {
+// span is 0), and returns the server_id that line names (natsServerID), or says why it names none.
+func natsInfoWithin(address string, span time.Duration) (string, error) {
 	dialer := net.Dialer{Timeout: span}
 	conn, err := dialer.Dial("tcp", address)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer conn.Close()
 	if span > 0 {
 		_ = conn.SetReadDeadline(time.Now().Add(span))
 	}
-	line, err := bufio.NewReader(conn).ReadString('\n')
-	if err != nil {
-		return fmt.Errorf("read: %w", err)
-	}
-	if !strings.HasPrefix(line, "INFO ") {
-		return fmt.Errorf("first line %q, not INFO", line)
-	}
-	return nil
+	return natsServerID(conn)
 }
 
-// requireNatsInfo waits for the NATS server at address to answer with its INFO line and fails the
-// test, naming why, when it does not. natsd writes INFO only once its accept loop runs, which a
-// loaded machine can hold well after natsd has logged its address, so the wait has no span of its
-// own: testwait.Receive bounds it by the binary's deadline.
-func requireNatsInfo(t *testing.T, address string) {
+// natsServerID reads the first line the server at the other end of conn writes, and returns the
+// server_id of that line's NATS INFO (`INFO {json}`), or says why that line is no NATS INFO line
+// naming one.
+func natsServerID(conn net.Conn) (string, error) {
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return "", fmt.Errorf("read: %w", err)
+	}
+	payload, ok := strings.CutPrefix(line, "INFO ")
+	if !ok {
+		return "", fmt.Errorf("first line %q, not INFO", line)
+	}
+	var info struct {
+		ServerID string `json:"server_id"`
+	}
+	if err := json.Unmarshal([]byte(payload), &info); err != nil {
+		return "", fmt.Errorf("INFO line %q: %w", line, err)
+	}
+	if info.ServerID == "" {
+		return "", fmt.Errorf("INFO line %q names no server_id", line)
+	}
+	return info.ServerID, nil
+}
+
+// requireNatsInfo waits for the NATS server at address to answer with its INFO line, fails the
+// test, naming why, when it does not, and returns the server_id that line names. natsd writes INFO
+// only once its accept loop runs, which a loaded machine can hold well after natsd has logged its
+// address, so the wait has no span of its own: testwait.Returns, which waits with testwait.Receive,
+// bounds it by the binary's deadline.
+func requireNatsInfo(t *testing.T, address string) string {
 	t.Helper()
-	answered := make(chan error, 1)
-	go func() { answered <- natsInfoWithin(address, 0) }()
-	require.NoError(t, testwait.Receive(t, fmt.Sprintf("a NATS INFO line from %s", address), answered),
-		"the address natsd named, %s, does not answer", address)
+	var id string
+	var err error
+	testwait.Returns(t, fmt.Sprintf("a NATS INFO line from %s", address), func() {
+		id, err = natsInfoWithin(address, 0)
+	})
+	require.NoError(t, err, "the address natsd named, %s, does not answer", address)
+	return id
 }
 
 // Given no -a, natsd listens on a loopback address of its own, claimed for its process while it
 // runs, and names that address on the line a script reads its port from. A client that dials
-// 127.0.0.1 at the same port reaches no server: the stray client of another stack, which dials the
-// address its own server had, is out of its reach. Its control: the address the log names answers
-// with the server's INFO.
+// 127.0.0.1 at the same port does not reach natsd: the stray client of another stack, which dials
+// the address its own server had, is out of its reach. That is a fact the client is given, not a
+// silence it waits out: its dial is refused, or the server that answers there is another one,
+// whose first line is no INFO naming natsd's server_id, since natsd writes that INFO first. Its
+// control: the address the log names answers with natsd's own INFO, which names natsd's server_id.
 func TestNatsdListensOnALoopbackAddressOfItsOwnAndNamesIt(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux brings up every address of 127.0.0.0/8; elsewhere natsd listens on 127.0.0.1")
@@ -218,8 +235,26 @@ func TestNatsdListensOnALoopbackAddressOfItsOwnAndNamesIt(t *testing.T) {
 	require.NotNil(t, ip, "natsd named %q, no IP address", host)
 	require.True(t, ip.IsLoopback(), "natsd listens on %s, no loopback address", host)
 	require.NotEqual(t, "127.0.0.1", host, "natsd still listens on 127.0.0.1")
-	requireNatsInfo(t, address)
-	require.False(t, natsInfo(net.JoinHostPort("127.0.0.1", port)), "127.0.0.1:%s reaches natsd", port)
+	id := requireNatsInfo(t, address)
+	stray := net.JoinHostPort("127.0.0.1", port)
+	var strayID string
+	var dialErr, lineErr error
+	testwait.Returns(t, fmt.Sprintf("%s to refuse a dial or write its first line", stray), func() {
+		conn, err := net.Dial("tcp", stray)
+		if err != nil {
+			dialErr = err
+			return
+		}
+		defer conn.Close()
+		strayID, lineErr = natsServerID(conn)
+	})
+	// A first line that is no INFO naming a server_id, or a read that ended with no line (EOF, a
+	// reset), is another server's: such a server holding 127.0.0.1 at this port fails nothing.
+	if dialErr != nil {
+		require.ErrorIs(t, dialErr, syscall.ECONNREFUSED, "the dial of %s neither connects nor is refused", stray)
+	} else if lineErr == nil {
+		require.NotEqual(t, id, strayID, "the dial of %s reaches this natsd (server_id %s)", stray, id)
+	}
 
 	claim := filepath.Join(testport.ClaimDir(), host)
 	raw, err := os.ReadFile(claim)
