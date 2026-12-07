@@ -15,7 +15,8 @@ import { withDomGlobals } from "./paste";
  * The keydown each chord `press` sends, as a browser reports it. A browser reports Shift+Z as key
  * "Z" with key code 90; prosemirror-keymap finds "Mod-Shift-z" through the key code. With Caps
  * Lock on it reports Shift+Z as key "z": prosemirror-keymap finds "Mod-Shift-z" by that name, and
- * then "Mod-z" where that binding declines the key.
+ * then "Mod-z" where that binding declines the key. An arrow keeps its key name with Shift held,
+ * as prosemirror-tables' keymap reads it ("Shift-ArrowDown").
  */
 const KEYS = {
   "Mod-z": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: false },
@@ -26,15 +27,23 @@ const KEYS = {
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
   Tab: { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: false },
   "Shift-Tab": { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: true },
+  ArrowDown: { key: "ArrowDown", keyCode: 40, ctrlKey: false, shiftKey: false },
+  "Shift-ArrowDown": { key: "ArrowDown", keyCode: 40, ctrlKey: false, shiftKey: true },
+  ArrowUp: { key: "ArrowUp", keyCode: 38, ctrlKey: false, shiftKey: false },
+  "Shift-ArrowUp": { key: "ArrowUp", keyCode: 38, ctrlKey: false, shiftKey: true },
+  "Shift-ArrowRight": { key: "ArrowRight", keyCode: 39, ctrlKey: false, shiftKey: true },
 } as const;
 
 /**
  * Offers a keydown of `key`, with the modifiers and key code `held` gives, to `view` as
  * ProseMirror's own keydown listener does: to every `handleDOMEvents` keydown handler, shared or
  * local undo's among them, and where none takes it or prevents it and the view is editable, to
- * every plugin's `handleKeyDown` in order. A key a keymap takes is prevented. happy-dom does not
- * deliver a synthetic keydown to that listener, so the harness makes the calls itself. True where
- * a handler or a keymap took the key.
+ * every plugin's `handleKeyDown` in order (the editor's tableKeyboardPlugin takes Backspace there
+ * first: on a row selection it deletes the selected rows). A key a keymap takes is prevented.
+ * happy-dom does not deliver a synthetic keydown to that listener, so the harness makes the calls
+ * itself. The task checkboxes' and the link card's keydown handlers ask whether the event is a
+ * `KeyboardEvent`, a global a browser has and Bun does not, so for the press that global is the
+ * window's. True where a handler or a keymap took the key.
  */
 export function press(view: EditorView, key: string, held: KeyboardEventInit): boolean {
   const event = new window.KeyboardEvent("keydown", {
@@ -43,17 +52,19 @@ export function press(view: EditorView, key: string, held: KeyboardEventInit): b
     key,
     ...held,
   });
-  if (
-    view.someProp(
-      "handleDOMEvents",
-      (handlers) => handlers.keydown?.(view, event) || event.defaultPrevented
+  return withDomGlobals(["KeyboardEvent"], () => {
+    if (
+      view.someProp(
+        "handleDOMEvents",
+        (handlers) => handlers.keydown?.(view, event) || event.defaultPrevented
+      )
     )
-  )
-    return true;
-  if (!view.editable) return false;
-  const taken = view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
-  if (taken) event.preventDefault();
-  return taken === true;
+      return true;
+    if (!view.editable) return false;
+    const taken = view.someProp("handleKeyDown", (handleKeyDown) => handleKeyDown(view, event));
+    if (taken) event.preventDefault();
+    return taken === true;
+  });
 }
 
 export function keyEvent(chord: keyof typeof KEYS): KeyboardEvent {
@@ -88,10 +99,10 @@ export function typeText(view: EditorView, text: string): void {
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
-  /** Presses Mod-z (undo), Mod-Shift-z or Mod-y (redo), or a bare Backspace or Enter, in the
-   *  editor, as a reader does (`press`): an editor with shared undo answers Undo and Redo through
-   *  Yjs first (`withSharedUndoKeys`), and one with local undo through ProseMirror history first
-   *  (`withLocalUndoKeys`). */
+  /** Presses a chord of `KEYS` in the editor as a reader does (`press`): each
+   *  `handleDOMEvents.keydown`, then `handleKeyDown`. An editor with shared undo answers Undo and
+   *  Redo through Yjs first (`withSharedUndoKeys`), and one with local undo through ProseMirror
+   *  history first (`withLocalUndoKeys`). */
   press(chord: keyof typeof KEYS): void;
   depths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;
@@ -100,20 +111,25 @@ export interface MarksEditor {
 /**
  * Runs `run` against the editor `createProofEditor` builds - Milkdown's presets, the collab
  * binding with both undo managers, and every plugin of the stack - in happy-dom, configured as
- * Dispatch's margin configures it, over a Y.Doc seeded with `markdown` (parsed with
- * `options.blockSchema` when given); `options` adds to or overrides that configuration (an
- * `onMarkAction`, `access`, a `blockSchema`). The real stack matters:
- * plugins such as commonmark's hard-break mark cleaner append transactions after a mark write, and
- * only the whole stack shows what reaches each undo manager.
+ * Dispatch's margin configures it, over `seed`: a string is parsed (with `options.blockSchema`
+ * when given) into a new Y.Doc, and a Y.Doc is used as its caller seeded it. `options` adds to or
+ * overrides that configuration (an `onMarkAction`, `access`, a `blockSchema`). The real stack
+ * matters: plugins such as commonmark's hard-break mark cleaner append transactions after a mark
+ * write, and only the whole stack shows what reaches each undo manager.
  */
 export async function withMarksEditor(
-  markdown: string,
+  seed: string | Y.Doc,
   run: (editor: MarksEditor) => void | Promise<void>,
-  options: Partial<CreateProofEditorOptions> = {}
+  options: Partial<Omit<CreateProofEditorOptions, "ydoc">> = {}
 ): Promise<void> {
-  const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
-  const ydoc = new Y.Doc();
-  prosemirrorToYXmlFragment(parseMarkdown(markdown), ydoc.getXmlFragment("prosemirror"));
+  let ydoc: Y.Doc;
+  if (typeof seed === "string") {
+    ydoc = new Y.Doc();
+    const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
+    prosemirrorToYXmlFragment(parseMarkdown(seed), ydoc.getXmlFragment("prosemirror"));
+  } else {
+    ydoc = seed;
+  }
   await withDomWindow(async (window) => {
     const root = window.document.body.appendChild(window.document.createElement("div"));
     const handle = await createProofEditor(root as unknown as HTMLElement, {
