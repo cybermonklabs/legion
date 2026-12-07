@@ -14,7 +14,8 @@ import (
 type bootConfig struct {
 	DatabaseURL string
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
-	// token, the first the current one.
+	// token, the first the current one. Nil when the setting is unset or empty: the API then
+	// accepts no shared agent token.
 	AgentTokens *auth.SharedAgentTokens
 	// ProjectOwnerFallback is DISPATCH_PROJECT_OWNER_FALLBACK, a lowercase email: the full member
 	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
