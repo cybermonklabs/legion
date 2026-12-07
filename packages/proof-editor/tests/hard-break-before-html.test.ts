@@ -32,8 +32,10 @@
  * writes (`TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine`, in
  * packages/envoy/internal/dispatch/pmdoc), or to the writing that test gives for them where they
  * spell the row otherwise than Go (a soft line break, a line feed in text, a later line of the
- * HTML, a delimiter row after HTML four spaces in), and the headless engine to reading each
- * writing back as Go's reader does.
+ * HTML, a delimiter row after HTML four spaces in), the headless engine to reading each writing
+ * back as that test gives, and each writer's second writing of a value holding a line feed to its
+ * first, but for a value no text keeps in the paragraph, whose rows hold only each writer's
+ * writing.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -212,6 +214,66 @@ for (const [mark, html, written] of markedRows) {
   });
 }
 
+/** Each row: what stands before the HTML `<span a="` + `|-|-|` + `c">` on its line, the HTML the
+ *  engine reads back, and what both writers write. The line the HTML starts on is the head row of
+ *  the delimiter row under it, text before the HTML and the marks around that text included, so
+ *  the delimiter row goes four columns in where that line holds two cells and stays where it
+ *  holds one. */
+const headRowRows: readonly (readonly [
+  before: readonly DocumentJSON[],
+  read: string,
+  written: string,
+])[] = [
+  [[{ type: "text", text: "a|b " }], '<span a="\n |-|-|\nc">', 'a|b <span a="\n    |-|-|\nc">\n'],
+  [[{ type: "text", text: "a " }], '<span a="\n|-|-|\nc">', 'a <span a="\n|-|-|\nc">\n'],
+  [
+    [
+      { type: "text", text: "x" },
+      { type: "text", text: "a|b", marks: [{ type: "emphasis" }] },
+      { type: "text", text: " " },
+    ],
+    '<span a="\n |-|-|\nc">',
+    'x*a|b* <span a="\n    |-|-|\nc">\n',
+  ],
+];
+
+for (const [before, read, written] of headRowRows) {
+  test(`both writers judge a delimiter row in HTML after ${JSON.stringify(written.split("<")[0])} on its first line`, async () => {
+    const engine = await createHeadlessProof();
+    const tree: DocumentJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [...before, { type: "html", attrs: { value: '<span a="\n|-|-|\nc">' } }],
+        },
+      ],
+    };
+
+    // The headless engine's writer, then the live editor's, given the tree in a transaction of its
+    // own, as above.
+    expect(engine.serializeMarkdown(documentFromJSON(engine.schema, tree))).toBe(written);
+    let live: string | undefined;
+    await withMarksEditor(
+      "",
+      ({ handle, view }) => {
+        const { state } = view;
+        const content = documentFromJSON(state.schema, tree).content;
+        view.dispatch(state.tr.replaceWith(0, state.doc.content.size, content));
+        live = handle.getMarkdown();
+      },
+      { proofMarks: false }
+    );
+    expect(live).toBe(written);
+
+    expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
+      withoutBlockIds(
+        documentFromJSON(engine.schema, withHtml(tree, read)).toJSON() as DocumentJSON
+      )
+    );
+  });
+}
+
 /** Inline nodes of the grid, as Go's test writes them. */
 type GridNodes = readonly DocumentJSON[];
 
@@ -223,8 +285,12 @@ type GridNodes = readonly DocumentJSON[];
  *  and ending (an index of `endings`), which follow the break there to make a row's tree, with
  *  Go's writing of that tree in each container, in the order of `containers`, and this package's
  *  writers' where they write it otherwise in one of them (`editor`, with Go's `-` for a bullet
- *  list's `*`). `engineHTML` requires exactly one retained space on an interrupting continuation
- *  line, including when that space was already in the input value. */
+ *  list's `*`). `engineHTML` is the HTML the engine reads Go's writing back as where that is not
+ *  the value's, and `editorEngineHTML` the one it reads this package's writers' back as where that
+ *  is not `engineHTML`'s, each once for every container or one in each (`GridHTML`): a later
+ *  line the writer wrote without its leading whitespace reads without it, and one it wrote four
+ *  columns in reads with one space. `asHeld` marks a value a later line of which no text keeps in
+ *  the paragraph, whose rows hold only each writer's writing. */
 type Grid = {
   readonly containers: readonly { readonly name: string; readonly tree: DocumentJSON }[];
   readonly html: DocumentJSON;
@@ -236,16 +302,21 @@ type Grid = {
   }[];
   readonly values: readonly {
     readonly html: string;
-    readonly engineHTML?: string;
     readonly ending?: number;
     readonly markdown: readonly string[];
     readonly editor?: readonly string[];
+    readonly engineHTML?: GridHTML;
+    readonly editorEngineHTML?: GridHTML;
+    readonly asHeld?: true;
   }[];
 };
 
+/** An HTML value of the grid, once for every container or one in each, in their order. */
+type GridHTML = string | readonly string[];
+
 /** A row: its name, container, input tree, each writer's bytes and their engine readings.
  *  Fixed-point rows exclude soft breaks and text line feeds, whose spellings differ for reasons
- *  unrelated to HTML. */
+ *  unrelated to HTML, and values no text holds (`asHeld`), which no reader reads back. */
 type GridRow = {
   readonly name: string;
   readonly bulleted: boolean;
@@ -255,6 +326,7 @@ type GridRow = {
   readonly editor: string;
   readonly editorRead: DocumentJSON;
   readonly fixedPoint: boolean;
+  readonly asHeld: boolean;
 };
 
 /** `node` with `after` following the content of its first paragraph, which each container's first
@@ -284,14 +356,25 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
   const ending = gridEndings[value.ending ?? 0];
   if (ending === undefined) throw new Error(`the grid holds no ending ${value.ending}`);
   const html = { ...gridHtml, attrs: { ...gridHtml.attrs, value: value.html } };
-  const engineHtml = { ...html, attrs: { ...html.attrs, value: value.engineHTML ?? value.html } };
-  const withValue = (nodes: GridNodes, reading = false): GridNodes =>
-    nodes.map((node) => (node.type === "html" ? (reading ? engineHtml : html) : node));
+  const withValue = (nodes: GridNodes, reading = html): GridNodes =>
+    nodes.map((node) => (node.type === "html" ? reading : node));
   const after = withValue(ending.after);
-  const read = withValue(ending.read ?? ending.after, true);
-  const editorRead = ending.editorRead === undefined ? read : withValue(ending.editorRead, true);
   return gridContainers.map((container, index) => {
     const markdown = value.markdown[index] ?? "";
+    const engine =
+      (typeof value.engineHTML === "string" ? value.engineHTML : value.engineHTML?.[index]) ??
+      value.html;
+    const editorEngine =
+      (typeof value.editorEngineHTML === "string"
+        ? value.editorEngineHTML
+        : value.editorEngineHTML?.[index]) ?? engine;
+    const engineHtml = { ...html, attrs: { ...html.attrs, value: engine } };
+    const editorEngineHtml = { ...html, attrs: { ...html.attrs, value: editorEngine } };
+    const read = withValue(ending.read ?? ending.after, engineHtml);
+    const editorRead = withValue(
+      ending.editorRead ?? ending.read ?? ending.after,
+      editorEngineHtml
+    );
     return {
       name: `${JSON.stringify(value.html)} ${ending.name === "" ? "" : `${ending.name} `}${container.name}`,
       bulleted: container.name === "in a bullet list item",
@@ -299,8 +382,10 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
       markdown,
       read: withAfter(container.tree, [engineHtml, ...read]),
       editor: value.editor?.[index] ?? markdown,
-      editorRead: withAfter(container.tree, [engineHtml, ...editorRead]),
-      fixedPoint: value.html.includes("\n") && ![3, 4].includes(value.ending ?? 0),
+      editorRead: withAfter(container.tree, [editorEngineHtml, ...editorRead]),
+      fixedPoint:
+        value.html.includes("\n") && ![3, 4].includes(value.ending ?? 0) && value.asHeld !== true,
+      asHeld: value.asHeld === true,
     };
   });
 });
@@ -374,11 +459,11 @@ describe("Go's grid", () => {
             }
           }
         }
-        // Go's writing, and this package's writers' where it is otherwise.
-        const readings: (readonly [markdown: string, want: DocumentJSON])[] = [
-          [row.markdown, row.read],
-        ];
-        if (row.editor !== row.markdown) readings.push([written, row.editorRead]);
+        // Go's writing, and this package's writers' where it is otherwise: none of a value no text
+        // holds, which no reader reads back.
+        const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
+        if (!row.asHeld) readings.push([row.markdown, row.read]);
+        if (!row.asHeld && row.editor !== row.markdown) readings.push([written, row.editorRead]);
         for (const [markdown, want] of readings) {
           const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
           const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;

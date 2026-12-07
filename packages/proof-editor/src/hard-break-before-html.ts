@@ -22,9 +22,13 @@
  * text. HTML on which neither reader opens one, such as `<i>`, stands at the start of its line. A
  * list item or a quote puts its own prefix before the line, as before any line it holds.
  *
- * Later lines of an HTML value also stay in the paragraph: a paragraph-interrupting start goes
- * four columns past its content. micromark retains one of those spaces inside the HTML value.
- * That returned space counts toward four on the next write, so repeated saves keep the bytes.
+ * Each later line of an HTML value is judged after the line above it as written, as the Go
+ * renderer judges it (`writeInlineHTML` in render_inline.go): without its leading whitespace, it
+ * stays where it changes nothing, and goes four columns past the paragraph's content, four in all,
+ * where it would end the paragraph or make a heading or a table of the lines above. micromark keeps
+ * one of those spaces inside the HTML value, which the next write counts toward the four, so
+ * repeated saves keep the bytes. A line no text keeps in the paragraph is written as the value
+ * holds it.
  *
  * Text that ends in a backslash right before a break is written with that backslash escaped
  * (`x\\`), and the default's break after it makes `x\\\` and a line ending: the browser's reader
@@ -171,44 +175,189 @@ function firstLineEnds(
   );
 }
 
-/** micromark-core-commonmark's paragraph-interrupting starts on a later HTML value line:
- *  block quotes, ATX headings (one to six hashes), nonempty list items (only 1 interrupts for
- *  ordered lists), fences (no backtick in a backtick fence's info or meta), thematic breaks and
- *  setext underlines. HTML starts use the same rule as the value's first line. Each construct
- *  allows up to three leading spaces; four columns keep it in the paragraph. */
-function laterLineInterruptsParagraph(line: string): boolean {
-  const content = line.replace(/^ {0,3}/, "");
-  return (
-    /^(?:>|#{1,6}(?:[\t ]|$)|(?:[-+*]|1[.)])[\t ]+\S)/.test(content) ||
-    /^`{3,}[^`]*$/.test(content) ||
-    /^~{3,}/.test(content) ||
-    /^(?:=+|-+)[\t ]*$/.test(content) ||
-    /^(?:(?:\*[\t ]*){3,}|(?:_[\t ]*){3,}|(?:-[\t ]*){3,})$/.test(content) ||
-    interruptsParagraph(content, true)
-  );
+/** A typed block's opening line, which Go's reader refuses on a paragraph's later line however far
+ *  in it stands (`paragraphTypedOpening` in packages/envoy/internal/dispatch/pmdoc/directive.go). */
+const TYPED_OPENING = /^:::[A-Za-z0-9_-]+\{[^\u2028\u2029]*\}$/;
+
+/** Whether Go's reader refuses `line`, a later line of a paragraph without its leading spaces and
+ *  tabs, at every indentation (`paragraphDirectiveReason` in pmdoc's directive.go): a typed block's
+ *  opening, and, where no quote's marker opens the line (`quoted`), as the browser's reader reads
+ *  it from the line's start, a line opening with three colons but `:::` alone or such an opening,
+ *  a leaf directive and a text directive. */
+function refusedAtEveryIndentation(line: string, quoted: boolean): boolean {
+  if (TYPED_OPENING.test(line)) return true;
+  if (quoted) return false;
+  const read = line.trimStart();
+  if (read.startsWith(":::")) return read !== ":::" && !TYPED_OPENING.test(read);
+  return /^::[A-Za-z0-9_-]/.test(read) || (/^:[A-Za-z0-9_-]/.test(read) && read.includes("{"));
 }
 
-/** remark-stringify `html` handler: four spaces before each later value line that interrupts
- *  the paragraph, and, after a hard break that left its line ending to it (`breaksLineBeforeHtml`),
- *  the line ending first and four spaces before a value that would open a block of HTML there.
- *  That first line's choice can turn on what follows it (`firstLineEnds`). */
+/** The columns the spaces and tabs opening `line` take, a tab reaching the next multiple of four. */
+function indentColumns(line: string): number {
+  let columns = 0;
+  for (const char of line) {
+    if (char === " ") columns++;
+    else if (char === "\t") columns += 4 - (columns % 4);
+    else break;
+  }
+  return columns;
+}
+
+/** Whether an odd run of backslashes stands right before `line[index]`, which escapes it. */
+function escapedAt(line: string, index: number): boolean {
+  let backslashes = 0;
+  while (line[index - backslashes - 1] === "\\") backslashes++;
+  return backslashes % 2 === 1;
+}
+
+/** How many cells micromark's GFM table reads in `line` as a table's head row: one opens at the
+ *  row's first character but a `|`, and after each `|` no odd run of backslashes escapes where more
+ *  than spaces and tabs follow it; none four columns in, where no head row stands (`headerCells` and
+ *  `findTableRows` in pmdoc's table.go). */
+function headRowCells(line: string): number {
+  if (indentColumns(line) > 3) return 0;
+  const row = line.replace(/^[\t ]+|[\t ]+$/g, "");
+  let cells = 0;
+  let open = row.length > 0 && !row.startsWith("|");
+  for (let index = 0; index < row.length; index++) {
+    const char = row[index];
+    if (char === " " || char === "\t") continue;
+    if (open) {
+      cells++;
+      open = false;
+    }
+    if (char === "|" && !escapedAt(row, index)) open = true;
+  }
+  return cells;
+}
+
+/** How many columns `line` holds read as a table's delimiter row, or 0 where it reads as none:
+ *  cells of hyphens with a colon at either end or both and spaces or tabs around them, between
+ *  pipes, the first and last optional, and no line of hyphens alone (`tableDelimiterWidth` in
+ *  pmdoc's table.go). */
+function delimiterRowWidth(line: string): number {
+  if (indentColumns(line) > 3 || !/^[\t |:-]*$/.test(line) || /^-*$/.test(line)) return 0;
+  const cells = line.split("|");
+  if (cells[0]?.trim() === "") cells.shift();
+  if (cells.at(-1)?.trim() === "") cells.pop();
+  return cells.length > 0 && cells.every((cell) => /^[\t ]*:?-+:?[\t ]*$/.test(cell))
+    ? cells.length
+    : 0;
+}
+
+/** Whether `line`, a later line of an HTML value without its leading whitespace, behind its
+ *  containers' prefix with no indentation, ends the paragraph or makes a heading or a table of the
+ *  lines above, as micromark-core-commonmark and its GFM table read it after the line above it as
+ *  written (`above`): a block quote, an ATX heading (one to six hashes), a nonempty list item (an
+ *  ordered one only at 1), a fence (no backtick in a backtick fence's info or meta), a thematic
+ *  break, a setext underline, a start of HTML as on the value's first line, and a delimiter row
+ *  under a head row of as many cells. `above` gives undefined where the handler is not shown all of
+ *  that line (`lineBefore`): a delimiter row then takes the four columns, which keep it in the
+ *  paragraph whatever stands above it. */
+function changesParagraph(line: string, above: () => string | undefined): boolean {
+  if (
+    /^(?:>|#{1,6}(?:[\t ]|$)|(?:[-+*]|1[.)])[\t ]+\S)/.test(line) ||
+    /^`{3,}[^`]*$/.test(line) ||
+    /^~{3,}/.test(line) ||
+    /^(?:=+|-+)[\t ]*$/.test(line) ||
+    /^(?:(?:\*[\t ]*){3,}|(?:_[\t ]*){3,}|(?:-[\t ]*){3,})$/.test(line) ||
+    interruptsParagraph(line, true)
+  ) {
+    return true;
+  }
+  const width = delimiterRowWidth(line);
+  if (width === 0) return false;
+  const head = above();
+  return head === undefined || headRowCells(head) === width;
+}
+
+/** Each html node's writing, by the writer's state, which a writing of its siblings again reads. */
+const htmlWritten = new WeakMap<State, WeakMap<Html, string>>();
+
+/** The markdown written before `parent`'s child at `index` on that child's line, whose writing
+ *  opens with `after`, or undefined where the handler is not shown all of it: where the line opens
+ *  before `parent`, as before inline HTML that a mark around it holds after other text on its line.
+ *  The tracker gives the line's length there, past its containers' prefix (`info.now` and
+ *  `info.lineShift`); the children before the child are written again, twice as many each time,
+ *  until they write that much, with a line ending right before the child a space, as
+ *  `containerPhrasing` writes it before HTML. */
+function lineBefore(
+  parent: Parent,
+  index: number,
+  state: State,
+  info: Info,
+  after: string
+): string | undefined {
+  const length = info.now.column - 1 - info.lineShift;
+  if (length <= 0) return "";
+  for (let count = 1; ; count *= 2) {
+    const start = Math.max(0, index - count);
+    const siblings = { ...parent, children: parent.children.slice(start, index) } as Parent;
+    const written = state
+      .containerPhrasing(siblings, { ...info, before: "\n", after })
+      .replace(/(?:\r?\n|\r)$/, " ");
+    if (written.length >= length) return written.slice(-length);
+    if (start === 0) return undefined;
+  }
+}
+
+/** remark-stringify `html` handler. After a hard break that left its line ending to it
+ *  (`breaksLineBeforeHtml`), it writes the line ending first, and four spaces before a value that
+ *  would open a block of HTML there, a choice that can turn on what follows its first line
+ *  (`firstLineEnds`). In phrasing, each later line of the value is judged after the line above it
+ *  as written: the line the HTML starts on (`lineBefore`), then each later line. A line of
+ *  whitespace alone, a line Go's reader refuses at every indentation
+ *  (`refusedAtEveryIndentation`) and every line after either are written as the value holds them:
+ *  no text keeps such a value in the paragraph. Any other line loses its leading whitespace, and
+ *  goes four columns past the paragraph's content where it would end the paragraph or make a
+ *  heading or a table of the lines above (`changesParagraph`): four in all, so the one space the
+ *  browser's reader keeps of them, which takes at most three off, writes back as the same four.
+ *  Each container puts its prefix before the line, as before any line it holds. */
 function htmlAfterBreakHandler(
   node: Html,
   parent: Parent | undefined,
   state: State,
   info: Info
 ): string {
-  const value = defaultHandlers.html(node).replace(/\n([^\n]*)/g, (_, line: string) => {
-    if (!laterLineInterruptsParagraph(line)) return `\n${line}`;
-    const padding =
-      line.startsWith(" ") && !line.startsWith("  ") ? PAST_ANY_BLOCK.slice(1) : PAST_ANY_BLOCK;
-    return `\n${padding}${line}`;
-  });
+  const cached = htmlWritten.get(state)?.get(node);
+  if (cached !== undefined) return cached;
+  const value = defaultHandlers.html(node);
   if (parent === undefined) return value;
   const index = indexIn(parent, node, state);
-  if (!breaksLineBeforeHtml(parent, index - 1, state, info)) return value;
-  const alone = firstLineEnds(value, parent, parent.children[index + 1]);
-  return `\n${interruptsParagraph(value, alone) ? PAST_ANY_BLOCK : ""}${value}`;
+  const afterBreak = breaksLineBeforeHtml(parent, index - 1, state, info);
+  const indent =
+    afterBreak &&
+    interruptsParagraph(value, firstLineEnds(value, parent, parent.children[index + 1]))
+      ? PAST_ANY_BLOCK
+      : "";
+  const [first = "", ...later] = value.split("\n");
+  let html = value;
+  if (later.length > 0 && state.stack.includes("phrasing")) {
+    const quoted = state.stack.includes("blockquote");
+    const lines = [first];
+    let above = (): string | undefined => {
+      if (afterBreak) return indent + first;
+      const before = lineBefore(parent, index, state, info, value.charAt(0));
+      return before === undefined ? undefined : before + first;
+    };
+    let held = false;
+    for (const line of later) {
+      const bare = line.replace(/^[\t ]+/, "");
+      held ||= bare === "" || refusedAtEveryIndentation(bare, quoted);
+      const written = held ? line : changesParagraph(bare, above) ? PAST_ANY_BLOCK + bare : bare;
+      lines.push(written);
+      above = () => written;
+    }
+    html = lines.join("\n");
+  }
+  const written = afterBreak ? `\n${indent}${html}` : html;
+  let cache = htmlWritten.get(state);
+  if (cache === undefined) {
+    cache = new WeakMap();
+    htmlWritten.set(state, cache);
+  }
+  cache.set(node, written);
+  return written;
 }
 htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
 

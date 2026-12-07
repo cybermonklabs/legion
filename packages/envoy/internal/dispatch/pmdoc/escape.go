@@ -353,8 +353,8 @@ func typedFenceReach(typed, prefix string) bool {
 
 // lineReadsAsText reports whether a written line reads the same with its text's first character
 // escaped as without it, so that the character needs no escape. When the line continues the same
-// textblock, before holds that textblock's lines from the paragraph line above any HTML lines
-// paragraphLineAbove steps over; otherwise it is empty. A setext underline or a table delimiter
+// textblock, before is the line above it, and otherwise it is empty; a line right after inline
+// HTML that needs the paragraph above it is read apart (endLine). A setext underline or a table delimiter
 // row reads differently after a paragraph line. A line of another block, read without the lines
 // above it, can make a block of its own - a previous list item's `---` or `<br>` - that is no reason
 // to escape anything here. The lines are read as the content of the blockquotes their prefix opens, without
