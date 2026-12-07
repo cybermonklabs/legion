@@ -720,10 +720,7 @@ export function useAskAnswerForm({
   // Holds the form while its own press or any kept answer/question back of this ask is out
   // (`keptPending`), so a press then never sends the same words a second time under a new key.
   const isSubmitting =
-    answerPending ||
-    mutation.keptPending ||
-    clarification.isPending ||
-    clarification.keptPending;
+    answerPending || mutation.keptPending || clarification.isPending || clarification.keptPending;
   const trimmedAnswer = answerText.trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
   // submit button silently dead.
