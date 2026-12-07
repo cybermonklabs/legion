@@ -33,7 +33,7 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 	// that release left, then applies the head; the empty one applies the head first and seeds
 	// N's form afterwards (pgmigratetest.PrepareSuperseded, which the two-build rollback test
 	// prepares its databases with too).
-	appliedL, pendingL, empty := pgmigratetest.SupersedeRowsHistories(1, 2)
+	appliedL, pendingL, empty := pgmigratetest.SupersedeRowsCase().Histories(1, 2)
 	prepare := func(which string, history pgmigratetest.SupersedeHistory) *Store {
 		t.Helper()
 		store := openEmptyTestStore(t)

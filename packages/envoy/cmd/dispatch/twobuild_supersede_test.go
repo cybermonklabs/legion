@@ -49,7 +49,7 @@ func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
 			t.Fatalf("%s: %v", kind, err)
 		}
 	}
-	_, pending, empty := pgmigratetest.SupersedeRowsHistories(builds.before.Version, builds.landed.Version)
+	_, pending, empty := pgmigratetest.SupersedeRowsCase().Histories(builds.before.Version, builds.landed.Version)
 	rebooted := builds.head
 	rebooted.name += ", rebooted after both rollbacks"
 	for _, history := range []struct {
@@ -63,7 +63,7 @@ func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
 			// Unlike history (b), a fresh head database records the head's real texts. The
 			// ordinary scenario excludes that history alone when shared files were edited;
 			// the base's reader remains unchanged.
-			if history.history.Through == 0 {
+			if history.history.HeadFirst() {
 				if differ := sharedMigrationDifferences(t, builds.base, builds.baseMigrations, builds.headMigrations); len(differ) > 0 {
 					t.Skipf("%s: real migration files shared with the base %s have different bytes: %v; a fresh head database records the head's texts, which the unchanged base reader may refuse",
 						history.kind, builds.base, differ)

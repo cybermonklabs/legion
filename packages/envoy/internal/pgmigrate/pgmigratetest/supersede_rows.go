@@ -1,5 +1,12 @@
 package pgmigratetest
 
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
 // SupersedeRowsMarker is created only by L and removed by N. A rollback test can
 // look for it to detect a release running L's text after that migration was skipped.
 const SupersedeRowsMarker = "supersede_rows_marker"
@@ -80,3 +87,35 @@ select seed.id, seed.contents, seed.key, rows.contents, keys.key
 from seed left join supersede_rows rows on rows.id = seed.id
 left join supersede_new_keys keys on keys.id = seed.id
 order by seed.id`
+
+// supersedeRowsMismatches reads SupersedeRowsCheck as one JSON value: each named row whose contents
+// or key in N's form is not the seeded one, by its id, with what it should hold and what it holds,
+// in id order; [] where every row holds both.
+const supersedeRowsMismatches = `select coalesce(jsonb_agg(jsonb_build_object(
+        'id', id,
+        'want', jsonb_build_object('contents', want_contents, 'key', want_key),
+        'got', jsonb_build_object('contents', contents, 'key', key)) order by id)
+    filter (where contents is distinct from want_contents or key is distinct from want_key), '[]')
+from (` + SupersedeRowsCheck + `) checked (id, want_contents, want_key, contents, key)`
+
+// SupersedeRowsCase is SupersedeRowsFiles' case, in the form a real pair's case takes: the three
+// seeds of its rows, and one assertion that every named row keeps its contents and key in N's form
+// (SupersedeRowsCheck). It lists no effects and has no consumer setup or probes: the synthetic
+// pair's controls are the marker only L creates (SupersedeRowsMarker) and the skip rows.
+func SupersedeRowsCase() SupersedeCase {
+	c := SupersedeCase{
+		Seeds: SupersedeSeeds{Before: SupersedeRowsSeedBefore, Landed: SupersedeRowsSeedLanded, New: SupersedeRowsSeedNew},
+		Assertions: []SupersedeAssertion{{
+			Name:     "every named row keeps its contents and key in N's form",
+			Query:    supersedeRowsMismatches,
+			Expected: json.RawMessage(`[]`),
+		}},
+	}
+	text, err := json.Marshal(c)
+	if err != nil {
+		// Every member is a constant, and the one raw JSON value is the literal [].
+		panic(fmt.Sprintf("encode SupersedeRowsCase: %v", err))
+	}
+	c.checksum = pgmigrate.Checksum(text)
+	return c
+}
