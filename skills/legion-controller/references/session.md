@@ -23,7 +23,7 @@ The start procedure (`skill://legion-controller/SKILL.md`, *What happened before
 
 - `read_state` with no field: a summary in lines, its first line naming what the others are (the project and its pause, the admission lines, one `<KEY> <phase> <status>` line for every issue the daemon records, and under each issue Legion still runs its slot, hold, gate and claims). With `issue`, `issues`, `phase` or `settings: true`: the full records it names, such as `issues.<KEY>` (`phase`, `holdReason`, `heldFrom`, `architect`, `workers`, `tree`, `waitingOn`) and `settings`, the resolved `legion.yaml`. The tool's output reaches you cut at about 41 KB, so read records ten keys at a time.
 - `set_status` (`issue`, `status`: `todo`, `backlog` or `icebox`, and `sequence`, as [`sequence`](#sequence) says). Each call mints its grant from the secret the session registered with. You cannot set `done`. The daemon refuses an issue of another Dispatch project with 403 `ISSUE_OF_ANOTHER_PROJECT` and writes nothing: that issue is not this project's.
-- `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session` (`issue`, `role`): the actions on an agent, each naming one agent by its issue and role, and `replace_pod` (`issue`): the update round over one issue's pod (`skill://legion-controller/references/operations.md`), and `confirm_pod_release` (`workspace-notices.md`).
+- `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session` (`issue`, `role`): the actions on an agent, each naming one agent by its issue and role, and `replace_pod` (`issue`): the update round over one issue's pod (`skill://legion-controller/references/operations.md`).
 
 ## `sequence`
 

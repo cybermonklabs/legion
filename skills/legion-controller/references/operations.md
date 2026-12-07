@@ -44,7 +44,7 @@ Publish to no role topic while the restart runs: a message starts a turn that th
 ## A replacement of an issue's pod
 
 Replace an issue pod only when a person asks or your deployment instructions name the case, never to reach one agent. Delete no issue pod or Sandbox with `kubectl`: its disk can hold unpushed work. `replace_pod` opens an update round: it asks each role to push. At the end of the round the daemon reads the workspace. It replaces the pod only if that read finds nothing that no branch or tag on origin holds. If the read finds such work, or fails, the round keeps the pod and ends with no replacement, and the daemon tells the open phase's worker or the issue's architect. The daemon opens the round also over a pod that an earlier round kept.
-`replace_pod` never clears a pod no reader can read (`workspace-notices.md`).
+`replace_pod` never clears a pod no reader can read: `confirm_pod_release` does, on a person's word (`workspace-notices.md`).
 
 The three steps, the pod uid before the request, the refusals and the pod uid after the round, are in `skill://legion-controller/references/operations-steps.md#a-replacement-of-an-issues-pod`: read them before every replacement.
 
