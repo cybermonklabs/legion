@@ -402,6 +402,9 @@ var (
 		Why:        "Booting processes take turns applying each line, so the second finds nothing left to write.",
 		Statements: []Statement{{Exclusive, Transaction, repoRenameSQL}},
 	}
+	// The store's runner sends Migration's try in exec mode: pgx sends the key as text with no type,
+	// and Postgres reads it as the bigint of the one form of pg_try_advisory_lock that takes one
+	// argument.
 	Migration = Row{
 		Name: "migration", Key: single(literal(MigrationKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
 		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds.",

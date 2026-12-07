@@ -741,7 +741,7 @@ func (m *modeTx) note(legacy bool) {
 }
 
 // readPhaseOwnerLock reports whether sql is a read-phase owner lock statement: that of one of the
-// three levels lockOwnersAt runs, as the registry spells it (advisorystore.OwnerLocks).
+// three levels lockOwnersAt runs.
 func readPhaseOwnerLock(sql string) bool {
 	for _, level := range []*ownerLockLevel{ownerLockExclusive, ownerLockShared, ownerLockTry} {
 		if statement, _ := advisorystore.OwnerLocks(level.mode, nil, 0, 0).SQL(); sql == statement {
