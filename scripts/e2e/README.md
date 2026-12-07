@@ -4570,6 +4570,10 @@ The reader release's steps, on the one order:
 and `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear` and `c-release-read-no-list` (`legion rank-readers`).
 Each per-setting step of the reader release is one step now, and the steps whose whole point was a project's setting (`c-event-own-project`, `c-event-lender`, `c-event-lender-during-read`) are gone with the setting.
 
+Measured in a Legion issue pod (2 CPUs, `GOFLAGS=-p=1`) at `01c76c13`:
+`DELIVERY_RANK_STEPS=c-one-order,c-returned,c-own-place,c-dependencies,c-across` passed in 155 s with a warm build cache, its twelve steps taking 138 s, 8 s to 20 s each;
+`DELIVERY_RANK_STEPS=c-event,c-unread,c-compat,c-scope,c-release` passed in 732 s, of which 180 s built the driver and 550 s ran its nineteen steps, those 550 s holding the archived base's two builds (114 s) and `c-scope-expiry`'s timed reread (85 s).
+
 Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
 For example, `DELIVERY_RANK_STEPS=c-returned,c-dependencies-chain` selects both returned steps and the chain.
 `DELIVERY_RANK_STEPS=c-across` selects the four answers across projects.
@@ -4579,21 +4583,22 @@ The script stops at the first failure.
 `DELIVERY_RANK_EVIDENCE_DIR` keeps the transcript, driver output, and NATS, daemon and Dispatch logs.
 If unset, the script creates and prints a directory under `TMPDIR`.
 
-Each negative control is a run by hand of a patched copy of the checkout: `git archive` of the working copy's commit (`jj log -r @ --no-graph -T commit_id`, or `HEAD` under git) into a directory of its own under `TMPDIR`, the one change the control names made there, and `bash <copy>/scripts/e2e/delivery-rank.sh` with `DELIVERY_RANK_STEPS` at the check, so Dispatch and the driver are built from the copy and no production code carries a fault switch.
-Each run must end `delivery rank e2e: FAIL at proof`, its driver's output naming the step:
+Each negative control is a run by hand of a patched copy of the checkout: `git archive` of the checkout's commit into a directory of its own under `TMPDIR`, the one change the control names applied there with `git apply`, and `bash <copy>/scripts/e2e/delivery-rank.sh` with `DELIVERY_RANK_STEPS` at the check, so Dispatch and the driver are built from the copy and no production code carries a fault switch.
+Each control below was run that way once over the branch at `01c76c13` (INFRA-6648's merge of `main`), and each run ended `delivery rank e2e: FAIL at proof` at the step and the line the table quotes, after the time it gives, with every step of the check before that step passing.
+The first run built the driver in the copy (75 s); each later run of a change to Dispatch alone built only Dispatch, and the run of the change to the daemon rebuilt the driver (81 s).
 
-| control | change in the copy | the run fails at |
+| control | change in the copy | the run fails at, as the driver printed it |
 | :--- | :--- | :--- |
-| priority first (c-one-order) | `rankInputs` (`internal/dispatch/deliveryrank/load.go`) reads `coalesce(i.priority, 4)::text \|\| i.rank` for the board rank | `c-one-order-admission`, at the current line N2, N1, which the daemon reads as N1, N2 |
-| band the line by priority (c-returned) | the same read, and `BuildAnswer` (`answer.go`) answers `rank_order` `priority_first` with one band for each priority | `c-returned-new-work`: N1 takes the free slot ahead of R3 |
-| order the work that came back by place (c-returned) | `MainRule.Order` (`packages/daemon/internal/record/slot_rule.go`) is `LineReturnedByRank` | `c-returned-oldest-first`: R10 takes the free slot ahead of R90 |
-| place a new start by its tree root's place (c-own-place) | `rankInputs` reads the board rank of an issue's parent where it has one, which for C is its tree root T1's | `c-own-place-admission`: C takes the free slot ahead of T2 |
-| no inheritance of start prerequisites (c-dependencies) | `readInputs` gives no prerequisite a lender | `c-dependencies-chain`: X takes the free slot ahead of C |
-| inheritance through one link only (c-dependencies) | `resolve` takes each lender's own rank, not its effective rank | `c-dependencies-chain`: X takes the free slot ahead of C |
-| inheritance only within the prerequisite's project (c-dependencies) | `readInputs` gives a prerequisite only the lenders of its own project | `c-dependencies-other-project`: X2 takes the free slot ahead of B2 |
-| order across projects by project, then place (c-across) | `BuildAcross` sorts the order by project first | `c-across-order`, which reads a1, b1, b2 |
-| equal board ranks by key alone (c-across) | `Compare` (`rank.go`) skips the creation time | `c-across-tie`, which reads a2 before b3 |
-| the hidden issue's key in the answer (c-across) | `BuildAcross` names every rank source | `c-across-scope`, at the hidden issue's key in the answer |
+| priority first (c-one-order) | `rankInputs` (`internal/dispatch/deliveryrank/load.go`) reads `coalesce(i.priority, 4)::text \|\| i.rank` for the board rank | `c-one-order-admission` (177 s): `waited for current rank line [A9826ED4A-3 A9826ED4A-2]: setting "board_rank_alone" order [A9826ED4A-2 A9826ED4A-3]`, N1 (`-2`) first where N2 (`-3`) must be |
+| band the line by priority (c-returned) | the same read, and `BuildAnswer` (`answer.go`) answers `rank_order` `priority_first` with one band for each effective priority, returned keys first in each | `c-returned-new-work` (56 s): `A5EBC8BC4-3 takes the free slot ahead of A5EBC8BC4-1`, N1 ahead of R3 |
+| order the work that came back by place (c-returned) | `MainRule.Order` (`packages/daemon/internal/record/slot_rule.go`) is `LineReturnedByRank` | `c-returned-oldest-first` (141 s), after `c-returned-new-work` passed: `A23AFC847-2 takes the free slot ahead of A23AFC847-1`, R10 ahead of R90 |
+| place a new start by its tree root's place (c-own-place) | `rankInputs` reads the board rank of an issue's parent where it has one, which for C is its tree root T1's | `c-own-place-admission` (43 s): `A642AEB7D-2 takes the free slot ahead of A642AEB7D-4`, C ahead of T2 |
+| no inheritance of start prerequisites (c-dependencies) | `readInputs` gives no prerequisite a lender | `c-dependencies-chain` (56 s): `A5571228A-5 takes the free slot ahead of A5571228A-2`, X ahead of C |
+| inheritance through one link only (c-dependencies) | `resolve` takes each lender's own rank, not its effective rank | `c-dependencies-chain` (50 s): `AED0B5323-5 takes the free slot ahead of AED0B5323-2`, X ahead of C |
+| inheritance only within the prerequisite's project (c-dependencies) | `readInputs` gives a prerequisite only the lenders of its own project | `c-dependencies-other-project` (62 s), after `c-dependencies-chain` passed: `Q325AD202-3 takes the free slot ahead of Q325AD202-2`, X2 ahead of B2 |
+| order across projects by project, then place (c-across) | `BuildAcross` sorts the order by project first | `c-across-order` (44 s): `the answer across projects lists [A2A8FD67F-1 B4D096357-1 B4D096357-2] (unread <nil>), want [B4D096357-1 A2A8FD67F-1 B4D096357-2]` |
+| equal board ranks by key alone (c-across) | `Compare` (`rank.go`) skips the creation time | `c-across-tie` (57 s), after `c-across-order` passed: `the answer across projects lists [A114C809D-1 BB7716868-1] (unread <nil>), want [BB7716868-1 A114C809D-1]`, a2 before b3 |
+| the hidden issue's key in the answer (c-across) | `BuildAcross` names every rank source, whatever the caller can read | `c-across-scope` (71 s), after the other three passed: `the answer across projects says B20B82334-2 inherits true from "HCE0BEAA0-1", want true from ""`, the hidden issue's key as b2's rank source |
 
 ## experiment.sh
 
