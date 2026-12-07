@@ -308,9 +308,9 @@ func requireSeedStatRuns(t *testing.T, script string) {
 // requireSecretSeedRoute holds the session listener's seed Secret volume in m, a clustered hub's
 // seeded render, to the mount the unchanged seed policy accepts (packages/daemon/internal/config's
 // ReadGroupSecretPointer holds it): defaultMode 0440 and the pod's fsGroup 999, the uid and group
-// the listener runs as, together, so the kubelet gives the file to root and to the reader's group,
-// which alone reads it, closed to group write and to others. The Secret and the one key it projects
-// as nats-seed stay what they were.
+// the listener runs as, together, so the kubelet gives the file to root and to the reader's group:
+// read by its owner and by the reader through that group alone, and closed to group write and to
+// others. The Secret and the one key it projects as nats-seed stay what they were.
 func requireSecretSeedRoute(t *testing.T, m *pulumitest.Mocks) {
 	t.Helper()
 	template := deploymentPodTemplate(t, m, clusteredListenerName)

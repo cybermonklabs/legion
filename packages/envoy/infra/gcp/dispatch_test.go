@@ -3288,7 +3288,7 @@ func appResources(cpu, memory string) map[string]any {
 // pod template is the default's with those two containers' resources changed, so cloud-sql-proxy
 // keeps its default 1 CPU and 2Gi, and the front door's and the listener's pods match their
 // goldens.
-func TestDispatchAppResourcesReachEnvoyDispatchAlone(t *testing.T) {
+func TestDispatchAppResourcesReachEnvoyDispatchAndItsSeedStat(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -3417,12 +3417,12 @@ func TestDispatchAcceptsEphemeralStorageWithinAutopilotsBounds(t *testing.T) {
 	}
 }
 
-// Each ephemeral-storage input reaches its own container alone, beside the CPU and memory it had,
-// appEphemeralStorage reaching the seed-stat init container too, which takes envoy-dispatch's
-// resources: the app's pod template is the default's with those containers' resources gaining it,
-// the other container still names none, and the front door's and the listener's pods match their
-// goldens.
-func TestDispatchEphemeralStorageReachesItsContainerAlone(t *testing.T) {
+// Each ephemeral-storage input reaches its own containers and no other, beside the CPU and memory
+// they had: proxyEphemeralStorage the cloud-sql-proxy sidecar, and appEphemeralStorage
+// envoy-dispatch and the seed-stat init container, which takes envoy-dispatch's resources. The
+// app's pod template is the default's with those containers' resources gaining it, the other
+// containers still name none, and the front door's and the listener's pods match their goldens.
+func TestDispatchEphemeralStorageReachesItsOwnContainers(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
