@@ -45,7 +45,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { isLiveSocketUrl } from "./live-socket-watch";
+import { gateListFrames } from "./list-views";
 import { hasReadingPane } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -666,15 +666,17 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
 
   const alice = await asUser(browser, "alice");
   try {
-    // No live socket on this page: the card stays as the human loaded it, mid-answer. An
-    // answer can be half-made only where the Inbox draws the question's own card, which for an
-    // approval from 1280 px is the drawer rather than the page's reading column (INFRA-575):
-    // the column shows the document under review, whose Approve is one press with no draft to
-    // hold. The drawer keeps today's card at every width.
+    // The card stays as the human loaded it, mid-answer. The Inbox's rows come in its live view's
+    // frames, so this page's socket hands on that view's first answer, which draws the card, and
+    // from then on keeps back every frame of the view (`gateListFrames`), its answer to the
+    // hand-back among them. Every other frame goes through: the event feed hears the hand-back
+    // and reads the ask's thread again, and the card's answer still names the wording of the
+    // Inbox row the card was drawn from. An answer can be half-made only where the Inbox draws
+    // the question's own card, which for an approval from 1280 px is the drawer rather than the
+    // page's reading column (INFRA-575): the column shows the document under review, whose
+    // Approve is one press with no draft to hold. The drawer keeps today's card at every width.
     const answering = await alice.newPage();
-    await answering.routeWebSocket(isLiveSocketUrl, (route) =>
-      route.close({ code: 1011, reason: "test network drop" })
-    );
+    const gate = await gateListFrames(answering, "inbox");
     await answering.goto("/agents");
     await answering.locator("body").focus();
     await answering.keyboard.press("i");
@@ -682,6 +684,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
       .locator('[data-inbox-section="agent"]')
       .getByTestId(`ask-${requested.ask.id}`);
     await expect(shown).toBeVisible();
+    gate.hold();
     await shown.getByRole("radio", { name: /^Approve/ }).check();
 
     await requestApproval(issue.primary_artifact_id, { summary }, session);
@@ -701,6 +704,13 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
     await expect(handedBack).toBeVisible();
     await expect(handedBack).not.toContainText("Edited");
 
+    // The Inbox view's answer to the hand-back reached this page's socket and is kept there, so
+    // the card answered below is the one drawn before the hand-back.
+    await expect
+      .poll(() => gate.held(), {
+        message: "no frame of the Inbox's view came to the answering page after the hand-back",
+      })
+      .toBeGreaterThan(0);
     await shown.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect(
       answering.getByText("Your answer was not saved, because the question changed.")
