@@ -111,9 +111,9 @@ request's own run 44940719055 took 1,649 s. Pull request #4659 then merged with
 take about 7 s and 31 s a row. In run 44963607247, the first whose merge holds them, the three harness
 legs took 2,571 s and 3,241 s and the third was stopped at 3,300 s, against 1,107 to 1,649 s at
 the heads before. The legs' row times summed to 31,553 to 31,989 s, against 28,975 s in a leg of
-run 44956324879, and no row failed. The acceptance file's 20 runs, about 2,500 s of rows, run one
-after another in one worker, and it was the last file to end in each of the three legs. So a
-harness leg now ends about 2,500 s after that file starts, and when it starts depends on the
+run 44956324879, and no row failed. The acceptance file's 20 runs, about 2,500 s of rows, ran one
+after another in one worker, and it was the last file to end in each of the three legs. So in that
+run a harness leg ended about 2,500 s after that file started, and when it started depended on the
 seed's order of files: that is the spread from 2,571 s to an estimated 3,882 s. Pull request
 #4236 adds harness rows whose real-time waits take minutes: its 9 legs in the window took 1,651 to
 2,301 s, and round 3 of its later run 44740717331 took 2,375 s. It sets its own harness budget,

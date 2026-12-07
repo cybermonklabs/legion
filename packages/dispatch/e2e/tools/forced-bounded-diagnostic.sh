@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Forces the two timeout diagnostics. This holds for a base at or after
-# the move of the tests to test-fixtures and the acceptance directory. At that base the runner
-# copies the head's two tests; at the head it runs the checked-in tests. The generic child and
-# the public T5 relay hold name their own forced timeout rather than relying on machine load.
+# Forces the two timeout diagnostics, at the head or in another checkout that BASE_DIR names.
+# That checkout must hold packages/test-fixtures/src/bounded-run.test.ts and
+# packages/dispatch/e2e/acceptance/outside-agent-public.test.ts: the runner copies the head's two
+# tests into it. The generic child and the public T5 relay hold name their own forced timeout
+# rather than relying on machine load.
 set -u
 
 if [ "$PWD" = "${BASE_DIR:-}" ]; then

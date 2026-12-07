@@ -368,12 +368,12 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
 
-`e2e/tools/forced-bounded-diagnostic.sh` forces the two timeout diagnostics that INFRA-3904's checks record.
+`e2e/tools/forced-bounded-diagnostic.sh` forces two timeout diagnostics: a bounded child of `@legion/test-fixtures/bounded-run` that reaches its bound, and a T5 relay hold of the public leg that never closes.
 Run it from the repository root: `bash packages/dispatch/e2e/tools/forced-bounded-diagnostic.sh`.
-At the head, it runs the checked-in tests of the two diagnostics, in `e2e/__tests__/bounded-subprocess.test.ts` and `e2e/__tests__/outside-agent-public.test.ts`, with `bun run test:harness`.
-At the merge base, set `BASE_DIR` to the directory you run it from, and set `FORCED_HEAD_DIR` to the root of a checkout of the head.
-The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
-It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
+It runs one row of each: the row of `packages/test-fixtures/src/bounded-run.test.ts` with that package's `bun run test`, and the row of the public leg's test, `outside-agent-public.test.ts` beside the acceptance drivers, with `bun test`.
+To run them in another checkout, set `BASE_DIR` to the directory you run it from and `FORCED_HEAD_DIR` to the root of a checkout of the head: the script then copies those two test files from the head before it runs them.
+That checkout must hold both test files at the paths the script names.
+It exits 0 when both rows pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
 ## Projects
 
