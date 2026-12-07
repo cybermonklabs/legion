@@ -27,7 +27,7 @@ import (
 type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
-// WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
+// WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithLogger,
 // WithReconnectErrClock, WithClock, WithDialClock and WithReconnectWait. Dial's name and
 // environment are its parameters, so WithName and WithEnvironment are not DialOptions, and neither
 // are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
@@ -65,8 +65,6 @@ type connectOpts struct {
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
 	writeDeadline               time.Duration
-	inboxPrefix                 string
-	streamMessageReads          bool
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -96,8 +94,8 @@ type connectOpts struct {
 // connectionSettings is what every connection of a client applies after envoy's own options
 // (connectTrying): the NATS credential names (credential, nil for none), the pings of
 // WithSilentCutDetection, the redial waits of WithPromptReconnect, the write deadline of
-// WithWriteDeadline, the inbox prefix of WithInboxPrefix and the reconnect wait of
-// WithReconnectWait, each when the client asked for it.
+// WithWriteDeadline and the reconnect wait of WithReconnectWait, each when the client asked for
+// it.
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {
@@ -108,9 +106,6 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
-	}
-	if o.inboxPrefix != "" {
-		settings = append(settings, nats.CustomInboxPrefix(o.inboxPrefix))
 	}
 	if o.reconnectWait != 0 {
 		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
@@ -356,26 +351,6 @@ func WithWriteDeadline(d time.Duration) DialOption {
 	return func(o *connectOpts) { o.writeDeadline = d }
 }
 
-// WithInboxPrefix has every connection the client makes name its inboxes under prefix in place
-// of nats.go's _INBOX (nats.CustomInboxPrefix): its request replies, and every inbox named by the
-// connection's NewInbox, which is how this module names each one. An edge listener takes it
-// (cmd/listener, natsgrant.EdgeInboxPrefix), so its user may subscribe its own inboxes and no other
-// client's.
-func WithInboxPrefix(prefix string) DialOption {
-	return func(o *connectOpts) { o.inboxPrefix = prefix }
-}
-
-// WithStreamMessageReads has every KV bucket handle opened on the client's connection read a key
-// with a stream message get ($JS.API.STREAM.MSG.GET.KV_<bucket>), which the JetStream API answers,
-// in place of the direct get ($JS.API.DIRECT.GET.KV_<bucket>.>) nats.go sends for every bucket
-// this module creates (streamMessageReads). An edge listener takes it (cmd/listener,
-// natsgrant.Edge), whose grant holds no direct get: the stream itself publishes a direct get's
-// answer, the stored value, on whatever reply subject the request names, and a value aimed at
-// $JS.API. is taken by the JetStream API as a request of the account's.
-func WithStreamMessageReads() ConnectOption {
-	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
-}
-
 // WithCredentialWait has the constructor's start (Connect's or ConnectOwningStream's) wait out a
 // refusal of the client's NATS credential for up to bound, counted from its first try, rather than
 // fail at it: the server refusing the connect (authorizationRefusal), or refusing a request of an
@@ -481,9 +456,8 @@ func WithReconnectWait(d time.Duration) DialOption {
 // client, in place of the bus's ten seconds: the nats.MaxWait of the client's JetStream contexts,
 // the one its constructor opens (install), the one each ensure of an owning client's stream opens
 // after a connection event (ensureStreamOn) and the one a replacement connection opens
-// (ensureConnWithContext), and the MaxWait RequestTimeout gives the stream message reads of a KV
-// handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), all of which
-// take it through jetStreamWait. It also bounds two waits of the bus's own code, in place of their
+// (ensureConnWithContext), all of which take it through jetStreamWait. It also bounds two waits
+// of the bus's own code, in place of their
 // constants: a requestConfirmed whose ctx has no deadline (confirmedWait, storedMessageWait
 // otherwise), and each stream read SessionConsumers shares, which the bus bounds whatever its
 // callers' ctx (sendStreamRead; streamReadWait, sessionStreamReadWait otherwise). RequestCore
@@ -507,10 +481,6 @@ func WithRequestWait(d time.Duration) ConnectOption {
 // grant refuses, ErrPublishDenied) is waited out as a refusal of the connect is, and any other ends
 // the start at once (endsStart); without it, the constructor returns the error. A start in the
 // background (WithConnectInBackground) returns before it has connected, so it runs no check.
-//
-// cmd/listener's edge listener passes it, with its read of the stream (edgeStreamPresent): its grant
-// may only read the stream, so that read is its start's step on the stream, as the ensure is an
-// owning client's.
 func WithStartCheck(check func(*Client) error) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startCheck = check })
 }
@@ -851,9 +821,6 @@ type Client struct {
 	// bySeed says the client connects by an nkey seed (credential, ConnectsBySeed). newClient sets
 	// it before it returns the client, and nothing changes it after.
 	bySeed bool
-	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
-	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
-	streamMessageReads bool
 	// keeperStepGuard is withKeeperStepGuard's hang guard of each keeper step, zero for
 	// startHangGuard (keepPass). It is set before the keeper starts and never changed.
 	keeperStepGuard time.Duration
@@ -912,7 +879,7 @@ type Client struct {
 //
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
-// WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
+// WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithLogger,
 // WithReconnectErrClock, and, for a test, WithClock, WithDialClock and WithReconnectWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
@@ -1051,9 +1018,9 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 			// line): a host can be a piece of a credential (refuseRemoteNATS). The error prints as
 			// it is, since only a refusal of the credential reaches here (credentialRefusal): a
 			// dial's prints as its class (connectTrying, natsconn.ConnectionError), and a start
-			// check's (WithStartCheck) is the server's refusal under the check's own words
-			// (cmd/listener's edgeStreamPresent). It goes through the connect's logger
-			// (WithLogger), which without one writes where slog.Default() points (followsDefault).
+			// check's (WithStartCheck) is the server's refusal under the check's own words. It goes
+			// through the connect's logger (WithLogger), which without one writes where
+			// slog.Default() points (followsDefault).
 			opts.logger.Warn("envoy nats credential refused at start; trying again",
 				slog.String("name", opts.name),
 				slog.Int("servers", len(urls)),
@@ -1125,7 +1092,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
 		watchWentOn:                 opts.watchWentOn,
 		afterPublishTransport:       opts.afterPublishTransport,
-		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
 		keepClock:                   opts.keepClock,
 		clock:                       opts.clock,

@@ -23,15 +23,16 @@
 // revision a conditional write that lost to another writes at next (session.SessionRegistry's
 // registration writes), for the record each pass of a rewrite of a session's entry decides from
 // and the revision it writes at, its first pass included, before any write was lost
-// (SessionRegistry.PutClearingGap, SetRepositoryGap, ClearRepositoryGap and RenewWithin), and for
-// SessionRegistry.StoredByWriter, whose callers decide whether the edge listener shows a session,
-// sends to it or names it as a role's holder (cmd/listener's project_scope.go). Each of them makes
-// one stream message get of the key's newest message (leaderMessage), and GetLatest's marker read
-// reads the key's newest message too (newestMessage). KeyValue.GetRevisionFromLeader, which reads
-// one revision of a key, makes its stream message get through leaderMessage as well, read from the
-// leader because a listener's grant holds no direct get by sequence; its one caller,
-// internal/cistore's Store.storedAt, reads a CI record whole at the revision a row of it was made
-// from.
+// (SessionRegistry.PutClearingGap, SetRepositoryGap and ClearRepositoryGap), and for
+// SessionRegistry.StoredByWriter, whose callers decide whether a held session's scope shows a
+// session, sends to it or names it as a role's holder (cmd/listener's project_scope.go), and
+// whether an edge-forwarded request's session is bound to its token (cmd/listener's
+// edge_bound.go). Each of them makes one stream message get of the key's newest message
+// (leaderMessage), and GetLatest's marker read reads the key's newest message too
+// (newestMessage). KeyValue.GetRevisionFromLeader, which reads one revision of a key, makes its
+// stream message get through leaderMessage as well, read from the leader because a listener's
+// grant holds no direct get by sequence; its one caller, internal/cistore's Store.storedAt, reads
+// a CI record whole at the revision a row of it was made from.
 //
 // Three deletes are decided from a copy - a store's cache, fed by its watcher of the bucket, or
 // the list of chunk markers that watcher delivered - and not from the leader, and no
@@ -142,10 +143,10 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 // Get or GetRevision answers for that key: the bucket, the key, the value, the stream sequence that
 // is the key's revision, the time the stream stored it, and whether it is a put, a delete marker or
 // a purge marker. entryOf builds it for NewestFromLeader (the key's newest message) and for
-// GetRevisionFromLeader (its message at one revision); streamMessageReads.read builds it too, with
-// no operation or header set. Its Delta is 0, which is what nats.go's own entry answers for a read
-// of one key (kv.go:676-682, whose kve carries no delta either). header is the headers the stream
-// stores with the message where entryOf builds it, read by isServerWritten.
+// GetRevisionFromLeader (its message at one revision). Its Delta is 0, which is what nats.go's own
+// entry answers for a read of one key (kv.go:676-682, whose kve carries no delta either). header
+// is the headers the stream stores with the message where entryOf builds it, read by
+// isServerWritten.
 type leaderEntry struct {
 	bucket   string
 	key      string

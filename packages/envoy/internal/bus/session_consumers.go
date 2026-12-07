@@ -173,9 +173,6 @@ type SessionConsumers struct {
 	// (ConnectSessionConsumers), SessionConsumerInactiveThreshold where that was zero or negative,
 	// and is shortened by a test that waits out the server's own removal of an idle consumer.
 	inactiveThreshold time.Duration
-	// maxAckPending is every consumer's MaxAckPending: SessionConsumerMaxAckPending, or the
-	// smaller window an edge listener sets before it creates or updates any (SetMaxAckPending).
-	maxAckPending int
 	// pullExpires and pullHeartbeat are sessionPullExpires and sessionPullHeartbeat. A test of a
 	// pull's later requests shortens them, and a test that needs each pull's one request waiting at
 	// the server while it runs sets the expiry past the test binary's deadline.
@@ -293,7 +290,6 @@ func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger 
 	return &SessionConsumers{
 		client:            client,
 		ackWait:           SessionConsumerAckWait,
-		maxAckPending:     SessionConsumerMaxAckPending,
 		inactiveThreshold: cmp.Or(max(inactiveThreshold, 0), SessionConsumerInactiveThreshold),
 		pullExpires:       sessionPullExpires,
 		pullHeartbeat:     sessionPullHeartbeat,
@@ -351,15 +347,6 @@ func (s *SessionConsumers) SetInfoFault(fault func(consumer string) error) {
 	s.infoFault = fault
 }
 
-// SetMaxAckPending makes every consumer this handle creates or updates deliver at most n of its
-// session's messages before one is acked, in place of SessionConsumerMaxAckPending: an edge
-// listener holds its sessions' frames in flight to what a relay socket buffers for a client
-// (cmd/listener relayEdgeInFlight), so a client that reads promptly is never sent more at once
-// than its socket holds. A consumer created with another bound is updated to n by the next ensure
-// (updated compares it). It is set once, before the handle creates or updates any consumer;
-// nothing reads the field while it is written.
-func (s *SessionConsumers) SetMaxAckPending(n int) { s.maxAckPending = n }
-
 // Drain drains the connection, letting acks already sent reach the server, within timeout.
 func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.Drain(timeout) }
 
@@ -386,8 +373,8 @@ func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
 	return Reconnecting(err)
 }
 
-// NewInbox names a new inbox on the connection, under its inbox prefix (WithInboxPrefix): the
-// subject a relay frame's receipts are answered on, which SubscribeReplies subscribes.
+// NewInbox names a new inbox on the connection: the subject a relay frame's receipts are answered
+// on, which SubscribeReplies subscribes.
 func (s *SessionConsumers) NewInbox() string { return s.client.Connection().NewInbox() }
 
 // SubscribeReplies subscribes handler over core NATS to subject, typically a reply-inbox wildcard,
@@ -1497,7 +1484,7 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filters []string) {
 	config.AckPolicy = jetstream.AckExplicitPolicy
 	config.AckWait = s.ackWait
-	config.MaxAckPending = s.maxAckPending
+	config.MaxAckPending = SessionConsumerMaxAckPending
 	// No limit: the server delivers a message until the session acks it, and what bounds how
 	// often a message the session refuses comes back is the relay's nak ladder (cmd/listener
 	// relayNakDelayFor, up to relayNakDelayMax). A limit would stop delivering a message the

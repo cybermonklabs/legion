@@ -28,10 +28,10 @@ import (
 //
 // The deny alone does not stop a session on a shared host user from posing as Dispatch or as
 // GitHub. listenerGrant allows the stream's create and update ($JS.API.STREAM.CREATE and
-// STREAM.UPDATE on ENVOY_NOTIFICATIONS), so every grant built on it but Edge holds both: Listener,
-// ListenerHost, WebhookListener, WebhookListenerHost, Dispatch and Host. Edge takes both off its
-// list. No session shares the user of the first five. Host is the grant of the user that a host's
-// listener and every session on the host share. Such a session can update the stream to add a
+// STREAM.UPDATE on ENVOY_NOTIFICATIONS), so every grant built on it holds both: Listener,
+// ListenerHost, WebhookListener, WebhookListenerHost, Dispatch and Host. No session shares the
+// user of the first five. Host is the grant of the user that a host's listener and every session
+// on the host share. Such a session can update the stream to add a
 // subject transform, or a Sources entry with transforms, and then publish on a subject the deny
 // allows. The stream stores that message under Dispatch's lane or GitHub's, and the Legion daemon
 // trusts it there. No other session can: SessionPattern and Session hold no stream call, so

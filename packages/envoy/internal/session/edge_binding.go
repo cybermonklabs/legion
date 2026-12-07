@@ -6,8 +6,8 @@ package session
 // EdgeCheckedAt). The first edge-forwarded registration creates the record bound to its token
 // before it changes anything else of the session (BindEdgeWithin), and every later write of the
 // record either keeps the binding, for that token's own request, or ends it, for any other
-// credential's (write, PutClearingGap, RecheckEdgeWithin, RenewWithin). The deletes remove the
-// record and the binding with it (Delete, DeleteIf, ReapSessions).
+// credential's (write, PutClearingGap, RecheckEdgeWithin). The deletes remove the record and the
+// binding with it (Delete, DeleteIf, ReapSessions).
 
 import (
 	"context"

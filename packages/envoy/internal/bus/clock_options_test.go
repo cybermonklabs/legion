@@ -179,7 +179,7 @@ func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
 // WithRequestWait sets the wait of the JetStream requests nats.go runs for a client, in place of the
 // bus's ten seconds at each such request, and two waits of the bus's own code, in place of their
 // constants. The row reads jetStreamWait, the wait the client's call sites (jetStreamOn,
-// ensureStreamOn, newStreamMessageReads) give to nats.MaxWait; no test reads the MaxWait nats.go
+// ensureStreamOn) give to nats.MaxWait; no test reads the MaxWait nats.go
 // holds, which nats.go keeps unexported. It reads confirmedWait, the bound of a requestConfirmed
 // whose ctx has no deadline, and streamReadWait, the bound of the stream read SessionConsumers
 // shares (sendStreamRead). A client built without the option, or with 0, answers the bus's ten

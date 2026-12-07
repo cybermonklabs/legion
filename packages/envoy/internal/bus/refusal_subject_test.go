@@ -40,8 +40,8 @@ func deniedRelayedClient(t *testing.T, dropped string, deny ...string) (*nats.Co
 }
 
 // deniedRelayedClientWith is deniedRelayedClient whose client connects with options too, such as
-// the stream message reads an edge listener's client takes (WithStreamMessageReads). The client's
-// JetStream requests wait to the test's give-up (answered) unless options set a wait of their own.
+// a request wait of its own (WithRequestWait). The client's JetStream requests wait to the test's
+// give-up (answered) unless options set a wait of their own.
 func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped string, deny ...string) (*nats.Conn, *Client, *testnats.UnansweredRelay) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -208,9 +208,7 @@ func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key 
 // A read of a key or of a revision takes only the refusal of the request its handle sends. nats.go
 // sends a read through a handle on a stream that allows direct gets as a direct get, and through
 // one on a stream that does not as a get from the stream's leader, never the other (readsDirect).
-// A handle of a client that reads with stream message gets (WithStreamMessageReads), an edge
-// listener's, sends every read as a get from the stream's leader, on a stream that allows direct
-// gets too (streamMessageReads). So a read whose own request lost its answer, while the connection
+// So a read whose own request lost its answer, while the connection
 // earned the refusal of the request the other kind of handle sends, reports its own silence and
 // leaves that refusal in the record; and a read whose own request the grant refuses names that
 // refusal, ErrPublishDenied with the server's text, once its request has waited out its own wait
@@ -223,8 +221,8 @@ func readModeBucket(t *testing.T, admin *nats.Conn, client *Client, bucket, key 
 // through a relay that drops the one send of the handle's own request that a lost row drops; the
 // relay's count of that request is the row's proof of which request the handle sent. A read the
 // relay drops or the grant refuses ends at the end of its own wait, which nats.go gives it from the
-// handle's JetStream context, or from the client's request wait for stream message reads, and which
-// takes no context of the read's own: that wait is refusedWait here. A read the row needs answered,
+// handle's JetStream context, and which takes no context of the read's own: that wait is
+// refusedWait here. A read the row needs answered,
 // the one the relay lets through, is made again until it is answered, and a read whose refusal, or
 // the refusals beside it, the record holds only after its wait is made again until it holds them
 // within it (requireUnansweredBesideInTime, refusedInTime).
@@ -237,22 +235,18 @@ func TestAReadTakesOnlyTheRefusalOfTheRequestItsHandleSends(t *testing.T) {
 	fromLeader := jsAPI("STREAM.MSG.GET", stream)
 	get := func(kv KeyValue, _ uint64) (nats.KeyValueEntry, error) { return kv.Get(key) }
 	getRevision := func(kv KeyValue, revision uint64) (nats.KeyValueEntry, error) { return kv.GetRevision(key, revision) }
-	messageReads := []ConnectOption{WithStreamMessageReads()}
 	for _, read := range []struct {
 		name       string
 		direct     bool
 		own, other string
 		call       func(KeyValue, uint64) (nats.KeyValueEntry, error)
-		client     []ConnectOption
 	}{
-		{"direct Get", true, directByKey, fromLeader, get, nil},
-		{"direct GetRevision", true, directBySequence, fromLeader, getRevision, nil},
-		{"leader Get", false, fromLeader, directByKey, get, nil},
-		{"leader GetRevision", false, fromLeader, directBySequence, getRevision, nil},
-		{"stream message Get", true, fromLeader, directByKey, get, messageReads},
-		{"stream message GetRevision", true, fromLeader, directBySequence, getRevision, messageReads},
+		{"direct Get", true, directByKey, fromLeader, get},
+		{"direct GetRevision", true, directBySequence, fromLeader, getRevision},
+		{"leader Get", false, fromLeader, directByKey, get},
+		{"leader GetRevision", false, fromLeader, directBySequence, getRevision},
 	} {
-		options := append([]ConnectOption{WithRequestWait(refusedWait)}, read.client...)
+		options := []ConnectOption{WithRequestWait(refusedWait)}
 		t.Run(read.name+" lost beside a refusal of a request it does not send", func(t *testing.T) {
 			t.Parallel()
 			admin, client, relay := deniedRelayedClientWith(t, options, read.own, read.other)

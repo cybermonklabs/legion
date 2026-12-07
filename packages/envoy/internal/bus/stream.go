@@ -68,8 +68,7 @@ const (
 	// (cmd/listener/brokerauth.go). Its records are the only ones Envoy keeps on a bucket TTL
 	// alone: nothing but a create of the same key reads a record back, and a key that has outlived
 	// the window its proof could be presented in says nothing, so each key expires rather than being
-	// deleted, except the record an edge listener deletes to give a proof back after a 503 it
-	// answered before serving anything (proofSpend.release in cmd/listener).
+	// deleted.
 	DPoPProofBucket = "envoy_dpop_proofs"
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
@@ -106,11 +105,10 @@ const (
 // them: the interest and role-claim buckets (internal/store), the session registry and the
 // known-session store (internal/session), the Legion agent registry (internal/legionagents), the
 // CI state bucket, which only a listener with the GitHub webhook route opens (internal/cistore),
-// and the spent-proof bucket, which every listener opens at its start so an edge listener, whose
-// grant creates no bucket, finds it (cmd/listener/brokerauth.go). The listener's keeper raises
-// each of them (WithKeptBuckets), and envoy-infra grants the listener and the host each one's
-// calls (packages/envoy/infra/core/permissions.go), so a bucket named here is both kept and
-// granted.
+// and the spent-proof bucket, which every listener opens at its start (cmd/listener/brokerauth.go).
+// The listener's keeper raises each of them (WithKeptBuckets), and envoy-infra grants the listener
+// and the host each one's calls (packages/envoy/infra/core/permissions.go), so a bucket named here
+// is both kept and granted.
 // A bucket named here is granted to the host and Dispatch users too; the note on that file's
 // ListenerBuckets loop (listenerGrant) says where what that widens is written down.
 // Each call returns a fresh slice, so no caller changes another's list.
@@ -400,10 +398,8 @@ func ListenerQueue(machineID string) string {
 }
 
 // ListenerSpelling is machineID in the listener's spelling (listenerName) with no prefix: the token
-// ListenerDurable and ListenerQueue carry after theirs. An edge listener's inbox prefix and its
-// receipt family carry it too (natsgrant.EdgeInboxPrefix, natsgrant.EdgeRelayReplyPrefix), so a
-// dotted id, such as a fully qualified host name, is one subject token there as well. An id that
-// holds none of the characters listenerName escapes stays as it is.
+// ListenerDurable and ListenerQueue carry after theirs. An id that holds none of the characters
+// listenerName escapes stays as it is.
 func ListenerSpelling(machineID string) string {
 	return listenerName("", machineID)
 }
@@ -492,23 +488,9 @@ func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
 
-// RelayReplyPrefix begins the receipt family of the edge listeners: an edge machine's relay frame
-// receipts are this prefix and its machine id in the listener's spelling (ListenerSpelling), then a
-// nuid, the session id and a token
-// (relayreply.<machine>.<nuid>.<session id>.<token>; natsgrant.EdgeRelayReplyPrefix).
-// Its grant subscribes only its own machine's and publishes every machine's, since the listener
-// serving a session's relay socket answers on the family of the machine holding the session's
-// consumer (natsgrant.Edge). The edge's session relay names its frames' receipts here, and the
-// relay socket publishes each receipt its client sends on the subject the frame named
-// (cmd/listener's startSessionRelays and relay_socket.go). No stream subject captures it
-// (StreamCaptures), so a receipt travels over core NATS, as the frame does, and the stream stores
-// none.
-const RelayReplyPrefix = NotificationTopicPrefix + "envoy.relayreply."
-
 // SessionReplySubject is the reply subject of one request made of session sessionID,
-// <inbox>.<session id>.<token>: inbox a reply inbox of the requester's own (nats.NewInbox), or an
-// edge listener's receipt family and a nuid (RelayReplyPrefix), then the session's id, then a
-// token of 128 random bits (crypto/rand.Text, 26 base32 characters).
+// <inbox>.<session id>.<token>: inbox a reply inbox of the requester's own (nats.NewInbox), then
+// the session's id, then a token of 128 random bits (crypto/rand.Text, 26 base32 characters).
 // Every request a session answers carries one - the relay's frames (cmd/listener's
 // sessionRelays), the listener's connection probe and Dispatch's agent stream replay
 // (internal/dispatch/agentstream). The id is there so that a grant can admit a session's own
@@ -570,12 +552,11 @@ func SubjectToken(id string) bool {
 //
 // The subject has two tokens after DeliverSubjectPrefix, where DeliverSubject's has one, so it is
 // no session's plain relay subject and no session's grant (natsgrant.Session) reaches it. A grant
-// holding notifications.envoy.deliver.* can still receive it: nats-server admits a subscription to
-// notifications.envoy.deliver.> under that entry (natsgrant.Edge's comment). Each grant that holds
+// holding notifications.envoy.deliver.* can still receive it: nats-server (2.15.1 and 2.15.3)
+// admits a subscription to notifications.envoy.deliver.> under that entry. Each grant that holds
 // such an entry already receives every session's frames on the one-token subjects, and each goes
-// before a private project can open: the edge listener's (natsgrant.Edge), which the auth service
-// refuses at connect; the shared session user's (natsgrant.SessionPattern); and the VM hub's host
-// user's.
+// before a private project can open: the shared session user's (natsgrant.SessionPattern) and the
+// VM hub's host user's.
 func EdgeDeliverSubject(tokenID, sessionID string) string {
 	if !SubjectToken(tokenID) || !SubjectToken(sessionID) {
 		return ""

@@ -164,11 +164,10 @@ type SessionEntry struct {
 	// the one place the binding of a session to that token is recorded (edge_binding.go). It is
 	// written only by the session's first edge-forwarded registration, which creates the record
 	// (BindEdgeWithin), and kept by every write for that token's own request; every write for any
-	// other credential clears it with EdgeOwner and EdgeCheckedAt (PutWithin, PutClearingGap,
-	// RenewWithin), so the session returns to its plain relay subject. cmd/listener spells an
-	// edge-bound session's relay and reply subjects from it (deliverySubjectOf, replySubjectOf),
-	// and refuses an edge-forwarded request on a session whose record names another token or
-	// none.
+	// other credential clears it with EdgeOwner and EdgeCheckedAt (PutWithin, PutClearingGap), so
+	// the session returns to its plain relay subject. cmd/listener spells an edge-bound session's
+	// relay and reply subjects from it (deliverySubjectOf, replySubjectOf), and refuses an
+	// edge-forwarded request on a session whose record names another token or none.
 	EdgeToken string `json:"edge_token,omitempty"`
 	// EdgeOwner is the login of the person EdgeToken acts for (agenttoken.Caller.Owner), which
 	// cmd/listener counts an outside person's edge-bound sessions by; "" beside no EdgeToken.
@@ -1173,17 +1172,17 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 }
 
 // rewriteStoredEntry is the change of sessionID's entry as the bucket holds it that
-// SetRepositoryGap, ClearRepositoryGap and RenewWithin share: the entry is read from the stream
-// leader (readEntryFromLeader), handed to change, and written back at the revision read when change
+// SetRepositoryGap and ClearRepositoryGap share: the entry is read from the stream leader
+// (readEntryFromLeader), handed to change, and written back at the revision read when change
 // reports it changed (writeEntryAt), so a registration or another write that lands between the read
 // and the write is never overwritten: the entry is read again and change asked again, by
-// writeEntryAt's stop rule. The leader read, never a direct get, is what a bucket read by a stream
-// message get (an edge listener's) needs so a record the server wrote is never written back as a
-// writer's: a direct get reports such a record at the key's true sequence there, so a write fenced
-// on it would land. The keys of the entry this build does not know are written back as read
-// (DecodeEntry). A key the stream holds no writer's record for - absent, a marker, a record the
-// server wrote, or one that does not bind to the key - is missing, the caller's error or nil, so no
-// such record is rewritten. A read that did not answer is the error; what names the change in each.
+// writeEntryAt's stop rule. The leader read, never a direct get, carries the headers the stream
+// stored with the record, so a record the server wrote is never written back as a writer's. The
+// keys of the entry this build does not know are written back
+// as read (DecodeEntry). A key the stream holds no writer's record for - absent, a marker, a record
+// the server wrote, or one that does not bind to the key - is missing, the caller's error or nil,
+// so no such record is rewritten. A read that did not answer is the error; what names the change
+// in each.
 func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, what string, missing error, change func(*SessionEntry) bool) error {
 	kv, epoch := r.watcher.Handle()
 	for range entryWriteLosses {
@@ -1386,27 +1385,6 @@ func (r *SessionRegistry) ClearRepositoryGap(ctx context.Context, sessionID, mar
 			return false
 		}
 		entry.RepositoryGap = ""
-		return true
-	})
-}
-
-// RenewWithin writes sessionID's entry back as the bucket holds it, stamped now, while owns says
-// the stored entry is the caller's to renew (rewriteStoredEntry): a registration another listener
-// wrote between the read and the write is never overwritten with what was read, and owns is asked
-// again of the entry read again. Every other field is kept as read, the gap mark and the keys this
-// build does not know among them, but the edge binding (SessionEntry.EdgeToken): a renewal is
-// never an agent token's request, so it ends the binding of a record that carries one, as every
-// other credential's write does (edge_binding.go), and the session returns to its plain relay
-// subject. An entry the bucket does not hold, and one owns refuses, are left as they are, and
-// neither is an error. cmd/listener's edge listener renews a session so through a repository
-// outage that refuses its heartbeats.
-func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool) error {
-	return r.rewriteStoredEntry(ctx, sessionID, "renew it", nil, func(entry *SessionEntry) bool {
-		if !owns(*entry) {
-			return false
-		}
-		entry.UpdatedAt = r.now().UnixMilli()
-		entry.SetEdge(EdgeBinding{})
 		return true
 	})
 }

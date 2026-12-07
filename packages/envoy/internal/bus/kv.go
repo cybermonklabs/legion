@@ -161,12 +161,6 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	}
 	request := "KV_" + kv.Bucket() + " handle open"
 	owner := clientOwning(conn)
-	if owner != nil && owner.streamMessageReads {
-		kv, err = newStreamMessageReads(owner, conn, kv)
-		if err != nil {
-			return KeyValue{}, err
-		}
-	}
 	// The open is one STREAM.INFO of the bucket's stream, read for the server's refusal as every
 	// request of a start is (refusedBy): the jetstream API has no context to wrap, so the send is.
 	open := func() (jetstream.KeyValue, error) {
@@ -389,8 +383,7 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 
 // Get reads key's latest value from the bucket.
 //
-// The read is a direct get, as every read of this build's buckets is but an edge listener's, which
-// is a get from the stream's leader (WithStreamMessageReads): nats.go sends a KV get
+// The read is a direct get, as every read of this build's buckets is: nats.go sends a KV get
 // to the stream's $JS.API.DIRECT.GET subject whenever that stream carries AllowDirect, and every
 // bucket here carries it. A start creates its buckets with AllowDirect set, as nats.go's
 // CreateKeyValue does (bucketStreamConfig), and nats.KeyValueConfig holds no field that unsets it;
@@ -458,11 +451,8 @@ type LatestEntry struct {
 // GetLastMsg with nats.DirectGet on the AllowDirect stream behind every bucket this package opens
 // (Get states why each carries it), read here with its KV-Operation header (kvOperationHeader).
 // So the grant that lets a process Get a key lets it read this (natsgrant.KVWrite holds
-// $JS.API.DIRECT.GET.KV_<bucket>.> beside the bucket's writes). A
-// handle whose client reads by stream message gets (WithStreamMessageReads, an edge listener's,
-// whose grant holds no direct get) reads the marker as its Get reads the key, with a stream
-// message get, `$JS.API.STREAM.MSG.GET.KV_<bucket>`, which carries the same header. Either goes
-// out on the connection the handle's jetstream context holds, the one BoundedOn watches; it
+// $JS.API.DIRECT.GET.KV_<bucket>.> beside the bucket's writes). It goes out on the connection the
+// handle's jetstream context holds, the one BoundedOn watches; it
 // waits RequestTimeout, the MaxWait the listener and Dispatch open their legacy handles with. A
 // value that read finds was stored after Get answered none, and answers revision 0, so the write
 // is refused over it and its caller reads again; a marker stored between the two reads names a key
@@ -487,10 +477,7 @@ func (kv KeyValue) GetLatest(key string) (LatestEntry, error) {
 // newestMarker is the revision of key's newest entry where that is a delete or purge marker, and 0
 // where it is a value or the bucket holds no entry for key (GetLatest).
 func (kv KeyValue) newestMarker(key string) (uint64, error) {
-	opts := []nats.JSOpt{nats.MaxWait(RequestTimeout)}
-	if kv.owner == nil || !kv.owner.streamMessageReads {
-		opts = append(opts, nats.DirectGet())
-	}
+	opts := []nats.JSOpt{nats.MaxWait(RequestTimeout), nats.DirectGet()}
 	message, marker, err := kv.newestMessage(key, opts...)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):

@@ -223,18 +223,6 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	}
 }
 
-// An edge listener's relay receipt travels over core NATS as the relay frame does: no stream
-// subject captures the receipt family, so no receipt is stored.
-func TestARelayReceiptIsNotStored(t *testing.T) {
-	t.Parallel()
-	if RelayReplyPrefix != "notifications.envoy.relayreply." {
-		t.Fatalf("RelayReplyPrefix = %q", RelayReplyPrefix)
-	}
-	if subject := RelayReplyPrefix + "n1.t1"; StreamCaptures(subject) {
-		t.Fatalf("the stream captures %s", subject)
-	}
-}
-
 // sessionConsumersOnStream connects a client that owns the stream, on a JetStream account of the
 // test's own, and SessionConsumers beside it. Both are built through answered, so their JetStream
 // requests wait to the test's give-up and not the bus's ten seconds.
