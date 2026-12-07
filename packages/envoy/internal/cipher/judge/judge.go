@@ -209,13 +209,17 @@ type Requests interface {
 	DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string) (requests.Decision, error)
 }
 
+// PolicyReader is what a run reads its keys' tags from, one snapshot at each Get: the broker's
+// live policy (*policy.Current), or the one set a Runner Again builds holds.
+type PolicyReader interface{ Get() *policy.Set }
+
 // Options are what a Runner judges with.
 type Options struct {
 	// Policy is the broker's live policy, whose tags say which keys the judge may decide at all,
 	// for how long, and on what guidance (policy.Set.JudgeSeconds, policy.Secret.Guidance). A run
 	// reads it once, before the model (beforeTheModel), so the judge-tag and lifetime checks and
 	// the data the model is shown are of one snapshot.
-	Policy *policy.Current
+	Policy PolicyReader
 	// Dispatch is the read of what a request's reason points at, and Model the one model the
 	// run asks.
 	Dispatch Dispatch
@@ -284,14 +288,8 @@ func (r *Runner) Consider(p requests.PendingRequest) {
 func (r *Runner) begin(p requests.PendingRequest, queued bool, done func()) {
 	go func() {
 		defer done()
-		c := r.clock()
-		end := c.Now().Add(runBudget)
-		if deadline, ok := r.ctx.Deadline(); ok && deadline.Before(end) {
-			end = deadline
-		}
-		ctx, cancel := c.WithDeadline(r.ctx, end)
+		ctx, cancel := r.runContext(r.ctx)
 		defer cancel()
-		ctx = context.WithValue(ctx, runEndKey{}, end)
 		if queued {
 			if state, err := r.opts.Requests.JudgeRequestState(ctx, p.RecordID); err == nil && state != "pending" {
 				slog.Info("broker judge: a queued request left the judge's hold before its run started; nothing is written",
@@ -301,6 +299,18 @@ func (r *Runner) begin(p requests.PendingRequest, queued bool, done func()) {
 		}
 		r.consider(ctx, p)
 	}()
+}
+
+// runContext is the context one run is made under: parent's, ending runBudget from now on the
+// run's clock, or at parent's own deadline when that comes first, and carrying that end (runEnd).
+func (r *Runner) runContext(parent context.Context) (context.Context, context.CancelFunc) {
+	c := r.clock()
+	end := c.Now().Add(runBudget)
+	if deadline, ok := parent.Deadline(); ok && deadline.Before(end) {
+		end = deadline
+	}
+	ctx, cancel := c.WithDeadline(parent, end)
+	return context.WithValue(ctx, runEndKey{}, end), cancel
 }
 
 // handOver hands p to its person, on a goroutine of its own, with the request.judged row whose
@@ -330,16 +340,23 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 	if ctx.Err() != nil {
 		return
 	}
+	r.write(ctx, p, r.run(ctx, p, r.stillPending))
+}
+
+// run makes one run's checks and its model calls, and answers the row they make: it asks the
+// model only when every check passed, or the checks are off as a bar, and pending, the read made
+// just before the model, answers "" (stillPending for a run of the broker's).
+func (r *Runner) run(ctx context.Context, p requests.PendingRequest, pending func(context.Context, requests.PendingRequest) string) verdictRow {
 	checks, data := r.beforeTheModel(ctx, p)
 	row := verdictRow{checks: checks, verdict: Verdict{Word: Deny}}
 	if firstFailure(checks) == nil || r.opts.SkipChecks {
-		if row.notPending = r.stillPending(ctx, p); row.notPending == "" {
+		if row.notPending = pending(ctx, p); row.notPending == "" {
 			row.asked = true
 			row.calls = r.askEachKey(ctx, data)
 			row.verdict, row.usage, row.raw, row.err = combine(row.calls)
 		}
 	}
-	r.write(ctx, p, row)
+	return row
 }
 
 // What one key's call did, as the row's calls name it: the model granted the key, denied it,
