@@ -366,6 +366,7 @@ input its key does not hold runs again within a day of the change that broke it.
 `audit` input is true runs the same mode on its ref.
 After their invocations, every shard, browser and lint entry runs `bazel-cache daily` against its results root, including after a failed group or collection.
 This comparison does not depend on whether setup-bazel enabled the remote reader.
+Its step alone takes the bucket and region secrets and setup-bazel's three credential outputs, in its own `env:` (#the-remote-cache-each-bazel-job-reads).
 An unavailable cache must fail the audit: the daily command's existing required-identifier, credential and bucket-read failures remain failures, not skipped comparisons.
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
 while a scheduled run replaces none.
@@ -1050,6 +1051,17 @@ The remote cache keeps the result green on every other day: each target holds .b
 Both fetch from the network on purpose: they are members of R13's exception class (bazel/fetch/targets.json), and the cache serves their results whole.
 .github/scripts/ci-tools-proof.sh is the rig both harnesses drive, and .github/scripts/ci-tools-proof.test.sh holds its ladder-report verb to logs of its own.
 The copies this proof reads are filled by the changes job (#what-the-changes-job-copies-and-why-the-order-is-the-point), which every shard needs, so the copy of a new row lands before either target reads it.
+
+THE JOB TOKEN MISE READS GITHUB'S API WITH.
+Each of the six install-jj installs of the two targets, four in the x86-64 harness and two in the arm64 one, gives mise the job token for its GitHub reads in its second step, as a runner does; the install with nowhere to go fails in its first step and reads no token.
+ci-composite reads `github.token` from the file that CI_COMPOSITE_GITHUB_TOKEN_FILE names when it evaluates the expression, and each target's env (.github/ci/jobs/BUILD.bazel) names one constant path, /var/tmp/legion-ci/github-token.
+So a test's key holds the path and never the token, which is in no argument, environment value, data file or runfile of the test.
+The shard job writes the token there before Bazel runs, in a step of its own, and no Bazel command's environment holds it.
+The path is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its own and keeps the rest of the host's files readable; the targets keep their sandbox.
+Off CI the file is absent, and mise reads GitHub's API with no token, as it did before.
+Under `GITHUB_ACTIONS=true` a token that is not there (no file named, or the file absent or empty) fails the install, so no CI run reads the API without the token in silence.
+A file that cannot be read fails the install everywhere, and each failure names the path and never the content.
+`tools/cmd/ci-composite/main_test.go#TestCompositeGitHubTokenFileBoundary` holds each case against a local API that reports what the step authenticated with.
 
 WHAT THIS PROOF DRIVES, AND WHAT IT ONLY REASONS ABOUT.
 Everything a case is read on is driven here: the fault, the origin that stands in for all four sources, the corrupted payloads, and the removals each case makes before it.
@@ -2194,8 +2206,9 @@ Which job reads it:
 
 - A job reads it when it builds or tests, its run is not from a fork, and all three reader identifiers are set.
 
-- The workflow reads `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION` and `LEGION_CACHE_READER_ROLE` from the repository's identifier secrets into its environment.
+- Each Bazel job of ci.yaml passes the secrets `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION` and `LEGION_CACHE_READER_ROLE` to setup-bazel's inputs `cache-bucket`, `cache-region` and `cache-reader-role`, and no workflow or job variable holds them.
   A trusted workflow caller passes only those three secrets explicitly.
+  A caller that passes none, as every other workflow that runs setup-bazel, reads no remote cache.
 
 - A fork or a missing identifier prints `setup-bazel: no remote cache: <why>`, starts no reader and writes no remote configuration.
   Outside audit mode, the job runs every requested target and fails no step for that absence.
@@ -2209,8 +2222,10 @@ How it reads it:
 - `--storage_mode=uncompressed` keeps each entry as Bazel sent it, and `--num_uploaders=0` makes the job's bazel-remote write nothing to the bucket.
 
 - The pinned `aws-actions/configure-aws-credentials` action assumes the reader role with the job's OIDC token.
-  It takes the region from its identifier secret and requests a 3600-second session.
+  It takes the role and the region from setup-bazel's inputs and requests a 3600-second session.
   Each reader job grants `id-token: write` and ends within 60 minutes.
+  With `output-env-credentials: false` it exports neither the region nor the session's three credentials to the job's environment: the pinned source's `exportRegion` and `exportCredentials` export only where that input is true.
+  With `output-credentials: true` it gives the three credentials as its step outputs, each masked.
 
 - setup-bazel builds `bazel-cache` and `bazel-s3proxy` together as Bazel targets once per job, before starting the reader.
   It discovers their executable paths with `bazel info execution_root` and `bazel cquery --output=files`, before the build.
@@ -2234,6 +2249,23 @@ How it reads it:
   Cleanup checks each PID's process start time and signals no unrelated process.
   A forced shutdown fails cleanup, but cleanup still attempts both owned processes.
   `finish` preserves and collects the partial request record before returning that failure.
+
+Where each private value goes, and where it never goes:
+
+- The bucket and the region reach setup-bazel's reader decision and the reader's start, and the job's daily comparison; the role reaches the reader decision and the sign-in.
+  Each is in a step's own `env:` or the sign-in's input, never in a workflow or job variable.
+
+- The session's three credentials reach two steps, as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in each step's own `env:`.
+  The reader's start takes them from the sign-in's outputs `aws-access-key-id`, `aws-secret-access-key` and `aws-session-token`, and the daily comparison from setup-bazel's outputs of those names, which pass the sign-in's on.
+  Where the job did not sign in, each output is empty, and the daily comparison fails for the missing credentials as it did before.
+
+- No Bazel command's environment holds any of them.
+  Bazel writes its client's whole environment into each invocation's build events (`--client_env` in the unstructured command line, as tools/bazelci/testdata/README.md records), and the job uploads those events in its `bazel-results-*` artifact.
+  So a variable of the workflow's or the job's `env:`, or one a step exported, would be in every invocation's events.
+
+- A job granted `id-token: write` holds two more such values: the runner sets `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` in each of its steps, and a process with both can ask for the job's OIDC token.
+  Each step that runs a Bazel command unsets both before it: setup-bazel's Go SDK step, whose command starts the job's Bazel server, and its helper build; the changes job's plan; the run of the shard, browser and lint jobs' entries; and browser-report's two runs.
+  A step added to such a job that runs Bazel unsets them too.
 
 The lines it adds to `~/.bazelrc`, each `common` so every command that takes it reads it:
 

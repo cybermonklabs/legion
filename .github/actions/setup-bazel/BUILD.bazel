@@ -9,7 +9,7 @@ harness_test(
         "testdata/remote-cache_test.go",
         "//tools/bazelci/cmd/bazel-s3proxy",
     ],
-    env = {"BAZEL_S3PROXY_BIN": "$(rlocationpath //tools/bazelci/cmd/bazel-s3proxy)"},
+    env = {"BAZEL_S3PROXY_BIN": "$(rootpath //tools/bazelci/cmd/bazel-s3proxy)"},
     tools = ["go"],
 )
 

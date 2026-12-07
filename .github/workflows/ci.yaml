@@ -60,11 +60,11 @@ env:
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   GOPROXY: https://proxy.golang.org
   GOTOOLCHAIN: local
-  # Cache identifiers grant nothing without the job's OIDC token and the reader role's trust.
+  # The remote cache's three identifiers are no workflow or job variable: each Bazel job passes
+  # them to setup-bazel's cache inputs and to its daily comparison step alone, so no Bazel
+  # command's environment, which Bazel writes into the build events the job uploads, holds them.
   # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
-  LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
-  LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
-  LEGION_CACHE_READER_ROLE: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [
@@ -149,6 +149,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: changes
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       # Event policy changes membership alone; base and normalized mode reach the plan as flags.
       # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
       - name: Plan the required targets for this run into shard, browser and lint jobs
@@ -160,6 +163,8 @@ jobs:
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
         run: |
+          # No OIDC request variable in this Bazel command's build events (setup-bazel's Go SDK step).
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --shards-x64 6 --shards-arm64 4 \
             --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
@@ -271,6 +276,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: shard-${{ matrix.entry.entry }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -293,6 +301,16 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
+      # The job token for mise's GitHub reads in the tool fallback proofs, in the one file their
+      # targets name (.github/ci/jobs/BUILD.bazel): a test's key holds that path, never the token,
+      # and ci-composite reads the file while install-jj runs. No Bazel command's environment
+      # holds the token, and GitHub discards the job's runner, and the file with it, at the job's end.
+      # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
+      - name: Write the job token where the tool fallback proofs read it
+        timeout-minutes: 1
+        env:
+          JOB_TOKEN: ${{ github.token }}
+        run: umask 077 && mkdir -p /var/tmp/legion-ci && printf '%s' "$JOB_TOKEN" > /var/tmp/legion-ci/github-token
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       - name: Run this entry's configuration groups
         env:
@@ -303,7 +321,9 @@ jobs:
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
+        # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job shard --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
@@ -314,8 +334,16 @@ jobs:
           CACHE_JOB: shard-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
+      # The bucket's two identifiers and the reader session's credentials reach this step alone.
+      # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
       - name: Compare the daily test results with the cache
         if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) }}
+        env:
+          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
+          LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
         run: >-
           "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
           --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
@@ -376,6 +404,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: browser-${{ matrix.entry.entry }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -386,7 +417,9 @@ jobs:
         env:
           ENTRY: ${{ matrix.entry.entry }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
+        # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job browser --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
@@ -397,8 +430,16 @@ jobs:
           CACHE_JOB: browser-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
+      # The bucket's two identifiers and the reader session's credentials reach this step alone.
+      # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
       - name: Compare the daily test results with the cache
         if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) }}
+        env:
+          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
+          LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
         run: >-
           "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
           --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
@@ -460,6 +501,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: lint-${{ matrix.entry.entry }}
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       - name: Download the shard plan
         timeout-minutes: 2
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -470,7 +514,9 @@ jobs:
         env:
           ENTRY: ${{ matrix.entry.entry }}
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
+        # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job lint --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
@@ -481,8 +527,16 @@ jobs:
           CACHE_JOB: lint-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
+      # The bucket's two identifiers and the reader session's credentials reach this step alone.
+      # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
       - name: Compare the daily test results with the cache
         if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) }}
+        env:
+          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
+          LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
         run: >-
           "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
           --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
@@ -589,6 +643,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: browser-report
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
       # The results of the entries that run browser targets: the x86-64 shards (the full lane's
       # shard legs) and the browser jobs.
       # why: .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in
@@ -608,7 +665,9 @@ jobs:
       - name: Merge the browser targets' blob reports and read them
         env:
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
+        # No OIDC request variable in this Bazel command's build events (setup-bazel's Go SDK step).
         run: >-
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
           bazel run --config=ci ${AUDIT:+--config=audit} //packages/dispatch:e2e_report_merge --
           "$RUNNER_TEMP/browser-report" "$RUNNER_TEMP/results-shard" "$RUNNER_TEMP/results-browser"
       - name: Collect the report invocation
@@ -636,7 +695,9 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
+        # No OIDC request variable in this Bazel command's build events (setup-bazel's Go SDK step).
         run: >-
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- report-skips
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --configurations .github/ci/configurations.json
           --results "$RUNNER_TEMP/results-shard-arm64"

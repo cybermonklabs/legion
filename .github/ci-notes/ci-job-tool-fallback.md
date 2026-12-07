@@ -28,7 +28,11 @@ what the step did, or because what the step read is gone:
 - oven-sh/setup-bun, the Node action .github/actions/setup-bun pins, runs as a stand-in that keeps
   a Bun of the pinned version already installed and otherwise downloads the release asset that
   action downloads, and that reads no Actions cache;
-- install-jj's mise reads GitHub's API with no token, since a Bazel test holds none;
+- install-jj's mise reads GitHub's API with the job token, which ci-composite reads, while the
+  step runs, from the constant path CI_COMPOSITE_GITHUB_TOKEN_FILE names rather than from the
+  runner, so the target's key holds the path and never the token; the shard job writes the file,
+  and off CI there is none and mise reads the API with no token
+  (.github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red);
 - the machine watch (`.github/scripts/disk_watch.py`), a sampler that gated nothing, and the ci-ok
   report left with the jobs.
 
@@ -36,7 +40,7 @@ Both harness targets hold the Bazel-built `//tools/cmd/ci-composite` binary in t
 Their CI_COMPOSITE variable is its rootpath, relative to the runfiles copy that bazel/sh/harness.sh runs from.
 No proof compiles or installs its interpreter at runtime.
 The command runs real Bash step bodies and propagates GITHUB_ENV, GITHUB_PATH and GITHUB_OUTPUT.
-Its tests exercise those files, expression precedence and contexts, failure()/always(), continue-on-error, unsupported-input refusals, and the Bun ZIP install and cache-hit paths.
+Its tests exercise those files, expression precedence and contexts, failure()/always(), continue-on-error, unsupported-input refusals, the job token file, and the Bun ZIP install and cache-hit paths.
 Each rig server records its own PID before waiting for its port.
 On success or failure, the shell harness signals only those recorded origin/fault PIDs whose current command lines still name this job's rig directory, and waits for them to end.
 The stop-fault verb still clears proxy variables without stopping the servers early.

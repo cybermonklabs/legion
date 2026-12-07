@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -31,6 +32,40 @@ type actionContext struct {
 	steps  map[string]any
 	env    map[string]string
 	failed bool
+	// token is github.token once an expression has read it.
+	token *string
+}
+
+// githubTokenFile names the file whose content is github.token. A target's env names one
+// constant path, so the test's key holds the path and never the token, and the file is read
+// only when an expression reads github.token, while the test runs.
+const githubTokenFile = "CI_COMPOSITE_GITHUB_TOKEN_FILE"
+
+// githubToken is the content of the file githubTokenFile names, without the whitespace around
+// it. Off CI, no name or an absent file is the empty token of a run that holds none. A runner
+// always holds a job token, so under GITHUB_ACTIONS a token that is not there fails: CI writes
+// it to that file before Bazel runs. A file that cannot be read fails everywhere. No error
+// holds the file's content.
+func (c *actionContext) githubToken() (string, error) {
+	if c.token != nil {
+		return *c.token, nil
+	}
+	path, token := c.env[githubTokenFile], ""
+	if path != "" {
+		body, err := os.ReadFile(path)
+		if err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("github.token: %w", err)
+		}
+		token = strings.TrimSpace(string(body))
+	}
+	if token == "" && c.env["GITHUB_ACTIONS"] == "true" {
+		if path == "" {
+			return "", fmt.Errorf("github.token: %s names no file, and under GITHUB_ACTIONS the job token is read from that file alone", githubTokenFile)
+		}
+		return "", fmt.Errorf("github.token: %s holds no job token, and under GITHUB_ACTIONS CI writes the job token there before Bazel runs", path)
+	}
+	c.token = &token
+	return token, nil
 }
 
 func textOf(value any) string {
@@ -227,7 +262,15 @@ func (c *actionContext) lookup(dotted string) (any, error) {
 	case "env":
 		value = c.env
 	case "github":
-		value = map[string]any{"job": c.env["GITHUB_JOB"], "ref": c.env["GITHUB_REF"], "repository": c.env["GITHUB_REPOSITORY"], "event": map[string]any{}, "token": ""}
+		github := map[string]any{"job": c.env["GITHUB_JOB"], "ref": c.env["GITHUB_REF"], "repository": c.env["GITHUB_REPOSITORY"], "event": map[string]any{}}
+		if len(path) > 1 && path[1] == "token" {
+			token, err := c.githubToken()
+			if err != nil {
+				return nil, err
+			}
+			github["token"] = token
+		}
+		value = github
 	case "runner":
 		value = map[string]any{"os": "Linux", "arch": arch, "temp": c.env["RUNNER_TEMP"]}
 	default:
