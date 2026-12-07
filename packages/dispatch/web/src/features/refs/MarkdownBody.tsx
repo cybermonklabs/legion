@@ -1,5 +1,6 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
@@ -224,8 +225,12 @@ interface MarkdownBodyProps {
  * the page's own thread, so it holds its own text, marked `data-markdown-pending`, until the
  * worker answers (`markdown-engine.ts`). A stored text starts painting its `tree` without a parse.
  * The block variant builds and attaches large bodies in slices so the 16,000 elements of an
- * 8,000-item list never reach the page in one task. Repaints replace the previous body unless
- * `preservePaintedNodes` is set. Raw HTML in a body is read as the text it shows (`rawHtml: "text"`):
+ * 8,000-item list never reach the page in one task. A render that hands the body nothing new to
+ * draw - its text, its reading (an equal one in a new object too) and what its references link,
+ * each as drawn - paints nothing again, so the body keeps its nodes and the reader keeps what they
+ * hold in them: a capped table's scroll, a selection, a link's focus (`useDrawnTree`). A repaint
+ * replaces the previous body unless `preservePaintedNodes` is set. Raw HTML in a body is read as
+ * the text it shows (`rawHtml: "text"`):
  * an HTML comment - the `<!-- legion: … -->`
  * footer an agent appends, say - draws as nothing, as GitHub draws it, and any other raw HTML
  * draws as its own literal characters, never as HTML, with the Markdown around it formatted as
@@ -264,6 +269,21 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   return hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown;
 }
 
+/**
+ * The reading the body paints: the one it holds while `tree` reads the same, else `tree`'s. The
+ * paint runs again for every new tree (`useRenderedMarkdown`), and a caller may build its tree
+ * anew on each render - a decision card cuts its text below its heading on each one
+ * (`textBelowHeading`) - so an equal reading in a new object would replace each node the body
+ * drew. The trees are compared by value, as TanStack Query compares two answers of a read:
+ * `replaceEqualDeep` gives back the held tree where the new one holds the same values, and keeps
+ * each unchanged part of it where it does not.
+ */
+function useDrawnTree(tree: DisplayTree | undefined): DisplayTree | undefined {
+  const drawn = useRef(tree);
+  drawn.current = replaceEqualDeep(drawn.current, tree);
+  return drawn.current;
+}
+
 /** The body as a host that draws markup draws it: painted, with its references linked where the
  *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
@@ -294,10 +314,11 @@ function PaintedBody({
       ? { buildInSlices: buildBlockInSlices }
       : { paintInSlices: replaceBlockInSlices };
   const references = useTextReferences(referenceText, source);
+  const drawnTree = useDrawnTree(tree);
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
-    tree,
+    drawnTree,
     inline ? paintInlineMarkdown : paintBlock,
     {
       decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
