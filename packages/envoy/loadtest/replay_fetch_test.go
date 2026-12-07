@@ -440,14 +440,13 @@ func TestFetchCreatedSpecs(t *testing.T) {
 
 // TestFetchReadsNoStoredFileAsADocument reads each document of the state at its version at -at,
 // where Dispatch answers a version that stores a file's bytes as an attachment (serveFileVersion):
-// json-file's version 1, a JSON file shaped like a version's answer, which a Markdown upload under
-// its role's name made a document at version 2 after -at, and byte-file's version 1, bytes that
-// are no JSON, its header in capitals with a parameter and no space. Neither body is decoded: each
-// version is asked for once, cached as <n>.unreadable and counted unreadable, with no docs/<id>.md,
-// and a second run asks for neither again. empty's version 1, a document version holding "", is
-// read as an empty document. The cache an earlier replay-fetch left is read as it can be: its
-// json-file/1.json, whose body cannot be told from a stored JSON file's, is never read, and its
-// marker of gone's 404 still stands, so gone/1 is never asked for.
+// json-file's version 1, a JSON file shaped like a version's answer, with its version 2 after
+// -at, and byte-file's version 1, bytes that are no JSON, its header in capitals with a parameter
+// and no space. Neither body is decoded: each version is asked for once, cached as <n>.unreadable
+// and counted unreadable, with no docs/<id>.md, and a second run asks for neither again. empty's
+// version 1, a document version holding "", is read as an empty document. In the cache,
+// json-file/1.json, which holds the JSON file's bytes, is never read, and gone/1.unreadable, a
+// 404's marker, stands, so gone/1 is never asked for.
 func TestFetchReadsNoStoredFileAsADocument(t *testing.T) {
 	document := func(id string, primary bool, versions ...time.Time) map[string]any {
 		var listed []map[string]any

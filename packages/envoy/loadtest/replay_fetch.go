@@ -114,14 +114,12 @@ type httpStatusError struct {
 
 func (e *httpStatusError) Error() string { return fmt.Sprintf("GET %s: status %d", e.route, e.status) }
 
-// errStoredFile is get's error for a 2xx naming Content-Disposition: attachment, a stored file's
-// bytes, which replay-fetch never decodes as JSON, whatever they spell. It is Dispatch's own answer
-// for that path, so get never asks for it again.
+// errStoredFile is get's error for a 2xx attachment (isAttachment), which replay-fetch never
+// decodes. It is Dispatch's own answer for that path, so get never asks for it again.
 var errStoredFile = errors.New("a stored file's bytes (Content-Disposition: attachment)")
 
 // get sends one GET, retrying a transport error, 429 or 5xx with exponential backoff up to
 // attempts tries. A transport error is reported by its type only, since its text names the host.
-// A 2xx that is an attachment is errStoredFile, at once.
 func (f *replayFetcher) get(ctx context.Context, route, path string, attempts int) ([]byte, error) {
 	for attempt := 1; ; attempt++ {
 		f.gets.Add(1)
@@ -238,17 +236,12 @@ func versionAt(versions []listedVersion, at time.Time) (listedVersion, bool) {
 
 // docText reads a document version's markdown. ok is false when Dispatch will not serve it as a
 // document version, which is cached as <n>.unreadable: any non-2xx but 401 and 403 once retries
-// are spent, or a 2xx naming Content-Disposition: attachment, the bytes of a version that stores a
-// file (a document keeps the versions of the file it was before a Markdown upload under its role's
-// name made it one), whose body is never read. The JSON of a version the route served as a
-// document is cached as <n>.document.json. A <n>.json, which replay-fetch wrote before it read that
-// header, is never read: nothing in its body tells a document version's JSON from a stored JSON
-// file's bytes, so that version is read again, and a read that fails names that file.
+// are spent, or a 2xx attachment (errStoredFile). A version served as JSON is cached as
+// <n>.document.json; a <n>.json beside it is never read, as its body may be a stored file's bytes.
 func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, bool, error) {
 	dir := filepath.Join(f.raw, "versions", id)
 	okPath := filepath.Join(dir, strconv.Itoa(n)+".document.json")
 	badPath := filepath.Join(dir, strconv.Itoa(n)+".unreadable")
-	legacyPath := filepath.Join(dir, strconv.Itoa(n)+".json")
 	body, err := os.ReadFile(okPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		if _, err := os.Stat(badPath); err == nil {
@@ -264,9 +257,6 @@ func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, 
 			return nil, false, writeFileAtomic(badPath, []byte("attachment\n"))
 		}
 		if err != nil {
-			if _, statErr := os.Stat(legacyPath); statErr == nil {
-				return nil, false, fmt.Errorf("artifact %s version %d: %w (raw/versions/%s/%d.json, cached before replay-fetch read Content-Disposition, is never read, as its body can be a stored file's bytes: run again where Dispatch answers, and the version is read again)", id, n, err, id, n)
-			}
 			return nil, false, err
 		}
 		if err := writeFileAtomic(okPath, body); err != nil {

@@ -374,14 +374,13 @@ describe("reading production", () => {
 });
 
 /**
- * The census run as its operator runs it, on a corpus a census wrote before it read
- * Content-Disposition, against a fake Dispatch that answers version 1 of `doc-a` as a stored JSON
- * file's bytes, an attachment, and version 2 as the version's JSON. That older census read version
- * 1's bytes as its text; a text is no evidence of which it was, so the census refuses to read the
- * corpus's texts until a run that fetches has read both versions again, and reads nothing else
- * again.
+ * The census run as its operator runs it, on a corpus whose version units hold a text and no
+ * `served`, against a fake Dispatch that answers version 1 of `doc-a` as a stored JSON file's
+ * bytes, an attachment, and version 2 as the version's JSON. A text is no evidence of which it
+ * was, so the census refuses to read the corpus's texts until a run that fetches has read both
+ * versions again, and reads nothing else again.
  */
-describe("a corpus a census wrote before it read Content-Disposition", () => {
+describe("a corpus whose version units hold a text and no served", () => {
   const script = join(import.meta.dir, "..", "display-read-census.ts");
   // Each is a paragraph the guard indexes, of MIN_STORED_PARAGRAPH characters at least.
   const fileText =
@@ -503,10 +502,9 @@ describe("a corpus a census wrote before it read Content-Disposition", () => {
     const refused = await guard("file");
     expect(refused.status).not.toBe(0);
     expect(refused.err).toContain(
-      "holds 2 document versions that a census read before it read Content-Disposition"
+      "holds 2 document versions with a text and no `served`, whose text may be the bytes of a stored file"
     );
     expect(refused.err).toContain("Run the census without --no-fetch to read those versions again");
-    expect(refused.err).toContain(`jq -c 'select(((.unit | startswith("version/"))`);
     expect(refused.out).not.toContain("--check-no-stored-text:");
     expect(served).toEqual([]);
   }, 30_000);

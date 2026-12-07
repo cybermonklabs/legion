@@ -8,18 +8,15 @@
 # curl, against a fake Dispatch: one Python process on a port the kernel chose, which serves each
 # version below and records every path it served.
 #
-# Dispatch answers a version that stores a file's bytes as an attachment (serveFileVersion),
-# whatever the bytes spell, and markdown refuses each such version at once, with a line that
-# names the stored file, writes no file, and asks for the version once:
-#   (a) a JSON file shaped like a version's answer, typed application/json;
-#   (b) bytes that are no JSON, the header's name in lower case and its type in capitals, with no
-#       space before the parameter.
-# These answers are read as they were before the check:
-#   (c) a version whose markdown is "" is written as an empty file;
-#   (d) a version answered with Content-Disposition: inline is written as its markdown;
-#   (f) a 404 still returns 4, which stops the export as every other refused read does.
-# And one answer is new: (e) an answer with no markdown is refused and writes no file, where it
-# was written as the text null.
+# Each case's version, and what markdown does with it:
+#   (a) an attachment typed application/json whose bytes are shaped like a version's answer:
+#       refused at once, with a line that names the stored file, no file written, asked for once;
+#   (b) an attachment of bytes that are no JSON, the header's name in lower case and its type in
+#       capitals, with no space before the parameter: refused the same way;
+#   (c) a version whose markdown is "": written as an empty file;
+#   (d) a version answered with Content-Disposition: inline: written as its markdown;
+#   (e) an answer with no markdown: refused, with no file written;
+#   (f) a 404: returns 4, which stops the export, with no file written.
 # It needs bash, curl, jq and python3, and takes about a second.
 set -euo pipefail
 

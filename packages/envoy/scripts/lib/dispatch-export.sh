@@ -47,10 +47,8 @@ dispatch_export_open() {
 # a caller that expects none still stops on it: both returns are nonzero under `set -e` and
 # `pipefail`.
 #
-# A 2xx that is an attachment (attachment, below) is named on stderr too, and returns 1 with its
-# body unprinted: it is a stored file's bytes, such as a version a document kept from the file it
-# was before a Markdown upload made it one, and those bytes can spell any JSON, a document
-# version's fields included. No route the exports read answers one for anything else.
+# A 2xx attachment (attachment, below) is named on stderr too, and returns 1 with its body
+# unprinted.
 get() {
   local _get_status
   _get_status="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
@@ -79,8 +77,9 @@ get() {
 # attachment HEADERS succeeds when the last response in HEADERS, the file curl's -D writes (one
 # block per response it read, each opening with its status line), carries a Content-Disposition
 # whose disposition type is attachment, in any letter case and with or without parameters (RFC
-# 6266). Dispatch sends it with a version that stores a file's bytes and with a download, and
-# never with a document version's JSON.
+# 6266). Dispatch sends it with a version that stores a file's bytes (a document keeps those of
+# the file it was before a Markdown upload made it one) and with a download, and never with a
+# document version's JSON, whose fields those bytes can spell.
 attachment() {
   awk '
     { sub(/\r$/, "") }

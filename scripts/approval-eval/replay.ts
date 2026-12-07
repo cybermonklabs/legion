@@ -33,9 +33,8 @@ import {
  * A version the route refuses is printed as the refusal with its status, and the case is marked
  * as one with no record of what the person saw: a judge that cannot be shown the document the
  * person read is not judging the same case, and the command exits 1 to say so. So is a version the
- * route answers as a stored file's bytes (`Content-Disposition: attachment`), which a document
- * keeps from the file it was before a Markdown upload made it one: those bytes are never read as
- * the version's JSON, whatever they spell, so a file never stands in for what the person saw.
+ * route answers as a stored file's bytes (`DispatchStoredFileError`): those bytes never stand in
+ * for what the person saw, whatever they spell.
  *
  * `replayCase` is the same work as a value, for the recipes that score a case to import.
  */
