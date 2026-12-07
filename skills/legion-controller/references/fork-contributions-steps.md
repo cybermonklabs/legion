@@ -22,16 +22,16 @@ The list queries and the owner's effective decision are in `skill://legion-contr
 The journal of each unit:
 
 1. `legion gh-journal open --unit <id> --session <your session id> --trigger <startup|tick|event> --producer "pi-legion@<version>"`, with `--subject <repo>#<n>` for one pull request's work, and `--reconcile <list unit>` for such a unit of a reconcile.
-   `<id>` is a new UUID, or an event's id where it holds only letters, digits, `.`, `_` and `-`, so that `open` refuses a redelivery.
+   `<id>` is a new UUID, or an event's id where it holds only letters, digits, `.`, `_` and `-`, so `open` refuses a redelivery.
    `<version>` is `.version` of the `package.json` of the plugin whose `dist/skills/` holds this skill.
 
 2. Publish: `dispatch doc-read --issue '<report>' --artifact fork-route-journal-<YYYY-MM-DD>.jsonl` (the UTC day) prints the day's lines and token.
-   Append each line of the file `legion gh-journal path --unit <id>` names that the day's file lacks, and upload it: `dispatch artifact --issue '<report>' --name fork-route-journal-<YYYY-MM-DD>.jsonl --path <file> --force --precondition-json '{"document":"<token>"}'`, both flags left out on the day's first upload.
+   Append each line of the file `legion gh-journal path --unit <id>` names that the day's file lacks, and upload it: `dispatch artifact --issue '<report>' --name fork-route-journal-<YYYY-MM-DD>.jsonl --path <file> --force --precondition-json '{"document":"<token>"}'`, neither flag on the day's first upload.
    On a refused token, read and upload again.
 
 3. Read with your own `gh`: `LEGION_GH_JOURNAL_UNIT=<id> gh api …`.
 
-4. Write: `legion gh-journal curl --unit <id> -- -sS -X <method> -H 'Authorization: Bearer <token>' [--json '<body>'] https://api.github.com/<route>` inside `agent-secrets GITHUB_WRITE --target <repo> -- …`, its token read as `agent-secrets --help` says.
+4. Write: `agent-secrets GITHUB_WRITE --target <repo> -- sh -c '… printf "Authorization: Bearer %s" "$token" | legion gh-journal curl --unit <id> -- -sS -H @- -X <method> [--json @<body file>] https://api.github.com/<route>'`, `$token` read as `agent-secrets --help` says.
 
 5. `legion gh-journal close --unit <id>`, then publish.
 
@@ -82,14 +82,12 @@ Review the fork pull request <repo>#<n> at <sha>. The worktree <path> holds that
 
 - The ask: `dispatch ask --issue <KEY> --question 'The technical review of <repo>#<n> at <sha> is <link>. Approve that exact head on GitHub?' --option 'Done: you approved it.' --option "Can't: it stays unapproved."`.
 
-- The required checks: the `required_status_checks` of `gh api repos/<repo>/rules/branches/<base>`, read at the head in `gh api --paginate 'repos/<repo>/commits/<sha>/check-runs?per_page=100'`.
-
 - The reviews: `gh api --paginate 'repos/<repo>/pulls/<n>/reviews?per_page=100'`, for the technical review and a code owner's `APPROVED`, each at `commit_id` `<sha>`.
   `CODEOWNERS` and the changed paths come from the scratch clone.
 
-- The merge path: `READY #<n> <sha> <KEY>`, or `WITHDRAW #<n>`, posted where the brief's merge path says.
-  Or write `POST graphql` with `{"query": "mutation { enqueuePullRequest(input: {pullRequestId: \"<node_id>\", expectedHeadOid: \"<sha>\"}) { mergeQueueEntry { id } } }"}`.
-  Read its state and holds as the brief says, once a turn.
+- The merge path, in the form the brief's newest direction names at each submission: `READY #<n> <sha> <KEY>` or `WITHDRAW #<n>`, posted where that direction says, or write `POST graphql` with `{"query": "mutation { enqueuePullRequest(input: {pullRequestId: \"<node_id>\", expectedHeadOid: \"<sha>\"}) { mergeQueueEntry { id } } }"}`.
+  The dequeue is that write with `dequeuePullRequest(input: {id: \"<node_id>\"}) { mergeQueueEntry { id } }`.
+  Read the direction and the current holds where the brief says, at each submission.
 
 - The stop: `dispatch doc-edit` of the activation record, guarded by a fresh `dispatch doc-read`'s token.
 
