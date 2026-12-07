@@ -1,6 +1,6 @@
 # Fork contributions
 
-Read this at each start, `tick` and fork-lane delivery while your deployment instructions have a section for this route: the brief.
+Read this at each start, `tick` and fork-lane delivery while your deployment instructions hold this route's section: the brief.
 Its commands are in `skill://legion-controller/references/fork-contributions-steps.md`.
 
 The route's exception to your rules holds only for a repository the brief names as active, and never posts an `APPROVE` review, bypasses a check or merges.
@@ -9,7 +9,7 @@ Send each finding to the brief's destination.
 ## Start
 
 1. At each start, read the brief.
-   When it names no activation record, outside-reply citation, merge path, destination for findings, list page caps or technical-review author, act on nothing here, and report the gap on the report issue.
+   When it names no activation record, outside-reply citation, merge path, destination for findings, list page caps or technical-review author, or when it grants an approving review, a bypass or a direct merge, act on nothing here, and report that on the report issue.
 
 2. At each fresh start, before triage and intake, read the opt-in heading on the default branch and the activation record, then subscribe to the fork lane.
    Then reconcile past the spacing of step 4.
@@ -107,6 +107,6 @@ Send each finding to the brief's destination.
 
 17. On a cache-read finding or a refused approval, set the activation record `stopped` with the link, and approve nothing more.
 
-18. Each fork pull request gets its decision, or, when it closes first, a comment that names its closed state, within 24 hours: of activation for one open then, the record's frozen ones among them, and of its opening for a later one.
-    A frozen one that closed before activation gets that comment, its closed state named as what prevents approval.
+18. Each fork pull request gets its decision by its R2 deadline D (lists file, "The fork record").
+    One that closes first, a frozen one closed before activation included, gets a comment that names its closed state as what prevents approval.
     The daily report names each one due within 2 hours, drill pull requests apart from contributor ones.
