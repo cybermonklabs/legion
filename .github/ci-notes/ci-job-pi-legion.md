@@ -17,11 +17,11 @@ build. In the two merge-group reports that hold the file, T36 took 252.5 s and 2
 file 273.3 s and 315.0 s (run 47351551676, job 145117360191; run 47351560625, job 145116560280);
 T37, which runs after T36 in the same worker, took 20.0 s and 18.6 s. That T36's time is a cold
 compile of the envoy module is an inference from T37's time on the warm build cache T36 left, not
-a timed breakdown: no part of T36 was timed on its own. Each of the two batches of
-packages/pi-legion/scripts/skill-scenarios/rig.test.ts's row "a kept notice" builds the same three
-programs, rig.sh's listener_up and connections_needed and run-server.sh's Dispatch build, as
-.github/ci-gates/pi-legion.py records, so the restore serves that row too; the figures above are
-T36's alone.
+a timed breakdown: no part of T36 was timed on its own. The one batch of
+packages/pi-legion/scripts/skill-scenarios/rig.test.ts's row "a kept notice" builds the same
+three programs, rig.sh's listener_up and connections_needed once and run-server.sh's Dispatch
+build for each of its two runs, as .github/ci-gates/pi-legion.py records, so the restore serves
+that row too; the figures above are T36's alone.
 
 Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener and
 natsd and the test binary of every package of the envoy module, built with cgo on
