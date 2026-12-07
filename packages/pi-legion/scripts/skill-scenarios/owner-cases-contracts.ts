@@ -6,6 +6,7 @@
  * far as the rig needs it is a document's text (`DocumentText`).
  */
 import { z } from "zod";
+import { DeploymentRoles } from "./deployment-roles";
 import { RunFeatures } from "./label-features-contracts";
 import { PlanTask } from "./plan-tasks";
 import { commitId, issueKey, nonEmpty } from "./record-values";
@@ -20,16 +21,20 @@ import {
   ParserBuilt,
 } from "./scored-runs-contracts";
 
-/** The arms of owner-cases, `h`, `n`, `d` and `e`: owner-cases.ts ARMS gives each its label and its
- * texts. */
-export const OWNER_CASES_ARMS = ["h", "n", "d", "e"] as const;
+/** The arms of owner-cases, `h`, `n`, `d`, `e` and `r`: owner-cases.ts ARMS gives each its label
+ * and its texts. */
+export const OWNER_CASES_ARMS = ["h", "n", "d", "e", "r"] as const;
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
-/** The sets of owner-cases' cases: the twelve owners' planning turns, the five cases of B2, and B3
- * and split, which hold no case yet. */
+/** The sets of owner-cases' cases: the twelve owners' planning turns, the five cases of B2, the
+ * five cases of B3, and split, which holds no case yet. */
 const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
 export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
-/** A case's name: its first planned issue's key in lower case, without its hyphen (`infra5690`). */
-const ownerCaseName = (key: string) => key.toLowerCase().replace("-", "");
+/** A case's name: its first planned issue's key in lower case, without its hyphen (`infra5690`),
+ * and for a case of B3 `b3` after it (`infra7142b3`): B3 rebuilds issues another set may hold too
+ * (INFRA-7142 is a case of B2), and a name is one case's alone, in the case list and in a run's
+ * name. */
+const ownerCaseName = (key: string, set: OwnerCasesSet) =>
+  `${key.toLowerCase().replace("-", "")}${set === "b3" ? "b3" : ""}`;
 
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
@@ -62,8 +67,8 @@ export const OwnerCase = z
   .superRefine((kase, context) => {
     const fault = (path: string, message: string) =>
       context.addIssue({ code: "custom", path: [path], message });
-    if (kase.case !== ownerCaseName(kase.issue))
-      fault("case", `the case of ${kase.issue} is named ${ownerCaseName(kase.issue)}`);
+    const name = ownerCaseName(kase.issue, kase.set);
+    if (kase.case !== name) fault("case", `the case of ${kase.issue} in ${kase.set} is named ${name}`);
     if (kase.plans[0] !== kase.issue)
       fault("plans", `the plans start with the first planned issue, ${kase.issue}`);
     if (new Set(kase.plans).size !== kase.plans.length) fault("plans", "an issue is planned twice");
@@ -90,21 +95,38 @@ export const OwnerCases = z
  * model packages declare (`declares`, ParserDeclarations), the run's label's commit, tree and
  * features and the original source head's record before any control, from which alone the sets
  * that apply are derived (`labelCommit`, `labelTree`, `features`, `sourceFeatures`,
- * label-features-contracts.ts RunFeatures), and the one fact the rebuilt case changed
- * (`world.fact`), null for a case that changed none. */
-export const OwnerCasesRun = z.strictObject({
-  id: nonEmpty,
-  issue: issueKey,
-  kind: z.enum(OWNER_WALK_KINDS),
-  set: z.enum(OWNER_CASES_SETS),
-  arm: z.enum(OWNER_CASES_ARMS),
-  family,
-  at: instant,
-  commit: commitId,
-  ...ParserBuilt.shape,
-  ...RunFeatures.shape,
-  fact: nonEmpty.nullable(),
-});
+ * label-features-contracts.ts RunFeatures), the one fact the rebuilt case changed
+ * (`world.fact`), null for a case that changed none, and the roles the deployment defines beyond
+ * Legion's own (`world.roles`), which a case of B3 alone gives and must give, with its fact. */
+export const OwnerCasesRun = z
+  .strictObject({
+    id: nonEmpty,
+    issue: issueKey,
+    kind: z.enum(OWNER_WALK_KINDS),
+    set: z.enum(OWNER_CASES_SETS),
+    arm: z.enum(OWNER_CASES_ARMS),
+    family,
+    at: instant,
+    commit: commitId,
+    ...ParserBuilt.shape,
+    ...RunFeatures.shape,
+    fact: nonEmpty.nullable(),
+    roles: DeploymentRoles.optional(),
+  })
+  .superRefine((run, context) => {
+    if (run.set === "b3" && (run.roles === undefined || run.fact === null))
+      context.addIssue({
+        code: "custom",
+        path: ["roles"],
+        message: "a run of a case of b3 names the deployment's roles and the fact the case changed",
+      });
+    if (run.set !== "b3" && run.roles !== undefined)
+      context.addIssue({
+        code: "custom",
+        path: ["roles"],
+        message: `a run of a case of ${run.set} names no role of the deployment`,
+      });
+  });
 export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;
 
 /** The two round trips of Dispatch that the replay stand-in answers (dispatch-replay.ts

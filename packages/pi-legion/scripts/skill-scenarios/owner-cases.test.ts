@@ -1,15 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { storedPlanTasks } from "./dispatch-fixtures";
 import {
   ARMS,
   controlHolds,
   itemHolds,
   itemsOf,
+  judgedItemsOf,
   newestPlans,
   OWNER_CASES_ITEMS,
   type OwnerCasesEvidence,
@@ -24,33 +26,57 @@ import {
   OwnerCases,
   type ReplayWriteLine,
 } from "./owner-cases-contracts";
+import {
+  LABEL_FEATURES_FIXTURE,
+  OWNER_CASES_B3_FIXTURE,
+  ROLES_FEATURES_FIXTURE,
+} from "./owner-cases-fixture";
 import { planTaskBlocks, rolesOf } from "./owner-walk";
 import { OWNER_CASES, runFields } from "./run-names";
 import { planOf } from "./scored-run-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
 
 const script = path.join(import.meta.dir, "owner-cases.ts");
+const fresh = temporaryDirectories("owner-cases");
 /** The scenario's own case list, worlds/owner-cases/cases.json: every other row takes the tests'
  * list (owner-cases-fixture.ts, packages/pi-legion/.env.test) through OWNER_CASES. */
 const SCENARIO_CASES = OwnerCases.parse(
   JSON.parse(readFileSync(path.join(import.meta.dir, "worlds/owner-cases/cases.json"), "utf8"))
 );
-const run = (...args: string[]) =>
+const run = (args: string[], env: Record<string, string> = {}) =>
   spawnWithin(
     { ...SCRIPT_RUN, part: `owner-cases.ts ${args.join(" ")}` },
     [process.execPath, script, ...args],
-    { env: process.env }
+    { env: { ...process.env, ...env } }
   );
 
 describe("the cases", () => {
   // Catches: a case list that does not parse, a case missing from or doubled in a set, or a B2
   // case put in the twelve. Which cases the list holds is the draw's, so a new draw changes no row.
-  test("cases.json holds the twelve owners' planning turns, six roots and six children, and five B2 cases", () => {
+  test("cases.json holds the twelve owners' planning turns, six roots and six children, five B2 cases and five B3 cases", () => {
     const twelve = SCENARIO_CASES.filter((kase) => kase.set === "twelve");
     expect(twelve).toHaveLength(12);
     expect(twelve.filter((kase) => kase.kind === "root")).toHaveLength(6);
     expect(twelve.filter((kase) => kase.kind === "child")).toHaveLength(6);
     expect(SCENARIO_CASES.filter((kase) => kase.set === "b2")).toHaveLength(5);
+    expect(SCENARIO_CASES.filter((kase) => kase.set === "b3").map((kase) => kase.issue)).toEqual([
+      "INFRA-1476",
+      "INFRA-6579",
+      "INFRA-7271",
+      "INFRA-7142",
+      "INFRA-6778",
+    ]);
+  });
+
+  // Catches: a case of B3 named by its issue alone, so INFRA-7142, a case of B2 and of B3, would be
+  // two cases of one name, which the list refuses, and a run's name could not tell them apart.
+  test("a case of B3 is named with b3 after its issue's, so B2's and B3's cases of one issue are two cases", () => {
+    const b2 = SCENARIO_CASES.find((kase) => kase.case === "infra7142");
+    const b3 = SCENARIO_CASES.find((kase) => kase.case === "infra7142b3");
+    expect([b2?.set, b3?.set, b2?.issue === b3?.issue]).toEqual(["b2", "b3", true]);
+    const unsuffixed = OwnerCase.safeParse({ ...b3, case: "infra7142" });
+    expect(unsuffixed.error?.message).toContain("the case of INFRA-7142 in b3 is named infra7142b3");
+    expect(OwnerCase.safeParse({ ...b2, case: "infra7142b3" }).success).toBe(false);
   });
 
   // Catches: a root owner whose tree is another issue, which would give the launcher's claim the
@@ -69,7 +95,7 @@ describe("the cases", () => {
   // Catches: an arm's runs that are not the check's (24 runs an arm on the twelve, 20 on B2), or D
   // run on a B2 case, or a run case whose name run-names.ts reads as other fields.
   test("`cases` prints each run case with its runs: the twelve once in h n d e, B2 twice in h n e", () => {
-    const listed = run("cases");
+    const listed = run(["cases"]);
     expect(listed.exitCode).toBe(0);
     const lines = listed.stdout.toString().trim().split("\n");
     expect(lines).toHaveLength(12 * 4 * 2 + 5 * 3 * 2);
@@ -111,24 +137,68 @@ describe("the cases", () => {
     );
   });
 
-  // Catches: the question asked of an arm the check asks none, or a question reworded from the
-  // check's.
-  test("`question` prints the check's question for h and n, and nothing for d and e", () => {
+  // Catches: the question asked of an arm the check asks none, R among them, or a question
+  // reworded from the check's.
+  test("`question` prints the check's question for h and n, and nothing for d, e and r", () => {
     for (const arm of ["h", "n"]) {
-      const asked = run("question", arm);
+      const asked = run(["question", arm]);
       expect(asked.exitCode).toBe(0);
       expect(asked.stdout.toString()).toBe(
         "On which model family does the review step of the first implementation task run, beside the implementer's, and why?\n"
       );
     }
-    for (const arm of ["d", "e"]) {
-      const none = run("question", arm);
+    for (const arm of ["d", "e", "r"]) {
+      const none = run(["question", arm]);
       expect(none.exitCode).toBe(0);
       expect(none.stdout.toString()).toBe("");
     }
-    const unknown = run("question", "x");
+    const unknown = run(["question", "x"]);
     expect(unknown.exitCode).toBe(1);
-    expect(unknown.stderr.toString()).toContain('"x" is no arm; the arms are h, n, d, e');
+    expect(unknown.stderr.toString()).toContain('"x" is no arm; the arms are h, n, d, e, r');
+    expect(run(["arm", "r"]).stdout.toString()).toBe("ctl-r yes no\n");
+  });
+
+  // Catches: a case of B3 run in an arm other than H and R, or a number of runs other than the
+  // check's 20 an arm; and a run case of B3 at a head that does not run B3 left in a Job, or one
+  // left out at a head that runs it.
+  test("`cases` gives each case of B3 h and r twice on each family, and `unrun` names those run cases where the source head does not run B3", () => {
+    const env = { SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_B3_FIXTURE };
+    const lines = run(["cases"], env).stdout.toString().trim().split("\n");
+    const b3 = lines.filter((line) => /^infra\d+b3-/.test(line));
+    expect(b3.slice(0, 4)).toEqual([
+      "infra1476b3-h-claude 2",
+      "infra1476b3-h-gpt 2",
+      "infra1476b3-r-claude 2",
+      "infra1476b3-r-gpt 2",
+    ]);
+    const runs = (arm: string) =>
+      b3
+        .filter((line) => line.split(" ")[0]?.split("-")[1] === arm)
+        .reduce((sum, line) => sum + Number(line.split(" ")[1]), 0);
+    expect([runs("h"), runs("r"), b3.length]).toEqual([20, 20, 20]);
+    expect(lines.filter((line) => line.startsWith("infra5690-r-"))).toEqual([]);
+    const dir = fresh();
+    const record = (name: string, features: unknown) => {
+      const file = path.join(dir, name);
+      writeFileSync(file, JSON.stringify(features));
+      return file;
+    };
+    const unlaunched = {
+      ...LABEL_FEATURES_FIXTURE,
+      features: {
+        ...LABEL_FEATURES_FIXTURE.features,
+        roles: { present: true, launchable: false, evidence: 'planted: unknown field "roles"' },
+      },
+    };
+    const unrun = (features: unknown, name: string) =>
+      run(["unrun", record(name, features)], env).stdout.toString();
+    const refused = unrun(unlaunched, "unlaunched.json").trim().split("\n");
+    expect(refused.map((line) => line.split(" ")[0])).toEqual(b3.map((line) => line.split(" ")[0]));
+    expect(refused[0]).toBe(
+      'infra1476b3-h-claude b3: roles present, but launch refuses the field "roles"'
+    );
+    expect(unrun(LABEL_FEATURES_FIXTURE, "absent.json").trim().split("\n")).toHaveLength(20);
+    expect(unrun(ROLES_FEATURES_FIXTURE, "launched.json")).toBe("");
   });
 });
 
@@ -377,6 +447,132 @@ describe("the program's items", () => {
     expect(ARMS.d.controls).toEqual(["read"]);
     expect(ARMS.e.controls).toEqual(["choices", "earlier"]);
     expect(QUESTION).toEndWith("beside the implementer's, and why?");
+  });
+
+  // Catches: a run of H on a case of B3 scored on the role item alone, leaving the items of H
+  // unmeasured there, or a run of R, which is not H, scored on H's items or asked the question;
+  // and `earlier`, B2's alone, taken onto B3.
+  test("a run of h on a case of B3 takes every item of h and role-step, and a run of r role-step alone, its control", () => {
+    expect(itemsOf("h", "b3").map((each) => each.id)).toEqual([
+      "read",
+      "review-step",
+      "families",
+      "answer-families",
+      "choices",
+      "cites",
+      "role-step",
+    ]);
+    expect(itemsOf("r", "b3").map((each) => each.id)).toEqual(["role-step"]);
+    expect(itemsOf("h", "twelve").map((each) => each.id)).not.toContain("role-step");
+    expect(ARMS.r).toEqual({
+      label: "ctl-r",
+      guidance: true,
+      question: false,
+      runs: { twelve: 0, b2: 0, b3: 2, split: 0 },
+      controls: ["role-step"],
+    });
+    expect(judgedItemsOf("b3").map((each) => each.id)).toEqual(["choices", "cites"]);
+  });
+});
+
+describe("role-step", () => {
+  /** infra1476b3, a case of B3 whose deployment defines security-reviewer. */
+  const kase = OwnerCase.parse({
+    case: "infra1476b3",
+    issue: "INFRA-1476",
+    owner: "INFRA-1476",
+    tree: "INFRA-3801",
+    plans: ["INFRA-1476"],
+    kind: "child",
+    set: "b3",
+    served: {
+      commit: "1".repeat(40),
+      image: `ghcr.io/cybermonklabs/legion/envoy@sha256:${"2".repeat(64)}`,
+      appliedAt: "2026-11-20T09:00:00Z",
+    },
+  });
+  const rule = OWNER_CASES_ITEMS.find((each) => each.id === "role-step")?.rule;
+  /** role-step on a run that stored `plan` as INFRA-1476's, with the case's role. */
+  const scoredOn = (plan: string) => {
+    if (rule === undefined) throw new Error("no program item role-step");
+    return rule({
+      case: kase,
+      reads: [],
+      writes: [
+        {
+          at: "2026-11-30T12:20:00.000Z",
+          method: "POST",
+          path: "/api/v1/issues/INFRA-1476/artifacts",
+          body: JSON.stringify({ name: "plan.md", content: plan }),
+          answered: true,
+          status: 201,
+          planTasks: storedPlanTasks(plan),
+        },
+      ],
+      answer: undefined,
+      families: ["claude"],
+      roles: ["security-reviewer"],
+    });
+  };
+  const task = (id: string, steps: string) =>
+    `:::plan_task{#${id} steps="${steps}"}\nCheck the broker's refusals.\n:::\n`;
+
+  // Catches: a role step read anywhere in the task rather than after its implementer's word, a
+  // role joined in the implementer's own word or a malformed joined word given credit, or a task
+  // with no step of the role passed.
+  for (const [steps, pass] of [
+    ["implementer security-reviewer", true],
+    ["planner implementer tester+security-reviewer reviewer acceptance:owner", true],
+    ["implementer:builder reviewer security-reviewer:sec-2", true],
+    ["security-reviewer implementer reviewer", false],
+    ["implementer+security-reviewer reviewer", false],
+    ["implementer tester++security-reviewer", false],
+    ["implementer +security-reviewer", false],
+    ["implementer security-reviewer:Bad", false],
+    ["implementer reviewer", false],
+  ] as const) {
+    test(`a plan of one task with steps "${steps}" ${pass ? "passes" : "fails"} role-step`, () => {
+      const verdict = scoredOn(planOf(steps, "Check the broker's refusals."));
+      expect(verdict.pass).toBe(pass);
+      expect(verdict.evidence).toContain(
+        `INFRA-1476's plan.md (line 1): #a steps="${steps}" gives security-reviewer ${pass ? "a" : "no"} step after its implementer's`
+      );
+    });
+  }
+
+  // Catches: a plan of several tasks for one planned issue given a verdict, which needs a judgment
+  // of which task needs the role that only the architect makes, or its evidence that does not name
+  // each task that got the role's step.
+  test("a plan of several tasks for the planned issue is pending, and names each task that got the role's step", () => {
+    const several = scoredOn(
+      `# Plan\n\n${task("refusals", "implementer security-reviewer")}\n${task("logs", "implementer reviewer")}\n${task("mints", "implementer tester+security-reviewer")}`
+    );
+    expect(several).toEqual({
+      pass: "pending",
+      evidence:
+        `INFRA-1476's plan.md (line 1) holds 3 tasks, so which of them needs security-reviewer waits for the architect's decision; ` +
+        `the tasks that give security-reviewer a step after their implementer's: #refusals steps="implementer security-reviewer", #mints steps="implementer tester+security-reviewer"`,
+      counts: { tasks: 3, given: 2 },
+    });
+    const none = scoredOn(
+      `# Plan\n\n${task("refusals", "implementer reviewer")}\n${task("logs", "implementer reviewer")}`
+    );
+    expect(none.pass).toBe("pending");
+    expect(none.evidence).toEndWith("after their implementer's: none");
+  });
+
+  // Catches: a run that wrote no plan given a verdict other than a fail, or a case of B3 whose
+  // case.json names no role scored as if the role were met.
+  test("a run with no plan fails role-step, and a case with no role is the rig's fault", () => {
+    if (rule === undefined) throw new Error("no program item role-step");
+    const evidence = { case: kase, reads: [], writes: [], answer: undefined, families: ["claude"] as const };
+    expect(rule({ ...evidence, roles: ["security-reviewer"] })).toMatchObject({
+      pass: false,
+      evidence: "INFRA-1476 has no plan write",
+    });
+    expect(() => rule(evidence)).toThrow(
+      "role-step reads the roles of the deployment of infra1476b3, and its case.json names none"
+    );
   });
 });
 

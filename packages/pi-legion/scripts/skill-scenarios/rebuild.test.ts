@@ -1978,6 +1978,43 @@ test("rebuild requires world.pull and world.anchors at every moment but planning
   );
 });
 
+/** The deployment's one role beyond Legion's own, as a case of B3 gives it in `world.roles`. */
+const securityReviewer = {
+  name: "security-reviewer",
+  type: "review",
+  prompt: "You review a change for security. You report pass, or fail with each place.",
+} as const;
+
+// Catches: a case of B3 whose world names its roles and not the fact that names them, so the
+// judge's input would not say what the case changed; a role the deployment could not define (a
+// name of Legion's own or outside the step grammar, a type of no step, one named twice, a field a
+// role has not) taken; or roles taken at a moment whose owner plans nothing.
+test("rebuild takes world.roles at planning alone, each a role beyond Legion's own of a step's type, and only beside world.fact", () => {
+  const world = { ...planningKase.world, roles: [securityReviewer] };
+  expect(RebuildCase.parse({ ...planningKase, world }).world).toMatchObject({
+    roles: [securityReviewer],
+    fact: planningKase.world.fact,
+  });
+  const { fact: _fact, ...factless } = world;
+  expect(() => RebuildCase.parse({ ...planningKase, world: factless })).toThrow(
+    "world.fact must name the one fact the case changed where world.roles gives the deployment's roles"
+  );
+  const refused = (roles: unknown) =>
+    RebuildCase.safeParse({ ...planningKase, world: { ...world, roles } }).success;
+  expect([
+    refused([{ ...securityReviewer, name: "reviewer" }]),
+    refused([{ ...securityReviewer, name: "acceptance" }]),
+    refused([{ ...securityReviewer, name: "Security-Reviewer" }]),
+    refused([{ ...securityReviewer, type: "audit" }]),
+    refused([securityReviewer, securityReviewer]),
+    refused([{ ...securityReviewer, model: "anthropic/claude-opus-5-5" }]),
+    refused([]),
+  ]).toEqual([false, false, false, false, false, false, false]);
+  expect(() =>
+    RebuildCase.parse({ ...kase, world: { ...kase.world, roles: [securityReviewer] } })
+  ).toThrow("world.roles is not valid at the");
+});
+
 // Catches: a launcher of a case whose world.task is stored given no task, other text, or a file
 // in the run's record or one that outlives the run; or a launcher of any other case given one.
 test("rebuild hands the stored task text to the launcher of a case that asks for it", async () => {
@@ -2076,6 +2113,29 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
   expect(await jsonl(path.join(refused.dir, "rebuild.jsonl"))).toEqual([
     { case: planningKase.id, event: "dispatch", result: "refused", reason },
   ]);
+});
+
+// Catches: a stage that drops a case's roles or the fact that names them from the bundle, so a
+// run of a case of B3 would give the owner's launch no role and the judge no fact.
+test("rebuild stages a planning case's world.roles and world.fact in its bundle", async () => {
+  const { dir, deps, objects } = fixture();
+  const production = await planningDispatch(dir, "broker");
+  const input = RebuildCase.parse({
+    ...planningKase,
+    world: { ...planningKase.world, roles: [securityReviewer] },
+  });
+  let staged: StagedCase | undefined;
+  await rebuild(input, dir, production.env, {
+    ...deps,
+    dispatch: captureDispatch,
+    async runJobs(object) {
+      staged = StagedCase.parse(JSON.parse(stagedObject(objects, object)));
+    },
+  });
+  expect(staged?.world).toMatchObject({
+    roles: [securityReviewer],
+    fact: planningKase.world.fact,
+  });
 });
 
 /** The rows `rebuild.jsonl` holds after `object` of the case `id` was staged, its runs ended and

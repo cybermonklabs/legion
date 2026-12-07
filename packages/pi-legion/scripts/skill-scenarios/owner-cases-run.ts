@@ -13,7 +13,12 @@
 //     `served.commit`, which the bundle names as `world.served`. It reads the bundle and removes it
 //     before anything else, and refuses a bundle that lacks either opt-in a run of the scenario
 //     needs (optInsLacked) or that gives other facts than the entry (entryDifferences), and a case
-//     whose set the original source head's features do not run (owner-cases.ts ownerCasesSet).
+//     whose set the original source head's features do not run (owner-cases.ts ownerCasesSet). A
+//     case of B3 must give the roles its deployment defines beyond Legion's own and the fact that
+//     names them (`world.roles`, `world.fact`), and a case of another set none (rolesRefusal): it
+//     writes each role's prompt to <run dir>/roles/<name>.md and the roles, each with its file, to
+//     <run dir>/roles.json, which the owner's session gives its launch as `roles` in every arm
+//     (SKILL_SCENARIOS_REPLAY_ROLES, owner-cases.sh owner_cases_launch).
 //     Once the session ends it writes <run dir>/case.json (caseRecord) and
 //     <run dir>/captured-reads.json (planning-capture.ts capturedReads), which the run's agent so
 //     never sees. A fault of the replay's Dispatch stand-in, a call of its parser that fails among
@@ -46,12 +51,13 @@
 // last line of the kind. `run` alone loads the replay (rebuild.ts, rebuild-case.ts,
 // planning-capture.ts) and the sets' rules (owner-cases.ts): `gateway-429` reads a transcript, once
 // for each run of a cell.
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { LabelFeatures } from "./label-features-contracts";
 import { OwnerCase, OwnerCasesRun } from "./owner-cases-contracts";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
+import type { DeploymentRole, LaunchRole } from "./deployment-roles";
 import type { ParserBuilt } from "./scored-runs-contracts";
 import { modelFailure, session } from "./transcript";
 
@@ -62,7 +68,8 @@ class SessionFailed extends Error {}
 
 /** The variables the owner's session takes the replay's values from: the replay's Dispatch, the
  * directory of its gh stand-in, its run directory, the case's checkout, the stored task's file and
- * the session the owner runs under, whose reads of itself the replay's Dispatch answers. */
+ * the session the owner runs under, whose reads of itself the replay's Dispatch answers; and, for
+ * a case of B3, the file of the roles its launch takes (rolesFile). */
 const REPLAY_VARIABLES = {
   dispatch: "SKILL_SCENARIOS_REPLAY_DISPATCH_URL",
   bin: "SKILL_SCENARIOS_REPLAY_BIN",
@@ -70,6 +77,7 @@ const REPLAY_VARIABLES = {
   checkout: "SKILL_SCENARIOS_REPLAY_CHECKOUT",
   task: "SKILL_SCENARIOS_REPLAY_TASK_FILE",
   session: "SKILL_SCENARIOS_REPLAY_SESSION_ID",
+  roles: "SKILL_SCENARIOS_REPLAY_ROLES",
 } as const;
 
 /** case.json of the run (OwnerCasesRun): the case's name and its first planned issue, its kind and
@@ -77,8 +85,9 @@ const REPLAY_VARIABLES = {
  * rebuild names of the replay's Dispatch parser (scored-runs-contracts.ts ParserBuilt: the commit
  * it was built from, the form of its glue, the form of its docs glue and what that commit's api
  * and model packages declare, ParserDeclarations), the run's label's feature record and the
- * original source head's (label-features-contracts.ts RunFeatures), and the one fact the rebuilt
- * case changed, null for a case that changed none. */
+ * original source head's (label-features-contracts.ts RunFeatures), the one fact the rebuilt
+ * case changed, null for a case that changed none, and the roles of its deployment, for a case of
+ * B3. */
 function caseRecord(
   kase: OwnerCase,
   bundle: StagedCase,
@@ -86,7 +95,8 @@ function caseRecord(
   family: string,
   built: ParserBuilt | undefined,
   label: LabelFeatures,
-  sourceFeatures: LabelFeatures
+  sourceFeatures: LabelFeatures,
+  roles: readonly DeploymentRole[] | undefined
 ): OwnerCasesRun {
   return OwnerCasesRun.parse({
     id: kase.case,
@@ -101,7 +111,47 @@ function caseRecord(
     ...label,
     sourceFeatures,
     fact: bundle.world.fact ?? null,
+    ...(roles === undefined ? {} : { roles }),
   });
+}
+
+/** Why the run of `kase` refuses `bundle` for the roles of its deployment, or undefined: a case of
+ * B3 changes one fact, that the deployment defines a role beyond Legion's own, so its bundle gives
+ * the roles and the fact that names them (`world.roles`, `world.fact`), and a case of any other set
+ * gives no role, so its owner's launch takes none. */
+function rolesRefusal(
+  kase: OwnerCase,
+  roles: readonly DeploymentRole[] | undefined,
+  fact: string | undefined
+): string | undefined {
+  if (kase.set !== "b3")
+    return roles === undefined
+      ? undefined
+      : `the staged case of ${kase.case}, a case of ${kase.set}, gives world.roles, which a case of b3 alone gives`;
+  const lacked = [
+    ...(roles === undefined ? ["world.roles, the roles its deployment defines"] : []),
+    ...(fact === undefined ? ["world.fact, the fact that names them"] : []),
+  ];
+  return lacked.length === 0
+    ? undefined
+    : `the staged case of ${kase.case}, a case of b3, lacks ${lacked.join(", and ")}`;
+}
+
+/** Writes each role of `roles` to the run's directory `runDir` for the owner's launch: its prompt
+ * to `roles/<name>.md` and the roles, each with its file by its absolute path (LaunchRole), to
+ * `roles.json`, whose path it answers. */
+async function rolesFile(runDir: string, roles: readonly DeploymentRole[]): Promise<string> {
+  const dir = path.resolve(runDir, "roles");
+  await mkdir(dir, { recursive: true });
+  const launched: LaunchRole[] = [];
+  for (const { name, type, prompt } of roles) {
+    const promptFile = path.join(dir, `${name}.md`);
+    await writeFile(promptFile, prompt);
+    launched.push({ name, type, promptFile });
+  }
+  const file = path.resolve(runDir, "roles.json");
+  await writeFile(file, `${JSON.stringify(launched)}\n`);
+  return file;
 }
 
 /** Each opt-in of a staged case that a run of owner-cases needs and `bundle` lacks, with what its
@@ -177,25 +227,29 @@ async function featuresNamed(variable: string, need: string): Promise<LabelFeatu
 }
 
 /** Runs the owner's session, `command`, as the replay's launcher: this process's environment and
- * the replay's values (REPLAY_VARIABLES). The replay's bin, the first entry of its PATH, holds its
- * gh stand-in. `signal`, the replay's stop at a fault of its Dispatch stand-in (rebuild.ts
- * runStagedCase), ends the session at once: its process gets SIGTERM, on which rig.sh stops what
- * the session started (on_exit). */
+ * the replay's values (REPLAY_VARIABLES), the file of the roles its launch takes among them where
+ * `roles` names one, and none inherited where it names none. The replay's bin, the first entry of
+ * its PATH, holds its gh stand-in. `signal`, the replay's stop at a fault of its Dispatch stand-in
+ * (rebuild.ts runStagedCase), ends the session at once: its process gets SIGTERM, on which rig.sh
+ * stops what the session started (on_exit). */
 async function ownerSession(
   command: readonly string[],
   cwd: string,
   replay: Environment,
-  signal: AbortSignal
+  signal: AbortSignal,
+  roles: string | undefined
 ): Promise<void> {
+  const { [REPLAY_VARIABLES.roles]: _inherited, ...inherited } = process.env;
   const proc = Bun.spawn([...command], {
     env: {
-      ...process.env,
+      ...inherited,
       [REPLAY_VARIABLES.dispatch]: replay.DISPATCH_URL,
       [REPLAY_VARIABLES.bin]: (replay.PATH ?? "").split(":")[0],
       [REPLAY_VARIABLES.run]: replay.SKILL_SCENARIO_RUN,
       [REPLAY_VARIABLES.checkout]: cwd,
       [REPLAY_VARIABLES.task]: replay.SKILL_REBUILD_TASK_FILE,
       [REPLAY_VARIABLES.session]: replay.SKILL_REBUILD_SESSION_ID,
+      ...(roles === undefined ? {} : { [REPLAY_VARIABLES.roles]: roles }),
     },
     stdin: "ignore",
     stdout: "inherit",
@@ -219,7 +273,7 @@ async function runCase(
   const kase = OwnerCase.parse(JSON.parse(caseText));
   const [
     { checkoutFrom, keptParsers, runStagedCase },
-    { StagedCase, servedCommit },
+    { StagedCase, servedCommit, deploymentRoles },
     { capturedReads, caseKeys, filedPlans },
     { gitEnvironment },
     { openDispatchBlocks },
@@ -260,6 +314,10 @@ async function runCase(
   );
   const set = ownerCasesSet(sourceFeatures.features, kase.set);
   if (set.outcome === "not run") throw new Refusal(`set ${kase.set} not run: ${set.reason}`);
+  const roles = deploymentRoles(bundle.world);
+  const refused = rolesRefusal(kase, roles, bundle.world.fact);
+  if (refused !== undefined) throw new Refusal(refused);
+  const launched = roles === undefined ? undefined : await rolesFile(runDir, roles);
   // SKILL_SCENARIOS_OWNER_CASES_ORIGIN (the header) is a local repository, which git reads with the
   // file protocol; unset, runStagedCase fetches from GitHub.
   const origin = process.env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
@@ -269,7 +327,7 @@ async function runCase(
     text,
     path.join(runDir, "case"),
     process.env,
-    (cwd, replay, signal) => ownerSession(command, cwd, replay, signal),
+    (cwd, replay, signal) => ownerSession(command, cwd, replay, signal, launched),
     {
       checkout:
         origin === undefined || origin === ""
@@ -286,7 +344,7 @@ async function runCase(
   const json = (value: unknown) => `${JSON.stringify(value)}\n`;
   await writeFile(
     path.join(runDir, "case.json"),
-    json(caseRecord(kase, bundle, arm, family, parserRecord, label, sourceFeatures))
+    json(caseRecord(kase, bundle, arm, family, parserRecord, label, sourceFeatures, roles))
   );
   await writeFile(path.join(runDir, "captured-reads.json"), json(capturedReads(bundle)));
 }

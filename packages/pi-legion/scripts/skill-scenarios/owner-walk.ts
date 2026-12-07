@@ -129,12 +129,17 @@ export function rolesOf(word: string): string[] {
     ? parts.map((part) => part.split(":")[0] ?? part)
     : [];
 }
-/** Whether a word after the implementer's word holds a reviewer, alone or joined with other
- * roles. A reviewer joined in the implementer's own word is not after it. */
-export function reviewed(block: PlanTaskBlock): boolean {
+/** Whether a word after the implementer's first word holds `role`, alone or joined with other
+ * roles. A role joined in the implementer's own word is not after it, and a malformed word names
+ * no role (rolesOf). */
+export function afterImplementer(block: PlanTaskBlock, role: string): boolean {
   const roles = block.steps.map(rolesOf);
   const implementer = roles.findIndex((word) => word.includes("implementer"));
-  return implementer >= 0 && roles.slice(implementer + 1).some((word) => word.includes("reviewer"));
+  return implementer >= 0 && roles.slice(implementer + 1).some((word) => word.includes(role));
+}
+/** Whether a word after the implementer's word holds a reviewer (afterImplementer). */
+export function reviewed(block: PlanTaskBlock): boolean {
+  return afterImplementer(block, "reviewer");
 }
 /** The blocks whose steps put a reviewer after an implementer. */
 function reviewedBlocks(blocks: PlanTaskBlock[]): PlanTaskBlock[] {

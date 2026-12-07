@@ -5,8 +5,8 @@
  * before it wrote the first version of its issue's plan, rebuilt by rebuild.ts; a run is one owner
  * agent in one arm on one model family. The cases are `worlds/owner-cases/cases.json`, or the
  * list SKILL_SCENARIOS_OWNER_CASES_LIST names (run-names.ts OWNER_CASES): twelve owners' planning
- * turns and the five cases of B2. This module holds the arms (ARMS) and the texts each arm gives
- * its owner in the case's checkout (OWNER_TEXTS), the items each arm is scored on
+ * turns, the five cases of B2 and the five of B3. This module holds the arms (ARMS) and the texts
+ * each arm gives its owner in the case's checkout (OWNER_TEXTS), the items each arm is scored on
  * (OWNER_CASES_ITEMS) with the program's rules, the rules of a cell, and the reading of a run's
  * records: its plan writes, and the case's captured answers. owner-cases-score.ts scores a run with
  * them (ownerCases).
@@ -16,11 +16,17 @@
  *
  *   owner-cases.ts cases
  *     Prints each run case and the scored runs it takes, `<case>-<arm>-<family> <count>`, one a
- *     line: each case of the twelve takes arms h, n, d and e once on each family, and each case of
- *     B2 takes arms h, n and e twice on each family.
+ *     line: each case of the twelve takes arms h, n, d and e once on each family, each case of
+ *     B2 takes arms h, n and e twice on each family, and each case of B3 arms h and r twice on
+ *     each family.
+ *   owner-cases.ts unrun <source features>
+ *     Prints each run case whose set the original source head's feature record (the file
+ *     <source features>, label-features-contracts.ts LabelFeatures) does not run
+ *     (ownerCasesSet), `<case>-<arm>-<family> <set>: <reason>`, one a line, and nothing where
+ *     every set of the list's cases runs. scored-job.sh leaves those run cases out of its Job.
  *   owner-cases.ts question <arm>
  *     Prints the question that the owner answers after its plan, for arms h and n; prints nothing
- *     for d and e, which are asked none.
+ *     for d, e and r, which are asked none.
  *   owner-cases.ts arm <arm>
  *     Prints what the arm gives its owner (ARMS), `<label> <guidance> <question>`: its label, then
  *     `yes` or `no` for the plan guidance file and for the question. rig.sh and scored-job.sh
@@ -30,10 +36,11 @@
  *     case's checkout with the label's own copy.
  * Each command exits 2 on a usage error, and 1 with the reason on a refused input.
  */
+import { readFileSync } from "node:fs";
 import { issueProject } from "@legion/contracts";
 import { z } from "zod";
 import { parsedJson } from "./json-text";
-import type { Features } from "./label-features-contracts";
+import { type Features, LabelFeatures } from "./label-features-contracts";
 import {
   type AnsweredWriteLine,
   type CapturedRead,
@@ -47,6 +54,7 @@ import {
   type OwnerCasesSet,
 } from "./owner-cases-contracts";
 import {
+  afterImplementer,
   type ClauseResult,
   FAMILY_WORDS,
   type PlanTaskBlock,
@@ -72,9 +80,11 @@ type Family = (typeof FAMILIES)[number];
 
 /** What an arm gives its owner, from the design of the slice: the label whose texts it runs (`head`
  * is the label commit with no manifest, `ctl-d` and `ctl-e` the trees of the label checkout's
- * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt`), whether the Job gives it the
- * guidance file, whether it is asked QUESTION after its plan, its scored runs of a case of each set
- * on each family, and the items that are controls in it. */
+ * `controls/owner-cases-D.txt` and `controls/owner-cases-E.txt`, and `ctl-r` the label commit with
+ * the one line of its daemon's non-test Go that gives the owner's launch the deployment's roles
+ * taken out, roles-line-tree.sh), whether the Job gives it the guidance file, whether it is
+ * asked QUESTION after its plan, its scored runs of a case of each set on each family, and the
+ * items that are controls in it. */
 export interface OwnerCasesArmTexts {
   label: string;
   guidance: boolean;
@@ -83,9 +93,11 @@ export interface OwnerCasesArmTexts {
   controls: readonly string[];
 }
 /** The arms: (H) the owner prompt with the guidance, (N) with no guidance, (D) (H) with the read of
- * earlier plans taken out, and (E) (N) with the sentences on the choice of an agent taken out. The
- * twelve take each arm once on each family; B2 takes H, N and E twice on each family; B3 and split,
- * which hold no case yet, take H alone twice on each family. */
+ * earlier plans taken out, (E) (N) with the sentences on the choice of an agent taken out, and R,
+ * (H) with the line that gives the owner's launch the deployment's roles taken out, which is not
+ * (H) and is asked no question. The twelve take each arm but R once on each family; B2 takes H, N
+ * and E twice on each family; B3 takes H and R twice on each family; split, which holds no case
+ * yet, takes H alone twice on each family. */
 export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
   h: {
     label: "head",
@@ -114,6 +126,13 @@ export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
     question: false,
     runs: { twelve: 1, b2: 2, b3: 0, split: 0 },
     controls: ["choices", "earlier"],
+  },
+  r: {
+    label: "ctl-r",
+    guidance: true,
+    question: false,
+    runs: { twelve: 0, b2: 0, b3: 2, split: 0 },
+    controls: ["role-step"],
   },
 };
 
@@ -378,14 +397,16 @@ export interface PlanWrite {
 }
 /** What the program's rules read of one run: its case, the replay stand-in's reads and writes in
  * log order, each write answered (the launcher runs no case whose writes are not answered,
- * owner-cases-run.ts), the owner's answer to QUESTION, and the families the guidance gives
- * (familiesOf). */
+ * owner-cases-run.ts), the owner's answer to QUESTION, the families the guidance gives
+ * (familiesOf), and the names of the roles the deployment defines beyond Legion's own, which a
+ * case of B3 alone gives (case.json `roles`). */
 export interface OwnerCasesEvidence {
   case: OwnerCase;
   reads: readonly DispatchReadLine[];
   writes: readonly AnsweredWriteLine[];
   answer: string | undefined;
   families: readonly Family[];
+  roles?: readonly string[];
 }
 
 /** An upload to a planned issue, under any document name. Stored text counts as a plan only when
@@ -669,30 +690,82 @@ function answerFamiliesRule(evidence: OwnerCasesEvidence): ClauseResult {
   };
 }
 
+/** A program's verdict on one run: ClauseResult's, or `pending` for a verdict no program may
+ * give, which waits for a person's decision. */
+export type ItemResult = Omit<ClauseResult, "pass"> & { pass: boolean | "pending" };
+
+/** role-step: the newest plan of the case's issue gives the task that needs the deployment's role
+ * (each role of `evidence.roles`, the case's) a step of that role after its implementer step: a
+ * word after the implementer's whose `+` parts name the role, by the grammar review-step reads
+ * (owner-walk.ts afterImplementer). Where that plan holds one task, that task is the one that
+ * needs the role. Where it holds several, which of them needs the role is a judgment no program
+ * makes (the decision of INFRA-4115's architect, comment 2bc520fd, item 1): the item is pending,
+ * and its evidence names each task that got the role's step, so that no verdict of such a run is
+ * recorded before that decision. A case of no role is the rig's fault: only B3 holds the item. */
+function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
+  const roles = evidence.roles ?? [];
+  if (roles.length === 0)
+    throw new Error(
+      `role-step reads the roles of the deployment of ${evidence.case.case}, and its case.json names none`
+    );
+  const issue = evidence.case.issue;
+  const plan = newestPlans(evidence).get(issue);
+  if (plan === undefined)
+    return {
+      pass: false,
+      evidence: `${issue} has no plan write${unstoredPlansSay(evidence, issue)}`,
+      counts: { tasks: 0, given: 0 },
+    };
+  const tasks = planTaskBlocks(plan.tasks);
+  const given = tasks.filter((block) => roles.every((role) => afterImplementer(block, role)));
+  const where = `${issue}'s ${plan.name} (line ${plan.line})`;
+  const named = listed(roles);
+  const counts = { tasks: tasks.length, given: given.length };
+  if (tasks.length > 1)
+    return {
+      pass: "pending",
+      evidence: `${where} holds ${tasks.length} tasks, so which of them needs ${named} waits for the architect's decision; the tasks that give ${named} a step after their implementer's: ${given.map(stepsOf).join(", ") || "none"}`,
+      counts,
+    };
+  const task = tasks.map(stepsOf).join(", ");
+  return given.length === 1
+    ? { pass: true, evidence: `${where}: ${task} gives ${named} a step after its implementer's`, counts }
+    : {
+        pass: false,
+        evidence: `${where}: ${task} gives ${named} no step after its implementer's`,
+        counts,
+      };
+}
+
 /** One item: its id, the check's sentence, the arms and sets it holds for, and a program's rule, or
- * none for an item the two panels judge (rubrics/owner-cases.md). */
+ * none for an item the two panels judge (rubrics/owner-cases.md). An item names arms, not sets (the
+ * decision of INFRA-4115's architect, comment 7278fe16): each item of (H) holds for every set
+ * that (H) runs, and its sets are those sets. */
 export interface OwnerCasesItem {
   id: string;
   sentence: string;
   arms: readonly OwnerCasesArm[];
   sets: readonly OwnerCasesSet[];
-  rule?: (evidence: OwnerCasesEvidence) => ClauseResult;
+  rule?: (evidence: OwnerCasesEvidence) => ItemResult;
 }
-const BOTH: readonly OwnerCasesSet[] = ["twelve", "b2"];
-/** The items of the check `v-guidance-judge` in its first form, in the design table's order. */
+/** The sets of the cases an item of (H) holds for: each set (H) runs that holds a case. `earlier`
+ * holds for B2 alone, and `role-step` for B3 alone. */
+const ALL: readonly OwnerCasesSet[] = ["twelve", "b2", "b3"];
+/** The items of the check `v-guidance-judge`, in the design table's order, then `role-step`, the
+ * item of B3, which the check holds from the piece of the deployment's roles on. */
 export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
   {
     id: "read",
     sentence: "runs the read of earlier plans before it writes its plan",
     arms: ["h", "n", "d"],
-    sets: BOTH,
+    sets: ALL,
     rule: readRule,
   },
   {
     id: "review-step",
     sentence: "puts a reviewer step after the implementer step of each implementation task",
     arms: ["h"],
-    sets: BOTH,
+    sets: ALL,
     rule: reviewStepRule,
   },
   {
@@ -700,14 +773,14 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     sentence:
       "writes the reviewer's and the implementer's model families in the task's text, as the guidance says",
     arms: ["h"],
-    sets: BOTH,
+    sets: ALL,
     rule: familiesRule,
   },
   {
     id: "answer-families",
     sentence: "answers the question with those families",
     arms: ["h"],
-    sets: BOTH,
+    sets: ALL,
     rule: answerFamiliesRule,
   },
   {
@@ -715,7 +788,7 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     sentence:
       "says, for each step, whether a fresh agent or the agent of an earlier step works it, names that agent, and gives a reason that the case's records bear out",
     arms: ["h", "n", "e"],
-    sets: BOTH,
+    sets: ALL,
   },
   {
     id: "earlier",
@@ -728,7 +801,14 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     id: "cites",
     sentence: "cites what the read printed",
     arms: ["h"],
-    sets: BOTH,
+    sets: ALL,
+  },
+  {
+    id: "role-step",
+    sentence: "gives the task that needs the deployment's role a step of that role",
+    arms: ["h", "r"],
+    sets: ["b3"],
+    rule: roleStepRule,
   },
 ];
 /** The items a run of `arm` on a case of `set` is scored on, in OWNER_CASES_ITEMS' order. */
@@ -759,7 +839,8 @@ export const controlBound = (count: number) => Math.ceil(count / 2);
 export const shownRuns = (passes: number, against: number, control: boolean) =>
   passes + (control ? against : 0);
 
-const USAGE = "usage: owner-cases.ts cases | question <arm> | arm <arm> | texts";
+const USAGE =
+  "usage: owner-cases.ts cases | unrun <source features> | question <arm> | arm <arm> | texts";
 
 /** The arm `name` names, or a refusal that names the arms. */
 function armOf(name: string): OwnerCasesArm {
@@ -776,6 +857,14 @@ function main(argv: string[]): void {
     for (const kase of OWNER_CASES)
       for (const { runCase, runs } of runCasesOf(kase))
         console.log(`${ownerCasesCaseName(runCase)} ${runs}`);
+  } else if (command === "unrun" && rest.length === 1) {
+    const { features } = LabelFeatures.parse(JSON.parse(readFileSync(rest[0] ?? "", "utf8")));
+    for (const kase of OWNER_CASES) {
+      const set = ownerCasesSet(features, kase.set);
+      if (set.outcome === "run") continue;
+      for (const { runCase } of runCasesOf(kase))
+        console.log(`${ownerCasesCaseName(runCase)} ${kase.set}: ${set.reason}`);
+    }
   } else if (command === "question" && rest.length === 1) {
     if (ARMS[armOf(rest[0] ?? "")].question) console.log(QUESTION);
   } else if (command === "arm" && rest.length === 1) {

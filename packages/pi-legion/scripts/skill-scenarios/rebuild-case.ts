@@ -9,6 +9,7 @@ import { z } from "zod";
 import { CapturedRead, ReadPath } from "./owner-cases-contracts";
 import { filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
+import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
 import { GhRoute } from "./scored-runs-contracts";
 
 const ScratchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
@@ -166,6 +167,11 @@ const PlanningWorld = z.strictObject(
      * (rebuild.ts runStagedCase), while the owner still works in a checkout of `commit`. Absent,
      * both come from `commit`. */
     served: commitId.optional(),
+    /** The roles the deployment defines beyond Legion's own, each once by name: the one fact a
+     * case of B3 changes (owner-cases.ts), which `fact` names. The stage stages them with the rest
+     * of the world, and a run of owner-cases gives the owner's launch each role, its prompt in a
+     * file of the run's own (owner-cases-run.ts). */
+    roles: DeploymentRoles.optional(),
   },
   { error: memberRefusal }
 );
@@ -219,6 +225,14 @@ export const CaseWorld = z
         message: "world.wrote must hold no key of world.filed",
       });
     }
+    if (world.moment === "planning" && world.roles !== undefined && world.fact === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["fact"],
+        message:
+          "world.fact must name the one fact the case changed where world.roles gives the deployment's roles: each role, its type and the part of the issue it checks",
+      });
+    }
   });
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
@@ -227,6 +241,12 @@ export type CaseWorld = z.infer<typeof CaseWorld>;
  * parser at; undefined where the world names none, and both come from the case's commit. */
 export function servedCommit(world: CaseWorld): string | undefined {
   return world.moment === "planning" ? world.served : undefined;
+}
+
+/** The roles the deployment defines beyond Legion's own, which only a planning world gives
+ * (`roles`), or undefined where the world gives none. */
+export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined {
+  return world.moment === "planning" ? world.roles : undefined;
 }
 
 export const RebuildCase = z

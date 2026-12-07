@@ -39,19 +39,26 @@
 #   head      the label `head`, the commit as it is (rig.sh label-tree's `-`): arms h and n
 #   controls  ctl-d and ctl-e, the trees of the label checkout's controls/owner-cases-D.txt and
 #             controls/owner-cases-E.txt, their files named from its
-#             packages/pi-legion/scripts/skill-scenarios: arms d and e
-#   all       head, ctl-d and ctl-e: arms h, n, d and e
-# A case of set b2 takes arms h, n and e alone (owner-cases.ts cases). --case <case>-<arm>-<family>
-# runs one run case, of an arm of the group; --case <case>-<family> runs every arm of the group
-# that the case's set takes, on that family; without --case, every run case of the group's arms of
-# the family SKILL_SCENARIOS_FAMILY names. --count is each run case's scored runs, by default its
-# arm's runs (owner-cases.ts cases), and a --count above a run case's arm's runs is refused before
-# anything starts: an arm's cells count no more runs of a case than its arm takes. Each needs
+#             packages/pi-legion/scripts/skill-scenarios, and ctl-r, the commit with the one line
+#             of its daemon's non-test Go that calls DeploymentRolesFragment( taken out, read in
+#             head's tree (roles-line-tree.sh, which refuses arm r by name where the label
+#             holds no such line or more than one): arms d, e and r
+#   all       head, ctl-d, ctl-e and ctl-r: arms h, n, d, e and r
+# A case of set b2 takes arms h, n and e alone, and a case of b3 h and r alone (owner-cases.ts
+# cases). --case <case>-<arm>-<family> runs one run case, of an arm of the group; --case
+# <case>-<family> runs every arm of the group that the case's set takes, on that family; without
+# --case, every run case of the group's arms of the family SKILL_SCENARIOS_FAMILY names. Once head's
+# features are read, the Job leaves out each run case whose set the original source head does not
+# run (`owner-cases.ts unrun`), saying why, and stops where it leaves out every one: so a Job at a
+# head whose launch takes no roles makes no ctl-r tree, runs its other arms, and its cells record
+# B3 as not run. --count is each run case's scored runs, by default its arm's runs (owner-cases.ts
+# cases), and a --count above a run case's arm's runs is refused before anything starts: an arm's
+# cells count no more runs of a case than its arm takes. Each needs
 # SKILL_SCENARIOS_OWNER_CASES_BUNDLES, the directory of the cases' staged bundles, and a Job with a
-# run case of an arm given the guidance (h, d) needs SKILL_SCENARIOS_OWNER_CASES_GUIDANCE, the plan
-# guidance file (rig.sh's header). Its cell lines name each run case's launches and how many of
-# them ended on a gateway 429 (rig.sh cell), and the cells (`score.ts cells`) and each arm's line
-# (`score.ts arms`) are of the run cases the Job ran, at its counts, and come before them.
+# run case of an arm given the guidance (h, d, r) needs SKILL_SCENARIOS_OWNER_CASES_GUIDANCE, the
+# plan guidance file (rig.sh's header). Its cell lines name each run case's launches and how many
+# of them ended on a gateway 429 (rig.sh cell), and the cells (`score.ts cells`) and each arm's
+# line (`score.ts arms`) are of the run cases the Job ran, at its counts, and come before them.
 #
 # Controller-p0 takes the group `pair`: `head` is the label checkout and `base-step3` is a
 # tree of that same commit with the previous step 3 (controls/controller-p0-base-step3.txt).
@@ -255,8 +262,8 @@ owner_cases_groups() {
   local form facts label guided
   case $group in
   head) labels=(head) forms=(h n) ;;
-  controls) labels=(ctl-d ctl-e) forms=(d e) ;;
-  all) labels=(head ctl-d ctl-e) forms=(h n d e) ;;
+  controls) labels=(ctl-d ctl-e ctl-r) forms=(d e r) ;;
+  all) labels=(head ctl-d ctl-e ctl-r) forms=(h n d e r) ;;
   *) refuse "the label group '$group' is none of head, controls and all" ;;
   esac
   # Each arm of the group: its label, and whether it takes the guidance.
@@ -313,7 +320,9 @@ owner_cases_inputs() {
 # and the directory its manifests name their files from; then head's tree, the commit as it is, and
 # its features, read before any control's tree is made, so that a control's removed text never
 # decides which sets the source head requires (rig.sh source-features). Every label's binaries
-# then share one directory, SKILL_SCENARIOS_TEXTS_BIN, so head's tree is built once.
+# then share one directory, SKILL_SCENARIOS_TEXTS_BIN, so head's tree is built once. Last, the Job
+# leaves out each run case whose set those features do not run (`owner-cases.ts unrun`), saying
+# why, before any other label's tree is made, and stops where that leaves no run case.
 owner_cases_prepare() {
   label_files=$checkout/packages/pi-legion/scripts/skill-scenarios
   if [ "$checkout" != "$root" ]; then
@@ -324,17 +333,32 @@ owner_cases_prepare() {
   # Read the original source head's features before any control is applied, a control that
   # removes an enabling sentence among them.
   bash "$rig" label-tree head "$commit" -
-  local source_checkout=$SKILL_SCENARIOS_WORK/label-trees/head/tree
+  local source_checkout=$SKILL_SCENARIOS_WORK/label-trees/head/tree unrun name kept=() left
   export SKILL_SCENARIOS_TEXTS_BIN=$SKILL_SCENARIOS_WORK/label-texts
   bash "$rig" source-features "$source_checkout"
   export SKILL_SCENARIOS_SOURCE_FEATURES=$SKILL_SCENARIOS_WORK/source-features.json
+  unrun=$(bun "$cases_tool" unrun "$SKILL_SCENARIOS_SOURCE_FEATURES") ||
+    refuse "${cases_tool##*/} unrun $SKILL_SCENARIOS_SOURCE_FEATURES failed"
+  for name in "${selected[@]}"; do
+    left=$(sed -n "s/^$name //p" <<<"$unrun")
+    if [ -z "$left" ]; then
+      kept+=("$name")
+    else
+      say "run case $name is left out: set $left"
+    fi
+  done
+  [ ${#kept[@]} -gt 0 ] ||
+    refuse "the original source head runs the set of none of the Job's run cases (${selected[*]}), so the Job runs nothing"
+  selected=("${kept[@]}")
 }
-# head's tree, which applies no manifest, was made in owner_cases_prepare.
+# head's tree, which applies no manifest, was made in owner_cases_prepare; ctl-r's is its commit
+# with the line read in head's tree that gives the owner's launch the deployment's roles taken out.
 owner_cases_tree() {
   case $1 in
   head) : ;;
   ctl-d) bash "$rig" label-tree ctl-d "$commit" "$label_files/controls/owner-cases-D.txt" "$label_files" ;;
   ctl-e) bash "$rig" label-tree ctl-e "$commit" "$label_files/controls/owner-cases-E.txt" "$label_files" ;;
+  ctl-r) bash "$here/roles-line-tree.sh" ctl-r "$commit" "$SKILL_SCENARIOS_WORK/label-trees/head/tree" ;;
   esac
   tree=$SKILL_SCENARIOS_WORK/label-trees/$1/tree
 }

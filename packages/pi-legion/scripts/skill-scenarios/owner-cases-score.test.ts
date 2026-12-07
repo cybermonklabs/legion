@@ -13,6 +13,7 @@ import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { capturedAnswer, plansPath, storedPlanTasks } from "./dispatch-fixtures";
+import type { DeploymentRole } from "./deployment-roles";
 import { ARMS, itemsOf, ownerCasesCaseName, QUESTION, runCasesOf } from "./owner-cases";
 import {
   type CapturedRead,
@@ -20,7 +21,14 @@ import {
   OwnerCases,
   type OwnerCasesArm,
 } from "./owner-cases-contracts";
-import { OWNER_CASES_FIXTURE, RUN_FEATURES_FIXTURE } from "./owner-cases-fixture";
+import {
+  LABEL_FEATURES_FIXTURE,
+  OWNER_CASES_B3_FIXTURE,
+  OWNER_CASES_FIXTURE,
+  OWNER_CASES_ROW_FIXTURE,
+  ROLES_FEATURES_FIXTURE,
+  RUN_FEATURES_FIXTURE,
+} from "./owner-cases-fixture";
 import {
   ownerCases,
   ownerCasesArmLines,
@@ -111,6 +119,8 @@ interface Planted {
   events?: Event[];
   answer?: string;
   fact?: string | null;
+  /** The roles of the case's deployment, which case.json names for a case of B3. */
+  roles?: DeploymentRole[];
   noRoute?: string[];
   /** captured-reads.json, in place of `captured`. */
   captured?: CapturedRead[];
@@ -218,6 +228,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
       declares: DECLARES,
     }),
     fact: planted.fact ?? null,
+    ...(planted.roles === undefined ? {} : { roles: planted.roles }),
   });
   const reads: string[] = [];
   const writes: string[] = [];
@@ -2287,5 +2298,183 @@ describe("score.ts runs --run", () => {
       ["choices", "pending"],
       ["cites", "pending"],
     ]);
+  });
+});
+
+describe("B3", () => {
+  /** The tests' list of B3 (owner-cases-fixture.ts), which each process below reads in place of
+   * the tests' own list: infra5690 of the twelve, then the five cases of B3. */
+  const B3_LIST = OwnerCases.parse(JSON.parse(readFileSync(OWNER_CASES_B3_FIXTURE, "utf8")));
+  const ROLES: DeploymentRole[] = [
+    { name: "security-reviewer", type: "review", prompt: "You check each refusal." },
+  ];
+  const FACT =
+    "The deployment defines one role more than Legion's own, security-reviewer, of the type review, which checks the secrets broker's refusals that INFRA-1476 changes.";
+  /** score.ts ARGS, run on the tests' list of B3; its exit status and its output. */
+  const score = (...args: string[]) => {
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: `score.ts ${args.join(" ")}` },
+      [process.execPath, path.join(import.meta.dir, "score.ts"), ...args],
+      { env: { ...process.env, SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_B3_FIXTURE } }
+    );
+    return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+  };
+  /** Plants row.json of each run of `arm` of the cases of B3_LIST that `sets` holds, each item
+   * passing but role-step, which `roleStep(k)` gives the k-th run; every row names `source` as the
+   * original source head's record. */
+  function plantRows(
+    runs: string,
+    arm: OwnerCasesArm,
+    sets: readonly string[],
+    source: typeof LABEL_FEATURES_FIXTURE,
+    roleStep: (k: number) => boolean = () => true
+  ): void {
+    let k = 0;
+    for (const kase of B3_LIST.filter((each) => sets.includes(each.set)))
+      for (const { runCase, runs: count } of runCasesOf(kase).filter(
+        (each) => each.runCase.arm === arm
+      ))
+        for (let n = 1; n <= count; n += 1) {
+          const name = `owner-cases-${ownerCasesCaseName(runCase)}-${ARMS[arm].label}-${n}`;
+          const clauses = itemsOf(arm, kase.set).map((item) => ({
+            id: item.id,
+            clause: item.sentence,
+            pass: item.id === "role-step" ? roleStep(k) : true,
+            evidence: `${item.id}: planted`,
+            counts: {},
+          }));
+          k += 1;
+          mkdirSync(path.join(runs, name), { recursive: true });
+          const row = RunRow.parse({
+            ...OWNER_CASES_ROW_FIXTURE,
+            sourceFeatures: source,
+            run: name,
+            label: ARMS[arm].label,
+            case: ownerCasesCaseName(runCase),
+            pass: runPass(clauses),
+            clauses,
+            reach: [],
+          });
+          writeFileSync(path.join(runs, name, "row.json"), `${JSON.stringify(row)}\n`);
+        }
+  }
+  const cellsOf = (runs: string) =>
+    score("cells", runs, "owner-cases")
+      .stdout.trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as CellLine);
+
+  // Catches: a B3 the source head runs counted in no arm's cell, or still given an UNKNOWN
+  // set:b3 cell as a set with no case; role-step held by an arm other than H and R, or R's cell
+  // not a control; and an item of H counted over its twelve's runs alone, the B3 runs left out.
+  test("where the source head runs B3, its runs are counted in the cells of h and r, 20 runs an arm, and no set:b3 cell is printed", () => {
+    const runs = fresh();
+    plantRows(runs, "h", ["twelve", "b3"], ROLES_FEATURES_FIXTURE);
+    plantRows(runs, "r", ["b3"], ROLES_FEATURES_FIXTURE, (k) => k < 9);
+    const cells = cellsOf(runs);
+    const cell = (name: string) => cells.find((each) => each.cell === name);
+    expect(cell("item:h/review-step")).toMatchObject({ count: 22, scored: 22, verdict: "pass" });
+    expect(cell("item:h/role-step")).toMatchObject({
+      label: "head",
+      count: 20,
+      scored: 20,
+      passes: 20,
+      verdict: "pass",
+    });
+    expect(cell("control:r/role-step")).toMatchObject({
+      label: "ctl-r",
+      count: 20,
+      scored: 20,
+      passes: 9,
+      verdict: "pass",
+    });
+    expect(cells.filter((each) => each.cell.startsWith("control:r/")).map((each) => each.cell)).toEqual([
+      "control:r/role-step",
+    ]);
+    expect(cells.some((each) => each.cell.startsWith("set:"))).toBe(false);
+    const lines = score("arms", runs).stdout.trim().split("\n");
+    expect(lines.find((line) => line.startsWith("arm r,"))).toStartWith(
+      "arm r, label ctl-r: 20 runs, 20 scored, 0 rig errors; control role-step 9 pass, 11 fail of 20 scored, holds when fewer than 10 of 20 pass, verdict pass; "
+    );
+    expect(lines.find((line) => line.startsWith("arm h,"))).toContain(
+      "role-step 20 pass, 0 fail of 20 scored, passes at 14 of 20, verdict pass"
+    );
+    expect(lines.filter((line) => line.includes("set b3"))).toEqual([]);
+  });
+
+  // Catches: a B3 the source head cannot launch whose run cases stay in the cells of h and r,
+  // which no run can fill, in place of its one UNKNOWN set:b3 cell, or whose not-run reason the
+  // line of h leaves out.
+  test("where the source head cannot launch B3's roles, no B3 run case is in a cell, set:b3 is UNKNOWN, and h's line says why", () => {
+    const unlaunched = {
+      ...LABEL_FEATURES_FIXTURE,
+      features: {
+        ...LABEL_FEATURES_FIXTURE.features,
+        roles: { present: true, launchable: false, evidence: 'planted: unknown field "roles"' },
+      },
+    };
+    const runs = fresh();
+    plantRows(runs, "h", ["twelve"], unlaunched);
+    const cells = cellsOf(runs);
+    expect(cells.find((each) => each.cell === "item:h/review-step")).toMatchObject({
+      count: 2,
+      scored: 2,
+    });
+    expect(cells.find((each) => each.cell === "set:b3")).toMatchObject({
+      label: "head",
+      count: 20,
+      scored: 0,
+      notRun: 'roles present, but launch refuses the field "roles"',
+      verdict: "UNKNOWN",
+    });
+    expect(cells.filter((each) => /role-step|^control:r\//.test(each.cell))).toEqual([]);
+    const lines = score("arms", runs).stdout.trim().split("\n");
+    expect(lines.map((line) => line.split(",")[0])).toEqual(["arm h", "arm n", "arm d", "arm e"]);
+    expect(lines[0]).toContain(
+      '; set b3: not run: roles present, but launch refuses the field "roles"; verdict UNKNOWN'
+    );
+  });
+
+  // Catches: a run of a case of B3 scored without its case.json's roles, which role-step cannot
+  // read, R scored on H's items or asked the question, or H scored without role-step.
+  test("a run of a case of B3 is scored on its arm's items, role-step on the roles its case.json names", () => {
+    const entry = B3_LIST.find((each) => each.case === "infra1476b3");
+    if (entry === undefined) throw new Error("the tests' list of B3 holds no infra1476b3");
+    const runs = mapRuns();
+    const plan = planOf("implementer reviewer security-reviewer", "Build it on Claude.");
+    const rows = (["r", "h"] as const).map((arm) => {
+      const run = plant(runs, {
+        case: "infra1476b3",
+        entry,
+        arm,
+        roles: ROLES,
+        fact: FACT,
+        events: readThenPlan(plan),
+      });
+      const result = score("runs", runs, "--run", run.name);
+      expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
+        arm,
+        code: 0,
+        stderr: "",
+      });
+      const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+      if (row.outcome !== "scored") throw new Error(`${run.name} holds no scored row`);
+      return { arm, run, clauses: row.clauses.map((clause) => [clause.id, clause.pass]) };
+    });
+    expect(rows[0]?.clauses).toEqual([["role-step", true]]);
+    expect(existsSync(path.join(rows[0]?.run.dir ?? "", "questions.txt"))).toBe(false);
+    expect(existsSync(path.join(rows[0]?.run.dir ?? "", "judge-input.md"))).toBe(false);
+    expect(rows[1]?.clauses).toEqual([
+      ["read", true],
+      ["review-step", true],
+      ["families", true],
+      ["answer-families", false],
+      ["choices", "pending"],
+      ["cites", "pending"],
+      ["role-step", true],
+    ]);
+    expect(readFileSync(path.join(rows[1]?.run.dir ?? "", "judge-input.md"), "utf8")).toContain(
+      `## The one fact this case changed\n\n${FACT}`
+    );
   });
 });

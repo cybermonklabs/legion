@@ -1522,3 +1522,38 @@ test("feature records are strict and required in saved owner cases and scored ro
     expect(RunRow.safeParse({ ...OWNER_CASES_ROW, features: changed }).success).toBe(false);
   }
 });
+
+// Catches: a case.json of a case of B3 whose roles or fact are missing, which role-step could not
+// score, or a case.json of another set that names a role, which its owner's launch never took.
+test("a case.json of a case of B3 names the deployment's roles and its fact, and one of another set names no role", () => {
+  const roles = [{ name: "security-reviewer", type: "review", prompt: "Check each refusal." }];
+  const record = {
+    ...RUN_FEATURES_FIXTURE,
+    id: "infra1476b3",
+    issue: "INFRA-1476",
+    kind: "child",
+    set: "b3",
+    arm: "r",
+    family: "claude",
+    at: AT,
+    commit: OWNER_CASES_ROW.commit,
+    parser: OWNER_CASES_ROW.parser,
+    glue: OWNER_CASES_ROW.glue,
+    docsGlue: OWNER_CASES_ROW.docsGlue,
+    declares: OWNER_CASES_ROW.declares,
+    fact: "The deployment defines security-reviewer, of the type review.",
+    roles,
+  };
+  expect(parsing({ b3: [OwnerCasesRun, record] })).toEqual(["b3"]);
+  expect(
+    parsing({
+      "b3 without roles": [OwnerCasesRun, without(record, "roles")],
+      "b3 without its fact": [OwnerCasesRun, { ...record, fact: null }],
+      "b3 with an unknown field of a role": [
+        OwnerCasesRun,
+        { ...record, roles: [{ ...roles[0], promptFile: "/r.md" }] },
+      ],
+      "twelve with roles": [OwnerCasesRun, { ...record, id: "infra5690", set: "twelve" }],
+    })
+  ).toEqual([]);
+});

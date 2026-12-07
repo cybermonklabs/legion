@@ -102,8 +102,9 @@ run_owner_cases() {
 
 # cmd_owner_cases_session NAME LABEL RUN_CASE (the header): the owner's session of the run NAME,
 # which owner-cases-run.ts starts inside the case's replay, with the replay's values in
-# SKILL_SCENARIOS_REPLAY_DISPATCH_URL, _BIN, _RUN, _CHECKOUT, _TASK_FILE and _SESSION_ID. Its run
-# directory is the one the map names NAME.
+# SKILL_SCENARIOS_REPLAY_DISPATCH_URL, _BIN, _RUN, _CHECKOUT, _TASK_FILE and _SESSION_ID, and for a
+# case of B3 the file of its deployment's roles in SKILL_SCENARIOS_REPLAY_ROLES. Its run directory
+# is the one the map names NAME.
 cmd_owner_cases_session() {
   [ $# = 3 ] || fail "usage: rig.sh owner-cases-session <run> <label> <run case>"
   local variable
@@ -170,10 +171,12 @@ owner_cases_git() {
 #     its kind of owner (world_request, seed.ts owner-walk): a root's issue admitted and todo, a
 #     child's implementing and in_progress, each planned issue a backlog child in no phase; it
 #     reads the replay's Dispatch with no token file;
-#   - the launch, through the label's composer: the claim (texts/claim.json, as launch_request reads
-#     a world), no notice, the case's checkout as the workspace, its owner's texts the label's own
-#     (owner_cases_texts), the replay's gh, first on the pane's PATH, and for an arm given the
-#     guidance (owner_cases_arm) SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as planGuidanceFile;
+#   - the launch, through the label's composer (owner_cases_launch): the claim (texts/claim.json,
+#     as launch_request reads a world), no notice, the case's checkout as the workspace, its owner's
+#     texts the label's own (owner_cases_texts), the replay's gh, first on the pane's PATH, for an
+#     arm given the guidance (owner_cases_arm) SKILL_SCENARIOS_OWNER_CASES_GUIDANCE as
+#     planGuidanceFile, and for a case of B3, in each of its arms, the roles of
+#     SKILL_SCENARIOS_REPLAY_ROLES as `roles`;
 #   - the pane: base_env's, the launch's, the replay's Dispatch with DISPATCH_TOKEN=local and no
 #     token file, LEGION_ISSUE the owner's issue, and SKILL_SCENARIO_RUN the rebuild's run
 #     directory, where the replay's gh stand-in keeps its record;
@@ -206,7 +209,7 @@ owner_cases_session() {
   echo '{"notices": []}' >"$texts/notices.json"
   [ "$arm_guidance" != yes ] || guidance=$(realpath -e -- "$SKILL_SCENARIOS_OWNER_CASES_GUIDANCE")
   owner_cases_texts "$checkout"
-  owner_launch "http://127.0.0.1:$port" "$guidance" "$texts/claim.json" "$texts/notices.json" "$checkout" "$bin/gh" "$bin:$R/bin:$PATH"
+  owner_cases_launch "http://127.0.0.1:$port" "$guidance" "$texts/claim.json" "$texts/notices.json" "$checkout" "$bin/gh" "$bin:$R/bin:$PATH"
   {
     echo "DISPATCH_URL=$dispatch"
     echo "DISPATCH_TOKEN=local"
@@ -222,6 +225,25 @@ owner_cases_session() {
   fi
   rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID
   launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "$R/task.txt" -- "${thens[@]}"
+}
+
+# owner_cases_launch DAEMON_URL GUIDANCE WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH composes the
+# owner's launch as rig.sh's owner_launch does with the same arguments. For a case of B3, whose
+# roles file SKILL_SCENARIOS_REPLAY_ROLES names (owner-cases-run.ts rolesFile), it adds those roles
+# to launch_request's request as `roles` (deployment-roles.ts OwnerCasesLaunchRequest) before the
+# label's composer reads it, the request owner-only as owner_launch keeps it, since it can name the
+# batch's NATS URL; jq reads the request on its stdin, never from argv.
+owner_cases_launch() {
+  local roles=${SKILL_SCENARIOS_REPLAY_ROLES:-}
+  if [ -z "$roles" ]; then
+    owner_launch "$@"
+    return
+  fi
+  [ -f "$roles" ] || fail "the roles file $roles of the owner's launch does not exist"
+  launch_request "$3" "$4" "$1" "$2" "${@:5}" | jq --slurpfile roles "$roles" '. + {roles: $roles[0]}' |
+    owner_only "$R/texts/launch-request.json"
+  (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
+  launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
 }
 
 # owner_cases_cell LABEL CASE COUNT prints the line of the owner-cases run case CASE under LABEL:

@@ -74,6 +74,7 @@ import {
   type OwnerCase,
   type OwnerCasesArm,
   OwnerCasesRun,
+  type OwnerCasesSet,
   type RefusedReplayWrite,
   type StandInFault,
   type UncapturedReplayWrite,
@@ -491,6 +492,7 @@ export function ownerCases(
     writes,
     answer,
     families: familiesOf(GUIDANCE_FAMILIES),
+    roles: record.roles?.map((role) => role.name),
   };
   const plans = newestPlans(evidence);
 
@@ -636,15 +638,21 @@ function checkCounts(counts: Readonly<Record<string, number>> | undefined): void
   }
 }
 
-/** Each run case of `arm` its cells count, with the runs it counts of it. With `counts` (checked
- * by checkCounts), the counts a Job ran its run cases to (keyed `<label>\t<run case>`, its cell
- * lines), each run case of the arm they name, at its count: a Job that ran some cases or one family
- * has cells of those alone. Without them, every run case of the arm, at the runs ARMS gives it. */
+/** Each run case of `arm` its cells count, with the runs it counts of it, but a run case of a set
+ * of `unrun`, the sets the original source head does not run (unrunSets), whose runs launch none
+ * and whose cell, where that head requires the set, is its `set:<set>` cell. With `counts`
+ * (checked by checkCounts), the counts a Job ran its run cases to (keyed `<label>\t<run case>`,
+ * its cell lines), each run case of the arm they name, at its count: a Job that ran some cases or
+ * one family has cells of those alone. Without them, every run case of the arm, at the runs ARMS
+ * gives it. */
 function armRunCases(
   arm: OwnerCasesArm,
-  counts: Readonly<Record<string, number>> | undefined
+  counts: Readonly<Record<string, number>> | undefined,
+  unrun: ReadonlySet<OwnerCasesSet>
 ): { runCase: OwnerCasesCase; runs: number }[] {
-  const all = OWNER_CASES.flatMap(runCasesOf).filter(({ runCase }) => runCase.arm === arm);
+  const all = OWNER_CASES.flatMap(runCasesOf).filter(
+    ({ runCase }) => runCase.arm === arm && !unrun.has(runCase.case.set)
+  );
   if (counts === undefined) return all;
   return all.flatMap(({ runCase }) => {
     const count = counts[`${ARMS[arm].label}\t${ownerCasesCaseName(runCase)}`];
@@ -756,31 +764,42 @@ function armCellLine(cell: ArmCell, tally: ArmTally): CellLine {
   });
 }
 
-/** The sets that hold no case yet (B3 and split), as the original source head's features decide
- * them, never a control's deliberately removed text: whether each is required, and why it did not
- * run. Every scored row carries the same source record, already parsed by its schema. */
-function setReports(rows: OwnerCasesRow[]) {
+/** The required H runs of a set whose cells are its `set:<set>` cell: B3's five cases and split's
+ * six, each twice on each family (the check `v-guidance-judge`). */
+const REQUIRED_H_RUNS = { b3: 20, split: 24 } as const;
+/** The sets of B3 and split that did not run, as the original source head's features decide them
+ * (ownerCasesSet), never a control's deliberately removed text: each set that head does not run,
+ * and each it runs whose case list holds no case of it, with whether that head requires it and why
+ * it did not run. A set that runs and holds cases has none: its cells are the arms' own. Every
+ * scored row carries the same source record, already parsed by its schema; with no scored row
+ * there is no record to read, and no set is named. */
+function unrunSets(
+  rows: OwnerCasesRow[]
+): { set: keyof typeof REQUIRED_H_RUNS; required: boolean; reason: string }[] {
   const heads = rows.flatMap(({ row }) => (row.outcome === "scored" ? [row.sourceFeatures] : []));
   const head = heads[0];
   if (head === undefined) return [];
   if (heads.some((each) => !isDeepStrictEqual(each, head)))
     throw new Error("scored rows disagree on the original source head's feature record");
-  return (["b3", "split"] as const).map((set) => {
+  return (["b3", "split"] as const).flatMap((set) => {
     const decision = ownerCasesSet(head.features, set);
-    // These sets intentionally hold no cases yet. Their required runs must not disappear.
-    const reason =
-      decision.outcome === "not run" ? decision.reason : `set ${set} holds no case yet`;
-    return { set, required: decision.required, outcome: "not run" as const, reason };
+    if (decision.outcome === "not run")
+      return [{ set, required: decision.required, reason: decision.reason }];
+    // A set the head runs whose list holds no case: its required runs must not disappear.
+    return OWNER_CASES.some((kase) => kase.set === set)
+      ? []
+      : [{ set, required: true, reason: `set ${set} holds no case` }];
   });
 }
 
 /** The cells of owner-cases' runs in `runsDir` (C7), in the order of the arms and their items: for
  * each arm, each item it holds, over the run cases armRunCases gives it from `counts`, counted by
- * the check's rule (armCellLine). An item's cell is `item:<arm>/<item>` and a control's
- * `control:<arm>/<item>`, under the arm's label. An arm or an item none of whose run cases is
- * counted has no cell. Then, for each set with no case yet that the source head requires
- * (setReports), `set:<set>` under `head`: its 20 (B3) or 24 (split) required H runs, none scored,
- * with its reason as `notRun` and the verdict UNKNOWN. */
+ * the check's rule (armCellLine), each set's cases among them, B3's where the original source head
+ * runs it. An item's cell is `item:<arm>/<item>` and a control's `control:<arm>/<item>`, under the
+ * arm's label. An arm or an item none of whose run cases is counted has no cell. Then, for each set
+ * that did not run and that the source head requires (unrunSets), `set:<set>` under `head`: its 20
+ * (B3) or 24 (split) required H runs, none scored, with its reason as `notRun` and the verdict
+ * UNKNOWN. */
 export function ownerCasesCells(
   runsDir: string,
   counts?: Readonly<Record<string, number>>
@@ -788,15 +807,17 @@ export function ownerCasesCells(
   const rows = ownerCasesRows(runsDir);
   checkCounts(counts);
   const groups = rowsByRunCase(rows);
+  const sets = unrunSets(rows);
+  const unrun = new Set<OwnerCasesSet>(sets.map(({ set }) => set));
   return [
     ...OWNER_CASES_ARMS.flatMap((arm) =>
-      armCells(groups, arm, armRunCases(arm, counts)).map((cell) =>
+      armCells(groups, arm, armRunCases(arm, counts, unrun)).map((cell) =>
         armCellLine(cell, armTally(cell))
       )
     ),
-    ...setReports(rows).flatMap((set) => {
+    ...sets.flatMap((set) => {
       if (!set.required) return [];
-      const count = set.set === "b3" ? 20 : 24;
+      const count = REQUIRED_H_RUNS[set.set];
       return [
         CellLine.parse({
           scenario: "owner-cases",
@@ -858,8 +879,10 @@ export function ownerCasesCells(
  *   its attributes: <w> over <c> counted runs; captured documents' blocks read with a made-up
  *   token, no ask and no embedding: <b> over <c> counted runs[; set <set>: not run: <reason>[;
  *   verdict UNKNOWN]]…`
- * The last, on an arm that takes runs of the set (ARMS) alone, is each set with no case yet as the
- * source head decides it (setReports); an arm that takes none of its runs names none.
+ * The last, on an arm that takes runs of the set (ARMS) alone, is each set that did not run as the
+ * source head decides it (unrunSets); an arm that takes none of its runs names none. An item's
+ * cell counts the runs of each set it holds for, so a reader takes the item's count of one set
+ * from the scored rows, each of which names its run case, and so its case's set.
  * The verdict stays the rule's: a note on the splits changes none.
  */
 export function ownerCasesArmLines(
@@ -869,7 +892,8 @@ export function ownerCasesArmLines(
   const rows = ownerCasesRows(runsDir);
   checkCounts(counts);
   const groups = rowsByRunCase(rows);
-  const sets = setReports(rows);
+  const sets = unrunSets(rows);
+  const unrun = new Set<OwnerCasesSet>(sets.map(({ set }) => set));
   /** How many of `counted` meet `records`, and each record once, after ": ". */
   const met = (
     counted: ReplayScoredRow[],
@@ -883,7 +907,7 @@ export function ownerCasesArmLines(
   const routeOf = (request: Pick<RefusedWrite, "method" | "path">) =>
     `${request.method} ${request.path}`;
   return OWNER_CASES_ARMS.flatMap((arm) => {
-    const runCases = armRunCases(arm, counts);
+    const runCases = armRunCases(arm, counts, unrun);
     if (runCases.length === 0) return [];
     const names = new Set(runCases.map(({ runCase }) => ownerCasesCaseName(runCase)));
     const mine = rows.filter((each) => names.has(ownerCasesCaseName(each.runCase)));
@@ -962,7 +986,7 @@ export function ownerCasesArmLines(
         .filter((set) => ARMS[arm].runs[set.set] > 0)
         .map(
           (set) =>
-            `set ${set.set}: ${set.outcome}: ${set.reason}${set.required ? "; verdict UNKNOWN" : ""}`
+            `set ${set.set}: not run: ${set.reason}${set.required ? "; verdict UNKNOWN" : ""}`
         )
     );
     return [

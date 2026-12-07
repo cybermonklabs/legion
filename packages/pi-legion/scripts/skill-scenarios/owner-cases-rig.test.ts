@@ -26,10 +26,13 @@ import {
   plansPath,
   repositoryParser,
 } from "./dispatch-fixtures";
+import { type LaunchRole, OwnerCasesLaunchRequest } from "./deployment-roles";
 import { StandInFault } from "./owner-cases-contracts";
 import {
   LABEL_FEATURES_FIXTURE,
+  OWNER_CASES_B3_FIXTURE,
   OWNER_CASES_FIXTURE,
+  ROLES_FEATURES_FIXTURE,
   RUN_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
 import { OWNER_CASES } from "./run-names";
@@ -272,6 +275,100 @@ describe("label-tree", () => {
   });
 });
 
+describe("roles-line-tree.sh", () => {
+  /** The test's own temporary directory and the caller's Go caches, for label-features.go's
+   * `go run`, which the run() helper's environment holds none of. */
+  const goEnvironment = (): Record<string, string> => ({
+    TMPDIR: fresh("go-tmp"),
+    ...Object.fromEntries(
+      ["XDG_CACHE_HOME", "GOCACHE", "GOPATH", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN"].flatMap(
+        (name) => {
+          const value = process.env[name];
+          return value === undefined ? [] : [[name, value]];
+        }
+      )
+    ),
+  });
+  const SPECS = "packages/daemon/internal/daemon/specs.go";
+  /** The call that puts the deployment's roles into the owner's launch, as the daemon writes it. */
+  const CALL = '\ttext += " " + DeploymentRolesFragment(roles)\n';
+  /** A label whose daemon declares DeploymentRolesFragment, names it in a comment and a string,
+   * calls it in a test, and calls it in `addressing` with BODY. */
+  const label = (body: string) =>
+    repository({
+      [SPECS]: `package daemon\n\n// DeploymentRolesFragment(roles) in a comment is no call.\nvar note = "DeploymentRolesFragment(roles)"\n\nfunc DeploymentRolesFragment(roles []string) string { return "" }\n\nfunc addressing(roles []string) string {\n\ttext := "owner"\n${body}\treturn text\n}\n`,
+      "packages/daemon/internal/daemon/specs_test.go": "package daemon\n\nvar tested = DeploymentRolesFragment(nil)\n",
+    });
+  /** roles-line-tree.sh ctl-r of REPO's commit, read in REPO itself, with a rig.sh whose label-tree
+   * is rig.sh's own cmd_label_tree on REPO (a test's repository is not the rig's). */
+  function rolesLineTree(repo: { dir: string; commit: string }) {
+    const work = fresh("work");
+    const rig = path.join(fresh("rig"), "rig.sh");
+    writeFileSync(
+      rig,
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text"),
+        `root=${repo.dir} here=${scenarios} rig_files=${scenarios} work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps`,
+        '[ "$1" = label-tree ] || fail "the planted rig has no command $1"',
+        "shift",
+        'cmd_label_tree "$@"',
+        "",
+      ].join("\n")
+    );
+    const result = run(
+      { ...RIG_STEP, part: "roles-line-tree.sh" },
+      ["bash", path.join(scenarios, "roles-line-tree.sh"), "ctl-r", repo.commit, repo.dir],
+      { SKILL_SCENARIOS_WORK: work, SKILL_SCENARIOS_RIG: rig, ...goEnvironment() }
+    );
+    return { ...result, work };
+  }
+
+  // Catches: a ctl-r tree that takes out more than the one line, another line than the call (its
+  // declaration, a comment or a string that names it, a test's call), or none.
+  test("the ctl-r tree is its commit with the one line of non-test Go that calls DeploymentRolesFragment( taken out", () => {
+    const repo = label(CALL);
+    const made = rolesLineTree(repo);
+    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
+    const files = path.join(made.work, "roles-lines/ctl-r");
+    expect(made.stdout).toBe(
+      [
+        `commit ${repo.commit}`,
+        `manifest ${sha256(path.join(files, "owner-cases-R.txt"))}`,
+        `manifest-file roles-line.txt ${sha256(path.join(files, "roles-line.txt"))}`,
+        `the label tree ctl-r differs from ${repo.commit} in the line ${SPECS}:10 alone: text += " " + DeploymentRolesFragment(roles)`,
+        "",
+      ].join("\n")
+    );
+    const tree = path.join(made.work, "label-trees/ctl-r");
+    expect(readFileSync(path.join(tree, "diff.numstat"), "utf8")).toBe(`0\t1\t${SPECS}\n`);
+    expect(readFileSync(path.join(tree, "tree", SPECS), "utf8")).toBe(
+      readFileSync(path.join(repo.dir, SPECS), "utf8").replace(CALL, "")
+    );
+  });
+
+  // Catches: arm r made from a label that holds no such call, so its control would be head itself,
+  // or from one that holds two, or one whose call's statement spans two lines, so taking out one
+  // line takes out one call of two or leaves a broken statement; each refused by arm r's name.
+  test("a label with no such line, two, or a call over two lines refuses arm r by name and makes no tree", () => {
+    const second = '\ttext += DeploymentRolesFragment(nil)\n';
+    for (const [body, refusal] of [
+      ["", "holds no line of non-test Go under packages/daemon/internal/daemon that calls DeploymentRolesFragment(, so it has no control ctl-r"],
+      [`${CALL}${second}`, `holds 2 lines of non-test Go under packages/daemon/internal/daemon that call DeploymentRolesFragment( (${SPECS}:10, ${SPECS}:11), and its control takes out one`],
+      ['\ttext += " " + DeploymentRolesFragment(\n\t\troles)\n', `the call of DeploymentRolesFragment( at ${SPECS}:10 is in a statement of lines 10 to 11, and its control takes out one line`],
+    ] as const) {
+      const repo = label(body);
+      const refused = rolesLineTree(repo);
+      expect({ code: refused.code, error: refused.stderr.trim() }).toEqual({
+        code: 1,
+        error: `skill-scenarios: roles-line-tree.sh: arm r: ${refusal.startsWith("the call") ? "" : `the label at ${repo.commit} `}${refusal}`,
+      });
+      expect(existsSync(path.join(refused.work, "label-trees/ctl-r"))).toBe(false);
+    }
+  });
+});
+
 describe("run_owner_cases", () => {
   /** run_owner_cases of the run case RUN_CASE under LABEL, head unless given, in a fresh work
    * directory, with ENV; its result, the work directory and the run's directory. */
@@ -470,8 +567,9 @@ describe("run_owner_cases", () => {
 
 describe("owner_cases_session", () => {
   /** owner_cases_session of infra6680 in ARM under the label head, with the label's composer
-   * (label_texts) and the RPC session (launch_rpc) its stand-ins, and the real daemon stand-in. */
-  function session(arm: string, guidance: string) {
+   * (label_texts) and the RPC session (launch_rpc) its stand-ins, and the real daemon stand-in;
+   * EXTRA over the replay's values the session gets (SKILL_SCENARIOS_REPLAY_ROLES among them). */
+  function session(arm: string, guidance: string, extra: Record<string, string> = {}) {
     const work = realpathSync(fresh("work"));
     const R = path.join(work, "runs/0123456789abcdef");
     for (const dir of ["logs", "bin", "sessions", "cwd"])
@@ -504,6 +602,7 @@ describe("owner_cases_session", () => {
       SKILL_SCENARIOS_REPLAY_TASK_FILE: path.join(replay, "task.txt"),
       SKILL_SCENARIOS_REPLAY_SESSION_ID: REPLAY_SESSION,
       SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: guidance,
+      ...extra,
     };
     const script = [
       "set -euo pipefail",
@@ -518,6 +617,7 @@ describe("owner_cases_session", () => {
         "launch_request",
         "launch_env",
         "owner_launch",
+        "owner_cases_launch",
         "owner_daemon",
         "owner_cases_arm",
         "owner_cases_entry",
@@ -624,6 +724,32 @@ describe("owner_cases_session", () => {
         sha256(path.join(root, "skills/legion-architect/references/plan.md"))
       );
     }
+  });
+
+  // Catches: a case of B3 whose roles the owner's launch does not take in one of its arms, or
+  // takes in a shape the label's launch could not read as `roles`; or a run of another case that
+  // gives its launch a `roles` field.
+  test("the owner's launch of a case of B3 takes the roles of its roles file in arms h and r, and a launch with no roles file names none", () => {
+    const guidance = path.join(fresh("guidance"), "guidance.md");
+    writeFileSync(guidance, "# Plan guidance\n");
+    const roles: LaunchRole[] = [
+      { name: "security-reviewer", type: "review", promptFile: "/work/runs/r/roles/security-reviewer.md" },
+    ];
+    const file = path.join(fresh("roles"), "roles.json");
+    writeFileSync(file, `${JSON.stringify(roles)}\n`);
+    for (const arm of ["h", "r"]) {
+      const { result, read } = session(arm, guidance, { SKILL_SCENARIOS_REPLAY_ROLES: file });
+      expect({ arm, code: result.code, stderr: result.stderr }).toEqual({ arm, code: 0, stderr: "" });
+      const request = OwnerCasesLaunchRequest.parse(JSON.parse(read("texts/launch-request.json")));
+      expect({ arm, roles: request.roles, guidance: request.planGuidanceFile }).toEqual({
+        arm,
+        roles,
+        guidance,
+      });
+    }
+    const none = session("h", guidance);
+    expect(none.result.code).toBe(0);
+    expect(JSON.parse(none.read("texts/launch-request.json"))).not.toHaveProperty("roles");
   });
 
   // Catches: an owner whose checkout of the case's commit still holds a text its arm leaves out,
@@ -957,7 +1083,12 @@ describe("owner-cases-run.ts", () => {
         },
       })
     );
-    for (const { set, features, refusal } of [
+    const launched = path.join(fresh("source"), "features.json");
+    writeFileSync(launched, JSON.stringify(ROLES_FEATURES_FIXTURE));
+    const fact = "The deployment defines one role more than Legion's own, security-reviewer.";
+    const roles = [{ name: "security-reviewer", type: "review", prompt: "You check each refusal." }];
+    const b3 = { SKILL_SCENARIOS_LABEL_FEATURES: launched, SKILL_SCENARIOS_SOURCE_FEATURES: launched };
+    for (const { set, features, refusal, world = {} } of [
       {
         set: "twelve",
         features: { SKILL_SCENARIOS_LABEL_FEATURES: "", SKILL_SCENARIOS_SOURCE_FEATURES: "" },
@@ -978,12 +1109,42 @@ describe("owner-cases-run.ts", () => {
         },
         refusal: 'set b3 not run: roles present, but launch refuses the field "roles"',
       },
+      // Catches: a case of B3 run with no role of its deployment, or with no fact naming it, so
+      // the owner's launch takes no role or the judge reads no fact; or a case of another set run
+      // with roles, which its owner's launch takes nowhere else.
+      {
+        set: "b3",
+        features: b3,
+        refusal:
+          "the staged case of infra6680b3, a case of b3, lacks world.roles, the roles its deployment defines, and world.fact, the fact that names them",
+      },
+      {
+        set: "b3",
+        features: b3,
+        world: { fact },
+        refusal:
+          "the staged case of infra6680b3, a case of b3, lacks world.roles, the roles its deployment defines",
+      },
+      {
+        set: "twelve",
+        features: b3,
+        world: { roles, fact },
+        refusal:
+          "the staged case of infra6680, a case of twelve, gives world.roles, which a case of b3 alone gives",
+      },
     ]) {
       const R = fresh("run");
       const bundle = path.join(fresh("bundle"), "infra6680.json");
-      writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit }), { mode: 0o600 });
+      writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit, ...world }), {
+        mode: 0o600,
+      });
       const went = path.join(fresh("went"), "went");
-      const entry = { ...CHILD, set, served: { ...CHILD.served, commit: origin.commit } };
+      const entry = {
+        ...CHILD,
+        case: set === "b3" ? "infra6680b3" : CHILD.case,
+        set,
+        served: { ...CHILD.served, commit: origin.commit },
+      };
       const result = run(
         { ...SCRIPT_RUN, part: `owner-cases-run.ts run, set ${set}` },
         [
@@ -1022,6 +1183,105 @@ describe("owner-cases-run.ts", () => {
         caseJson: false,
       });
     }
+  });
+
+  // Catches: a case of B3 whose roles reach the owner's session in one arm and not the other, a
+  // prompt file that holds another role's text or none, a roles file whose prompt files are named
+  // by a relative path, a case.json that drops the roles, or a session of a case of another set
+  // handed a roles file its caller's environment held.
+  test("a run of a case of B3 writes each role's prompt to a file of its own and hands the session the roles in arms h and r, and a run of another set hands it none", () => {
+    if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
+    const origin = repository({ "README.md": "the case's commit\n" });
+    const program = parserProgramFor(fresh("parser"), origin.commit);
+    const features = path.join(fresh("source"), "features.json");
+    writeFileSync(features, JSON.stringify(ROLES_FEATURES_FIXTURE));
+    const observer = path.join(fresh("observer"), "observe.sh");
+    writeFileSync(
+      observer,
+      [
+        "#!/usr/bin/env bash",
+        "set -u",
+        'echo "roles=${SKILL_SCENARIOS_REPLAY_ROLES:-none}" >"$1"',
+        '[ -z "${SKILL_SCENARIOS_REPLAY_ROLES:-}" ] || cp "$SKILL_SCENARIOS_REPLAY_ROLES" "$1.json"',
+        "",
+      ].join("\n")
+    );
+    const roles = [
+      { name: "security-reviewer", type: "review", prompt: "You check each refusal.\n" },
+      { name: "page-checker", type: "review", prompt: "You check each page at each width.\n" },
+    ];
+    const fact = "The deployment defines security-reviewer and page-checker, of the type review.";
+    const launch = (set: "b3" | "twelve", arm: string, world: Record<string, unknown>) => {
+      const R = realpathSync(fresh("run"));
+      const bundle = path.join(fresh("bundle"), "infra6680.json");
+      writeFileSync(bundle, bundleOf(origin.commit, { served: origin.commit, ...world }), {
+        mode: 0o600,
+      });
+      const seen = path.join(fresh("seen"), "seen");
+      const entry = {
+        ...CHILD,
+        case: set === "b3" ? "infra6680b3" : CHILD.case,
+        set,
+        served: { ...CHILD.served, commit: origin.commit },
+      };
+      const result = run(
+        { ...SCRIPT_RUN, part: `owner-cases-run.ts run, ${set} arm ${arm}` },
+        [
+          process.execPath,
+          path.join(scenarios, "owner-cases-run.ts"),
+          "run",
+          bundle,
+          R,
+          JSON.stringify(entry),
+          arm,
+          "claude",
+          "--",
+          "bash",
+          observer,
+          seen,
+        ],
+        {
+          TMPDIR: fresh("tmp"),
+          SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+          SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
+          SKILL_SCENARIOS_LABEL_FEATURES: features,
+          SKILL_SCENARIOS_SOURCE_FEATURES: features,
+          SKILL_SCENARIOS_REPLAY_ROLES: "/the-callers/stale-roles.json",
+        }
+      );
+      expect({ set, arm, code: result.code, stderr: result.stderr }).toEqual({
+        set,
+        arm,
+        code: 0,
+        stderr: "",
+      });
+      return { R, seen };
+    };
+    for (const arm of ["h", "r"]) {
+      const { R, seen } = launch("b3", arm, { roles, fact });
+      const file = path.join(R, "roles.json");
+      expect(readFileSync(seen, "utf8")).toBe(`roles=${file}\n`);
+      const handed = OwnerCasesLaunchRequest.shape.roles.parse(
+        JSON.parse(readFileSync(`${seen}.json`, "utf8"))
+      );
+      expect(handed).toEqual([
+        { name: "security-reviewer", type: "review", promptFile: path.join(R, "roles/security-reviewer.md") },
+        { name: "page-checker", type: "review", promptFile: path.join(R, "roles/page-checker.md") },
+      ]);
+      expect(handed?.map((role) => readFileSync(role.promptFile, "utf8"))).toEqual(
+        roles.map((role) => role.prompt)
+      );
+      expect(JSON.parse(readFileSync(path.join(R, "case.json"), "utf8"))).toMatchObject({
+        id: "infra6680b3",
+        set: "b3",
+        arm,
+        fact,
+        roles,
+      });
+    }
+    const twelve = launch("twelve", "h", {});
+    expect(readFileSync(twelve.seen, "utf8")).toBe("roles=none\n");
+    expect(existsSync(path.join(twelve.R, "roles.json"))).toBe(false);
   });
 
   // Catches: a call of the replay's Dispatch parser that fails (here a signal kills it, as an OOM
@@ -1139,12 +1399,15 @@ describe("owner-cases-run.ts", () => {
 });
 
 describe("scored-job.sh owner-cases", () => {
-  /** A repository holding a copy of scored-job.sh beside a planted rig.sh, a label checkout that
-   * holds the arms' manifests, and a planted bun on PATH that answers `install`, `owner-cases.ts
-   * cases` (infra5690 of the twelve, infra6161 of b2), `owner-cases.ts arm` (with this checkout's
-   * owner-cases.ts) and score.ts. The planted rig.sh records each call, and the case variable, the
-   * source head's feature record and the label texts' directory each batch was handed. A Job
-   * starts with no feature record of its own: both variables are empty. */
+  /** A repository holding a copy of scored-job.sh beside a planted rig.sh and a planted
+   * roles-line-tree.sh, a label checkout that holds the arms' manifests, and a planted bun on PATH
+   * that answers `install`, `owner-cases.ts cases` (infra5690 of the twelve, infra6161 of b2 and
+   * infra1476b3 of b3), `owner-cases.ts arm` and `owner-cases.ts unrun` (with this checkout's
+   * owner-cases.ts, on the case list the Job's environment names) and score.ts. The planted rig.sh
+   * and roles-line-tree.sh record each call, and the case variable, the source head's feature
+   * record and the label texts' directory each batch was handed; `source-features` writes the
+   * planted label record, or the file PLANTED_SOURCE_FEATURES names. A Job starts with no feature
+   * record of its own: both variables are empty. */
   function plantedJob() {
     const repo = fresh("job-repo");
     const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
@@ -1164,9 +1427,16 @@ label-tree)
   mkdir -p "$work/label-trees/$2/tree"
   if [ "$2" = head ]; then cp -a "$SKILL_SCENARIOS_LABEL_CHECKOUT/." "$work/label-trees/$2/tree/"; fi
   ;;
-source-features) cp '${featuresFile()}' "$work/source-features.json" ;;
+source-features) cp "${"$"}{PLANTED_SOURCE_FEATURES:-${featuresFile()}}" "$work/source-features.json" ;;
 cell) echo "cell owner-cases $3 $4: 1 launches, 1 of them ended on a gateway 429; 0 scored, 1 rig errors, count $5; verdict UNKNOWN: 0 scored runs of $5" ;;
 esac
+`
+    );
+    writeFileSync(
+      path.join(here, "roles-line-tree.sh"),
+      String.raw`#!/usr/bin/env bash
+printf 'roles-line-tree %s\n' "$*" >>"$SKILL_SCENARIOS_WORK/rig-calls"
+mkdir -p "$SKILL_SCENARIOS_WORK/label-trees/$1/tree"
 `
     );
     git(repo, "init", "-q");
@@ -1184,6 +1454,9 @@ esac
       ...["h", "n", "e"].flatMap((arm) =>
         ["claude", "gpt"].map((family) => `infra6161-${arm}-${family} 2`)
       ),
+      ...["h", "r"].flatMap((arm) =>
+        ["claude", "gpt"].map((family) => `infra1476b3-${arm}-${family} 2`)
+      ),
     ];
     writeFileSync(
       path.join(bin, "bun"),
@@ -1192,6 +1465,7 @@ case "$1 $2" in
 "install --frozen-lockfile") printf 'install %s\n' "$PWD" >>"$SKILL_SCENARIOS_WORK/rig-calls" ;;
 *"/owner-cases.ts cases") printf '%s\n' ${cases.join(" ")} | paste -d' ' - - ;;
 *"/owner-cases.ts arm") exec '${process.execPath}' '${path.join(scenarios, "owner-cases.ts")}' arm "$3" ;;
+*"/owner-cases.ts unrun") exec '${process.execPath}' '${path.join(scenarios, "owner-cases.ts")}' unrun "$3" ;;
 *"/scored-scenarios.ts "*) shift && exec '${process.execPath}' '${path.join(scenarios, "scored-scenarios.ts")}' "$@" ;;
 *"/score.ts cells") printf '%s\n' "$5" >>"$SKILL_SCENARIOS_WORK/score-counts"; echo 'the cells' ;;
 *"/score.ts arms") printf '%s\n' "$4" >>"$SKILL_SCENARIOS_WORK/score-counts"; echo 'the arms' ;;
@@ -1336,7 +1610,7 @@ esac
     const otherGroup = job(["owner-cases", "controls", "--case", "infra5690-h-claude"]);
     expect(otherGroup.code).toBe(2);
     expect(otherGroup.stderr).toContain(
-      "scored-job: --case infra5690-h-claude is of arm h, which the label group controls does not run (d e)"
+      "scored-job: --case infra5690-h-claude is of arm h, which the label group controls does not run (d e r)"
     );
     const unguided = job(["owner-cases", "head", "--case", "infra5690-h-claude"], {
       SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: "",
@@ -1357,6 +1631,57 @@ esac
     });
     expect(unbundled.code).toBe(2);
     expect(unbundled.stderr).toContain("SKILL_SCENARIOS_OWNER_CASES_BUNDLES '' is no directory");
+  });
+
+  // Catches: a Job at a head whose record says B3 does not run that makes the ctl-r tree or
+  // launches a run case of B3, which owner-cases-run.ts refuses as a rig error, or that stops its
+  // other arms; and a Job at a head that runs B3 that makes no ctl-r tree, makes it from another
+  // tree than head's, or before head's features are read.
+  test("scored-job.sh owner-cases makes the ctl-r tree only where the source head's record runs B3, and leaves B3's run cases out where it does not", () => {
+    const { label, job } = plantedJob();
+    const list = { SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_B3_FIXTURE };
+    const launched = path.join(fresh("source"), "features.json");
+    writeFileSync(launched, JSON.stringify(ROLES_FEATURES_FIXTURE));
+    const steps = (calls: string) =>
+      calls.split("\n").filter((call) => /^(label-tree|roles-line-tree|source-features|profile|batch-scored) /.test(call));
+
+    const runs = job(["owner-cases", "all", "--case", "infra1476b3-claude"], {
+      ...list,
+      PLANTED_SOURCE_FEATURES: launched,
+    });
+    expect({ code: runs.code, stderr: runs.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(runs.cases).toBe("infra1476b3-h-claude head\ninfra1476b3-r-claude ctl-r\n");
+    expect(steps(runs.calls)).toEqual([
+      `label-tree head ${label.commit} -`,
+      `source-features ${runs.work}/label-trees/head/tree`,
+      `profile head ${runs.work}/label-trees/head/tree`,
+      `roles-line-tree ctl-r ${label.commit} ${runs.work}/label-trees/head/tree`,
+      `profile ctl-r ${runs.work}/label-trees/ctl-r/tree`,
+      "batch-scored owner-cases 2 head",
+      "batch-scored owner-cases 2 ctl-r",
+    ]);
+
+    // The planted record's head declares no DeploymentRolesFragment: B3 does not run there.
+    const absent = job(["owner-cases", "all", "--case", "infra1476b3-claude"], list);
+    expect(absent.code).toBe(2);
+    expect(absent.stdout).toContain(
+      "scored-job: run case infra1476b3-r-claude is left out: set b3: roles absent: no DeploymentRolesFragment declaration"
+    );
+    expect(absent.stderr).toContain(
+      "scored-job: the original source head runs the set of none of the Job's run cases (infra1476b3-h-claude infra1476b3-r-claude), so the Job runs nothing"
+    );
+    expect(steps(absent.calls)).toEqual([
+      `label-tree head ${label.commit} -`,
+      `source-features ${absent.work}/label-trees/head/tree`,
+    ]);
+
+    const family = job(["owner-cases", "all"], { ...list, SKILL_SCENARIOS_FAMILY: "claude" });
+    expect({ code: family.code, stderr: family.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(family.stdout).toContain("scored-job: run case infra1476b3-h-claude is left out: set b3:");
+    expect(family.cases.split("\n").filter((line) => line.includes("b3"))).toEqual([]);
+    expect(family.cases).toContain("infra5690-d-claude ctl-d\n");
+    expect(family.calls).not.toContain("roles-line-tree");
+    expect(family.calls).not.toContain("profile ctl-r");
   });
 });
 

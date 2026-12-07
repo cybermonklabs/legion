@@ -47,10 +47,12 @@
 //     no cell. The counts are an object of `<label>\t<case>` to the count that batch ran that cell
 //     to; an owner-walk control form's cell keeps its own. owner-cases' cells are each arm's, over
 //     the run cases the counts name at their counts, or with no counts every run case at the runs
-//     owner-cases.ts ARMS gives it; a count above those runs is refused. Then, for each of B3 and
-//     split, the sets that hold no case yet, that the original source head of the scored rows
-//     requires (owner-cases.ts ownerCasesSet), a `set:<set>` cell under `head` of its 20 or 24
-//     required H runs, none scored, with the reason it did not run as `notRun` and verdict UNKNOWN.
+//     owner-cases.ts ARMS gives it, each set's cases among them, B3's where the original source
+//     head of the scored rows runs it; a count above those runs is refused. Then, for each of B3
+//     and split that did not run, a set that head does not run or one whose case list holds no
+//     case (split today), and that it requires (owner-cases.ts ownerCasesSet), a `set:<set>` cell
+//     under `head` of its 20 or 24 required H runs, none scored, with the reason it did not run as
+//     `notRun` and verdict UNKNOWN.
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
 //     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell or
 //     controllerP0CaseCell), which rig.sh's owner_walk_cell and controller_p0_cell print: a case
@@ -73,10 +75,10 @@
 //     writes introduced a block pointer Dispatch would refuse, as the replay stand-in named them
 //     on the writes' lines, by name with those pointers; and how many filings the replay stored
 //     without Dispatch's near-copy check, and how many writes it stored that add or change a check
-//     block without Dispatch's rule of a check block's attributes, over the counted runs. Arm h's
-//     line, the one arm that takes runs of B3 and split, then ends with `; set <set>: not run:
-//     <reason>` for each of the two as the scored rows' original source head decides it, followed
-//     by `; verdict UNKNOWN` for a set that head requires.
+//     block without Dispatch's rule of a check block's attributes, over the counted runs. The
+//     line of each arm that takes runs of B3 or split (h, and r for B3) then ends with `; set
+//     <set>: not run: <reason>` for each of the two that did not run, as the scored rows' original
+//     source head decides it, followed by `; verdict UNKNOWN` for a set that head requires.
 //   score.ts quota <runs dir> [<label> <case>]
 //     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
 //     or one tab-separated label, case and count per group with a row.json.
