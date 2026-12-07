@@ -78,8 +78,7 @@ func judgeStates(head record.HeadStates, leaveCI bool, movedTo string) (testingJ
 		switch {
 		case !held:
 			judgement.Waiting = append(judgement.Waiting, check)
-		case leaveCI && state.CICase != "":
-			continue
+		// Planted fault: with the setting on, each check of the set is judged as with it off.
 		case state.State == stateYes:
 			continue
 		case state.CICase != "" && !cicase.Ended(state.CICase) && (state.Reason == reasonNoResult || state.Reason == reasonReadFailed):
