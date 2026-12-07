@@ -120,16 +120,17 @@ type CodeFlow struct {
 	// hostedDomain is the Google Workspace domain a domain-mode flow signs people in for; empty in
 	// group mode, a Cognito sign-in pool's.
 	hostedDomain string
-	// http sends code exchange requests with a wall-clock timeout (tokenClient).
+	// http sends code exchange requests, each bounded by TokenTimeout on the wall clock, or by what
+	// a test's arm (WithWaitArm) gives in its place (tokenClient).
 	http *http.Client
-	// refreshClient bounds each refresh request on clock (armedTokenClient).
+	// refreshClient bounds each refresh request by tokenArm (armedTokenClient).
 	refreshClient *http.Client
-	// revokeClient has no timeout of its own. Revoke bounds its request on clock.
+	// revokeClient has no timeout of its own. Revoke bounds its request by tokenArm.
 	revokeClient *http.Client
-	// clock is clock.Real in production or a test's clocktest.Fake (NewCodeFlowOn). A test's arm
-	// (WithWaitArm, discovery.arm) bounds each call in place of the bounds on clock and the wall
-	// clock alike.
-	clock clock.Clock
+	// tokenArm bounds each refresh request and revocation: TokenTimeout armed on the flow's clock,
+	// clock.Real in production or a test's clocktest.Fake (NewCodeFlowOn), or a test's arm
+	// (WithWaitArm) in its place.
+	tokenArm WaitArm
 }
 
 // codeFlowIssuer is what a code flow reads from its issuer's discovery document: the verifier of
@@ -160,15 +161,16 @@ func NewCodeFlow(issuer, clientID, clientSecret, hostedDomain string, opts ...La
 // discovery document and of the key set, and each code exchange, refresh request and revocation.
 func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.Clock, opts ...LazyOption) *CodeFlow {
 	settings := lazyOptionsOf(opts)
+	tokenArm := settings.arm.or(c.WithTimeout)
 	return &CodeFlow{
 		discovery: newDiscovery(issuer, func(ctx context.Context) (*codeFlowIssuer, error) {
 			return discoverCodeFlow(ctx, issuer, clientID, clientSecret, settings.arm)
 		}, settings),
 		hostedDomain:  hostedDomain,
 		http:          tokenClient(settings.arm),
-		refreshClient: armedTokenClient(settings.arm.or(c.WithTimeout)),
+		refreshClient: armedTokenClient(tokenArm),
 		revokeClient:  unboundedTokenClient(),
-		clock:         c,
+		tokenArm:      tokenArm,
 	}
 }
 
@@ -552,7 +554,7 @@ func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	if issuer.revocationURL == "" {
 		return errors.New("oidc: revoke: the issuer names no revocation_endpoint in its discovery document")
 	}
-	ctx, cancel := f.discovery.arm.or(f.clock.WithTimeout)(ctx, TokenTimeout)
+	ctx, cancel := f.tokenArm(ctx, TokenTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, issuer.revocationURL, strings.NewReader(url.Values{"token": {refreshToken}}.Encode()))
 	if err != nil {

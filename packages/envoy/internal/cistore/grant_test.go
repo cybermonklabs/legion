@@ -53,7 +53,7 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 	t.Cleanup(conn.Close)
 	// The store's record wait ends where t's waits give up (testStoreClock): the row records its
 	// running check only to set up the held line it tests.
-	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour), WithClock(testStoreClock{Clock: clock.Real(), t: t}))
+	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour), WithClock(UntilGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store under the webhook listener's grant: %v", err)
 	}

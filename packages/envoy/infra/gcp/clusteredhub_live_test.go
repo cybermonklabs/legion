@@ -984,11 +984,11 @@ func connectHub(t *testing.T, urls []string, seed string, opts ...natsgo.Option)
 	return conn
 }
 
-// awaitViolation requires the next error the server sent conn to be its permissions violation for
-// want. It does not flush first: nats.go's flusher sends a publish without one, and the error's
-// receipt is the one barrier the check needs, bounded only by this binary's deadline (a flush
-// would add nats.go's own 10 s, or a span of its own under -timeout 0).
-func awaitViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, want string) {
+// awaitViolation requires the next error on errs, the errors the server sent one connection, to be
+// its permissions violation for want. It does not flush first: nats.go's flusher sends a publish
+// without one, and the error's receipt is the one barrier the check needs, bounded only by this
+// binary's deadline (a flush would add nats.go's own 10 s, or a span of its own under -timeout 0).
+func awaitViolation(t *testing.T, errs <-chan error, want string) {
 	t.Helper()
 	err := testwait.Receive(t, "the server's permissions violation for "+want, errs)
 	require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
@@ -1238,10 +1238,10 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, conn.Publish(allowed, nil))
 		require.NoError(t, conn.Publish(refused, nil))
-		awaitViolation(t, conn, errs, fmt.Sprintf("Publish to %q", refused))
+		awaitViolation(t, errs, fmt.Sprintf("Publish to %q", refused))
 		_, err = conn.SubscribeSync(bus.NotificationTopicPrefix + ">")
 		require.NoError(t, err)
-		awaitViolation(t, conn, errs, `Subscription to "`+bus.NotificationTopicPrefix+`>"`)
+		awaitViolation(t, errs, `Subscription to "`+bus.NotificationTopicPrefix+`>"`)
 		conn.Close()
 		t.Logf("(a) a client with no credential on %s became the session user %s, subscribed to %s, published to %s, and was refused a publish to %s and a subscribe to %s>",
 			s.name, r.keys.sessionKey, relay, allowed, refused, bus.NotificationTopicPrefix)

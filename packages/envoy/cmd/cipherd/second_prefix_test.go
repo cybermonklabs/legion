@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The two prefixes a move goes between, of Secret Manager's shape, in one placeholder project.
@@ -152,7 +151,7 @@ func newStoreMove(t *testing.T, binary, databaseURL string) *storeMove {
 		front: newFront(t),
 		db:    connectToBroker(t, databaseURL),
 	}
-	m.pods = podclient.Pods{T: t, Base: m.front.URL, Token: podclient.IssuerTokens(t, issuer, podKey, movePodAudience), Context: testwait.Context(t)}
+	m.pods = testPods(t, m.front.URL, podclient.IssuerTokens(t, issuer, podKey, movePodAudience))
 	return m
 }
 

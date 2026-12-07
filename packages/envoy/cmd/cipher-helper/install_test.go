@@ -760,9 +760,10 @@ func TestInstallUndrainsWhenTheRestartOutlivesItsTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.stdout.Reset()
-	done := make(chan error, 1)
-	go func() { done <- install([]string{"--url", "https://secrets.example"}, env(r.env), r.exe, &r.stdout) }()
-	err := testwait.Receive(t, "install to return at its 200ms restart timeout, with the stand-in restart sleeping a day", done)
+	var err error
+	testwait.Returns(t, "install to return at its 200ms restart timeout, with the stand-in restart sleeping a day", func() {
+		err = install([]string{"--url", "https://secrets.example"}, env(r.env), r.exe, &r.stdout)
+	})
 	if err == nil || !strings.Contains(err.Error(), "did not finish within 200ms") {
 		t.Fatalf("install whose restart outlived its timeout: %v; want an error naming the 200ms timeout", err)
 	}

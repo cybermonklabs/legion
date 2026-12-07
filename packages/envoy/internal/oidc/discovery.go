@@ -206,13 +206,14 @@ type LazyVerifier struct {
 // WithWaitArm arms each read of the discovery document and of the key set, and each wait a caller
 // bounds through WaitWithin.
 func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifier {
+	settings := lazyOptionsOf(options)
 	return &LazyVerifier{discovery: newDiscovery(issuer, func(ctx context.Context) (*Verifier, error) {
-		keys, err := NewKeys(ctx, issuer, options...)
+		keys, err := newKeys(ctx, issuer, settings.arm)
 		if err != nil {
 			return nil, err
 		}
 		return NewWithKeys(issuer, audience, keys), nil
-	}, lazyOptionsOf(options))}
+	}, settings)}
 }
 
 // LazyOption is one change to how this package calls an issuer. WithDiscoveryRetrySpacing and

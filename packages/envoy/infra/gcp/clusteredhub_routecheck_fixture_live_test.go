@@ -571,11 +571,11 @@ func dialFrom(t *testing.T, local string, port int) net.Conn {
 }
 
 // awaitAnswers sets conn's deadline to the moment every wait of this binary gives up
-// (testwait.Context), so a read of a server's answer ends on the answer however late it comes,
+// (testwait.GiveUpAt), so a read of a server's answer ends on the answer however late it comes,
 // and fails only when the server never sends it. Under -timeout 0 conn keeps no deadline.
 func awaitAnswers(t *testing.T, conn net.Conn) {
 	t.Helper()
-	if deadline, bounded := testwait.Context(t).Deadline(); bounded {
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
 		require.NoError(t, conn.SetDeadline(deadline))
 	}
 }
@@ -839,15 +839,12 @@ func (b *bareOnLog) Log(ctx context.Context, pod string) ([]byte, error) {
 		b.read = testwait.Until(b.t, "the bare connection's creation in the log", func() ([]byte, bool) {
 			current, err := b.stagedHub.Log(ctx, pod)
 			require.NoError(b.t, err)
-			for at := 0; at < len(current); {
-				end := bytes.IndexByte(current[at:], '\n')
-				if end < 0 {
-					break
+			at := 0
+			for line := range bytes.Lines(current) {
+				at += len(line)
+				if bytes.Contains(line, prefix) && bytes.HasSuffix(line, []byte(" - Route connection created\n")) {
+					return current[:at], true
 				}
-				if line := current[at : at+end]; bytes.Contains(line, prefix) && bytes.HasSuffix(line, []byte(" - Route connection created")) {
-					return current[:at+end+1], true
-				}
-				at += end + 1
 			}
 			return nil, false
 		})

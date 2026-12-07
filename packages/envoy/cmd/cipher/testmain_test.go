@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
@@ -19,10 +20,10 @@ var inheritedSettings = []string{
 	// (enrollWait): 74 tests with AGENT_SECRETS_ENROLL_WAIT=soon.
 	"AGENT_SECRETS_ENROLL_WAIT",
 	// The settings file test required the variable it does not set to come from the file.
-	"AGENT_SECRETS_MACHINE_IDENTITY",
+	cipherclient.IdentityVar,
 	// A session names its projects; the real helper and broker the register, enroll and grant
 	// tests run cannot check them with Dispatch (503 PROJECTS_UNCHECKED).
-	"AGENT_SECRETS_PROJECTS",
+	cipherclient.ProjectsVar,
 	// The AWS SDK reads these, and the store forms name each one that is set in a failure.
 	"AWS_ENDPOINT_URL",
 	"AWS_ENDPOINT_URL_STS",

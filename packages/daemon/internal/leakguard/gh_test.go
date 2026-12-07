@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -173,7 +172,7 @@ func TestGhCallReportsEachStepAsItStartsIt(t *testing.T) {
 // theStop is the sentence a setup failure says of a shared check its context stopped
 // (stoppedError.said): how long the check ran, then the bound it was given or the cancel, each
 // time in whole seconds or, below a second, whole milliseconds (spoken).
-var theStop = regexp.MustCompile(`^the shared public leak check ran (\d+) (s|ms) and was stopped by (?:its bound of (\d+) (s|ms)|a cancel)$`)
+var theStop = regexp.MustCompile(`^the shared public leak check ran ` + saidTime + ` and was stopped by (?:its bound of ` + saidTime + `|a cancel)$`)
 
 // sharedStop is the shared check's stop as failed says it, failing t where failed says something
 // else: how long the check ran, and the bound it was given, or a cancel where byBound is false.
@@ -190,18 +189,19 @@ func sharedStop(t *testing.T, failed *SetupFailure) (ran, bound time.Duration, b
 	return ran, heard(t, said[3], said[4]), true
 }
 
+// saidTime is a time as a stop's sentence says it (spoken), as a pattern: its count and its unit,
+// each a group of its own, which heard reads back.
+const saidTime = `(\d+) (s|ms)`
+
 // heard is a time a stop's sentence says (spoken), read back: count whole seconds, or whole
 // milliseconds where unit is ms.
 func heard(t *testing.T, count, unit string) time.Duration {
 	t.Helper()
-	n, err := strconv.ParseInt(count, 10, 64)
+	said, err := time.ParseDuration(count + unit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if unit == "ms" {
-		return time.Duration(n) * time.Millisecond
-	}
-	return time.Duration(n) * time.Second
+	return said
 }
 
 // asSaid is d as a stop's sentence would say it (spoken), read back (heard): what a time the

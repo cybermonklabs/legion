@@ -509,30 +509,30 @@ func says(t *testing.T, failed *SetupFailure, wants ...string) {
 // boundAfterCheck is a caller's context whose bound starts once the shared check has finished, not
 // when the call starts. holdCheck gives a guard a shared check that reads its input, as every
 // plain stand-in does, and then waits on a fifo of the test's own. The test opens the fifo for
-// writing, which returns the moment the check has opened it to read; it then reads its own clock
-// (released), starts the bound, and closes the fifo, and only then can the check's read end and
-// the check exit. So the program the guard runs after the check starts after released, and
-// however long the check took, the whole bound is still ahead of that program. The guard asks for
-// a caller's deadline only once the check has exited, before the read the deadline bounds
-// (ghReadContext before the gh read; the bound of the read of what a push's destination holds,
-// Guard.destinationTips, before a push's records are read); an ask before that finds none, and
-// stopSaid fails the test naming it.
+// writing, which returns the moment the check has opened it to read; it then reads its own clock,
+// sets the deadline the bound past that moment, starts the bound, and closes the fifo, and only
+// then can the check's read end and the check exit. So the program the guard runs after the check
+// starts after the deadline was set, and however long the check took, the whole bound is still
+// ahead of that program. The guard asks for a caller's deadline only once the check has exited,
+// before the read the deadline bounds (ghReadContext before the gh read; the bound of the read of
+// what a push's destination holds, Guard.destinationTips, before a push's records are read); an
+// ask before that finds none, and stopSaid fails the test naming it.
 //
-// stepped is the guard's first ask for the deadline once the check has been let finish, read on
+// firstAsk is the guard's first ask for the deadline once the check has been let finish, read on
 // the test's clock. It comes after the check has exited and before the program the case stops is
 // started, so the start the guard counts that program's time from cannot come before it.
 type boundAfterCheck struct {
-	bound time.Duration
-	// released is when the test let the check finish, written once before let is closed.
-	released time.Time
+	// PassedDeadline answers Done, Err and Value, and is passed when the bound ends.
+	*testwait.PassedDeadline
+	// deadline is the bound past the moment the test let the check finish, written once before
+	// let is closed.
+	deadline time.Time
 	let      chan struct{}
-	// done is closed when the bound ends.
-	done chan struct{}
 	// early is whether the guard asked for the deadline before the check was let finish.
 	early atomic.Bool
-	// mu guards stepped.
-	mu      sync.Mutex
-	stepped time.Time
+	// mu guards firstAsk.
+	mu       sync.Mutex
+	firstAsk time.Time
 }
 
 func (c *boundAfterCheck) Deadline() (time.Time, bool) {
@@ -544,31 +544,18 @@ func (c *boundAfterCheck) Deadline() (time.Time, bool) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stepped.IsZero() {
-		c.stepped = time.Now()
+	if c.firstAsk.IsZero() {
+		c.firstAsk = time.Now()
 	}
-	return c.released.Add(c.bound), true
+	return c.deadline, true
 }
 
-// steppedAt is stepped, zero where the guard asked for no deadline after the release.
-func (c *boundAfterCheck) steppedAt() time.Time {
+// firstAskAt is firstAsk, zero where the guard asked for no deadline after the release.
+func (c *boundAfterCheck) firstAskAt() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.stepped
+	return c.firstAsk
 }
-
-func (c *boundAfterCheck) Done() <-chan struct{} { return c.done }
-
-func (c *boundAfterCheck) Err() error {
-	select {
-	case <-c.done:
-		return context.DeadlineExceeded
-	default:
-		return nil
-	}
-}
-
-func (c *boundAfterCheck) Value(any) any { return nil }
 
 // holdCheck makes guard's shared check a held one, in place of the one guard was made with, and
 // answers the context to call guard with, whose bound starts when the check is let finish.
@@ -580,7 +567,7 @@ func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck
 		t.Fatal(err)
 	}
 	guard.opts.Check = leakguardtest.Write(t, dir, "cat >/dev/null 2>&1\nread -r _ < "+shQuote(fifo)+"\nexit 0\n")
-	c := &boundAfterCheck{bound: bound, let: make(chan struct{}), done: make(chan struct{})}
+	c := &boundAfterCheck{PassedDeadline: testwait.NewPassedDeadline(), let: make(chan struct{})}
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -588,10 +575,10 @@ func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck
 		if err != nil {
 			return
 		}
-		c.released = time.Now()
+		c.deadline = time.Now().Add(bound)
 		close(c.let)
-		time.AfterFunc(bound, func() { close(c.done) })
-		// The check's read ends at this close, after released.
+		time.AfterFunc(bound, c.Pass)
+		// The check's read ends at this close, after the deadline was set.
 		release.Close()
 	}()
 	t.Cleanup(func() {
@@ -609,7 +596,7 @@ func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck
 // (spoken), once that stop is held to ctx, the call's context. The guard counts from the moment it
 // started program (Guard.run), so the start it counted from is the deadline less the bound, and
 // the moment of the stop is that start plus the run. The start must come no earlier than the
-// guard's first ask for the deadline after the check (ctx's stepped), since the guard starts
+// guard's first ask for the deadline after the check (ctx's firstAsk), since the guard starts
 // program only after that ask, and before the deadline, which program ran until; the stop no
 // earlier than the deadline, which is what ended program, and no later than now, after the call
 // answered. So the bound is more than 0 and no more than the caller's, and the run no shorter than
@@ -618,7 +605,7 @@ func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck
 func stopSaid(t *testing.T, ctx *boundAfterCheck, err error, program string) string {
 	t.Helper()
 	answered := time.Now()
-	stepped := ctx.steppedAt()
+	firstAsk := ctx.firstAskAt()
 	var stopped *stoppedError
 	if !errors.As(err, &stopped) {
 		t.Fatalf("%v carries no stop of %s beneath it", err, program)
@@ -631,23 +618,23 @@ func stopSaid(t *testing.T, ctx *boundAfterCheck, err error, program string) str
 	default:
 		t.Fatal("the shared check was never let finish")
 	}
-	if stepped.IsZero() {
+	if firstAsk.IsZero() {
 		t.Fatal("the guard asked for no deadline between the shared check and the read")
 	}
 	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("the caller's context ended with %v, want its deadline to have stopped %s", ctx.Err(), program)
 	}
-	deadline := ctx.released.Add(ctx.bound)
+	deadline := ctx.deadline
 	began := deadline.Add(-stopped.bound)
 	ended := began.Add(stopped.ran)
-	if stopped.program != program || stopped.cancelled || began.Before(stepped) || !began.Before(deadline) ||
+	if stopped.program != program || stopped.cancelled || began.Before(firstAsk) || !began.Before(deadline) ||
 		ended.Before(deadline) || ended.After(answered) {
 		t.Fatalf("the stop beneath %q is of %s (by a cancel: %v), begun %s after the guard's first ask for the deadline and %s before the deadline, "+
 			"ended %s after the deadline and %s before the call answered; want a stop of %s by the deadline, begun after that "+
 			"ask and before the deadline, ended at or after the deadline and before the call answered",
-			err, stopped.program, stopped.cancelled, began.Sub(stepped), deadline.Sub(began), ended.Sub(deadline), answered.Sub(ended), program)
+			err, stopped.program, stopped.cancelled, began.Sub(firstAsk), deadline.Sub(began), ended.Sub(deadline), answered.Sub(ended), program)
 	}
-	return fmt.Sprintf("%s ran %s and was stopped by its bound of %s", program, spoken(stopped.ran), spoken(stopped.bound))
+	return stopped.Error()
 }
 
 // A stop's sentence says each time in whole seconds from one second up, and in whole milliseconds

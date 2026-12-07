@@ -55,10 +55,6 @@ const (
 	// clusteredHubListenerLiveMachineID is the machine id every listener here runs as, and so the
 	// one durable consumer they contend for (bus.ListenerDurable).
 	clusteredHubListenerLiveMachineID = "clustered-hub-live"
-
-	// A listener warms its caches before it answers "healthy" on a bus whose durable nobody
-	// holds, up to 30 s apiece (cmd/listener/main.go), and a hand-over waits for the durable the
-	// listener that held it let go; both are waited out rather than bounded here.
 )
 
 // liveListenerClient reads the listener's HTTP answers. Every read is one answer counted by its
@@ -137,7 +133,10 @@ func liveListenerHealthz(port int) (int, string, error) {
 // awaitListenerStatus waits for /healthz to answer 200 with a body holding want, and returns how
 // long that took, the body and how many answers it read on the way. A caller asserts that count,
 // so a wait that read nothing at all cannot stand for a listener that answered. A listener that
-// exits first fails the test at once: nothing it can answer after that ends the wait.
+// exits first fails the test at once: nothing it can answer after that ends the wait. The wait has
+// no span of its own: a listener warms its caches before it answers "healthy" on a bus whose
+// durable nobody holds, up to 30 s apiece (cmd/listener/main.go), and a hand-over waits for the
+// durable the listener that held it let go; both are waited out rather than bounded here.
 func awaitListenerStatus(t *testing.T, process *cmdtest.Process, port int, want string) (time.Duration, string, int) {
 	t.Helper()
 	var body string
@@ -473,13 +472,14 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	// The listener itself bounds the hand-over: once cmd/listener/durable.go's durableBindDeadline
 	// has passed with an attempt refused, bindListenerDurable returns errListenerDurableBindExhausted
 	// and the listener shuts its start down (main.go, "subscribe failed after max attempts"), which
-	// shows as the second listener exiting, which awaitListenerStatus fails on and this reads once
-	// more. An attempt that began inside the deadline and bound after it, or a reconnect's
-	// re-subscribe that bound (bindListenerDurable's client.SubOK), is a hand-over the listener takes
-	// by design, and passes.
+	// shows as the second listener exiting, which awaitListenerStatus fails on. An attempt that
+	// began inside the deadline and bound after it, or a reconnect's re-subscribe that bound
+	// (bindListenerDurable's client.SubOK), is a hand-over the listener takes by design, and
+	// passes. The select below reads the exit once more, for a listener that answered healthy, the
+	// durable bound, and then ended at once.
 	select {
 	case <-second.Exited:
-		t.Fatalf("the second listener exited rather than binding the durable the first let go:\n%s", second.Output.String())
+		t.Fatalf("the second listener exited just after it reported the durable bound:\n%s", second.Output.String())
 	default:
 	}
 

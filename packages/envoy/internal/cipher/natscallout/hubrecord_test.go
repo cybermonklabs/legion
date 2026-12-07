@@ -119,12 +119,13 @@ func recordHub(t *testing.T, url, seed string, keys testnats.CalloutKeys) *hubRe
 
 // awaitResubscribed waits until the record has reconnected to a restarted server and its
 // subscriptions have reached it: nats.go sends them again as it reconnects, before anything the
-// flush queues behind them.
+// flush queues behind them. The flush waits until the test's waits give up (testnats.Context).
 func (r *hubRecord) awaitResubscribed(t *testing.T) {
 	t.Helper()
+	ctx := testnats.Context(t)
 	testwait.Until(t, "the server's record read again after the restart", func() (uint64, bool) {
 		reconnects := r.conn.Stats().Reconnects
-		return reconnects, reconnects > 0 && r.conn.FlushTimeout(time.Second) == nil
+		return reconnects, reconnects > 0 && r.conn.FlushWithContext(ctx) == nil
 	})
 }
 

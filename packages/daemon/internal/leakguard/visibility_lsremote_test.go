@@ -212,7 +212,7 @@ func TestLsRemoteThatHangsEndsAtItsOwnBound(t *testing.T) {
 			t.Errorf("the failure %q does not say %q", err, want)
 		}
 	}
-	if got := stopBound(t, err); got > 2*time.Second {
+	if got := stopBound(t, err); got > lsRemoteBound {
 		t.Errorf("git was stopped by a bound of %s, want the read's own %s, not the caller's", spoken(got), lsRemoteBound)
 	}
 }

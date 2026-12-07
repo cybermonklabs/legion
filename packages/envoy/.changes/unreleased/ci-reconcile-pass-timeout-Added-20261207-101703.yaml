@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT` bounds a test process's CI reconcile pass in place of its interval, which bounds a deployment's pass, so an end-to-end test that runs the loop at a short interval can let a pass a loaded machine holds up run past that interval and still read its heads whole. It is a test-only setting: it needs `DISPATCH_TEST_HOOKS=1`, takes a Go duration of `0` or more, `0` for no bound, and a deployment never sets it.
-time: 2026-12-07T10:17:03Z
-custom:
-    Issue: ci-reconcile-pass-timeout

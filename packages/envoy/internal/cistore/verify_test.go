@@ -92,7 +92,7 @@ func dispatchWriter(t *testing.T, conn *natsgo.Conn) *Writer {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	writer, err := OpenWriter(conn, js, logging.New("writer"), newVerifyWatch(t), WithWriterClock(testStoreClock{Clock: clock.Real(), t: t}))
+	writer, err := OpenWriter(conn, js, logging.New("writer"), newVerifyWatch(t), WithWriterClock(UntilGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open a writer: %v", err)
 	}

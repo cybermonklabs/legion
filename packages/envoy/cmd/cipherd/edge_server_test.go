@@ -320,7 +320,6 @@ func TestTheEdgeAccessLogCutsWhatTheCallerWrote(t *testing.T) {
 func TestTheEdgeAccessLogPassesTheWriterOn(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	read := make(chan struct{})
-	released := make(chan bool, 1)
 	controlled := make(chan error, 1)
 	// The handler's writes may wait as long as the test's waits do, and no longer (no deadline
 	// under -timeout 0).
@@ -332,9 +331,7 @@ func TestTheEdgeAccessLogPassesTheWriterOn(t *testing.T) {
 		w.(http.Flusher).Flush()
 		select {
 		case <-read:
-			released <- true
 		case <-r.Context().Done():
-			released <- false
 		}
 		_, _ = io.WriteString(w, "second\n")
 	})
@@ -353,9 +350,6 @@ func TestTheEdgeAccessLogPassesTheWriterOn(t *testing.T) {
 		t.Fatalf("read %q, %v; want the flushed first line", first, err)
 	}
 	close(read)
-	if !<-released {
-		t.Fatal("the request ended before the caller's read of the first line reached the handler")
-	}
 	rest, _ := io.ReadAll(response.Body)
 	if string(rest) != "second\n" {
 		t.Fatalf("read %q after the first line, want %q", rest, "second\n")

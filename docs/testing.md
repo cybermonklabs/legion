@@ -4,8 +4,8 @@ Rules for this repository's tests that the code under test does not show.
 
 Add a testing rule in a new file under [`docs/testing/`](testing/), rather than in this index.
 
-Each heading below is a section this file held before its rules moved to files of their own, or a rule added since.
-The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
+Each heading below is a section this file held before its rules moved to files of their own, which stays so that a link to its anchor still lands here, or a rule added since, which this index names.
+The line under each heading opens the rule.
 
 ## The fixtures a test takes rather than copies
 

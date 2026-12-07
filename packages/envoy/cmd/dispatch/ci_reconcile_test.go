@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -50,9 +51,9 @@ const (
 // requests: a pass that asked for one would read GitHub's 404. The bucket holds no record of the
 // head before the process starts, so the record read is a write of this process. A pass is bound
 // at its loop's interval, and one its bound cuts short leaves the head failed rather than read
-// whole, so the process bounds its pass at what is left before the waits below give up
-// (DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT), and under -timeout 0, where they never give up, at
-// no bound: a pass a loaded machine holds up past the one-second interval still writes the line
+// whole, so the process ends each pass where the waits below give up
+// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE), and under -timeout 0, where they never give up, at
+// no end: a pass a loaded machine holds up past the one-second interval still writes the line
 // they wait for.
 func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	t.Parallel()
@@ -68,10 +69,6 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	if entry, err := bucket.Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the CI bucket holds a record of %s before the process starts (%v, %v), so a record read later need not be the pass's", key, entry, err)
 	}
-	passTimeout := time.Duration(0)
-	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		passTimeout = time.Until(giveUp)
-	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL,
 		Env: map[string]string{
@@ -80,9 +77,9 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 			"DISPATCH_GITHUB_API_BASE": github.URL,
 			"DISPATCH_REVIEWER_APP_ID": ciReconcileReviewerApp,
 			// Five minutes is longer than any test may wait for a pass.
-			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":     "1s",
-			"DISPATCH_TEST_CI_RECONCILE_AT_START":     "1",
-			"DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT": passTimeout.String(),
+			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":      "1s",
+			"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
+			"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 		},
 	})
 	process.waitHealthy(t)

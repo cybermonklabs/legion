@@ -312,7 +312,7 @@ func TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline(t *testing.T) {
 	meter := testwait.StartStallMeter(t)
 	started := time.Now()
 	_, err := openWriterWithin(t, opts, secretstore.CallDeadline(300*time.Millisecond))
-	took := testwait.OnTimeWithin(t, meter, "the sign-in whose `gcloud auth list` never answers", started, 300*time.Millisecond, testwait.LateSlack)
+	took := testwait.OnTimeWithin(t, meter, "the sign-in whose `gcloud auth list` never answers", started, 300*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "`gcloud auth list` did not answer within 300ms") {
 		t.Fatalf("OpenWriter after %s = %v; want a refusal naming the 300ms deadline", took, err)
 	}

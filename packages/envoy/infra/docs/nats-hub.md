@@ -1260,10 +1260,13 @@ without a callout: the 2-minute default capped at `routeMaxPingInterval`, 30 s
 (`server/route.go:144`, `:152`; `client.go:6005-6010`), and the default `ping_max` of 2
 (`const.go:123`; a route falls back to the top-level value, `client.go:5983-5986`). Only client
 connections get the 20 s ping. Without a callout the cluster block is as it was. `gcp:NatsHub` and
-the AWS service run one server each, with no routes. `gcp/clusteredhub_ping_live_test.go` runs two
-servers on the rendered configuration, the route through a proxy limited to 0.4 MB/s: with the pin,
-a 40 MB burst does not close the route as stale within 60 s of the burst's start, and without it
-the top-level 20 s ping does, within 60.5 s of the moment the sending server has queued the burst.
+the AWS service run one server each, with no routes.
+`gcp/clusteredhub_ping_live_test.go` runs two servers on the rendered configuration, the route through a proxy limited to 0.4 MB/s.
+The sending server's top-level ping lines are cut to a 1 s interval and a `ping_max` of 5, and its write deadline is raised to an hour, so only a ping can close its route.
+It publishes a burst of 384 messages of 16 KiB, which takes at least 15.5 s to cross the proxy, and judges by which of two facts comes first: the burst drains across the route, or a server closes the route as stale.
+With the pin, the burst drains with no route closed: the routes' own ping closes an undrained route no sooner than 60 s after the burst began, and the slowest drain measured took 19.9 s.
+Without the pin, the shortened top-level ping governs the route too, and the sending server closes it as stale 5 to 6.4 s after the burst began, before the burst has drained.
+A burst sent where no subscriber listens never enters the route, so it cannot drain across it.
 
 The session listener's `/v1` on 9020 is the second port a policy guards. Declared as
 `tailnet.listener` with no `clientNamespaces`, that listener carries

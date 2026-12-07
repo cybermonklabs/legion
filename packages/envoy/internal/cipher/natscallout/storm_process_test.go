@@ -57,9 +57,9 @@ type stormServiceSession struct {
 
 // stormService is the restart storm's returning service, back, in a process of its own
 // (TestHelperProcessStormService). It decides as the service does, introspecting each of sessions
-// as introspector does, and keeps a line for each introspection and for each request it decides
-// with no error, with the nonce and how long the decision took, and its reporter's log, which
-// decisions reads once it has stopped.
+// as introspector does, and keeps a line for each introspection and for each decision, with how
+// long the decision took and, for one that returned no error, the request's nonce, and its
+// reporter's log, which decisions reads once it has stopped.
 type stormService struct {
 	dir     string
 	process *testnats.Process
@@ -77,12 +77,13 @@ func startStormService(t *testing.T, url string, keys testnats.CalloutKeys, sess
 	require.NoError(t, err)
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "service.json"), body, 0o600))
-	process, _ := testnats.StartProcess(t, stormServiceHelper, stormServiceEnv+"="+dir)
+	process, _ := testnats.StartProcess(t, os.Args[0], stormServiceHelper, stormServiceEnv+"="+dir)
 	return &stormService{dir: dir, process: process}
 }
 
 // stormDecisions is what back did, read once it has stopped: the nonce of each request it decided
-// with no error, how many tokens it introspected, its slowest decision and its reporter's log.
+// with no error, how many tokens it introspected, its slowest decision, one that returned an error
+// among them, and its reporter's log.
 type stormDecisions struct {
 	decided      *decidedNonces
 	introspected int64
@@ -106,6 +107,10 @@ func (s *stormService) decisions(t *testing.T) stormDecisions {
 			took, err := strconv.ParseInt(fields[2], 10, 64)
 			require.NoError(t, err, "a decision the storm service wrote: %q", line)
 			read.decided.add(fields[1])
+			read.slowest = max(read.slowest, time.Duration(took))
+		case len(fields) == 2 && fields[0] == "failed":
+			took, err := strconv.ParseInt(fields[1], 10, 64)
+			require.NoError(t, err, "a failed decision the storm service wrote: %q", line)
 			read.slowest = max(read.slowest, time.Duration(took))
 		default:
 			require.Failf(t, "a line the storm service wrote", "%q", line)
@@ -152,11 +157,17 @@ func TestHelperProcessStormService(t *testing.T) {
 		},
 		Log: slog.New(slog.NewTextHandler(log, nil)),
 	}
+	// Every decision is timed, one that returned an error too, as the first service's are (timed in
+	// TestACalloutStormAfterAServerRestartAdmitsEveryConnection): a decision past its budget that
+	// failed is still past it.
 	decide := func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		began := time.Now()
 		decision, err := Decide(ctx, deps, services, req)
+		took := int64(time.Since(began))
 		if err == nil {
-			write("decided %s %d\n", req.Nonce, int64(time.Since(began)))
+			write("decided %s %d\n", req.Nonce, took)
+		} else {
+			write("failed %d\n", took)
 		}
 		return decision, err
 	}

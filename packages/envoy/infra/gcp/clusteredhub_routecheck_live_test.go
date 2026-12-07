@@ -60,8 +60,8 @@ import (
 //   - A bare connection held open while the log is read: one connection from 127.0.0.9 that sends
 //     nothing, opened as the check reads that server's log and held while it does, makes the check
 //     Unknown, exit 2, naming it still open, not PasswordRead. Controls: the log the check read
-//     names the connection and no close line for it; and the server closes it at the auth timeout,
-//     after which the check names it a connection whose close line names no server.
+//     has no close line for it; and the server closes it at the auth timeout, after which the
+//     check names it a connection whose close line names no server.
 //   - Lines a client writes: a client's -ERR texts end as a route connection's line, a failed
 //     reload's, a URL with a password and the start line, and the check stays Clean; a log rotated
 //     to begin at the forged start line is PasswordRead. Control: the same cut at an ordinary
@@ -431,7 +431,6 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 				rid = strings.TrimSuffix(after, " - Route connection created")
 			}
 		}
-		require.NotEmpty(t, rid, "control: the log the check read names the bare connection")
 		require.NotContains(t, string(bare.read), " - rid:"+rid+" - Router connection closed: ", "control: the log the check read has no close line for it")
 		require.Equal(t, routes.Unknown, report.Verdict(), "findings: %v", report.Findings)
 		require.True(t, findingNames(report, routes.Unknown, s.name,

@@ -42,11 +42,12 @@ import (
 //
 // Without the pin, A's route takes A's short top-level lines (routePingLines). A closes it as
 // stale 5 to 6.2 s after the burst began, a little later on a loaded machine (5.99 to 6.39 s read
-// in the runs routeBurst names). The burst needs at least (routeBurst-proxyRunAhead)/routeRate,
-// 15.5 s, to drain: the proxy forwards each read before it sleeps for it, so it runs up to one read
-// ahead of its rate (testnats.ProxyRate), and never further. That margin of more than twice holds
-// by construction on any machine. With the pin, the routes keep their own 30 s and ping_max 2, and
-// a route whose burst has not drained is closed no sooner than 60 s after the burst began.
+// in the runs routeBurst names). The burst needs at least routeBurst less 64 KiB over routeRate,
+// 15.5 s, to drain: the proxy forwards each read, of at most 64 KiB (testnats' proxyReadBuffer),
+// before it sleeps for it, so it runs up to one read ahead of its rate (testnats.ProxyRate), and
+// never further. That margin of more than twice holds by construction on any machine. With the
+// pin, the routes keep their own 30 s and ping_max 2, and a route whose burst has not drained is
+// closed no sooner than 60 s after the burst began.
 //
 // The one race the row keeps: the pinned row races that 60 s against the time the burst takes to
 // cross the proxy. The 60 s is a server timer that the chart's pin sets. The crossing runs at a
@@ -71,9 +72,6 @@ const (
 	// routeRate is the proxy's rate (testnats.ProxyRate), in bytes a second in each direction of
 	// the route connection.
 	routeRate = 400_000
-	// proxyRunAhead is the most one read of the proxy takes, 64 KiB (testnats' proxyReadBuffer),
-	// and so the most it forwards ahead of its rate.
-	proxyRunAhead = 64 << 10
 )
 
 // routePingLines replace the callout's top-level ping lines (calloutPingLines: 20 s, ping_max 2)
@@ -257,7 +255,7 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 		closedA.read(a.proc.Output.String(), b.name, now)
 		closedB.read(b.proc.Output.String(), a.name, now)
 		crossed, drained := received.Load(), drainedAt.Load()
-		closed := append(slices.Clone(closedA.closes), closedB.closes...)
+		closed := slices.Concat(closedA.closes, closedB.closes)
 		if (crossed < routeBurst || drained == nil) && !stale(closed) && (len(closedA.closes) == 0 || len(closedB.closes) == 0) {
 			return fmt.Sprintf("%d of the burst's %d bytes across; routes closed since it began: %d", crossed, routeBurst, len(closed)), false
 		}

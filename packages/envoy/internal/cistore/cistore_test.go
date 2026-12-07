@@ -43,7 +43,7 @@ func openStore(t testing.TB, conn *natsgo.Conn, options ...Option) *Store {
 // openStoreWithTTL is openStore with the bucket's expiry ttl.
 func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, options ...Option) *Store {
 	t.Helper()
-	defaults := []Option{WithReplicas(1), WithTTL(ttl), WithClock(testStoreClock{Clock: clock.Real(), t: t})}
+	defaults := []Option{WithReplicas(1), WithTTL(ttl), WithClock(UntilGiveUp(t, clock.Real()))}
 	st, err := Open(t.Context(), conn, logging.New("test"), append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
@@ -60,7 +60,7 @@ func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, option
 // one the grant row's store opens with, and the one UntilGiveUp gives a listener's store or a
 // writer of the package's external tests: its Clock, but for every wait a store or a writer arms
 // with WithTimeout, each a RecordWait, which ends only where t's waits give up
-// (testwait.GiveUpAt), and never under -timeout 0. Those are a Record's or RecordSuite's record
+// (testwait.BoundArm), and never under -timeout 0. Those are a Record's or RecordSuite's record
 // wait (update), the bound of each verify or read request's read or write (verify.go,
 // read_requests.go, ClaimStillHeld) and of a held line's read of its record (storedAt). Each
 // bounds a call against a bus that never answers in production; a row that records or reads to
@@ -76,11 +76,8 @@ type testStoreClock struct {
 }
 
 // WithTimeout is ctx ended where t's waits give up, whatever d is.
-func (c testStoreClock) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	if giveUp, bounded := testwait.GiveUpAt(c.t); bounded {
-		return context.WithDeadline(ctx, giveUp)
-	}
-	return context.WithCancel(ctx)
+func (c testStoreClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return testwait.BoundArm(c.t)(ctx, d)
 }
 
 // UntilGiveUp is the clock of a store or a writer (WithClock, WithWriterClock) that an external
@@ -107,7 +104,7 @@ func standingFake() *clocktest.Fake {
 // row's calls, would never end. It is for a row whose store loses a compare-and-swap, by design or
 // on a defect: a stale copy's read, another writer's write.
 func stampsOn(t testing.TB, fake *clocktest.Fake) clock.Clock {
-	return testStoreClock{Clock: clocktest.WithNow(clock.Real(), fake.Now), t: t}
+	return UntilGiveUp(t, clocktest.WithNow(clock.Real(), fake.Now))
 }
 
 // recordFor returns f's error, or an error once the shared wait gives up on f's return: a record

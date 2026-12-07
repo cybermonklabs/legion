@@ -11,14 +11,17 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestPrepareStartsASupervisorOrTheChildWithSIGKILL: a child that can be found starts this
 // binary, through /proc/self/exe, as its supervisor, with the child's arguments unchanged, the
-// child's path in supervisorEnv and SIGTERM as the supervisor's parent-death signal, which it
-// handles by killing the group; one that cannot be found is left to Start's own answer, and
-// starts, should it ever, with SIGKILL as its own parent-death signal, since a child may handle
-// SIGTERM and live on.
+// child's path in supervisorEnv and SIGTERM as the supervisor's parent-death signal; the row reads
+// that signal, and drives neither it nor the group kill the supervisor answers it with, which
+// cmd/cipher's TestGcloudEndsWhenAgentSecretsIsKilled drives. One that cannot be found is left to
+// Start's own answer, and starts, should it ever, with SIGKILL as its own parent-death signal,
+// since a child may handle SIGTERM and live on.
 func TestPrepareStartsASupervisorOrTheChildWithSIGKILL(t *testing.T) {
 	t.Parallel()
 	found := exec.CommandContext(context.Background(), "/bin/true", "auth", "list")
@@ -50,13 +53,14 @@ func TestPrepareStartsASupervisorOrTheChildWithSIGKILL(t *testing.T) {
 // signal again would have handled in its own runtime instead of ending by it.
 func TestTheSupervisorMarkerActsOnlyInAGroupLeader(t *testing.T) {
 	t.Parallel()
-	stray := exec.Command(os.Args[0], "-test.run=^$", "-test.count=1")
+	stray := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^$", "-test.count=1")
 	stray.Env = append(os.Environ(), supervisorEnv+"=/bin/sh")
 	out, err := stray.CombinedOutput()
 	if err != nil || !bytes.Contains(out, []byte("PASS")) {
 		t.Errorf("this test binary, with the marker set and not leading its group, ended %v, saying %q; want it ran as a test binary, PASS", err, out)
 	}
-	leader := &exec.Cmd{Path: os.Args[0], Args: []string{"sh", "-c", "kill -USR1 $$"}}
+	leader := exec.CommandContext(testwait.Context(t), os.Args[0])
+	leader.Args = []string{"sh", "-c", "kill -USR1 $$"}
 	leader.Env = append(os.Environ(), supervisorEnv+"=/bin/sh")
 	leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, err = leader.CombinedOutput()
@@ -71,7 +75,7 @@ func TestTheSupervisorMarkerActsOnlyInAGroupLeader(t *testing.T) {
 // is not in its environment.
 func TestASupervisedChildKeepsItsArgumentsStreamsAndStatus(t *testing.T) {
 	t.Parallel()
-	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", `echo "$0 $1"; read line; echo "$line ${`+supervisorEnv+`:-unset}"; exit 3`, "named", "one")
+	cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", `echo "$0 $1"; read line; echo "$line ${`+supervisorEnv+`:-unset}"; exit 3`, "named", "one")
 	Prepare(cmd)
 	if cmd.Path != selfExe {
 		t.Fatalf("control: Prepare left the command at %q, unsupervised", cmd.Path)

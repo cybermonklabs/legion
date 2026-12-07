@@ -1140,10 +1140,10 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 		answered, _ := startGitCredentialGet(t, forkRequest("outside-author/sample-project"))
 		got := testwait.Receive(t, "legion git-credential get to answer once the fork read's bound of 2 s passed", answered)
 		answersNothingForTheFork(t, got.code, got.stdout, got.stderr, root, "outside-author/sample-project")
-		// The guard gives curl what is left of the read's 2 s when curl starts, and names it in
-		// whole seconds, or whole milliseconds below a second (leakguard's Guard.run and its
-		// spoken), so a loaded machine that starts curl late names less; one that leaves curl too
-		// little refuses the read before curl starts (curlTime).
+		// The guard gives curl what is left of the read's 2 s when curl starts, and its stop names
+		// that in whole seconds, or whole milliseconds below a second (leakguard's
+		// stoppedError.said and its spoken), so a loaded machine that starts curl late names less;
+		// one that leaves curl too little refuses the read before curl starts (curlTime).
 		if said := forkReadStopped.FindStringSubmatch(got.stderr); said != nil {
 			ran, bound := forkReadTime(said[1], said[2]), forkReadTime(said[3], said[4])
 			if bound <= 0 || bound > 2*time.Second || ran < bound {
@@ -1187,14 +1187,10 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 // (leakguard's stoppedError).
 var forkReadStopped = regexp.MustCompile(`curl ran (\d+) (s|ms) and was stopped by its bound of (\d+) (s|ms)`)
 
-// forkReadTime is a time forkReadStopped read, count in unit: whole milliseconds for ms, and whole
-// seconds otherwise.
+// forkReadTime is a time forkReadStopped read, count in unit, s or ms, the two the pattern takes.
 func forkReadTime(count, unit string) time.Duration {
-	n, _ := strconv.Atoi(count)
-	if unit == "ms" {
-		return time.Duration(n) * time.Millisecond
-	}
-	return time.Duration(n) * time.Second
+	took, _ := time.ParseDuration(count + unit)
+	return took
 }
 
 // forkReadNoTime is how the helper says a fork read whose bound left curl too little time before

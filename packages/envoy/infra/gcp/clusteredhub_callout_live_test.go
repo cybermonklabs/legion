@@ -181,7 +181,7 @@ func TestAClusteredHubsSeededListenerSkipsTheCallout(t *testing.T) {
 		conn, errs := collectingConn(t, uri, listenerSeed)
 		require.NoError(t, conn.Publish("notifications.example", nil))
 		require.NoError(t, conn.Publish("outside.example", nil))
-		awaitViolation(t, conn, errs, `Publish to "outside.example"`)
+		awaitViolation(t, errs, `Publish to "outside.example"`)
 	})
 	t.Run("a client with no credential still becomes the session user, past the auth service", func(t *testing.T) {
 		conn, errs := collectingConn(t, uri, "")
@@ -189,7 +189,7 @@ func TestAClusteredHubsSeededListenerSkipsTheCallout(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, conn.Publish("_INBOX.another-session.reply", nil))
 		require.NoError(t, conn.Publish("outside.example", nil))
-		awaitViolation(t, conn, errs, `Publish to "outside.example"`)
+		awaitViolation(t, errs, `Publish to "outside.example"`)
 	})
 	require.Zero(t, stub.answered.Load()+stub.failed.Load(), "the server asked the auth service about a keyed user or a client with no credential")
 

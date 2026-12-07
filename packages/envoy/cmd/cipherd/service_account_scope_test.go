@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAnAccountProvesOnlyTheServiceItIsListedFor drives the REAL compiled broker on a real
@@ -61,7 +60,7 @@ func TestAnAccountProvesOnlyTheServiceItIsListedFor(t *testing.T) {
 	}})
 	addr := process.Addr
 	requireHealthy(t, addr)
-	broker := podclient.Pods{T: t, Base: "http://" + addr, Token: podclient.IssuerTokens(t, issuer, podKey, podAudience), Context: testwait.Context(t)}
+	broker := testPods(t, "http://"+addr, podclient.IssuerTokens(t, issuer, podKey, podAudience))
 
 	exampleLauncher := broker.LogIn(service, loginAccount)
 	otherLauncher := broker.LogIn(otherService, otherLogin)

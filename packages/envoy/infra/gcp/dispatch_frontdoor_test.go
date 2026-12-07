@@ -497,19 +497,13 @@ func (r *certPublishRun) gatePauses(t *testing.T) []int {
 
 // ownSleeps is the arguments of each sleep cert-publish's own shell has started so far, in order:
 // the sleep on PATH appends its parent's pid and its arguments before anything else. The claim
-// gate runs in a subshell of its own, so its sleeps have another parent and are not counted. A
-// line with no newline yet is still being written, so it is not counted.
+// gate runs in a subshell of its own, so its sleeps have another parent and are not counted.
 func (r *certPublishRun) ownSleeps(t *testing.T) []string {
 	t.Helper()
-	b, err := os.ReadFile(r.sleeps)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	require.NoError(t, err)
+	lines, _ := recordedLines(t, r.sleeps)
 	shell := strconv.Itoa(r.cmd.Process.Pid)
-	lines := strings.Split(string(b), "\n")
 	var own []string
-	for _, line := range lines[:len(lines)-1] {
+	for _, line := range lines {
 		if parent, args, ok := strings.Cut(line, " "); ok && parent == shell {
 			own = append(own, args)
 		}
@@ -518,22 +512,31 @@ func (r *certPublishRun) ownSleeps(t *testing.T) []string {
 }
 
 // recordedPIDs reads the pids the sleep on PATH appended to path, each with a newline, before it
-// slept. A line with no newline yet is still being written, so it is not counted.
+// slept.
 func recordedPIDs(t *testing.T, path string) []int {
 	t.Helper()
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	require.NoError(t, err)
-	lines := strings.Split(string(b), "\n")
-	pids := make([]int, 0, len(lines)-1)
-	for _, line := range lines[:len(lines)-1] {
+	lines, text := recordedLines(t, path)
+	pids := make([]int, 0, len(lines))
+	for _, line := range lines {
 		pid, err := strconv.Atoi(line)
-		require.NoError(t, err, "a pause recorded no pid:\n%s", b)
+		require.NoError(t, err, "a pause recorded no pid:\n%s", text)
 		pids = append(pids, pid)
 	}
 	return pids
+}
+
+// recordedLines is each line the sleep on PATH has appended to path so far, in order, and the
+// file's whole text. A line with no newline yet is still being written, so it is not counted; a
+// file not written yet holds no line.
+func recordedLines(t *testing.T, path string) ([]string, string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ""
+	}
+	require.NoError(t, err)
+	lines := strings.Split(string(b), "\n")
+	return lines[:len(lines)-1], string(b)
 }
 
 // startCertPublish starts cert-publish's whole program for paths, the claim gate and the

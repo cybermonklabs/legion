@@ -57,10 +57,12 @@ type Server struct {
 	// wait_seconds, the write of that answer. A client that has sent no whole line by then is hung
 	// up on with no answer. Zero, which is what cmd/cipher-helper leaves it, means
 	// DefaultExchangeBound, the 5 s every release has set, so a deployment's helper does what it
-	// always did. A test's rig whose server keeps the wall clock sets the moment the test's waits
-	// give up (testwait.UntilGiveUp): a client of its own that the machine's load holds between its
-	// connect and its write is not what any row reads. A rig on a fake leaves it zero, since no
-	// stall of the host moves the fake.
+	// always did. A test's rig whose server keeps the wall clock sets the span left, as the rig
+	// starts, until the test's waits give up (testwait.UntilGiveUp): counted from each handler's
+	// start, it is past every call the rig's client makes, and a connection accepted later ends
+	// that much later; a client of its own that the machine's load holds between its connect and
+	// its write is not what any row reads. A rig on a fake leaves it zero, since no stall of the
+	// host moves the fake.
 	ExchangeBound time.Duration
 	// calls counts the connections Serve accepted that may still owe a broker call's answer, and
 	// pending is the same count as a number, for the "connections" attribute of the line Serve
@@ -380,7 +382,7 @@ var brokerCallOps = map[string]func(cause string) Response{"login": loginUnknown
 // the connection of a broker-call op stays open: with the slack, DefaultExchangeBound's 5 s, what
 // every op has for its read and its write, past the bound, so a late answer is still written
 // before the connection's deadline (connDeadline) ends it.
-const brokerCallConnSpare = 4 * time.Second
+const brokerCallConnSpare = DefaultExchangeBound - DefaultBrokerCallSlack
 
 // brokerCall runs call, the broker-call op named op, under the bound B (DefaultBrokerCallBound),
 // and answers by B + S, S the timer's slack (DefaultBrokerCallSlack), whatever the op is doing. It

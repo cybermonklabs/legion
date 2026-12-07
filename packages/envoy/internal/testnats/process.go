@@ -26,11 +26,11 @@ import (
 const ProcessReady = "testnats helper process ready: "
 
 // processRunnerEnv names, where it is set, a program that runs each helper in this process's
-// place (StartProcess): `<program> <helper> <this binary> <the helper's arguments>`, with the
-// helper's environment. The program runs the helper where it chooses, a container with a CPU limit
-// of its own say, hands it the program's stdin and hands back its output, and exits as the helper
-// does. A measurement of a rig whose parts must each run at a limit of their own sets it; no test
-// sets it.
+// place (StartProcess): `<program> <helper> <binary> <the helper's arguments>`, with the helper's
+// environment. The program runs the helper where it chooses, a container with a CPU limit of its
+// own say, hands it the program's stdin and hands back its output, and exits as the helper does.
+// It is the seam INFRA-8088's fr1137 control and its 500m CPU measurement of the restart storm run
+// each helper through, each in a container of its own at a limit of its own; no test sets it.
 const processRunnerEnv = "TESTNATS_PROCESS_RUNNER"
 
 // Process is this test binary run again as one test of its own, a helper, in a process of its own
@@ -54,20 +54,21 @@ type Process struct {
 	waitErr error
 }
 
-// StartProcess runs helper, a test of this binary, alone in a process of its own, with env added
-// to this process's environment, and returns once the helper prints its ProcessReady line, with
-// what follows it on that line. env must carry the variable the helper checks first, so that the
-// helper runs only as a Process. A helper that ends before that line, or that has not printed it
-// by the end of a wait on a server's own fact (boundOf), fails the test naming the helper and all
-// it printed.
-func StartProcess(t testing.TB, helper string, env ...string) (*Process, string) {
+// StartProcess runs helper, a test of binary, alone in a process of its own, with env added to
+// this process's environment, and returns once the helper prints its ProcessReady line, with what
+// follows it on that line. binary is the test binary itself, os.Args[0] in its caller's test file,
+// so that a test that starts itself names it there. env must carry the variable the helper checks
+// first, so that the helper runs only as a Process. A helper that ends before that line, or that
+// has not printed it by the end of a wait on a server's own fact (boundOf), fails the test naming
+// the helper and all it printed.
+func StartProcess(t testing.TB, binary, helper string, env ...string) (*Process, string) {
 	t.Helper()
 	p := &Process{name: helper, ended: make(chan struct{})}
-	binary, args := os.Args[0], []string{"-test.run=^" + helper + "$", "-test.count=1", "-test.v"}
+	program, args := binary, []string{"-test.run=^" + helper + "$", "-test.count=1", "-test.v"}
 	if runner := os.Getenv(processRunnerEnv); runner != "" {
-		binary, args = runner, append([]string{helper, binary}, args...)
+		program, args = runner, append([]string{helper, binary}, args...)
 	}
-	p.cmd = exec.Command(binary, args...)
+	p.cmd = exec.Command(program, args...)
 	p.cmd.Env = append(os.Environ(), env...)
 	stdin, err := p.cmd.StdinPipe()
 	if err != nil {
@@ -99,6 +100,9 @@ func StartProcess(t testing.TB, helper string, env ...string) (*Process, string)
 				}
 			}
 		}
+		// A line past the scanner's limit stops it: the rest of the output is read and dropped, so
+		// the helper never blocks on a full pipe, and ended closes only as the helper exits.
+		_, _ = io.Copy(io.Discard, stdout)
 	}()
 	var deadline <-chan time.Time
 	bound := boundOf(t)
@@ -219,6 +223,7 @@ const hubProcessEnv = "TESTNATS_HUB_PROCESS_DIR"
 // binary that calls ServeHubProcess. Its client URL stays the same across every Restart; each
 // start gives it a new monitoring port, which MonitorURL reads.
 type HubProcess struct {
+	binary string
 	helper string
 	dir    string
 	url    string
@@ -229,9 +234,9 @@ type HubProcess struct {
 }
 
 // StartCalloutHubProcess is StartWithCalloutServer with the server in a process of its own, served
-// by helper (ServeHubProcess): it returns the hub and its client URL once the hub admits the
-// service's own user.
-func StartCalloutHubProcess(t testing.TB, helper string, keys CalloutKeys, static ...StaticUser) (*HubProcess, string) {
+// by helper (ServeHubProcess), a test of binary as StartProcess takes them: it returns the hub and
+// its client URL once the hub admits the service's own user.
+func StartCalloutHubProcess(t testing.TB, binary, helper string, keys CalloutKeys, static ...StaticUser) (*HubProcess, string) {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
@@ -241,7 +246,7 @@ func StartCalloutHubProcess(t testing.TB, helper string, keys CalloutKeys, stati
 	if err := listener.Close(); err != nil {
 		t.Fatalf("free the hub process's address: %v", err)
 	}
-	h := &HubProcess{helper: helper, dir: t.TempDir(), url: "nats://" + address}
+	h := &HubProcess{binary: binary, helper: helper, dir: t.TempDir(), url: "nats://" + address}
 	if err := os.WriteFile(filepath.Join(h.dir, "address"), []byte(address), 0o600); err != nil {
 		t.Fatalf("write the hub process's address: %v", err)
 	}
@@ -275,7 +280,7 @@ func (h *HubProcess) launch(t testing.TB, config string) {
 	if err := os.WriteFile(filepath.Join(h.dir, "nats.conf"), []byte(config), 0o600); err != nil {
 		t.Fatalf("write the hub process's configuration: %v", err)
 	}
-	process, monitor := StartProcess(t, h.helper, hubProcessEnv+"="+h.dir)
+	process, monitor := StartProcess(t, h.binary, h.helper, hubProcessEnv+"="+h.dir)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.process, h.monitor = process, monitor

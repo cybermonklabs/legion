@@ -130,11 +130,27 @@ func childLivedWhileThreadsEnded(t *testing.T) bool {
 			<-release
 		}
 	}
+	released := false
+	letGo := func() error {
+		released = true
+		close(release)
+		return os.WriteFile(goAhead, nil, 0o600)
+	}
+	// A run that fails before its go-ahead would leave runChild parked at the start, holding
+	// runningChildren's lock, and every later runChild or killRunningChildren of the binary waiting
+	// on it until go test's alarm.
+	t.Cleanup(func() {
+		if released {
+			return
+		}
+		if err := letGo(); err != nil {
+			t.Errorf("write the go-ahead of a run that failed: %v", err)
+		}
+	})
 	done := make(chan error, 1)
 	go func() { done <- runChild(exec.CommandContext(context.Background(), stub)) }()
 	letItEnd := func() error {
-		close(release)
-		if err := os.WriteFile(goAhead, nil, 0o600); err != nil {
+		if err := letGo(); err != nil {
 			t.Fatal(err)
 		}
 		return testwait.Receive(t, "the run to end after its go-ahead", done)

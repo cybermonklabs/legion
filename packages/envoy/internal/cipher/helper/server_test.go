@@ -133,13 +133,7 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 	for _, apply := range tune {
 		apply(r.srv)
 	}
-	if r.srv.Clock == nil {
-		// The moment the test's waits give up, as sendCall's own deadline: a call this rig's
-		// client makes is not dropped because the machine held it between its connect and its
-		// write. A rig on a fake keeps DefaultExchangeBound, which only a move of the fake ends
-		// (registerWaits).
-		r.srv.ExchangeBound = testwait.UntilGiveUp(t)
-	}
+	exchangeUntilGiveUp(t, r.srv)
 	r.sock = filepath.Join(shortTempDir(t), "helper.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: r.sock, Net: "unix"})
 	if err != nil {
@@ -183,6 +177,18 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 		_ = r.srv.Serve(ctx, ln)
 	}()
 	return r
+}
+
+// exchangeUntilGiveUp sets the ExchangeBound of srv, a test rig's server, where it keeps the wall
+// clock: the span left, as the rig starts, until the test's waits give up (testwait.UntilGiveUp),
+// as sendCall's own deadline. It counts from each handler's start (connDeadline), so it is past
+// every call the rig's client makes, and a connection accepted later ends that much later: a call
+// is not dropped because the machine held its client between its connect and its write. A rig on
+// a fake keeps DefaultExchangeBound, which only a move of the fake ends (registerWaits).
+func exchangeUntilGiveUp(t *testing.T, srv *Server) {
+	if srv.Clock == nil {
+		srv.ExchangeBound = testwait.UntilGiveUp(t)
+	}
 }
 
 // startRig is newRig plus an immediate machine login, so the returned rig's Broker already

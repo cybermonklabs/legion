@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base32"
 	"io"
 	"sync"
 
@@ -70,6 +71,13 @@ const curveKeyBytes = 32
 // curveNonceBytes is the length of a nacl box's nonce.
 const curveNonceBytes = 24
 
+// curvePublicBytes is the length of a curve public key as nkeys encodes it, once decoded: its
+// prefix byte, the raw key and a CRC-16.
+const curvePublicBytes = 1 + curveKeyBytes + 2
+
+// curvePublicEncoding is nkeys' own encoding of a key: base32 with no padding (nkeys' b32Enc).
+var curvePublicEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
 // curveSharedBound is how many servers' shared keys a curveKey keeps: each nats-server makes a
 // curve key of its own at each start, and the hub runs three (clusteredHubServers in
 // packages/envoy/infra/gcp), so the bound holds the keys of several restarts of each. Past it the
@@ -77,6 +85,9 @@ const curveNonceBytes = 24
 // that name many server keys cannot grow what the service holds.
 const curveSharedBound = 16
 
+// newCurveKey is key, a curve key pair, with its raw private key read once. Its seed is 32 bytes:
+// nkeys.FromCurveSeed, which nkeys.FromSeed makes every curve key pair of a seed with, refuses any
+// other (nkeys v0.4.16 xkeys.go:65), and CreateCurveKeys makes one of 32.
 func newCurveKey(key nkeys.KeyPair) (*curveKey, error) {
 	seed, err := key.Seed()
 	if err != nil {
@@ -86,38 +97,60 @@ func newCurveKey(key nkeys.KeyPair) (*curveKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) != curveKeyBytes {
-		return nil, nkeys.ErrInvalidCurveSeed
-	}
 	k := &curveKey{KeyPair: key, shared: map[string]*[curveKeyBytes]byte{}}
 	copy(k.private[:], raw)
 	return k, nil
 }
 
 // sharedWith is the shared key of this key and server, a curve public key as nkeys encodes it, or
-// err when server is no such key.
+// the error decodeCurvePublic answers when server is no such key. A key not yet kept is decoded
+// and its shared key computed under k's lock, so the first requests that name a server key at
+// once compute its shared key once.
 func (k *curveKey) sharedWith(server string) (*[curveKeyBytes]byte, error) {
 	k.mu.Lock()
-	shared, kept := k.shared[server]
-	k.mu.Unlock()
-	if kept {
+	defer k.mu.Unlock()
+	if shared, kept := k.shared[server]; kept {
 		return shared, nil
 	}
-	raw, err := nkeys.Decode(nkeys.PrefixByteCurve, []byte(server))
-	if err != nil || len(raw) != curveKeyBytes {
+	public, err := decodeCurvePublic(server)
+	if err != nil {
 		return nil, err
 	}
-	var public [curveKeyBytes]byte
-	copy(public[:], raw)
-	shared = new([curveKeyBytes]byte)
-	box.Precompute(shared, &public, &k.private)
-	k.mu.Lock()
-	defer k.mu.Unlock()
+	shared := new([curveKeyBytes]byte)
+	box.Precompute(shared, public, &k.private)
 	if len(k.shared) >= curveSharedBound {
 		clear(k.shared)
 	}
 	k.shared[server] = shared
 	return shared, nil
+}
+
+// decodeCurvePublic is the raw key of public, a curve public key as nkeys encodes it, decoded as
+// nkeys' own Seal and Open decode one (decodePubCurveKey, nkeys v0.4.16 xkeys.go:91-120): base32
+// with no padding of exactly curvePublicBytes, whose prefix byte is exactly PrefixByteCurve, under
+// a CRC that holds. It refuses what nkeys refuses, with the error nkeys answers: base32's own,
+// ErrInvalidCurveKey for another length, ErrInvalidPublicKey for another prefix byte and
+// ErrInvalidChecksum for a CRC that does not hold. The one difference is a key that decodes to
+// more bytes, which nkeys decodes into a buffer of curvePublicBytes and panics on: here it is
+// ErrInvalidCurveKey.
+func decodeCurvePublic(public string) (*[curveKeyBytes]byte, error) {
+	raw := make([]byte, curvePublicEncoding.DecodedLen(len(public)))
+	n, err := curvePublicEncoding.Decode(raw, []byte(public))
+	if err != nil {
+		return nil, err
+	}
+	if n != curvePublicBytes {
+		return nil, nkeys.ErrInvalidCurveKey
+	}
+	if nkeys.PrefixByte(raw[0]) != nkeys.PrefixByteCurve {
+		return nil, nkeys.ErrInvalidPublicKey
+	}
+	// nkeys.Decode checks the CRC as decodePubCurveKey does; the prefix byte it compares with its
+	// low 3 bits masked is already exact here, so the CRC is all it can refuse.
+	if _, err := nkeys.Decode(nkeys.PrefixByteCurve, []byte(public)); err != nil {
+		return nil, err
+	}
+	return (*[curveKeyBytes]byte)(raw[1 : 1+curveKeyBytes]), nil
 }
 
 // Seal seals input to recipient, a curve public key, as nkeys' Seal does, with a nonce from
@@ -129,7 +162,7 @@ func (k *curveKey) Seal(input []byte, recipient string) ([]byte, error) {
 // SealWithRand is Seal with the nonce read from random.
 func (k *curveKey) SealWithRand(input []byte, recipient string, random io.Reader) ([]byte, error) {
 	shared, err := k.sharedWith(recipient)
-	if err != nil || shared == nil {
+	if err != nil {
 		return nil, nkeys.ErrInvalidRecipient
 	}
 	var nonce [curveNonceBytes]byte
@@ -151,7 +184,7 @@ func (k *curveKey) Open(input []byte, sender string) ([]byte, error) {
 		return nil, nkeys.ErrInvalidEncVersion
 	}
 	shared, err := k.sharedWith(sender)
-	if err != nil || shared == nil {
+	if err != nil {
 		return nil, nkeys.ErrInvalidSender
 	}
 	var nonce [curveNonceBytes]byte

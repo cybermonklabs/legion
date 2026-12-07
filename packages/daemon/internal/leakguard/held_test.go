@@ -397,7 +397,7 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 	want := (&SetupFailure{What: PushName(req.Remote), Why: heldReadWhy,
 		Err: errors.New("git ls-remote " + redact.URLCredentials(req.URL) + ": git ran ")}).Error()
 	says(t, failed, strings.TrimSpace(want), "and was stopped by its bound")
-	if got := stopBound(t, err); got > 2*time.Second {
+	if got := stopBound(t, err); got > heldReadBound {
 		t.Errorf("git was stopped by a bound of %s, want at most %s", spoken(got), heldReadBound)
 	}
 	wantNoHeldCredential(t, failed)

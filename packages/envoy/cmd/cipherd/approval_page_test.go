@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The approval page's two cookies (internal/cipher/approval): the session a sign-in makes, and
@@ -123,7 +122,7 @@ func (f approvalFixture) start(t *testing.T, databaseURL, publicURL string, env 
 
 // pods is a podclient.Pods on base, the one way every broker here is asked for a secret.
 func (f approvalFixture) pods(t *testing.T, base string) podclient.Pods {
-	return podclient.Pods{T: t, Base: base, Token: podclient.IssuerTokens(t, f.issuer, f.podKey, approvalPodAudience), Context: testwait.Context(t)}
+	return testPods(t, base, podclient.IssuerTokens(t, f.issuer, f.podKey, approvalPodAudience))
 }
 
 // dispatchToken is Dispatch's server's own projected ServiceAccount token, as it calls the broker.

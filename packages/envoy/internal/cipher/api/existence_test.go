@@ -236,10 +236,6 @@ func TestASessionsRereadStillGetsTheAnswerItGotBefore(t *testing.T) {
 	}
 }
 
-// heldFor bounds how long a row waits for something the broker should do at once while the store
-// is held: an answer that waits on the store never comes, so it is what the row fails after.
-const heldFor = 5 * time.Second
-
 // TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter: with the store holding every
 // describe it is asked, a reread with no proof is answered 202 at once, for a name the broker
 // serves, a name it has not read yet and a name no secret carries alike, so how long the answer
@@ -341,12 +337,10 @@ func TestARereadNoCallerWaitsOnLogsTheStoresFailure(t *testing.T) {
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("a reread with no proof = %d %s; want 202", recorder.Code, recorder.Body.String())
 	}
-	if !testwait.Holds(heldFor, 10*time.Millisecond, func() bool {
+	testwait.Until(t, "the ERROR line naming NEW_KEY after the answer", func() (string, bool) {
 		text := logged.String()
-		return strings.Contains(text, "ERROR broker: reread secret failed") && strings.Contains(text, "NEW_KEY")
-	}) {
-		t.Fatalf("logged %q within %s of the answer; want the ERROR line naming NEW_KEY", logged.String(), heldFor)
-	}
+		return text, strings.Contains(text, "ERROR broker: reread secret failed") && strings.Contains(text, "NEW_KEY")
+	})
 }
 
 // panickingDescriber panics on every Describe, as a store client with a defect of its own would.
@@ -376,12 +370,10 @@ func TestAPanicInARereadNoCallerWaitsOnLeavesTheBrokerServing(t *testing.T) {
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("a reread with no proof = %d %s; want 202", recorder.Code, recorder.Body.String())
 	}
-	if !testwait.Holds(heldFor, 10*time.Millisecond, func() bool {
+	testwait.Until(t, "the ERROR line naming the reread, NEW_KEY and the panic after the answer", func() (string, bool) {
 		text := logged.String()
-		return strings.Contains(text, "ERROR broker: reread panicked") && strings.Contains(text, "NEW_KEY") && strings.Contains(text, "a store client's own defect")
-	}) {
-		t.Fatalf("logged %q within %s of the answer; want the ERROR line naming the reread, NEW_KEY and the panic", logged.String(), heldFor)
-	}
+		return text, strings.Contains(text, "ERROR broker: reread panicked") && strings.Contains(text, "NEW_KEY") && strings.Contains(text, "a store client's own defect")
+	})
 	if lines := strings.Count(logged.String(), "broker: reread panicked"); lines != 1 {
 		t.Fatalf("the panic logged %d reread panic lines; want one", lines)
 	}
@@ -404,12 +396,10 @@ func TestAPanicInARereadsPeerNoticeNamesTheStep(t *testing.T) {
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("a reread with no proof = %d %s; want 202", recorder.Code, recorder.Body.String())
 	}
-	if !testwait.Holds(heldFor, 10*time.Millisecond, func() bool {
+	testwait.Until(t, "the ERROR line naming the peer notice, NEW_KEY and the panic after the answer", func() (string, bool) {
 		text := logged.String()
-		return strings.Contains(text, "ERROR broker: peer notice panicked") && strings.Contains(text, "NEW_KEY") && strings.Contains(text, "a peer-notice defect")
-	}) {
-		t.Fatalf("logged %q within %s of the answer; want the ERROR line naming the peer notice, NEW_KEY and the panic", logged.String(), heldFor)
-	}
+		return text, strings.Contains(text, "ERROR broker: peer notice panicked") && strings.Contains(text, "NEW_KEY") && strings.Contains(text, "a peer-notice defect")
+	})
 }
 
 // TestSettingsStayOpenToACallerWithNoCredential is the census's answer for GET /v1/settings as a

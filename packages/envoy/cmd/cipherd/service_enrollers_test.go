@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestADaemonLoginEnrolsAWorkerPodThatAsksAsItsService drives the REAL compiled broker on a real
@@ -55,7 +54,7 @@ func TestADaemonLoginEnrolsAWorkerPodThatAsksAsItsService(t *testing.T) {
 	}})
 	addr := process.Addr
 	requireHealthy(t, addr)
-	broker := podclient.Pods{T: t, Base: "http://" + addr, Token: podclient.IssuerTokens(t, issuer, podKey, podAudience), Context: testwait.Context(t)}
+	broker := testPods(t, "http://"+addr, podclient.IssuerTokens(t, issuer, podKey, podAudience))
 
 	daemon := broker.LogIn(daemonService, daemonLogin)
 

@@ -61,7 +61,7 @@ func endsByItsDeadline[T any](t *testing.T, meter *testwait.StallMeter, what str
 // moment its waits give up.
 func requireOnTime(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration) time.Duration {
 	t.Helper()
-	return onTimeWithin(t, meter, what, start, deadline, testwait.LateSlack)
+	return onTimeWithin(t, meter, what, start, deadline)
 }
 
 // onTimeWithin is testwait.OnTimeWithin under this package's own name: serialscan, which writes
@@ -69,7 +69,7 @@ func requireOnTime(t *testing.T, meter *testwait.StallMeter, what string, start 
 // calls a function of this package that its -bound flag names, and that flag names this one and
 // endsByItsDeadline (-bound onTimeWithin,endsByItsDeadline), so a test that times code against a
 // deadline stays serial.
-func onTimeWithin(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline, slack time.Duration) time.Duration {
+func onTimeWithin(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration) time.Duration {
 	t.Helper()
-	return testwait.OnTimeWithin(t, meter, what, start, deadline, slack)
+	return testwait.OnTimeWithin(t, meter, what, start, deadline)
 }

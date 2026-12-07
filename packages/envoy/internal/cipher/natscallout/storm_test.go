@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,7 +140,7 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	}
 	keys := testnats.NewCalloutKeys(t)
 	recordUser, recordSeed := newHubRecordUser(t)
-	server, url := testnats.StartCalloutHubProcess(t, stormHubHelper, keys, recordUser)
+	server, url := testnats.StartCalloutHubProcess(t, os.Args[0], stormHubHelper, keys, recordUser)
 	sessions := make([]*session, connections)
 	for index := range sessions {
 		sessions[index] = newSession(t, fmt.Sprintf("ses_storm_%03d", index), 15*time.Minute)
@@ -420,7 +421,7 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 			}
 		})
 		require.NoError(t, err)
-		require.NoError(t, standIn.Flush())
+		require.NoError(t, standIn.FlushWithContext(testnats.Context(t)))
 		conns := make([]*nats.Conn, control)
 		for index, s := range controls {
 			nc, err := reconnectingSession(t, url, s, false, clientsHere.signer(s.id), nats.RetryOnFailedConnect(true))

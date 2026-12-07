@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"syscall"
 )
 
@@ -50,7 +51,7 @@ func supervise(cmd *exec.Cmd) bool {
 	if env == nil {
 		env = os.Environ()
 	}
-	cmd.Env = append(env[:len(env):len(env)], supervisorEnv+"="+cmd.Path)
+	cmd.Env = append(slices.Clip(env), supervisorEnv+"="+cmd.Path)
 	cmd.Path = selfExe
 	return true
 }

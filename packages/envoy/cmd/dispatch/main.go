@@ -240,12 +240,13 @@ type bootConfig struct {
 	// CIReconcileAtStart makes the CI reconcile loop tick at startup instead of waiting one
 	// interval. Only DISPATCH_TEST_CI_RECONCILE_AT_START=1, under the test hooks, sets it.
 	CIReconcileAtStart bool
-	// CIReconcilePassTimeout bounds each CI reconcile pass in place of the interval
-	// (cireconcile.Reconciler.PassTimeout), zero for no bound; nil, the interval bounds it. Only
-	// DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT, under the test hooks, sets it, since a pass a loaded
+	// CIReconcilePassDeadline ends each CI reconcile pass at the end a test gives it, in place of
+	// the interval that bounds a deployment's pass (cireconcile.Reconciler.PassDeadline); its zero
+	// value, a deployment's, leaves the interval, which stays the loop's period either way. Only
+	// DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, under the test hooks, sets it, since a pass a loaded
 	// machine holds up runs past the short interval a process-level test sets, and a pass cut short
 	// reads no head whole.
-	CIReconcilePassTimeout *time.Duration
+	CIReconcilePassDeadline clock.Deadline
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
@@ -1559,8 +1560,8 @@ func main() {
 	}
 	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
 	// bound with the heads it did not reach still unread for the next, so the loop's lease is
-	// free when the next pass is due. A test process can bound its pass apart from the interval
-	// (DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT, below). ciInstance is filled in once this process
+	// free when the next pass is due. A test process can end its passes at its own give-up instead
+	// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, below). ciInstance is filled in once this process
 	// is registered, below, and each pass records its counts in ci_reconcile_passes under the id it
 	// then holds.
 	ciInstance := &registeredInstance{}
@@ -1584,11 +1585,7 @@ func main() {
 			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and leaves out no verdict App's check suites: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID. It still records only the suites of GitHub Actions or of no App")
 		}
 		reconciler.GitHubReads = recordGitHubRead
-		if bound := boot.CIReconcilePassTimeout; bound != nil {
-			// A test process's bound in place of the interval, zero for none: a pass a loaded
-			// machine holds up past the short interval a test sets still reads its heads whole.
-			reconciler.PassTimeout = *bound
-		}
+		reconciler.PassDeadline = boot.CIReconcilePassDeadline
 		// ciReconcileFirstTick selects when the loop first tries to run a leased pass.
 		ciReconcileFirstTick := duty.TickAfterInterval
 		if boot.CIReconcileAtStart {
@@ -2293,7 +2290,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 			return bootConfig{}, err
 		}
 	}
-	if boot.CIReconcilePassTimeout, err = testHookBound(env, "DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT", boot.TestHooksEnabled); err != nil {
+	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
@@ -3672,23 +3669,24 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 	return nil
 }
 
-// testHookBound reads the test-only bound setting name: nil when the setting is unset, and
-// otherwise the bound it names, a Go duration of zero or more, zero for no bound, which is where it
-// differs from a testHookDuration setting. Such a setting is refused without DISPATCH_TEST_HOOKS=1,
-// and so is a value that is not such a duration.
-func testHookBound(env settingValues, name string, testHooksEnabled bool) (*time.Duration, error) {
+// testHookDeadline reads the test-only deadline setting name into target, leaving target as it
+// is, production's zero value, when the setting is unset. The form is clock.ParseDeadline's, what
+// a test writes with clock.Deadline's String: an RFC 3339 moment, or "none" for no end. Such a
+// setting is refused without DISPATCH_TEST_HOOKS=1, and so is a value of any other form.
+func testHookDeadline(env settingValues, name string, testHooksEnabled bool, target *clock.Deadline) error {
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
-		return nil, nil
+		return nil
 	}
 	if !testHooksEnabled {
-		return nil, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value < 0 {
-		return nil, fmt.Errorf("%s=%q (expected a Go duration of 0 or more, 0 for no bound)", name, raw)
+	deadline, err := clock.ParseDeadline(raw)
+	if err != nil {
+		return fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw)
 	}
-	return &value, nil
+	*target = deadline
+	return nil
 }
 
 // testHookBool reads the test-only yes/no setting name into target, leaving target as it is when

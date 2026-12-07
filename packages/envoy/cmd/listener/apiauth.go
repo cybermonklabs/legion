@@ -93,18 +93,19 @@ type listenerAPIAuth struct {
 	// route names the route a request reaches, the counter's path label (startingGate.route);
 	// nil names the pattern the request was routed by (http.Request.Pattern).
 	route func(*http.Request) string
-	// clock is what identityBudget is armed on (identityCheck) and what the once-a-minute
-	// admission warnings read (newAdmissionWarnings): nil in production and in every test that
-	// does not drive time, read as clock.Real then (clk). A test that asserts the budget or the
-	// warning window hands a clocktest.Fake here, reads the budget armed on it as the request
-	// arrives or moves the fake across the minute, rather than waiting on the machine's own
-	// clock.
+	// clock is what identityBudget is armed on (identityCheck), unless the auth's verifier was
+	// given a test's arm (oidc.WithWaitArm), whose end the budget then takes and which arms nothing
+	// on it, and what the once-a-minute admission warnings read (newAdmissionWarnings): nil in
+	// production and in every test that does not drive time, read as clock.Real then (clk). A test
+	// that asserts the budget or the warning window hands a clocktest.Fake here, reads the budget
+	// armed on it as the request arrives or moves the fake across the minute, rather than waiting
+	// on the machine's own clock.
 	clock clock.Clock
 }
 
-// clk is the clock identityBudget is armed on and the once-a-minute admission warnings read: the
-// one a test gave the auth, and clock.Real for an auth built without one, which every production
-// build is.
+// clk is the clock identityBudget is armed on, where the verifier has no test's arm, and the
+// once-a-minute admission warnings read: the one a test gave the auth, and clock.Real for an auth
+// built without one, which every production build is.
 func (a listenerAPIAuth) clk() clock.Clock {
 	if a.clock == nil {
 		return clock.Real()

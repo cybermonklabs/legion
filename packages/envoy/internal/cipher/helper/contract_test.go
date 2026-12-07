@@ -125,12 +125,7 @@ func startContractHelper(t *testing.T, broker *ciphertest.Rig, machineFile strin
 	for _, apply := range tune {
 		apply(cr.srv)
 	}
-	if cr.srv.Clock == nil {
-		// The moment the test's waits give up: a call the rig's client makes is not dropped
-		// because the machine held it between its connect and its write. A rig on a fake keeps
-		// DefaultExchangeBound, which only a move of the fake ends (registerWaits).
-		cr.srv.ExchangeBound = testwait.UntilGiveUp(t)
-	}
+	exchangeUntilGiveUp(t, cr.srv)
 	if err := cr.srv.Broker.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A read of the discovery document runs under discoveryAttemptTimeout from its start, or within
@@ -90,7 +91,8 @@ func (r *recordingArm) bounds() []time.Duration {
 // sign-in runs within what the arm gives for that call's bound, in the order the calls are made:
 // the discovery read (discoveryAttemptTimeout), the code exchange (TokenTimeout), the read of the
 // key set its ID token is checked against (DefaultKeysFetchTimeout), a refresh (TokenTimeout) and a
-// revocation (TokenTimeout); and the exchange client keeps no Timeout of its own.
+// revocation (TokenTimeout); the exchange client keeps no Timeout of its own, and a refresh the
+// issuer holds has armed nothing on the flow's clock.
 func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	product := NewCodeFlowOn("https://issuer.example", flowClientID, flowClientSecret, "", fake)
@@ -100,8 +102,15 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	if got := product.http.Timeout; got != TokenTimeout {
 		t.Fatalf("a flow with no arm bounds a code exchange by %s, want TokenTimeout (%s)", got, TokenTimeout)
 	}
-	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	release := make(chan struct{})
+	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
 	defer silent.Close()
+	defer close(release)
 	refreshed := make(chan error, 1)
 	go func() {
 		response, err := product.refreshClient.Get(silent.URL + "/token")
@@ -112,7 +121,7 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	}()
 	fake.AwaitArmedAt(t, "a refresh request's bound, TokenTimeout on the flow's clock", fake.Now().Add(TokenTimeout))
 	fake.Advance(TokenTimeout)
-	if err := <-refreshed; !errors.Is(err, context.DeadlineExceeded) {
+	if err := testwait.Receive(t, "a refresh request the issuer never answers to end past TokenTimeout on the flow's clock", refreshed); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a refresh request the issuer never answers, past TokenTimeout on the flow's clock: err = %v, want context.DeadlineExceeded", err)
 	}
 
@@ -134,8 +143,25 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	if got := arms.bounds(); !slices.Equal(got, want) {
 		t.Fatalf("the arm was given %v, want %v: the discovery read, the code exchange, the key-set read, the refresh and the revocation", got, want)
 	}
+	held, letGo := make(chan struct{}, 1), make(chan struct{})
+	holding := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		held <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-letGo:
+		}
+	}))
+	defer holding.Close()
+	defer close(letGo)
+	go func() {
+		response, err := flow.refreshClient.Get(holding.URL + "/token")
+		if err == nil {
+			response.Body.Close()
+		}
+	}()
+	testwait.Receive(t, "an armed flow's refresh request to reach the issuer that holds it", held)
 	if armed := fake.Armed(); len(armed) != 0 {
-		t.Fatalf("an armed flow armed %v on its clock, want nothing: the arm bounds its refresh and its revocation", armed)
+		t.Fatalf("an armed flow's refresh request the issuer holds armed %v on the flow's clock, want nothing: the arm bounds it", armed)
 	}
 }
 

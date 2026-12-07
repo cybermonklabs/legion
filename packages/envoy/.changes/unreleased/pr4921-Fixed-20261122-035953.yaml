@@ -5,9 +5,11 @@ body: |-
   gcloud is started directly or through a plain script that replaces itself with gcloud's Python.
   gcloud runs in a process group of its own, which the command kills itself at a call's deadline
   or on a signal it handles; a SIGKILL runs none of its code, so gcloud ran on until it ended by
-  itself. gcloud now starts with a parent-death signal (behind a setuid or file-capability
-  launcher too, through the supervisor INFRA-8088's entry describes); on macOS and other
-  platforms nothing changes.
+  itself. gcloud now starts with SIGKILL as its parent-death signal. Behind a setuid or
+  file-capability launcher, such as a snap install's `/snap/bin/gcloud` (snap-confine), the kernel
+  clears that signal at the launcher's exec; what ends gcloud there is its supervisor's kill of
+  gcloud's process group once the command is gone (the entry on that supervisor, under Fixed). On
+  macOS and other platforms nothing changes.
 time: 2026-11-22T03:59:53Z
 custom:
     Issue: pr4921

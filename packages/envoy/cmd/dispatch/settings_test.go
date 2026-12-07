@@ -2387,24 +2387,24 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 		},
-		"DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT": func(t *testing.T) {
-			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.CIReconcilePassTimeout != nil {
-				t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT unset: CIReconcilePassTimeout = %v, want nil (the pass bound at its interval)", *boot.CIReconcilePassTimeout)
+		"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.CIReconcilePassDeadline.IsZero() {
+				t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE unset: CIReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", boot.CIReconcilePassDeadline)
 			}
-			for value, want := range map[string]time.Duration{"90s": 90 * time.Second, "0": 0, "0s": 0} {
-				boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT": value})
-				switch got := boot.CIReconcilePassTimeout; {
-				case got == nil:
-					t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT=%q: CIReconcilePassTimeout nil, want %v", value, want)
-				case *got != want:
-					t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT=%q: CIReconcilePassTimeout = %v, want %v", value, *got, want)
+			for _, want := range []clock.Deadline{
+				clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
+				clock.DeadlineAt(time.Time{}, false),
+			} {
+				boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": want.String()})
+				if got := boot.CIReconcilePassDeadline; got.String() != want.String() {
+					t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE=%q: CIReconcilePassDeadline = %q, want %q", want, got, want)
 				}
 			}
-			for _, invalid := range []string{"not-a-duration", "-1s"} {
-				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT": invalid},
-					fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT=%q (expected a Go duration of 0 or more, 0 for no bound)", invalid))
+			for _, invalid := range []string{"not-a-deadline", "90s", "0", "2026-12-07"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": invalid},
+					fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE=%q (expected an RFC 3339 moment, or none for no end)", invalid))
 			}
-			refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT": "1s"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_PASS_TIMEOUT")
+			refusedWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE")
 			// Its reader, the process's CI reconcile pass, is TestTheCIReconcilePassRunsInTheDispatchProcess,
 			// whose process boots beside the package's other tests.
 		},

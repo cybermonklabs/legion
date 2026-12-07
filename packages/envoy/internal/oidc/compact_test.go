@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // jwsJSON is compact re-serialized as a flattened JWS JSON object: the same signed header, payload
@@ -127,7 +128,7 @@ func TestTheSignInVerifierTakesOnlyTheCompactSerialization(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "signing-key")
 	issuer.Publish(signing)
-	discovered, err := discoverCodeFlow(context.Background(), issuer.URL(), testAudience, "client-secret", nil)
+	discovered, err := discoverCodeFlow(context.Background(), issuer.URL(), testAudience, "client-secret", testwait.BoundArm(t))
 	if err != nil {
 		t.Fatalf("discoverCodeFlow(%s): %v", issuer.URL(), err)
 	}

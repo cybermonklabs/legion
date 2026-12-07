@@ -118,7 +118,7 @@ func TestCheckClientReadsTheOAuthErrorOnlyFromARefusal(t *testing.T) {
 		t.Run(fmt.Sprintf("%d %s", c.status, c.code), func(t *testing.T) {
 			issuer.FailToken(c.status, c.code)
 			t.Cleanup(func() { issuer.FailToken(0, "") })
-			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret)
+			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 			if check != c.want || (err == nil) != (c.want == ClientCheckReady) {
 				t.Fatalf("CheckClient against a token endpoint answering %d %s = (%q, %v), want %q with an error: %t",
 					c.status, c.code, check, err, c.want, c.want != ClientCheckReady)
@@ -162,7 +162,7 @@ func TestCheckClientReadsARefusalByItsStatusAlone(t *testing.T) {
 		t.Run(fmt.Sprintf("%d %s", c.status, c.code), func(t *testing.T) {
 			issuer.FailToken(c.status, c.code)
 			t.Cleanup(func() { issuer.FailToken(0, "") })
-			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret)
+			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 			if check != c.want || err == nil || !strings.Contains(err.Error(), strconv.Itoa(c.status)) {
 				t.Fatalf("CheckClient against a token endpoint answering %d %q = (%q, %v), want %q with an error naming the status",
 					c.status, c.code, check, err, c.want)

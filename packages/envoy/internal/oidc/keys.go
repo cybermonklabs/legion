@@ -37,10 +37,10 @@ const (
 	// and an older set is read again first. So for a caller that waits, while the issuer answers
 	// within the caller's wait, a withdrawn key verifies for at most Lifetime + MinRefresh after
 	// the last good read. A caller whose keys deadline (WithKeysDeadline) ends first is answered
-	// from the cached set until that read lands, at most FetchTimeout later. While the issuer
-	// fails, the cached set answers the keys it holds. A caller whose own context has ended gets
-	// no answer from a set past Lifetime + MinRefresh; younger sets answer it as they answer any
-	// caller.
+	// from the cached set until that read lands, at most FetchTimeout later, or what a test's arm
+	// (WithWaitArm) gives in its place. While the issuer fails, the cached set answers the keys it
+	// holds. A caller whose own context has ended gets no answer from a set past Lifetime +
+	// MinRefresh; younger sets answer it as they answer any caller.
 	DefaultKeysLifetime = 15 * time.Minute
 	// DefaultKeysMinRefresh is the shortest interval between two fetches made because a token
 	// named a key id the cached set does not hold, while reads succeed; while they fail, it is one
@@ -135,6 +135,12 @@ type keysFetch struct {
 // fetched here: the first Key reads the set, and ctx bounds discovery alone. Of options,
 // WithWaitArm arms each read of the key set (fetchContext).
 func NewKeys(ctx context.Context, issuer string, options ...LazyOption) (*Keys, error) {
+	return newKeys(ctx, issuer, lazyOptionsOf(options).arm)
+}
+
+// newKeys is NewKeys given the arm its options name, nil for none: a caller that has read its
+// options already (NewLazyVerifier) reads them once.
+func newKeys(ctx context.Context, issuer string, arm WaitArm) (*Keys, error) {
 	provider, err := gooidc.NewProvider(ctx, issuer)
 	if err != nil {
 		return nil, fmt.Errorf("oidc: discovering issuer %s: %w", redact.URL(issuer), issuerError(issuer, err))
@@ -145,7 +151,7 @@ func NewKeys(ctx context.Context, issuer string, options ...LazyOption) (*Keys, 
 	if err := provider.Claims(&discovery); err != nil {
 		return nil, fmt.Errorf("oidc: reading issuer %s discovery document: %w", redact.URL(issuer), issuerError(issuer, err))
 	}
-	return keysAt(issuer, discovery.JWKSURI, lazyOptionsOf(options).arm)
+	return keysAt(issuer, discovery.JWKSURI, arm)
 }
 
 // keysAt is the key source for jwksURI, the key set issuer's discovery document names, refusing a
@@ -367,10 +373,11 @@ func (k *Keys) settleMiss(ctx context.Context, kid, alg string) (crypto.PublicKe
 // many tokens arrive meanwhile. A read that fails keeps the last good set.
 //
 // Every read runs on a context of its own, detached from the caller that started it and bounded by
-// FetchTimeout alone. A caller waits for it only until its own context ends or until the keys
-// deadline its context carries (WithKeysDeadline) ends, and then leaves with ErrKeySet; the read
-// carries on and is kept for the next caller. So a caller that hangs up ends only its own wait, and
-// a read's failure is always the issuer's.
+// FetchTimeout alone, or by what a test's arm (WithWaitArm) gives in its place (fetchContext). A
+// caller waits for it only until its own context ends or until the keys deadline its context
+// carries (WithKeysDeadline) ends, and then leaves with ErrKeySet; the read carries on and is kept
+// for the next caller. So a caller that hangs up ends only its own wait, and a read's failure is
+// always the issuer's.
 //
 // A read that failed less than FailureSpacing ago, with no good read since, answers every caller
 // with its failure and no new read starts, whether or not a set was ever read: so a key set that
@@ -400,9 +407,10 @@ func (k *Keys) spacedLocked() bool {
 }
 
 // startReadLocked makes a new read the read in flight and starts it on a context detached from
-// ctx, bounded by FetchTimeout alone (complete): the one way a read starts, so every read is
-// detached from the caller that started it. k.mu is held and k.inflight is nil: one read runs at a
-// time, so reads end in the order they start, and the outcome complete records last is the latest.
+// ctx, bounded by FetchTimeout alone, or by what a test's arm gives in its place (complete,
+// fetchContext): the one way a read starts, so every read is detached from the caller that started
+// it. k.mu is held and k.inflight is nil: one read runs at a time, so reads end in the order they
+// start, and the outcome complete records last is the latest.
 func (k *Keys) startReadLocked(ctx context.Context) *keysFetch {
 	k.inflight = &keysFetch{done: make(chan struct{})}
 	go k.complete(context.WithoutCancel(ctx), k.inflight)
