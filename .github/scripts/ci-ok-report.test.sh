@@ -2,26 +2,39 @@
 # Tests for `ci-ok-report.sh`, the `post-check-run.sh` it posts with, and `ci-ok-hold.sh`, which
 # holds the ci-ok job's failing verdict of a group behind the front: the failing ci-ok of a
 # merge-group run goes up from the job whose own result decides it, the moment that job ends,
-# naming that job in the title and every other job at the result the jobs route shows; every
-# other run posts nothing, because ci.yaml's ci-ok job carries the verdict there; a failure only
-# a runner shutdown caused posts nothing either, since the platform killed the job and decided
-# nothing of the group; a group behind the front of the queue, whose base is not the tip of the
-# queue's branch, posts nothing and leaves its failing verdict to the ci-ok job, since the queue
-# cannot take it out before the groups in front of it end; a jobs list GitHub refuses still
-# posts the verdict, where a refused post fails the step; and the ci-ok job's hold lets a failing
-# verdict go up the moment the group is the front and not before, waits through the tips of the
-# groups in front of it, lets it go up once the queue no longer holds the group, never lets a
-# group built on a broken entry conclude while the queue holds it behind the front, and lets the
-# verdict go up at once on every refusal.
+# naming that job in the title and every other job at the result the jobs route shows, a matrix
+# job's entries each at its own; every other run posts nothing, because ci.yaml's ci-ok job
+# carries the verdict there; a `changes` that failed only on a runner shutdown posts nothing
+# either, since the platform killed it and decided nothing of the group, while the reporting
+# job's own failure posts and none of its own annotations or log is read; a group behind the
+# front of the queue, whose base is not the tip of the queue's branch, posts nothing and leaves
+# its failing verdict to the ci-ok job, since the queue cannot take it out before the groups in
+# front of it end; a jobs list GitHub refuses still posts the verdict, where a refused post fails
+# the step; and the ci-ok job's hold lets a failing verdict go up the moment the group is the front
+# and not before, waits through the tips of the groups in front of it, lets it go up once the
+# queue no longer holds the group, never lets a group built on a broken entry conclude while the
+# queue holds it behind the front, and lets the verdict go up at once on every refusal. A job
+# cancelled from outside its run, a lost `changes` and a consumer that ended on its wait's marker
+# for a producer cancelled from outside post nothing (the `report:` cases), while a failure of the
+# change beside any of them posts as it posts with none of them; and a no-replacement verdict goes
+# up through the hold as any failing verdict does.
 #
 # Each case writes the run's jobs as the jobs route lists them and the `changes` and `job.status`
 # the reporting job saw, and runs the real scripts with a stand-in `gh` first on PATH: it answers
 # the jobs read and the read of the queue branch's tip (one tip, or a sequence of them, one per
-# read), records each check run posted, and logs every call it gets, so a case can count the
-# GitHub calls a run makes. A stand-in `git` answers the hold's ref reads the same way. The jobs
-# are changes, lint, typecheck, envoy-client, docs and a matrix job, shard, all run on every run,
-# in a ci.yaml of the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads; one case
-# reads the real ci.yaml, and one reads the hold step out of it.
+# read), the annotations and logs of the jobs, records each check run posted, and logs every call
+# it gets, so a case can count the GitHub calls a run makes. A stand-in `git` answers the hold's
+# ref reads the same way. The jobs are changes, lint, typecheck, envoy-client, docs and a matrix
+# job, shard, all run on every run, in a ci.yaml of the case's own (CI_OK_WORKFLOW), whose `if:`s
+# ci-ok-classes.sh reads; some cases read the real ci.yaml, and one reads the hold step out of it.
+# The `report:` cases take captured jobs from tests/ci/ci-ok-replace (its README.md gives each
+# capture command), as the jobs route shows them while the reporting job's report step runs. They
+# ran on the router before this one, under the names of its called workflows' jobs; each case
+# names them as jobs of this router's ci.yaml, an entry of a matrix job where the case is about a
+# job a replacement replaces, and states that and every other change of a capture beside it. They
+# read the real ci.yaml, where ci-ok-replace.sh reads each job's limit and definition, and a
+# stand-in `date` gives the clock. Every case runs with a RUNNER_TEMP, a RUNNER_NAME and an
+# UPSTREAM of its own, never the runner's, since harnesses run beside each other in one job.
 #
 # Run from anywhere: .github/scripts/ci-ok-report.test.sh
 set -euo pipefail
@@ -55,11 +68,13 @@ case "\$*" in
     cat "$work/tip" ;;
   *"repos/o/r/git/ref/heads/release"*)
     cat "$work/tip-release" ;;
-  *"/actions/runs/41/jobs?per_page="*)
+  *"/actions/runs/41/jobs?per_page="* | *"/actions/runs/41/jobs?filter=latest&per_page="*)
     # The jobs read, answered a page at a time as GitHub answers it: the lines of the jobs file
     # are what gh's --jq prints for each job, so every page under --paginate is every line, and
     # the first page alone is the first per_page lines. A page that would hold more than 50 jobs
     # is refused, as GitHub refused a page of 100 of the 122 jobs of run 46179591750 on each try.
+    # ci-ok-report.sh reads the route as it lists the latest attempt by default, and ci-ok.sh run
+    # alone (the verdict cases) names that filter.
     if [ ! -e "$work/jobs" ]; then echo "HTTP 502" >&2; exit 1; fi
     all="\$*"
     per_page=\${all##*per_page=}
@@ -78,9 +93,6 @@ case "\$*" in
   *"repos/o/r/actions/runs/41 --jq .created_at"*)
     if [ ! -e "$work/created" ]; then echo "HTTP 502" >&2; exit 1; fi
     cat "$work/created" ;;
-  *"/commits/abc123/check-runs"*)
-    if [ ! -e "$work/check-runs" ]; then echo "HTTP 502" >&2; exit 1; fi
-    cat "$work/check-runs" ;;
   *"/check-runs/"*"/annotations"*)
     id=
     for arg in "\$@"; do
@@ -91,8 +103,15 @@ case "\$*" in
       esac
     done
     if [ -e "$work/annotations.\$id" ]; then
-      jq -r 'select(.annotation_level == "failure") | .message' "$work/annotations.\$id"
+      jq -c '.' "$work/annotations.\$id"
     fi ;;
+  *"/actions/jobs/"*"/logs"*)
+    id=
+    for arg in "\$@"; do
+      case \$arg in *"/actions/jobs/"*"/logs") id=\${arg#*/actions/jobs/}; id=\${id%%/*} ;; esac
+    done
+    if [ -e "$work/log-refused.\$id" ]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi
+    if [ -e "$work/log.\$id" ]; then cat "$work/log.\$id"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
   *"--method POST repos/o/r/check-runs"*)
     # post-check-run.sh sends the body as a file, so that a retried post can send it again.
     n=\$(find "$work" -maxdepth 1 -name 'posted.*.json' | wc -l)
@@ -108,6 +127,16 @@ case "\$*" in
 esac
 GH
 chmod +x "$work/bin/gh"
+
+# The clock the script under test reads: `date -u +%s` answers the second a case set with clock,
+# and every other call of date, and every call with no clock set, is the real date's.
+mkdir "$work/clock-bin"
+cat > "$work/clock-bin/date" <<DATE
+#!/usr/bin/env bash
+if [ -e "$work/clock" ] && [ "\$*" = "-u +%s" ]; then cat "$work/clock"; exit 0; fi
+exec $(command -v date) "\$@"
+DATE
+chmod +x "$work/clock-bin/date"
 
 # The jobs' `if:`s test no output of changes, as ci.yaml's do (ci-ok-classes.jq), so ci-ok holds
 # every job but the exempt ci-ok to success; shard is a matrix, whose jobs the route lists as
@@ -135,25 +164,23 @@ YAML
 # What `changes` gave the reporting job on a merge group: its own success.
 selects='{"result": "success", "outputs": {}}'
 
-# jobs <name>=<status>[/<conclusion>]...: the run's jobs as the jobs route lists them, one JSON
-# object per line, as `gh api --jq '.jobs[] | …'` prints them, and the check run each of them
-# has on the head, as the commit's check-runs route lists them. The run's first case writes
-# none, which is both routes refusing the read. A job written here carries no annotation, so its
-# failure is read as a failure until a case writes the runner's with `annotations`. The queue's
-# branch is at base123, the base run_report hands the script, so the group is the front of the
-# queue until a case calls `behind` or `tip_refused`.
+# jobs <name>=<status>[/<conclusion>]...: the run's full job objects, one per line as `gh api
+# --jq '.jobs[]'` prints them, the n-th given id n and no step. The first case writes none, which
+# is the route refusing the read. A job carries no annotation until a case writes one with
+# annotations, so its failure is read as a failure. The queue's branch is at base123, the base
+# run_report hands the script, so the group is the front of the queue until a case calls behind or
+# tip_refused. Each case starts with an empty RUNNER_TEMP of its own, no replacements file in it,
+# and no clock.
 jobs() {
   local pair n=0
-  rm -f "$work"/posted.*.json "$work/post-fails" "$work/jobs" "$work/check-runs" "$work"/annotations.* \
-    "$work/calls" "$work/tips"
+  rm -rf "$work"/posted.*.json "$work/post-fails" "$work/jobs" "$work"/annotations.* \
+    "$work"/log.* "$work"/log-refused.* "$work/calls" "$work/tips" "$work/clock" "$work/runner-temp"
+  mkdir "$work/runner-temp"
   echo base123 > "$work/tip"
   for pair in "$@"; do
-    jq -nc --arg name "${pair%%=*}" --arg status "${pair#*=}" \
-      '{name: $name, status: ($status | split("/")[0]), conclusion: ($status | split("/")[1])}' \
+    jq -nc --argjson id "$n" --arg name "${pair%%=*}" --arg status "${pair#*=}" \
+      '{id: $id, name: $name, status: ($status | split("/")[0]), conclusion: ($status | split("/")[1]), steps: []}' \
       >> "$work/jobs"
-    jq -nc --arg name "${pair%%=*}" --arg url "https://api.github.com/repos/o/r/check-runs/$n" \
-      --arg details "https://github.com/o/r/actions/runs/41/job/$n" \
-      '{name: $name, url: $url, details_url: $details}' >> "$work/check-runs"
     n=$((n + 1))
   done
 }
@@ -169,38 +196,130 @@ calls() {
   grep -c -- "$1" "$work/calls" || true
 }
 
+# id_of <job>: that job's id in the run's jobs.
+id_of() { jq -r --arg job "$1" 'select(.name == $job) | .id' "$work/jobs"; }
+
 # annotations <job> <message>...: the failure annotations GitHub filed on that job's check run,
 # which is where the runner's shutdown shows (runner-shutdown.sh).
 annotations() {
-  local job=$1 id
+  local id
+  id=$(id_of "$1")
   shift
-  id=$(jq -r --arg job "$job" 'select(.name == $job) | .url | split("/")[-1]' "$work/check-runs")
   printf '%s\n' "$@" | jq -R '{annotation_level: "failure", message: .}' > "$work/annotations.$id"
 }
 
+# Form 1's two lines, as the runner writes them in the log and GitHub files them as annotations.
+shutdown_lines=('The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.'
+  'Process completed with exit code 143.')
+
+# shutdown_record <job>: the failed step and log that form 1 reads, in the runner's line shape
+# (CL8). The reporting job itself remains in_progress while its report step runs.
+shutdown_record() {
+  local id
+  id=$(id_of "$1")
+  mutate "$id" '.steps = [
+    {number: 1, name: "Set up job", conclusion: "success",
+     started_at: "2026-12-04T10:00:00Z", completed_at: "2026-12-04T10:00:01Z"},
+    {number: 2, name: "Run the tests", conclusion: "failure",
+     started_at: "2026-12-04T10:00:01Z", completed_at: "2026-12-04T10:00:04Z"}]'
+  cat > "$work/log.$id" <<LOG
+2026-12-04T10:00:01.0100000Z ##[group]Run bun test
+2026-12-04T10:00:01.0101000Z ##[endgroup]
+2026-12-04T10:00:04.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-04T10:00:04.6007000Z ##[error]${shutdown_lines[1]}
+LOG
+}
+
+fixtures=$script_dir/../../tests/ci/ci-ok-replace
+real_ci=$script_dir/../workflows/ci.yaml
+
+# serve <job id> [<fixture id>]: the stand-in gh answers that job's annotations and log with the
+# captured ones of the fixture (the job's own by default); a log GitHub answered 404 for is not
+# served, which the stand-in answers 404.
+serve() {
+  local id=$1 from=${2:-$1}
+  jq -c '.[]' "$fixtures/annotations-$from.json" > "$work/annotations.$id"
+  if [ -e "$fixtures/job-$from.log" ]; then cp "$fixtures/job-$from.log" "$work/log.$id"; fi
+}
+
+# fixture_job <fixture id> [<jq filter>]: adds the captured record of that job to the run's jobs,
+# through the filter when given (a stated mutation of each case), and serves its annotations and
+# log.
+fixture_job() {
+  jq -c "${2:-.}" "$fixtures/job-$1.json" >> "$work/jobs"
+  serve "$(jq -r .id "$fixtures/job-$1.json")" "$1"
+}
+
+# mutate <job id> <jq filter>: a stated mutation of that job's record in the run's jobs. The
+# filter may name the report step's name as $report.
+report_step='Report ci-ok when this job decides a merge-group run'
+mutate() {
+  jq -c --argjson id "$1" --arg report "$report_step" "if .id == \$id then $2 else . end" "$work/jobs" > "$work/jobs.next"
+  mv "$work/jobs.next" "$work/jobs"
+}
+
+# reporting <job id>: that job's record as the jobs route shows it while its report step runs,
+# the order in which GitHub writes a record: the job in_progress with no conclusion and no end,
+# the report step in_progress, and each step after it (the post steps) queued with no times, every
+# step before it as captured. A job with no report step (F-s, a ci-ok job) gets one, put in
+# progress before its post steps at the end of its last step, a stated mutation.
+reporting() {
+  mutate "$1" '
+    def post: (.name | startswith("Post ")) or .name == "Complete job" or .name == "Stop containers";
+    .status = "in_progress" | .conclusion = null | .completed_at = null
+    | if any(.steps[]; .name == $report) then . else
+        ([.steps[] | select(post | not)]) as $before
+        | .steps = $before
+          + [{name: $report, status: "in_progress", conclusion: null, number: ([$before[].number] | max + 1),
+              started_at: ([$before[].completed_at] | max), completed_at: null}]
+          + [.steps[] | select(post)]
+      end
+    | ([.steps[] | select(.name == $report) | .number] | first) as $at
+    | .steps |= map(
+        if .number == $at then .status = "in_progress" | .conclusion = null | .completed_at = null
+        elif .number > $at then .status = "queued" | .conclusion = null | .started_at = null | .completed_at = null
+        else . end)'
+}
+
+# clock <time>: the second `date -u +%s` gives ci-ok-report.sh in this case.
+clock() { date -u -d "$1" +%s > "$work/clock"; }
+
+# replacement <field>...: one line of `ci-ok-replace.sh verdict`'s stdout in the file the ci-ok
+# job's wait writes for ci-ok.sh, under this case's RUNNER_TEMP.
+replacement() {
+  mkdir -p "$work/runner-temp/ci-ok-replace"
+  (IFS=$'\t'; echo "$*") >> "$work/runner-temp/ci-ok-replace/replacements"
+}
+
 # run_report <changes> <event> <job status> [<workflow>]: sets out and status. The group's base is
-# base123 on the queue's main, unless the case sets base_sha or base_ref.
+# base123 on the queue's main, unless the case sets base_sha or base_ref. The reporting job is
+# typecheck on no runner, unless the case sets job, runner (its RUNNER_NAME) or upstream (the
+# action's input `upstream`).
 run_report() {
   set +e
-  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GITHUB_SERVER_URL=https://github.com GH_RETRY_SECONDS=0 JOB=typecheck CHANGES=$1 \
+  out=$(PATH="$work/clock-bin:$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
+    GITHUB_SERVER_URL=https://github.com GH_RETRY_SECONDS=0 JOB=${job-typecheck} CHANGES=$1 \
     EVENT=$2 JOB_STATUS=$3 HEAD_SHA=abc123 BASE_SHA=${base_sha-base123} \
     BASE_REF=${base_ref-refs/heads/main} CI_OK_WORKFLOW=${4:-$work/ci.yaml} \
+    RUNNER_NAME=${runner-} RUNNER_TEMP="$work/runner-temp" UPSTREAM=${upstream-} \
     "$script_dir/ci-ok-report.sh" 2>&1)
   status=$?
   set -e
 }
 
+# verdict <result> [<job>]: the ci-ok job's verdict at the end of the run, over a NEEDS in which
+# that job (typecheck unless given) ended with the result given and every other job succeeded.
 verdict() {
   local needs classes
-  needs=$(jq -nc --argjson changes "$selects" --arg typecheck "$1" \
-    '{changes: $changes, lint: {result: "success"}, typecheck: {result: $typecheck},
-      "envoy-client": {result: "success"}, docs: {result: "success"}, shard: {result: "success"}}')
+  needs=$(jq -nc --argjson changes "$selects" --arg job "${2:-typecheck}" --arg result "$1" \
+    '{changes: $changes, lint: {result: "success"}, typecheck: {result: "success"},
+      "envoy-client": {result: "success"}, docs: {result: "success"}, shard: {result: "success"}}
+     | .[$job].result = $result')
   classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
   set +e
   PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
-    HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
-    "$script_dir/ci-ok.sh" > "$work/verdict.out" 2>&1
+    EVENT=merge_group NEEDS=$needs ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
+    RUNNER_TEMP="$work/runner-temp" "$script_dir/ci-ok.sh" > "$work/verdict.out" 2>&1
   verdict_status=$?
   set -e
 }
@@ -331,37 +450,44 @@ check "posts nothing" "$(is "$(posted)" 0)"
 check "names the input" \
   "$(contains "$out" 'ci-ok-report.sh needs BASE_SHA in its environment on a merge_group run')"
 
-echo "case: a merge_group run whose reporting job's runner was shut down under it"
-# GitHub reports such a job `failure`, so without the annotations on its check run this would be
-# the case above: the early post that takes the pull request out of the queue. The platform
-# killed the job, which decides nothing about the group, so nothing is posted and the run's own
-# ci-ok job reaches the verdict at the end of it (runner-shutdown.sh, and ci-ok.sh reads such a
-# job as cancelled there).
+echo "case: a merge_group run whose reporting job's own unfinished record shows a runner shutdown posts its failure"
+# Before the shared lost-runner reading, this case read the runner's two annotations on the
+# reporting job's check run as a shutdown and posted nothing. Now the reporting job carries form
+# 1's two annotations and form 1's lines in its log, but its job is unfinished while this step
+# runs, so neither is final and neither is read, here or by the verdict this step runs; no
+# RUNNER_NAME names its record either. Its failure is a failure, and posts as the first case does.
+# A job whose runner was lost does not reach its own report step: in the controlled capture of the
+# probe's shutdown, run 47570396746, job 145831658362 (workflow at
+# b15caba496d59cb096a0bb1d8e10b151ce4806a4), step 3 `End this runner…` (the probe) concluded
+# cancelled, step 4 (default condition) and step 5 `Read this job after the probe under always`
+# (`if: always()`) were skipped, the checkout's post step 10 was skipped, and step 11 `Complete
+# job` succeeded. The verdict reads such a job once it has ended, as a lost runner (CL8).
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
-annotations typecheck \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
+annotations typecheck "${shutdown_lines[@]}"
+shutdown_record typecheck
 run_report "$selects" merge_group failure
 check "exits 0" "$(is "$status" 0)"
-check "posts nothing" "$(is "$(posted)" 0)"
-check "says the runner was shut down and what was read" \
-  "$(contains "$out" "^typecheck ended failure on this merge-group run only because its runner was shut down: its check run carries the runner's .has received a shutdown signal. annotation and exit code 143")"
-check "leaves this run's verdict to the ci-ok job" \
-  "$(contains "$out" 'the ci-ok job posts this run.s verdict at the end of the run, where that job reads as cancelled')"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "titled with typecheck, the job whose failure decided the run" \
+  "$(contains "$(field .output.title)" '^typecheck decided this merge-group run: ')"
+check "warns that it cannot find its own job" "$(contains "$out" '::warning::ci-ok-report.sh has no RUNNER_NAME')"
+check "reads no annotation of its own unfinished job" "$(is "$(calls 'check-runs/0/')" 0)"
+check "nor its log" "$(is "$(calls 'actions/jobs/0/logs')" 0)"
 
 echo "case: a merge_group run whose changes failed only on a runner shutdown"
 # `changes` is the job that reaches this step in practice: the steps after a kill are skipped,
 # so the killed job's own report step rarely runs, while the job reporting after it was handed
-# that result in `toJSON(needs.changes)`.
+# that result in `toJSON(needs.changes)`. Its record, annotations and log are form 1's, which
+# ci-ok-replace.sh classes a lost runner (CL8).
 jobs typecheck=in_progress lint=in_progress changes=completed/failure
-annotations changes \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
+annotations changes "${shutdown_lines[@]}"
+shutdown_record changes
 run_report '{"result": "failure", "outputs": {}}' merge_group success
 check "exits 0" "$(is "$status" 0)"
 check "posts nothing" "$(is "$(posted)" 0)"
 check "names changes as the job the platform killed" \
-  "$(contains "$out" '^changes ended failure on this merge-group run only because its runner was shut down')"
+  "$(contains "$out" '^changes ended failure on this merge-group run, and ci-ok-replace.sh classes it cancelled from outside its run or lost with its runner')"
 
 echo "case: a merge_group run whose reporting job its timeout-minutes cancelled"
 # `cancelled` is what a job cut off by its `timeout-minutes` reports (measured on probe run
@@ -423,9 +549,10 @@ run_report "$selects" workflow_dispatch failure
 check "posts nothing" "$(is "$(posted)" 0)"
 
 echo "case: a decided merge_group run whose reads GitHub refuses posts its verdict all the same"
-# The jobs route is read three times before the script gives up, and so are the check runs it
-# would tell a runner shutdown by. On a decided merge-group run nothing this job waits for can
-# help: the queue takes the pull request out on this verdict and merge-group-removed.yaml
+# The jobs route is read three times before the script gives up. The lost-runner reading and the
+# reading of its own steps share that same read, including its refusal. On a decided merge-group
+# run nothing this job waits for can help: the queue takes the pull request out on this verdict
+# and merge-group-removed.yaml
 # force-cancels the run, and a force-cancel leaves every `if: always()` step skipped. A run that
 # waited for a read it could not make would carry no ci-ok at all and hold the
 # queue until GitHub's 180-minute check timeout dropped its pull request. So every other job is
@@ -443,18 +570,19 @@ check "and the reporting job at its own status" \
   "$(contains "$(field .output.summary)" '^typecheck: failure$')"
 check "warns why it posted on an unread run" \
   "$(contains "$out" "::warning::GitHub refused this run's job list at every attempt gh-read.sh made")"
-check "warns that it could not tell a runner shutdown from a failure either" \
-  "$(contains "$out" '::warning::GitHub refused the check runs on abc123 at every attempt gh-read.sh made')"
+check "warns that it cannot read its own steps either" \
+  "$(contains "$out" '::warning::GitHub refused the jobs of run 41 at every attempt gh-read.sh made, so this job.s own steps cannot be read')"
 
 echo "case: a decided merge_group run of more jobs than a page reads every page, thirty to a page"
 # A run of ci.yaml can have more than 100 jobs: run 46179591750, a pull request labelled full-ci,
 # had 122, and GitHub answered its jobs route at 100 to a page with HTTP 502 on each try, which
 # would leave every job here `unread`. The stand-in answers 30 jobs to a page and refuses a page
 # of more than 50, and lint, of the always-run list, is on the first of the five pages and
-# envoy-client, of the same list, on the last.
+# envoy-client, of the same list, on the last. ci-ok.sh judges the run off that one read, which
+# this script hands it (RUNNER_SHUTDOWN_JOBS), and reads the route no second time.
 jobs typecheck=in_progress lint=completed/success
-jq -nc 'range(1; 120) | {name: "job \(.)", status: "completed", conclusion: "success"}' >> "$work/jobs"
-jq -nc '{name: "envoy-client", status: "completed", conclusion: "failure"}' >> "$work/jobs"
+jq -nc 'range(1; 120) | {id: (1000 + .), name: "job \(.)", status: "completed", conclusion: "success"}' >> "$work/jobs"
+jq -nc '{id: 2000, name: "envoy-client", status: "completed", conclusion: "failure"}' >> "$work/jobs"
 run_report "$selects" merge_group failure
 check "exits 0" "$(is "$status" 0)"
 check "posts one check run" "$(is "$(posted)" 1)"
@@ -467,21 +595,23 @@ check "and the job on the last page" \
 check "warns of no refused read" "$(is "$(contains "$out" "refused this run's job list")" false)"
 
 echo "case: a decided merge_group run reads a matrix job's result off every one of its entries"
-# GitHub names each job of a matrix `<job> (<entry>)`: shard's result is the worst of its
-# entries', as `needs.shard.result` is, and an entry still running leaves it at that status.
+# GitHub names each job of a matrix `<job> (<entry>)`, and needs.shard.result is the worst of
+# its entries'. The verdict judges each entry at its own conclusion, so the summary records each,
+# and an entry still running at that status. (Before the verdict judged a matrix by its entries,
+# these checks read one line for shard at the worst of them.)
 jobs typecheck=in_progress "shard (x86-64-1)=completed/success" "shard (arm64-1)=completed/failure"
 run_report "$selects" merge_group failure
 check "posts one check run" "$(is "$(posted)" 1)"
-check "records the matrix at its failed entry's conclusion" \
-  "$(contains "$(field .output.summary)" '^shard: failure$')"
+check "records each entry at its own conclusion, the failed one at failure" \
+  "$(is "$(contains "$(field .output.summary)" '^shard (arm64-1): failure$') $(contains "$(field .output.summary)" '^shard (x86-64-1): success$')" 'true true')"
 jobs typecheck=in_progress "shard (x86-64-1)=completed/success" "shard (arm64-1)=in_progress"
 run_report "$selects" merge_group failure
-check "and at an entry's live status while it runs" \
-  "$(contains "$(field .output.summary)" '^shard: in_progress$')"
+check "and an entry at its live status while it runs" \
+  "$(contains "$(field .output.summary)" '^shard (arm64-1): in_progress$')"
 jobs typecheck=in_progress "shard (x86-64-1)=completed/success" "shard (arm64-1)=completed/success"
 run_report "$selects" merge_group failure
-check "and at success when every entry succeeded" \
-  "$(contains "$(field .output.summary)" '^shard: success$')"
+check "and every entry at success when every entry succeeded" \
+  "$(is "$(contains "$(field .output.summary)" '^shard (arm64-1): success$') $(contains "$(field .output.summary)" '^shard (x86-64-1): success$')" 'true true')"
 check "never reading another job whose name starts with the matrix's" \
   "$(is "$(contains "$(field .output.summary)" '^shard: unlisted$')" false)"
 
@@ -796,6 +926,414 @@ check "an age that is no number of seconds: fails the step" "$(is "$status" 1)"
 check "names it" \
   "$(contains "$out" "ci-ok-hold.sh's CI_OK_HOLD_AGE_SECONDS is not a whole number of seconds: 30m")"
 
+# The captured jobs of the report: cases, each with the runner GitHub ran it on (its RUNNER_NAME).
+# F-a: test / test of merge-group run 47251097814, cancelled from outside after its tests passed.
+fa=144773559520 fa_runner='GitHub Actions 1001825040'
+# F-b: dispatch-browser / shard (3) of run 46755306161, a lost runner (form 2).
+fb=143030674554
+# F-d: daemon-go / daemon-go-race (leg 4) of run 47004148876, cancelled at its own limit.
+fd=143906756850 fd_runner='GitHub Actions 1001700023'
+# F-h: test / test of merge-group run 46929397036, a test failure.
+fh=143634541770 fh_runner='GitHub Actions 1001664433'
+# F-s: a job whose step 3 wrote an ::error:: line and exited 1, the shape of a wait's marker.
+fs=145045733165 fs_runner='GitHub Actions 1001872581'
+# Where a case is about this job's own cancel, the job is priority-conflicts or browser-report,
+# jobs of ci.yaml whose limit, 10 minutes each, ci-ok-replace.sh reads: it reads no limit for an
+# entry of a matrix whose entries the plan gives (`shard (<entry>)`), so such an entry's cancel is
+# CL6b, no cancel from outside. Where a case is about a failure, the job is an entry of shard.
+
+echo "case: report: own job cancelled from outside posts nothing"
+# F-a in timestamp order, named priority-conflicts (a stated mutation): the job as the jobs route
+# shows it while its report step runs, 30 s after its started_at (02:55:25Z): step 74 cancelled at
+# 02:55:53Z, no step failed, the report step running. It ran 28 s of the 10 minutes
+# priority-conflicts has, so the cancel came from outside its run, and its log, which is not final
+# yet, is not read.
+jobs
+fixture_job "$fa" '.name = "priority-conflicts"'
+reporting "$fa"
+clock 2026-12-04T02:55:55Z
+job=priority-conflicts runner=$fa_runner run_report "$selects" merge_group cancelled "$real_ci"
+check "exits 0" "$(is "$status" 0)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "says the cancel came from outside, before the job's limit" \
+  "$(contains "$out" '^priority-conflicts was cancelled 28 s after it started, before its limit of 10 minutes, and no step of it concluded failure before the cancel: a cancel from outside its run (CL7)')"
+check "reads no log of its own job" "$(is "$(calls "actions/jobs/$fa/logs")" 0)"
+check "nor its annotations" "$(is "$(calls "check-runs/$fa/")" 0)"
+
+echo "case: report: a cancelled job whose steps hold no failure posts nothing"
+# The same job after its tests passed, whatever its log holds: here its log says a test failed
+# before the cancel (line 884 made `1 fail`, a stated mutation, as the classifier's CL6c case
+# makes it). The log is not final while the report step runs, so the reporter reads only the
+# steps, which hold no failure; the verdict reads the whole log once the job has ended.
+jobs
+fixture_job "$fa" '.name = "priority-conflicts"'
+sed '884s/ 0 fail/ 1 fail/' "$fixtures/job-$fa.log" > "$work/log.$fa"
+reporting "$fa"
+clock 2026-12-04T02:55:55Z
+job=priority-conflicts runner=$fa_runner run_report "$selects" merge_group cancelled "$real_ci"
+check "exits 0" "$(is "$status" 0)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "reads no log of its own job" "$(is "$(calls "actions/jobs/$fa/logs")" 0)"
+
+echo "case: report: a cancel after a failed step posts as today"
+# Step 73 started at 02:55:47Z, before the cancel moment (step 74's end, 02:55:53Z), and concluded
+# failure (a stated mutation; F-a's step 73 was skipped): a failure of the entry (CL6c).
+jobs
+fixture_job "$fa" '.name = "priority-conflicts"'
+mutate "$fa" '(.steps[] | select(.number == 73)).conclusion = "failure"'
+reporting "$fa"
+clock 2026-12-04T02:55:55Z
+job=priority-conflicts runner=$fa_runner run_report "$selects" merge_group cancelled "$real_ci"
+check "exits 0" "$(is "$status" 0)"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "says the cancellation decided it" \
+  "$(contains "$(field .output.summary)" 'Decided by priority-conflicts, whose cancellation decides this merge-group run')"
+check "says the failed step made it no outside cancel" \
+  "$(contains "$out" '^priority-conflicts concluded a step failure before its cancel, a failure of the entry (CL6c)')"
+
+echo "case: report: a step that failed in the second of the cancel posts as today"
+# F-s's steps 2 to 4 share the second 12:45:15Z. Its step 3 failed, and its step 8, an always()
+# step after it, was cancelled from outside in that same second (a stated mutation), so the cancel
+# moment and step 3's start are one whole second. Steps run in the order of their numbers, so step
+# 3 failed before the cancel all the same: a failure of the entry (CL6c), with no wait to account
+# for it (no upstream). It is named browser-report (a stated mutation).
+jobs
+fixture_job "$fs" '.name = "browser-report"'
+mutate "$fs" '(.steps[] | select(.number == 8)).conclusion = "cancelled"'
+reporting "$fs"
+clock 2026-12-04T12:45:16Z
+job=browser-report runner=$fs_runner run_report "$selects" merge_group cancelled "$real_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "says the failed step made it no outside cancel" \
+  "$(contains "$out" '^browser-report concluded a step failure before its cancel, a failure of the entry (CL6c)')"
+
+echo "case: report: a cleanup step that failed after the cancel posts nothing"
+# Step 95 "Keep the bun test reports" ran after the cancel, under always(), and concluded failure
+# (a stated mutation): cleanup, whose conclusion counts for nothing.
+jobs
+fixture_job "$fa" '.name = "priority-conflicts"'
+mutate "$fa" '(.steps[] | select(.number == 95)).conclusion = "failure"'
+reporting "$fa"
+clock 2026-12-04T02:55:55Z
+job=priority-conflicts runner=$fa_runner run_report "$selects" merge_group cancelled "$real_ci"
+check "exits 0" "$(is "$status" 0)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "says the cancel came from outside" "$(contains "$out" '^priority-conflicts was cancelled 28 s after it started')"
+
+echo "case: report: a cancel whose cleanup crosses the limit posts nothing"
+# F-a with its started_at made 02:46:00Z (a stated mutation): step 74 was cancelled at 02:55:53Z,
+# 9m53s after the start, and the clock reads 02:56:00Z, 10 minutes after it. The run time ends at
+# the cancel, not at the cleanup after it, so it is under the 10 minutes of priority-conflicts.
+jobs
+fixture_job "$fa" '.name = "priority-conflicts" | .started_at = "2026-12-04T02:46:00Z"'
+reporting "$fa"
+clock 2026-12-04T02:56:00Z
+job=priority-conflicts runner=$fa_runner run_report "$selects" merge_group cancelled "$real_ci"
+check "exits 0" "$(is "$status" 0)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "counts the run time to the cancelled step" \
+  "$(contains "$out" '^priority-conflicts was cancelled 593 s after it started, before its limit of 10 minutes')"
+
+echo "case: report: a cancel at its own limit with no annotation posts as today"
+# The same record with step 74 cancelled at 02:56:00Z, 10 minutes after the start (a stated
+# mutation): its own limit (CL6), which the reporter reads off the steps, never off an annotation.
+jobs
+fixture_job "$fa" '.name = "priority-conflicts" | .started_at = "2026-12-04T02:46:00Z" | (.steps[] | select(.number == 74)).completed_at = "2026-12-04T02:56:00Z"'
+reporting "$fa"
+clock 2026-12-04T02:56:00Z
+job=priority-conflicts runner=$fa_runner run_report "$selects" merge_group cancelled "$real_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "says it reached its own limit" \
+  "$(contains "$out" '^priority-conflicts ran 600 s to its cancel, against a limit of 10 minutes: its own limit (CL6)')"
+
+echo "case: report: own limit posts as today"
+# F-d in timestamp order, named priority-conflicts (a stated mutation): its step 9 was cancelled
+# 75m12s after the job started, past the 10 minutes of priority-conflicts.
+jobs
+fixture_job "$fd" '.name = "priority-conflicts"'
+reporting "$fd"
+clock 2026-12-03T02:00:04Z
+job=priority-conflicts runner=$fd_runner run_report "$selects" merge_group cancelled "$real_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "says it reached its own limit" \
+  "$(contains "$out" '^priority-conflicts ran 4512 s to its cancel, against a limit of 10 minutes: its own limit (CL6)')"
+
+echo "case: report: a failed test posts as today"
+# F-h in timestamp order, named shard (x86-64-1), an entry of shard (a stated mutation): its step
+# 92 failed, and the report step runs.
+jobs
+fixture_job "$fh" '.name = "shard (x86-64-1)"'
+reporting "$fh"
+job=shard runner=$fh_runner run_report "$selects" merge_group failure "$real_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "titled with shard, the job whose failure decided the run" \
+  "$(contains "$(field .output.title)" '^shard decided this merge-group run: ')"
+check "and the entry's failure first" \
+  "$(contains "$(field .output.title)" '^shard decided this merge-group run: shard (x86-64-1) ended failure')"
+
+# form1_own <job id>: form 1's two annotations on that job's check run, and form 1's lines in its
+# log, as a runner shutdown writes them (stated mutations): what the shared reader would read as a
+# lost runner, were it to read them.
+form1_own() {
+  printf '%s\n' "${shutdown_lines[@]}" | jq -cR '{annotation_level: "failure", message: .}' > "$work/annotations.$1"
+  cat > "$work/log.$1" <<LOG
+2026-12-02T16:55:57.0100000Z ##[group]Run .github/scripts/live-proof-libraries.test.sh
+2026-12-02T16:55:57.0101000Z ##[endgroup]
+2026-12-02T16:56:43.6000000Z ##[error]${shutdown_lines[0]}
+2026-12-02T16:56:43.6007000Z ##[error]${shutdown_lines[1]}
+LOG
+}
+
+echo "case: report: a failed job beside a completed lost sibling posts at once"
+# An entry that failed on its own, F-h's record as shard (x86-64-1) in its report step, whose
+# failed step's annotation has not reached its check run yet (none is served), beside its sibling
+# shard (x86-64-3), F-b, which completed after losing its runner (form 2): stated mutations. The
+# entry's own failure decides the run whatever its sibling shows, and the verdict reads the
+# sibling as the entry of its own it is.
+jobs
+fixture_job "$fh" '.name = "shard (x86-64-1)"'
+rm "$work/annotations.$fh" "$work/log.$fh"
+fixture_job "$fb" '.name = "shard (x86-64-3)"'
+reporting "$fh"
+job=shard runner=$fh_runner run_report "$selects" merge_group failure "$real_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "titled with shard, the job whose failure decided the run" \
+  "$(contains "$(field .output.title)" '^shard decided this merge-group run: ')"
+check "says the entry's failure decided it" \
+  "$(contains "$(field .output.summary)" 'Decided by shard, whose failure decides this merge-group run')"
+check "records the lost sibling as cancelled, at its own entry" \
+  "$(contains "$(field .output.summary)" '^shard (x86-64-3): cancelled$')"
+check "reads no annotation of its own unfinished job" "$(is "$(calls "check-runs/$fh/")" 0)"
+check "nor its log" "$(is "$(calls "actions/jobs/$fh/logs")" 0)"
+
+echo "case: report: the report reads no annotation or log of its own unfinished job"
+# F-h as shard (x86-64-1) in its report step, its check run already carrying form 1's annotations
+# and its log form 1's lines. They are not final while the job runs, and neither this script nor
+# the verdict it runs reads them: the failure posts as any failure of the entry does.
+jobs
+fixture_job "$fh" '.name = "shard (x86-64-1)"'
+reporting "$fh"
+form1_own "$fh"
+job=shard runner=$fh_runner run_report "$selects" merge_group failure "$real_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "titled with shard" "$(contains "$(field .output.title)" '^shard decided this merge-group run: ')"
+check "reads no annotation of its own unfinished job" "$(is "$(calls "check-runs/$fh/")" 0)"
+check "nor its log" "$(is "$(calls "actions/jobs/$fh/logs")" 0)"
+
+echo "case: report: changes cancelled from outside posts nothing"
+# F-a's record, annotations and log, named changes (a stated mutation): cancelled 28 s after it
+# started, of the 39 minutes changes has, with no failure before the cancel (CL7). The reporting
+# job is lint's entry, still running.
+jobs 'lint (lint)=in_progress'
+fixture_job "$fa" '.name = "changes"'
+job=lint run_report '{"result": "cancelled", "outputs": {}}' merge_group success "$real_ci"
+check "exits 0" "$(is "$status" 0)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "says changes was cancelled from outside" \
+  "$(contains "$out" '^changes ended cancelled on this merge-group run, and ci-ok-replace.sh classes it cancelled from outside its run or lost with its runner')"
+
+echo "case: report: changes lost its runner posts nothing"
+# F-b's record, annotations and log, named changes (a stated mutation): a lost runner, form 2 (CL8).
+jobs 'lint (lint)=in_progress'
+fixture_job "$fb" '.name = "changes"'
+job=lint run_report '{"result": "failure", "outputs": {}}' merge_group success "$real_ci"
+check "exits 0" "$(is "$status" 0)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "says changes was lost with its runner" \
+  "$(contains "$out" '^changes ended failure on this merge-group run, and ci-ok-replace.sh classes it cancelled from outside its run or lost with its runner')"
+
+echo "case: report: a lost changes whose log GitHub refuses posts as today"
+# The same, with the read of changes' log refused at every attempt: no class, so the failure of
+# changes stands and decides the run.
+jobs 'lint (lint)=in_progress'
+fixture_job "$fb" '.name = "changes"'
+touch "$work/log-refused.$fb"
+job=lint run_report '{"result": "failure", "outputs": {}}' merge_group success "$real_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "titled with changes" "$(contains "$(field .output.title)" '^changes decided this merge-group run: ')"
+check "warns that changes has no class" "$(contains "$out" '::warning::ci-ok-replace.sh gave no class for changes')"
+
+echo "case: report: a lost changes beside a genuine test failure posts at once"
+# A front-of-queue group whose changes is F-b's lost runner (form 2) and whose reporting job is
+# shard (x86-64-1), F-h in timestamp order with its failed step (stated mutations): the entry's own
+# failure decides the run before changes is read.
+jobs
+fixture_job "$fb" '.name = "changes"'
+fixture_job "$fh" '.name = "shard (x86-64-1)"'
+reporting "$fh"
+job=shard runner=$fh_runner run_report '{"result": "failure", "outputs": {}}' merge_group failure "$real_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "titled with shard, not changes" "$(contains "$(field .output.title)" '^shard decided this merge-group run: ')"
+check "and never says changes decided nothing" "$(is "$(contains "$out" '^changes ended failure on this merge-group run')" false)"
+
+echo "case: report: a lost changes beside a passing test posts nothing"
+# The same, with the entry's step 92 a success (a stated mutation) and its job.status success.
+jobs
+fixture_job "$fb" '.name = "changes"'
+fixture_job "$fh" '.name = "shard (x86-64-1)" | (.steps[] | select(.number == 92)).conclusion = "success"'
+reporting "$fh"
+job=shard runner=$fh_runner run_report '{"result": "failure", "outputs": {}}' merge_group success "$real_ci"
+check "exits 0" "$(is "$status" 0)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "says changes was lost with its runner" \
+  "$(contains "$out" '^changes ended failure on this merge-group run, and ci-ok-replace.sh classes it')"
+
+# The group's tree of the consumer cases, which the checkout's files do not hold: this router
+# waits in place for no producer, so a copy of the checkout's workflows whose browser-report job
+# has a wait step for priority-conflicts, a job of ci.yaml that its run: names by its id, and the
+# map of the producers each waiting job of ci.yaml waits for, listing priority-conflicts for
+# browser-report (stated mutations of the checkout's files, as the classifier's CL9 cases make
+# them).
+wait_step='Wait for the priority conflicts'
+tree=$work/tree
+mkdir -p "$tree/.github/workflows"
+cp "$script_dir"/../workflows/*.yaml "$tree/.github/workflows/"
+WAIT_STEP=$wait_step yq -i '.jobs["browser-report"].steps |= ([.[0]] + [{"name": strenv(WAIT_STEP), "run": ".github/scripts/wait-in-place.sh priority-conflicts"}] + .[1:])' \
+  "$tree/.github/workflows/ci.yaml"
+printf 'browser-report:\n  - priority-conflicts\n' > "$tree/.github/wait-in-place-producers.yaml"
+tree_ci=$tree/.github/workflows/ci.yaml
+
+# consumer <producer fixture>: F-s's job as the consumer browser-report in its report step, its
+# failed step 3 named as the tree's wait step, and that step's annotation made the marker for
+# priority-conflicts, as the classifier's CL9 cases make them (stated mutations). The producer is
+# the fixture's record named priority-conflicts in the consumer's run 47334333077.
+consumer() {
+  jobs
+  fixture_job "$1" '.name = "priority-conflicts" | .run_id = 47334333077'
+  fixture_job "$fs" '.name = "browser-report"'
+  mutate "$fs" "(.steps[] | select(.number == 3)).name = \"$wait_step\""
+  jq -c '.[] | if (.message | startswith("ci-ok is failure because")) then .message = "cancelled from outside, upstream: priority-conflicts" else . end' \
+    "$fixtures/annotations-$fs.json" > "$work/annotations.$fs"
+  reporting "$fs"
+}
+
+echo "case: report: a consumer on an accepted marker posts nothing"
+# The producer is F-a, cancelled from outside 28 s after it started, of the 10 minutes
+# priority-conflicts has (CL7); the consumer's wait gave its name as upstream.
+consumer "$fa"
+job=browser-report runner=$fs_runner upstream=priority-conflicts run_report "$selects" merge_group failure "$tree_ci"
+check "exits 0" "$(is "$status" 0)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "says the consumer ended on the marker of a producer cancelled from outside" \
+  "$(contains "$out" '^browser-report ended failure on its wait.s marker for priority-conflicts, which ci-ok-replace.sh classes cancelled from outside its run')"
+
+echo "case: report: a consumer whose one failed step is no wait for its producer posts as today"
+# The same consumer and producer, and upstream names the producer, but the step that failed is a
+# test of the job's own, "Check the package holds the blob of every mirrored row", which names no
+# producer, while the wait step concluded success (stated mutations of F-s's steps 3 and 4): a
+# failure of the change, which the marker does not account for.
+consumer "$fa"
+mutate "$fs" '(.steps[] | select(.number == 3)).name = "Check the package holds the blob of every mirrored row"'
+mutate "$fs" "(.steps[] | select(.number == 4)) |= (.name = \"$wait_step\" | .conclusion = \"success\")"
+job=browser-report runner=$fs_runner upstream=priority-conflicts run_report "$selects" merge_group failure "$tree_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "titled with the consumer" "$(contains "$(field .output.title)" '^browser-report decided this merge-group run: ')"
+check "says the failed step is no wait for the producer" \
+  "$(contains "$out" '^browser-report ended on its wait.s marker for priority-conflicts, but its failed step "Check the package holds the blob of every mirrored row" is no wait for it')"
+
+echo "case: report: a consumer cancelled in an always() step after its wait wrote the marker posts nothing"
+# The same consumer, its always() step 8 then cancelled from outside in the second its wait failed
+# (a stated mutation), so its job.status is cancelled. Its failed wait came before the cancel, so
+# it is no clean cancel of its own: the marker decides it (CL9).
+consumer "$fa"
+mutate "$fs" '(.steps[] | select(.number == 8)).conclusion = "cancelled"'
+clock 2026-12-04T12:45:16Z
+job=browser-report runner=$fs_runner upstream=priority-conflicts run_report "$selects" merge_group cancelled "$tree_ci"
+check "exits 0" "$(is "$status" 0)"
+check "posts nothing" "$(is "$(posted)" 0)"
+check "says the consumer ended on the marker of a producer cancelled from outside" \
+  "$(contains "$out" '^browser-report ended cancelled on its wait.s marker for priority-conflicts, which ci-ok-replace.sh classes cancelled from outside its run')"
+check "and not that its own cancel was clean" "$(is "$(contains "$out" 'a cancel from outside its run (CL7)')" false)"
+
+echo "case: report: upstream with a failure producer posts as today"
+# The marker names priority-conflicts, but the producer is F-h, which failed (CL10).
+consumer "$fh"
+job=browser-report runner=$fs_runner upstream=priority-conflicts run_report "$selects" merge_group failure "$tree_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "says the producer is no outside cancel" \
+  "$(contains "$out" '^browser-report ended on its wait.s marker for priority-conflicts, which ci-ok-replace.sh classes failure')"
+
+echo "case: report: a consumer whose producer's log GitHub refuses posts as today"
+# The producer is F-a, as in the accepted marker's case, but the read of its log, where its
+# failure markers before the cancel would stand, is refused at every attempt: no class, so the
+# consumer's failure stands and decides the run.
+consumer "$fa"
+touch "$work/log-refused.$fa"
+job=browser-report runner=$fs_runner upstream=priority-conflicts run_report "$selects" merge_group failure "$tree_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "titled with the consumer" "$(contains "$(field .output.title)" '^browser-report decided this merge-group run: ')"
+check "says the producer has no class" \
+  "$(contains "$out" '^browser-report ended on its wait.s marker for priority-conflicts, which ci-ok-replace.sh could not class')"
+
+echo "case: report: a producer whose build failed posts as today"
+# The producer is F-h, which failed, and the consumer gives no upstream: its failure is its own,
+# and the producer is never classed, whatever its marker annotation names.
+consumer "$fh"
+job=browser-report runner=$fs_runner run_report "$selects" merge_group failure "$tree_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "titled with the consumer" "$(contains "$(field .output.title)" '^browser-report decided this merge-group run: ')"
+check "and classes no producer" "$(is "$(contains "$out" '^ci-ok-replace: priority-conflicts:')" false)"
+
+echo "case: report: a cancelled job whose own record GitHub refuses posts as today"
+# The jobs read is refused at every attempt, so the job's own steps cannot be read: its
+# cancellation stands and decides the run.
+jobs
+clock 2026-12-04T02:55:55Z
+job=priority-conflicts runner=$fa_runner run_report "$selects" merge_group cancelled "$real_ci"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "warns that its own steps cannot be read" \
+  "$(contains "$out" "::warning::GitHub refused the jobs of run 41 at every attempt gh-read.sh made, so this job's own steps cannot be read")"
+
+# The cause of the no-replacement cases: GitHub's answer to a dispatch of ci.yaml that declares no
+# replaces-run input, as dispatch-answer-422.http captured it (WK9).
+refused_dispatch='GitHub refused the dispatch: 422 Unexpected inputs provided: ["replaces-run"]'
+
+echo "case: a no-replacement verdict at the front goes up"
+# shard (x86-64-1) was cancelled from outside, and the replacement of its work could not be made:
+# the ci-ok job's wait wrote a no-replacement line for it. The verdict fails the group on that line
+# and names its cause, and the hold lets it go up at its first read, as any failing verdict of the
+# group at the front.
+jobs 'shard (x86-64-1)=completed/cancelled' 'shard (arm64-1)=completed/success' lint=completed/success envoy-client=completed/success
+replacement 'shard (x86-64-1)' no-replacement "$refused_dispatch"
+verdict cancelled shard
+check "the ci-ok job's verdict fails the group" "$(is "$verdict_status" 1)"
+check "on the entry, naming the cause of its no-replacement line" \
+  "$(contains "$(cat "$work/verdict.out")" '^::error::shard (x86-64-1).*GitHub refused the dispatch: 422 Unexpected inputs provided')"
+remote base123:abc123
+run_hold
+check "the hold exits 0 at its first read" "$(is "$status $(reads)" '0 1')"
+check "saying the group is the front" "$(contains "$out" "$front_line")"
+
+echo "case: a no-replacement verdict behind the front is held"
+# The same verdict of a group behind another: the hold waits through the tip of the group in front
+# and lets it go up at the read that finds main at the group's base, and not one read sooner.
+jobs 'shard (x86-64-1)=completed/cancelled' 'shard (arm64-1)=completed/success' lint=completed/success envoy-client=completed/success
+replacement 'shard (x86-64-1)' no-replacement "$refused_dispatch"
+verdict cancelled shard
+check "the ci-ok job's verdict fails the group" "$(is "$verdict_status" 1)"
+check "on the entry, naming the cause of its no-replacement line" \
+  "$(contains "$(cat "$work/verdict.out")" '^::error::shard (x86-64-1).*GitHub refused the dispatch: 422 Unexpected inputs provided')"
+remote other456:abc123 other456:abc123 base123:abc123
+run_hold
+check "the hold exits 0 at the third read, the first that finds the group's base" \
+  "$(is "$status $(reads)" '0 3')"
+check "says the group stood behind the front" \
+  "$(contains "$out" '^This group stands behind the front of the queue after [0-9]* s: its base base123 is not other456')"
+check "and ends on the line that says the group is the front" \
+  "$(contains "$(tail -n 1 <<<"$out")" "$front_line")"
+
 echo "case: the real ci.yaml's ci-ok job holds a failing verdict of a merge group's first attempt"
 # The hold is the step right after the verdict and keys on the verdict step's own outcome, so a
 # passing verdict never waits, whatever a later step does: had it keyed on failure(), a reconcile
@@ -825,12 +1363,35 @@ check "runs ci-ok-hold.sh" "$(is "$(jq -r .run <<<"$hold")" .github/scripts/ci-o
 check "with the group's base, head and branches" \
   "$(is "$(jq -r '[.env.BASE_SHA, .env.BASE_REF, .env.HEAD_SHA, .env.HEAD_REF] | join(" ")' <<<"$hold")" \
     "\${{ github.event.merge_group.base_sha }} \${{ github.event.merge_group.base_ref }} \${{ github.event.merge_group.head_sha }} \${{ github.event.merge_group.head_ref }}")"
-check "and a job that may read its run's creation" \
-  "$(is "$(jq -r '.permissions.actions' <<<"$ci_ok_job")" read)"
+echo "case: the ci-ok job may dispatch"
+# The hold's one read of its run's creation is `actions: read`; the replacement wait reads this
+# run's jobs and dispatches replacement runs, which takes `actions: write`, and that carries the
+# read. (Before the wait, this check held the job to `actions: read`.)
+check "actions: write covers the hold's read and the replacement dispatch" \
+  "$(is "$(jq -r '.permissions.actions' <<<"$ci_ok_job")" write)"
+replace_action=$(yq -o=json '.' "$script_dir/../actions/ci-ok-replace/action.yml")
+check "both waits use the job's own token" \
+  "$(is "$(jq -r '[.runs.steps[] | select(.run != null) | .env.GH_TOKEN] | unique | join(" ")' <<<"$replace_action")" \
+    "\${{ github.token }}")"
+echo "case: the replace step sits between the classes and the verdict"
+# (Before the wait, the classes step came right before the verdict.)
 classes_at=$(step_index "Read ci-ok's classes off each job's condition")
-check "the step before the verdict reads ci-ok's classes off ci.yaml's jobs" \
-  "$(is "$classes_at $(jq -r --argjson i "${classes_at:-0}" '.steps[$i] | "\(.id) \(.run)"' <<<"$ci_ok_job")" \
-    "$((verdict_at - 1)) classes .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> \"\$GITHUB_OUTPUT\"")"
+replace_at=$(jq '[.steps[].uses] | index("./.github/actions/ci-ok-replace")' <<<"$ci_ok_job")
+check "classes precede the replacement step, then the verdict" \
+  "$(is "$classes_at $replace_at" "$((verdict_at - 2)) $((verdict_at - 1))")"
+check "the classes step reads ci-ok's classes off ci.yaml's jobs" \
+  "$(is "$(jq -r --argjson i "${classes_at:-0}" '.steps[$i] | "\(.id) \(.run)"' <<<"$ci_ok_job")" \
+    "classes .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> \"\$GITHUB_OUTPUT\"")"
+check "only a merge group's first attempt waits for replacements" \
+  "$(is "$(jq -r --argjson i "$replace_at" '.steps[$i].if' <<<"$ci_ok_job")" \
+    "github.event_name == 'merge_group' && github.run_attempt == '1'")"
+check "the replacement step's limit and gh-read budget are 170 minutes" \
+  "$(is "$(jq -r --argjson i "$replace_at" '.steps[$i] | "\(.["timeout-minutes"]) \(.env.STEP_TIMEOUT_MINUTES)"' <<<"$ci_ok_job")" "170 170")"
+check "the action's two waits share the hold's age and fallback" \
+  "$(is "$(jq -r --arg age "$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")" \
+    --arg run "$(jq -r .env.CI_OK_HOLD_RUN_SECONDS <<<"$hold")" \
+    '[.runs.steps[] | select(.run != null) | (.env.CI_OK_HOLD_AGE_SECONDS | tostring) == $age and (.env.CI_OK_HOLD_RUN_SECONDS | tostring) == $run] | all' \
+    <<<"$replace_action")" true)"
 check "and the verdict takes the always-run jobs from it, and the event" \
   "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.ALWAYS_RUN) \(.EVENT)"' <<<"$ci_ok_job")" \
     "\${{ steps.classes.outputs.always_run }} \${{ github.event_name }}")"

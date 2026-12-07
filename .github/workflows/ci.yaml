@@ -870,7 +870,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       actions: write # the replacement wait reads this run's jobs and dispatches replacement runs; the hold step reads this run's creation time
-      checks: write # the verdict step reads this run's check runs, and the reconcile step PATCHes ci-ok
+      checks: write # the verdict step reads this run's jobs' annotations, and the reconcile step PATCHes ci-ok
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-ok-classessh-and-the-scripts-they-source
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -918,7 +918,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUNNER_SHUTDOWN_CACHE: ${{ runner.temp }}/ci-ok-replace-cache
         run: .github/scripts/ci-ok.sh
 

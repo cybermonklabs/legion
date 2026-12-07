@@ -567,8 +567,9 @@ class and refuses an env that still binds `CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUE
 The jobs that run on every change are every job of this file but those CI_OK_EXEMPT names:
 `changes`, `shard`, `browser`, `lint`, `browser-report` and `priority-conflicts`. ci-ok passes
 only when each of them succeeded — a skipped, cancelled or absent one fails the verdict, since
-nothing else says the job ran, and a matrix job's result is the worst of its entries'. ci-ok.sh
-reads this list rather than knowing those names.
+nothing else says the job ran, and a matrix job passes only when its entries did, each judged at
+its own conclusion (#a-matrix-job-is-judged-by-its-entries). ci-ok.sh reads this list rather
+than knowing those names.
 
 ## The jobs outside ci-ok's accounting
 
@@ -1834,12 +1835,8 @@ On a draft, the required test jobs skip. The draft-refusal step fails so the dra
 carry a passing ci-ok. Marking the pull request ready for review starts a run of every job and
 a verdict over it.
 
-`checks: write` and `actions: write`: the verdict step reads this run's check runs and their
-annotations, to tell a job a runner shutdown killed from one the change broke (ci-ok.sh's
-call of runner_shutdown_kills, runner-shutdown.sh), which `checks: read` covers and the
-`checks: write` here carries, and
-the reconcile step reads this head's ci-ok check runs and PATCHes them with that scope.
-`actions: write` carries the `actions: read` of the hold step's one read of this run's creation time, and the replacement wait reads this run's jobs and dispatches replacement runs with it (.github/ci-notes/ci-job-ci-ok.md#the-ci-ok-jobs-step-that-uses-githubactionsci-ok-replace).
+`checks: write` and `actions: write`: the verdict step reads this run's jobs, their annotations and, where a lost-runner form needs it, their logs, to judge a matrix job by its entries and to tell a job or an entry whose runner was lost from one the change broke (ci-ok.sh, and its call of runner_shutdown_kills, runner-shutdown.sh); the annotations take the `checks: read` that the `checks: write` here carries, and the reconcile step reads this head's ci-ok check runs and PATCHes them with that scope.
+`actions: write` carries the `actions: read` of the jobs and logs and of the hold step's one read of this run's creation time, and the replacement wait reads this run's jobs and dispatches replacement runs with it (.github/ci-notes/ci-job-ci-ok.md#the-ci-ok-jobs-step-that-uses-githubactionsci-ok-replace).
 The checkout needs no `contents: read` — this repository is public, and GitHub serves a public repository's git data to any valid token, as `git ls-remote` over https against a public repository the token holds no grant on at all showed — and the hold step's `git ls-remote` of the queue's refs needs no token at all.
 
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok-classes.sh and the scripts they source
@@ -1883,13 +1880,25 @@ and reads ci-ok-reconcile.sh out of the tree.
 
 NEEDS is `toJSON(needs)`: `changes`' result and outputs with every other job's result,
 which is the shape ci-ok.sh takes. A failure here fails the job, and the job's check run
-is the verdict. GH_TOKEN and HEAD_SHA are what that script asks GitHub with: a job of
-this run that ended `failure` is read against the check runs on this head, where the
-runner's shutdown annotation tells a job the platform killed from one the change broke
-(runner-shutdown.sh). That read is this job's `checks: write`, which carries the
-`checks: read` it needs; the reconcile step, "Set every other ci-ok on this head to this job's conclusion", reads the same route with the same
-token. GITHUB_REPOSITORY and GITHUB_RUN_ID, the rest of what it reads, are Actions' own.
-RUNNER_SHUTDOWN_CACHE names the directory where the replacement wait (.github/ci-notes/ci-job-ci-ok.md#the-ci-ok-jobs-step-that-uses-githubactionsci-ok-replace) keeps the annotations and logs of the ended jobs it read, so runner-shutdown.sh takes each from there and reads it once for the job; on a run with no wait it starts empty.
+is the verdict.
+GH_TOKEN is what that script asks GitHub with: when a job of NEEDS did not succeed, it reads this run's jobs to judge a matrix job by its entries (#a-matrix-job-is-judged-by-its-entries), and a job or entry that ended `failure` is read by its record, its annotations and, where a lost-runner form needs it, its log, which tell one the platform killed from one the change broke (runner-shutdown.sh, .github/ci-notes/ci-job-ci-ok.md#the-lost-runner-forms).
+Those reads are this job's `actions: write` and `checks: write`, which carry the `actions: read` and `checks: read` they need; the reconcile step, "Set every other ci-ok on this head to this job's conclusion", reads this head's check runs with the same token.
+RUNNER_SHUTDOWN_CACHE, and the replacement lines the verdict reads beside NEEDS, are the replacement wait's (.github/ci-notes/ci-job-ci-ok.md#what-the-verdict-step-reads-beside-needs).
+GITHUB_REPOSITORY and GITHUB_RUN_ID, the rest of what it reads, are Actions' own.
+
+## A matrix job is judged by its entries
+
+`toJSON(needs)` gives each of the shard, browser and lint jobs one result for all of its entries, the worst of them, while a lost runner, a cancel from outside and a replacement are each one entry's.
+So ci-ok.sh judges such a job by its entries, which this run's jobs route lists as `<job> (<entry>)`: each stands at its own conclusion, an entry whose failure runner-shutdown.sh reads as a lost runner at `cancelled`, and an entry a replacement line names at that line's result.
+The job passes when GitHub's count of a matrix over those results is a success: an entry that ended in any way but success, skipped or cancelled fails it, a cancelled one cancels it, and a skipped entry beside one that succeeded fails nothing, as GitHub counts it.
+Each entry prints its own result, and each one that fails the job is named in an error of its own, with its own cause; a job whose entries were all skipped names each.
+A job whose entries the route lists none of, because the plan gave it none or because a `changes` that did not succeed skipped it before its entries were made, is judged by its result in NEEDS, as `changes`, `browser-report` and `priority-conflicts` always are.
+ci-ok.sh reads the route once, and only when a job of NEEDS did not succeed or the replacement wait left lines: where every job of NEEDS succeeded, no entry can have failed.
+It reads it through runner-shutdown.sh's reader, the latest attempt's jobs at 30 to a page (`.github/scripts/runner-shutdown.sh#_runner_shutdown_jobs`), and hands that read to its lost-runner reading, which makes no second one.
+A read GitHub refuses at every attempt leaves every job at its result in NEEDS, with a warning, and every failure a failure.
+
+ci-ok-report.sh judges the same way, off the one jobs read it makes.
+Each entry of a matrix job runs its own report step and finds itself among the run's jobs as the one job on its runner that has not completed, so the failing verdict it posts holds that entry at its own job.status and reads none of its annotations or log, which are not final while that step runs.
 
 ## Why a failing verdict of a group behind the front waits for the front
 

@@ -62,6 +62,22 @@ A completed consumer's log must tie the marker to its only failed step; an annot
 The early reporter cannot read its own final log, so it uses the optional `upstream` input, its failed-step record and the same definition rule.
 Its decision to post nothing is not a pass; the verdict later reads the completed job.
 
+## The lost-runner forms
+
+.github/scripts/runner-shutdown.sh reads the job object, its annotations and, when needed, its log together, for the verdict, for the early reporter and for CL8.
+It recognizes three lost-runner forms:
+
+- A shutdown-and-143 pair, with one exit-143 line for each failed step and no other error.
+  The step times must assign each line to exactly one failed step, and no later step could have written it.
+
+- A shutdown with only a cancellation annotation and no failed step.
+
+- Lost communication with no failed step, including a job that lists no steps.
+
+The other forms do not require an exit-code line.
+The verdict reads a job, or an entry of a matrix job, this way once it has ended, and reads such a job as cancelled.
+The early reporter never reads its own job this way: its annotations and log are not final while its report step runs, so its own failure posts.
+
 ## The work and its states
 
 A called job belongs to its caller's work, which also owes its consumers through `needs:`, the producer map and accepted markers.
@@ -188,3 +204,19 @@ The last wait writes `ci-ok-replace/replacements` and, for a replaced router, `c
 Its 170-minute step limit matches `STEP_TIMEOUT_MINUTES`; its wait and the later hold share the group's age bound of 10,200 seconds.
 So the job's limit of 189 minutes, whose sum ci.yaml writes beside it, adds the hold's 175 and not the wait's 170 as well.
 The job reads the action, ci-ok-replace.sh and what that script reads out of its sparse checkout of .github (.github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-ok-classessh-and-the-scripts-they-source).
+
+## What the verdict step reads beside NEEDS
+
+The verdict reads `toJSON(needs)`, the always-run list and, when the replacement wait wrote them, the replacement lines and the recovered router's result and outputs.
+`GH_TOKEN` authenticates reads of this run's jobs, annotations and any log the shared runner-shutdown reader needs.
+The reader uses the job object and its annotations together, and reads the log only for a form that needs it; it recognizes all three lost-runner forms (#the-lost-runner-forms) without a commit-wide check-run guess.
+`RUNNER_SHUTDOWN_CACHE` names the directory where the replacement action's two waits keep the annotations and logs of the ended jobs they read, so the reader takes each from there and reads it once for the job; on a run with no wait it starts empty.
+The reconciliation step separately reads and updates this head's ci-ok check runs.
+
+Each line of `ci-ok-replace/replacements` names a job as the run before listed it, so the line of a lost entry of a matrix job names that entry, `<job> (<entry>)`, and the verdict applies it to that entry alone (.github/ci-notes/ci.md#a-matrix-job-is-judged-by-its-entries).
+A line of a job the run before listed under its own name applies to that job.
+Lines of the entries of a matrix job whose entries the run before listed none of, as when a lost `changes` skipped it before its entries were made, stand for that job together, as the replacement's entries stand for it (WK12).
+A job or entry passes on its lines only where every one of them says `replaced`, and takes their conclusions as GitHub takes a matrix's entries.
+A `replacing` or `upload` line, a `no-replacement` line and a line of none of the four shapes each make it a failure whose error names why.
+So do lines of a matrix job's entries where the verdict could not read this run's jobs: a read that did not happen cannot show which of its entries the lines stand for.
+A replaced `changes` needs `ci-ok-replace/replaced-changes.json`, the replacement's `changes` result and outputs, which the wait writes for every replaced `changes`; without it the replacement's plan is unknown and `changes` is no pass, and a file that holds no such object fails the verdict.
