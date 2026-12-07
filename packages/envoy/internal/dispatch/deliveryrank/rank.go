@@ -18,11 +18,25 @@ const (
 )
 
 // SettingColumn is the SQL of a project's setting with its default, for a query that reads the
-// projects table as p: a project with no stored value reads priority_first.
-const SettingColumn = "coalesce(p.rank_order, 'priority_first')"
+// projects table as p and joins SettingJoin, or for a statement that reads the setting off
+// SettingTable's own row, as an insert into it returns the row: a project with no row of
+// project_rank_orders, or with a row that holds null, reads priority_first. A query of projects
+// names both, SettingJoin right after its projects p.
+const SettingColumn = "coalesce(rank_setting.rank_order, 'priority_first')"
 
-// ParseSetting accepts the two stored settings. The database read supplies the default for null
-// (SettingColumn).
+// SettingTable is project_rank_orders under the alias SettingColumn reads.
+const SettingTable = "project_rank_orders as rank_setting"
+
+// SettingJoin joins a query's projects p to its row of project_rank_orders, which SettingColumn
+// reads. It is a join, not a subquery in SettingColumn, so a list of projects reads every setting
+// in one join rather than a subquery per project row (api's
+// TestTheProjectListRunsNoSubqueryPerProject). The alias rank_setting is no alias of a query
+// that names it.
+const SettingJoin = `
+		left join ` + SettingTable + ` on rank_setting.project_key = p.key`
+
+// ParseSetting accepts the two stored settings. The database read supplies the default for a
+// project with no stored setting (SettingColumn).
 func ParseSetting(value string) (Setting, error) {
 	switch setting := Setting(value); setting {
 	case PriorityFirst, BoardRankAlone:
