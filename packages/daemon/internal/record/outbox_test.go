@@ -246,7 +246,7 @@ func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
 		issue Issue
 		want  IssueBranch
 	}{
-		{"a next change", Issue{Key: "ACME-1", Generation: 4, NextChange: 4, Merge: merge},
+		{"a next change", Issue{Key: "ACME-1", Generation: 4, NextChange: 4, NextChangeStart: merge},
 			IssueBranch{Generation: 4, From: &BranchFrom{Base: "release/v7", MergedHead: merge.Head}}},
 		{"the first run", Issue{Key: "ACME-1", Generation: 1}, IssueBranch{Generation: 1}},
 		{"a generation after a next change", Issue{Key: "ACME-1", Generation: 5, NextChange: 4, Merge: merge}, IssueBranch{Generation: 5}},

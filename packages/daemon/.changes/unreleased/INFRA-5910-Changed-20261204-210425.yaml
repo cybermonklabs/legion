@@ -63,10 +63,14 @@ body: |-
     at any later one, the boot's included, until a read finds the pull request open, opens no check
     and holds no close of the next run. The merge a clear keeps as the issue's merge is the newest
     merge of its pull requests by GitHub's merge time, the task's own breaking a tie only, and a clear
-    never moves it back to an earlier merge, so a next change starts from the snapshot its clear keeps;
+    never moves it back to an earlier merge, so a next change follows the snapshot its clear keeps;
     the merge a next change follows is recorded by its repository beside its number (migration
     20261206031656_next_change_follows_repo adds `issues.next_change_follows_repo`), so the change's
-    own pull request is not taken for a linked merge of another repository that has its number. The
+    own pull request is not taken for a linked merge of another repository that has its number. A
+    next change's branch, in the issue's own repository, starts from the newest merge of the run in
+    that repository, read before the clear (the same migration adds `issues.next_change_start_number`,
+    `next_change_start_base` and `next_change_start_head`), and from the default branch where the
+    run merged nothing there, never from a linked merge of another repository. The
     merge of a linked pull request, into
     the default branch or into another issue's branch, judges the close again; the task's own pull
     request, linked or not, is the task's own, in a run with no plan rows too, and its merge into

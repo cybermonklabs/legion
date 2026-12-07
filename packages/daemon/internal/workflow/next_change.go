@@ -97,7 +97,14 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.status(ctx, tx, issue, "todo", ""); err != nil {
 		return err
 	}
+	// The merge the change's branch starts from is read here, on the run the change leaves, before
+	// the clear below deletes that run's rows.
+	start, err := e.branchStartOf(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
 	started := issue
+	started.NextChangeStart = start
 	started.Generation, started.NextChange = next, next
 	started.NextChanges++
 	started.Phase, started.Hold, started.Awaiting, started.ChildrenWait = phase.Admitted, nil, nil, nil
@@ -779,23 +786,51 @@ func withChangeReasons(reason string, carried []record.Defect) string {
 }
 
 // nextChangeStartAt is where the working copy of a start of issue's next change starts
-// (record.StartAt): the issue's branch, legion/<KEY>, the base its last pull request merged into, or
-// its recorded default branch where the snapshot names none, and the final head that merge recorded
-// (issue.Merge.Head), empty where the snapshot names only the pull request, which the start's caller
-// then reads from GitHub (the daemon's supervise). It is nil where the issue stands on no next
-// change (record.OnNextChange) or knows no base, since the shim fetches both before it moves the
-// working copy (workspace.StartAtBranch). Every start of a phase worker reads it until the start at
-// the branch has run in the issue's generation (started).
+// (record.StartAt): the issue's branch, legion/<KEY>, the base the merge it starts from merged
+// into (Issue.NextChangeStart, branchStartOf), or its recorded default branch where it names none,
+// and the final head that merge recorded, empty where it names only the pull request, which the
+// start's caller then reads from GitHub (the daemon's supervise), or none. It is nil where the
+// issue stands on no next change (record.OnNextChange) or knows no base, since the shim fetches
+// both before it moves the working copy (workspace.StartAtBranch). Every start of a phase worker
+// reads it until the start at the branch has run in the issue's generation (started).
 func nextChangeStartAt(issue record.Issue) *record.StartAt {
 	if !record.OnNextChange(issue) {
 		return nil
 	}
-	base := issue.Merge.Base
+	base := issue.NextChangeStart.Base
 	if base == "" {
 		base = issue.DefaultBranch
 	}
 	if base == "" {
 		return nil
 	}
-	return &record.StartAt{Bookmark: claim.IssueBranch(issue.Key), Base: base, MergedHead: issue.Merge.Head}
+	return &record.StartAt{Bookmark: claim.IssueBranch(issue.Key), Base: base, MergedHead: issue.NextChangeStart.Head}
+}
+
+// branchStartOf is the merge a next change of issue starts its branch from
+// (record.Issue.NextChangeStart): of the merges of the run the change leaves (mergesOfRun, the
+// reader the merge snapshot reads), the one GitHub made last by the snapshot's order (mergedAfter)
+// whose pull request is of the issue's own repository and merged into no other issue's branch,
+// with its own merge (mergeOf), zero where that run merged nothing there. The snapshot can be a
+// linked merge of another repository, whose base and head name another repository's branch and
+// commit, so the branch, which stands in the issue's own repository, never starts from it.
+func (e *Engine) branchStartOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Merge, error) {
+	merges, snapshot, err := e.mergesOfRun(ctx, tx, issue, "the start of a next change")
+	if err != nil {
+		return record.Merge{}, err
+	}
+	var newest *record.PullRequest
+	for _, pr := range merges {
+		if pr.MergedIntoIssueBase || !e.sameRepository(pr.Repo, issue.Repo) {
+			continue
+		}
+		if newest == nil || e.mergedAfter(pr, newest, snapshot) {
+			newest = pr
+		}
+	}
+	if newest == nil {
+		return record.Merge{}, nil
+	}
+	merge := e.mergeOf(issue, *newest)
+	return record.Merge{Number: merge.Number, Base: merge.Base, Head: merge.Head}, nil
 }

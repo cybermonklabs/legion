@@ -2454,28 +2454,33 @@ type IssueBranch struct {
 	// Generation is the issue generation the branch is created for. A row of an earlier generation,
 	// or of a tree that lingers, finishes without acting.
 	Generation uint64 `json:"generation"`
-	// From is where a next change's branch starts: the base the issue's last pull request merged
-	// into and the head that was merged, from the issue's merge snapshot. It is nil for every
-	// generation that is no next change, whose branch is made at the default branch as before. A
-	// next change whose snapshot knows neither carries a From that names neither, which starts at
-	// the recorded default branch and moves no branch GitHub has (the daemon's startBranchAtBase).
+	// From is where a next change's branch starts: the base the merge it starts from merged into
+	// and the head that was merged (Issue.NextChangeStart, the newest merge of the run it left in
+	// the issue's own repository). It is nil for every generation that is no next change, and for a
+	// next change whose run merged nothing in the issue's own repository, whose branch is made at
+	// the default branch as before. A next change whose start merge knows neither carries a From
+	// that names neither, which starts at the recorded default branch and moves no branch GitHub
+	// has (the daemon's startBranchAtBase).
 	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
 	// back of the done-by-checks migration deletes such rows.
 	From *BranchFrom `json:"from,omitempty"`
 }
 
-// BranchFrom is where a next change's branch starts (IssueBranch.From): Base, the branch the issue's
-// last pull request merged into, and MergedHead, the final head that was merged. A field the merge
-// snapshot does not know is empty, and stays so: no reader invents it.
+// BranchFrom is where a next change's branch starts (IssueBranch.From): Base, the branch the merge
+// it starts from merged into, and MergedHead, the final head that was merged
+// (Issue.NextChangeStart). A field that merge does not know is empty, and stays so: no reader
+// invents it.
 type BranchFrom struct {
 	Base       string `json:"base,omitempty"`
 	MergedHead string `json:"mergedHead,omitempty"`
 }
 
 // IssueBranchOf builds an issue's branch row: the row of the issue's generation, with From set
-// from its merge snapshot where that generation is a next change (Issue.NextChange is the
-// generation) and a merge stands, and nil for any other generation. The engine builds the row of
-// every first phase here (workflow's gateOpened), so the first phase of a next change queues a
+// from the merge its next change starts from (Issue.NextChangeStart) where that generation is a
+// next change (Issue.NextChange is the generation) and such a merge stands, and nil for any other
+// generation. It never reads the merge snapshot (Issue.Merge), which can be a linked merge of
+// another repository. The engine builds the row of every first phase here (workflow's
+// gateOpened), so the first phase of a next change queues a
 // row with From. Admit builds its two rows directly, with no From. The root a promotion opens a
 // tree for (admit's promoteHolds) stands on no next change: a queued root never ran, or a
 // re-admission took it back, a hand-over's among them, which clears Issue.NextChange (admit's
@@ -2486,8 +2491,8 @@ type BranchFrom struct {
 // GitHub has (the daemon's issueBranch).
 func IssueBranchOf(issue Issue) IssueBranch {
 	row := IssueBranch{Generation: issue.Generation}
-	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.Merge.Merged() {
-		row.From = &BranchFrom{Base: issue.Merge.Base, MergedHead: issue.Merge.Head}
+	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.NextChangeStart.Merged() {
+		row.From = &BranchFrom{Base: issue.NextChangeStart.Base, MergedHead: issue.NextChangeStart.Head}
 	}
 	return row
 }

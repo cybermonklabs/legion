@@ -252,20 +252,21 @@ func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
 // condition is the one under which every start of the issue's roles carries the start at the
 // branch and no place has given a head: the issue stands on a next change (record.OnNextChange)
 // whose start at the branch has not run at its generation (record.Issue.BranchStartedGeneration),
-// with a base to start from, which is when workflow's nextChangeStartAt names the branch; and its
-// merge snapshot names no head (record.Merge.Head), whatever pull request number the snapshot
-// names. The outbox's startMergedHead reads the same field, and writes any head GitHub answers
-// onto the merge snapshot (record.Store.FillMergeHead), so the record names the head from then on
-// and `why` reads `waiting` only while no place has given one; the mark that the start at the
-// branch ran at the issue's generation ends the sentence as well.
+// with a base to start from, which is when workflow's nextChangeStartAt names the branch; and the
+// merge its branch starts from names no head (record.Issue.NextChangeStart.Head), whatever pull
+// request number it names. The outbox's startMergedHead reads the same field, and writes any head
+// GitHub answers onto it (record.Store.FillNextChangeStartHead), so the record names the head from
+// then on and `why` reads `waiting` only while no place has given one; the mark that the start at
+// the branch ran at the issue's generation ends the sentence as well.
 func nextChangeStartWaitReason(issue record.Issue) string {
+	start := issue.NextChangeStart
 	if !record.OnNextChange(issue) || issue.BranchStartedGeneration >= issue.Generation ||
-		(issue.Merge.Base == "" && issue.DefaultBranch == "") || issue.Merge.Head != "" {
+		(start.Base == "" && issue.DefaultBranch == "") || start.Head != "" {
 		return ""
 	}
 	merged := "its last pull request merged"
-	if issue.Merge.Number > 0 {
-		merged = fmt.Sprintf("its last pull request, #%d, merged", issue.Merge.Number)
+	if start.Number > 0 {
+		merged = fmt.Sprintf("its last pull request, #%d, merged", start.Number)
 	}
 	return fmt.Sprintf("Its next change's start at %s waits for the final head that %s: "+
 		"a head that the record names, or that a read of GitHub gives. The record names none.",

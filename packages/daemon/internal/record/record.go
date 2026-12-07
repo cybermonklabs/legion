@@ -377,8 +377,8 @@ type Issue struct {
 	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
 	// reviewed head, the merge commit, the base it merged into, the repository the merge fact named
 	// and GitHub's merged_at of that pull request. It is zero before the issue's first merge.
-	// PutMergeSnapshot sets it, save a missing head, which FillMergeHead fills, and the fields an
-	// incomplete snapshot lacks, which CompleteMergeSnapshot fills, and it replaces a snapshot only
+	// PutMergeSnapshot sets it, CompleteMergeSnapshot fills the fields an incomplete snapshot
+	// lacks, and it replaces a snapshot only
 	// with a later merge. PutIssue neither writes nor clears it, and no clear of a generation
 	// touches it, so a copy of the issue read before a merge never writes that merge away, and a
 	// next change keeps the merge it continues.
@@ -413,6 +413,16 @@ type Issue struct {
 	// compared without case (workflow's changeOpenedNoPullRequest). The rename pass writes a
 	// configured rename's new name over it as it does over Merge's (RenameIssueRepository).
 	NextChangeFollowsRepo string
+	// NextChangeStart is the merge the newest next change starts its branch from, in the issue's
+	// own repository: the newest merge of the run that change left whose pull request is of that
+	// repository and merged into no other issue's branch (workflow's StartNextChange, read before
+	// the start's clear deletes that run's rows), by its Number, its Base and its final Head, the
+	// only fields kept; zero where that run merged nothing there, whose branch starts at the
+	// default branch. The merge snapshot (Merge) can be a linked merge of another repository, whose
+	// base and head name another repository's branch and commit, so the branch start reads this
+	// and never the snapshot (IssueBranchOf, workflow's nextChangeStartAt).
+	// FillNextChangeStartHead fills a head it lacks.
+	NextChangeStart Merge
 	// BranchStartedGeneration is the newest generation of the issue whose start of the working
 	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
 	// start of a phase worker on a next change names that branch until it stands at the issue's
@@ -4246,15 +4256,16 @@ type Store interface {
 	// never-merged confirmation is taken all the same. A merge that names no pull request is
 	// refused.
 	PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
-	// FillMergeHead writes head, the final head a read of pull request number answered, as the
-	// head of issue's merge snapshot (Issue.Merge.Head), in this transaction, and answers whether
-	// it wrote. It writes the head alone, and only where the snapshot names number and no head: a
-	// snapshot whose number changed since the read is of another pull request, and one that names
-	// a head already holds what its merge gave, so either is left as it is
-	// (Postgres.FillMergeHead). An empty head or a number below 1 is refused, and nothing is
-	// written. The outbox's start of a next change writes the head GitHub answered with it
-	// (internal/daemon's startMergedHead), so the record names that head from then on.
-	FillMergeHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
+	// FillNextChangeStartHead writes head, the final head a read of pull request number answered,
+	// as the head of the merge issue's next change starts its branch from
+	// (Issue.NextChangeStart.Head), in this transaction, and answers whether it wrote. It writes the
+	// head alone, and only where that start merge names number and no head: a start merge whose
+	// number changed since the read is of another pull request, and one that names a head already
+	// holds what its merge gave, so either is left as it is (Postgres.FillNextChangeStartHead). An
+	// empty head or a number below 1 is refused, and nothing is written. The outbox's start of a
+	// next change writes the head GitHub answered with it (internal/daemon's startMergedHead), so
+	// the record names that head from then on.
+	FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue string, number int, head string) (bool, error)
 	// CompleteMergeSnapshot fills each field of issue's merge snapshot (Issue.Merge) that names
 	// nothing with merge's value of it, in this transaction, and answers the snapshot as the record
 	// holds it after the write and whether it wrote. It never replaces a field the snapshot names,

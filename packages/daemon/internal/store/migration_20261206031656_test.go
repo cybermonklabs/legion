@@ -42,9 +42,10 @@ func TestTheWayBackOfTheNextChangeFollowsRepoMigrationDropsTheColumn(t *testing.
 		t.Fatalf("migrate: %v", err)
 	}
 	if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo,
-		next_change_follows, next_change_follows_repo)
+		next_change_follows, next_change_follows_repo, next_change, merge_number, merge_head, merge_base, merge_repo,
+		next_change_start_number, next_change_start_base, next_change_start_head)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'the issue', 'reviewing', 1, 'needs_review', 'A', 1, 'acme/widgets', 'Acme/Widgets',
-		7, 'acme/gadgets')`); err != nil {
+		7, 'acme/gadgets', 1, 7, 'head-7', 'main', 'acme/widgets', 9, 'release', 'head-9')`); err != nil {
 		t.Fatalf("seed LEGION-208: %v", err)
 	}
 
@@ -56,6 +57,11 @@ func TestTheWayBackOfTheNextChangeFollowsRepoMigrationDropsTheColumn(t *testing.
 	}
 	if shape := columnShape(t, store, "issues", "next_change_follows_repo"); shape != "" {
 		t.Fatalf("issues.next_change_follows_repo after the way back = %s, want it dropped", shape)
+	}
+	for _, column := range []string{"next_change_start_number", "next_change_start_base", "next_change_start_head"} {
+		if shape := columnShape(t, store, "issues", column); shape != "" {
+			t.Fatalf("issues.%s after the way back = %s, want it dropped", column, shape)
+		}
 	}
 	if got := rowsAsText(t, store, `select key || ' ' || next_change_follows from issues where next_change_follows is not null`); !slices.Equal(got,
 		[]string{"LEGION-208 7"}) {
@@ -71,6 +77,10 @@ func TestTheWayBackOfTheNextChangeFollowsRepoMigrationDropsTheColumn(t *testing.
 	if got, want := rowsAsText(t, store, `select key || ' ' || next_change_follows || ' ' || coalesce(next_change_follows_repo, '-')
 		from issues where next_change_follows is not null`), []string{"LEGION-208 7 Acme/Widgets"}; !slices.Equal(got, want) {
 		t.Fatalf("the merges the next changes follow after the roll-forward = %q, want %q: the number beside its issue's own repository", got, want)
+	}
+	if got, want := rowsAsText(t, store, `select key || ' ' || next_change_start_number || ' ' || next_change_start_base || ' ' || next_change_start_head
+		from issues where next_change_start_number is not null`), []string{"LEGION-208 7 main head-7"}; !slices.Equal(got, want) {
+		t.Fatalf("the start merges of the open next changes after the roll-forward = %q, want %q: the snapshot of the issue's own repository", got, want)
 	}
 }
 

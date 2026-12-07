@@ -29,7 +29,7 @@ func TestASlotHolderWhoseNextChangeStartWaitsForItsMergedHeadReadsWaiting(t *tes
 	opened := projectedAt.Add(-2 * time.Hour)
 	onNextChange := func(key string, merge record.Merge) record.Issue {
 		issue := lineIssue(key, key, "in_progress", phase.Implementing, "A")
-		issue.Generation, issue.NextChange, issue.BranchStartedGeneration, issue.Merge = 2, 2, 1, merge
+		issue.Generation, issue.NextChange, issue.BranchStartedGeneration, issue.Merge, issue.NextChangeStart = 2, 2, 1, merge, merge
 		return issue
 	}
 	plain := lineIssue("LEGION-803", "LEGION-803", "in_progress", phase.Implementing, "D")

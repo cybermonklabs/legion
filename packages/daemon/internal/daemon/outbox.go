@@ -6793,31 +6793,31 @@ func (r *outbox) startBranchAtBase(ctx context.Context, row record.OutboxRow, is
 		issue.Key, result.Base, result.Outcome)
 }
 
-// startMergedHead is the final head the issue's last pull request merged, for a next change's start
-// (supervise), from the first of three places that names one: the head the start was written with
-// (record.StartAt.MergedHead, rule 1); the head the issue's merge snapshot names at this attempt
-// (record.Merge.Head, rule 2), which a merge the record takes after the start was written gives;
-// and the merged pull request's head read from GitHub (mergedHeadFromGitHub, rule 3). When GitHub
-// answers a head, startMergedHead writes it onto the issue's merge snapshot in a transaction of
-// its own (record.Store.FillMergeHead) before answering it, so the record names the head from then
-// on: every later role start of the change reads it from the snapshot without reading GitHub
-// again, and the state's `why` reads `waiting` only while no place has given one (projection's
-// nextChangeStartWaitReason). A failed write returns its error so the row runs again on its
-// backoff, as a failed GitHub read does. It is "" where none of the three places gives a head,
-// and the caller's start then waits (noStartMergedHead, mergedHeadWait).
+// startMergedHead is the final head of the merge a next change's branch starts from, for that
+// change's start (supervise), from the first of three places that names one: the head the start
+// was written with (record.StartAt.MergedHead, rule 1); the head the issue's start merge names at
+// this attempt (record.Issue.NextChangeStart.Head, rule 2), which the start of the change read
+// before its clear; and that pull request's head read from GitHub (mergedHeadFromGitHub, rule 3).
+// When GitHub answers a head, startMergedHead writes it onto the start merge in a transaction of
+// its own (record.Store.FillNextChangeStartHead) before answering it, so the record names the
+// head from then on: every later role start of the change reads it from the record without
+// reading GitHub again, and the state's `why` reads `waiting` only while no place has given one
+// (projection's nextChangeStartWaitReason). A failed write returns its error so the row runs again
+// on its backoff, as a failed GitHub read does. It is "" where none of the three places gives a
+// head, and the caller's start then waits (noStartMergedHead, mergedHeadWait).
 func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at record.StartAt) (string, error) {
 	if at.MergedHead != "" {
 		return at.MergedHead, nil
 	}
-	if issue.Merge.Head != "" {
-		return issue.Merge.Head, nil
+	if issue.NextChangeStart.Head != "" {
+		return issue.NextChangeStart.Head, nil
 	}
 	head, err := r.mergedHeadFromGitHub(ctx, issue)
 	if err != nil || head == "" {
 		return head, err
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.FillMergeHead(ctx, tx, issue.Key, issue.Merge.Number, head)
+		_, err := r.records.FillNextChangeStartHead(ctx, tx, issue.Key, issue.NextChangeStart.Number, head)
 		return err
 	}); err != nil {
 		return "", fmt.Errorf("the start of %s's next change: %w", issue.Key, err)
@@ -6825,20 +6825,21 @@ func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at rec
 	return head, nil
 }
 
-// mergedHeadFromGitHub reads the final head the issue's last pull request merged, for a next
-// change's start whose record carries none (supervise, rule 3): the head GitHub answers for the
-// merged pull request the snapshot names (issue.Merge.Number), in the repository the snapshot
-// names, a linked pull request's of another repository among them, and in the issue's own where it
-// names none (snapshotPullRequestOnGitHub), read as the implement App as the branch move reads. It
-// returns "" with no error where the snapshot names no pull request, and the caller's start then
-// waits (noStartMergedHead, mergedHeadWait).
+// mergedHeadFromGitHub reads the final head of the merge a next change's branch starts from, for
+// that change's start whose record carries none (supervise, rule 3): the head GitHub answers for
+// the pull request the issue's start merge names (record.Issue.NextChangeStart.Number), of the
+// issue's own repository, where the branch stands, read as the implement App as the branch move
+// reads (pullRequestOnGitHub). The merge snapshot can be a linked merge of another repository, so
+// this never reads it. It returns "" with no error where the start merge names no pull request,
+// and the caller's start then waits (noStartMergedHead, mergedHeadWait).
 func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (string, error) {
-	if issue.Merge.Number == 0 {
+	number := issue.NextChangeStart.Number
+	if number == 0 {
 		return "", nil
 	}
-	pull, _, err := r.snapshotPullRequestOnGitHub(ctx, issue)
+	pull, _, err := r.pullRequestOnGitHub(ctx, issue, number)
 	if err != nil {
-		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
+		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, number, err)
 	}
 	return pull.Head.SHA, nil
 }
