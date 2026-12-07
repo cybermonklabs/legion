@@ -36,8 +36,8 @@ func assertViewSentence(t *testing.T, what, task string, view bool) {
 }
 
 // phaseStartTask is the task of the one start of role in at the outbox holds for LEGION-208,
-// which the role's phases row stores whole as its entry's work (enter), so a resent entry carries
-// it too.
+// which the run that start's raise opened stores whole as its entry's work (enter), so a resent
+// entry carries it too.
 func phaseStartTask(t *testing.T, pool *pgxpool.Pool, role claim.Role, at phase.Phase) string {
 	t.Helper()
 	var tasks []string
@@ -49,8 +49,8 @@ func phaseStartTask(t *testing.T, pool *pgxpool.Pool, role claim.Role, at phase.
 	if len(tasks) != 1 {
 		t.Fatalf("the starts of the %s in %s carry %q, want one", role, at, tasks)
 	}
-	if row := entryRow(t, pool, role); row.EntryTask != tasks[0] {
-		t.Fatalf("the %s's phases row stores %q as its entry's work, want the start's task %q", role, row.EntryTask, tasks[0])
+	if run := entryOf(t, pool, gatedRoot, role); run.Entry.Task != tasks[0] {
+		t.Fatalf("the %s's run stores %q as its entry's work, want the start's task %q", role, run.Entry.Task, tasks[0])
 	}
 	return tasks[0]
 }

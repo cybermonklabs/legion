@@ -76,7 +76,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		engine, logged := loggedEngine()
 		root := stoppedAtTesting(t, pool, engine)
 		stopped := taskOf(t, pool, engine, root.Key)
-		entry := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry
+		entry := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry
 		writes, statuses, prompts := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key)), len(hookPrompts(t, pool))
 		logged.Reset()
 
@@ -103,14 +103,14 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		if got := len(hookPrompts(t, pool)); got != prompts {
 			t.Fatalf("the todo fired %d hook prompts, want none", got-prompts)
 		}
-		row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer)
-		if row.Entry != entry+1 || !row.EntryMovedBack || !strings.Contains(row.EntryTask, restartedBy) {
-			t.Fatalf("the implementer's row has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task holds %q",
-				row.Entry, row.EntryMovedBack, row.EntryTask, entry+1, restartedBy)
+		run := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer)
+		if run.Entry.Entry != entry+1 || !run.Entry.MovedBack || !strings.Contains(run.Entry.Task, restartedBy) {
+			t.Fatalf("the implementer's run has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task holds %q",
+				run.Entry.Entry, run.Entry.MovedBack, run.Entry.Task, entry+1, restartedBy)
 		}
 		starts := superviseRowsOf(t, pool, root.Key, "start")
-		if start := starts[len(starts)-1]; start.Role != claim.RoleImplementer || start.Phase != phase.Implementing || start.Entry != row.Entry || start.Task != row.EntryTask {
-			t.Fatalf("the last start = %+v, want the implementer's start of implementing at entry %d with its row's task", start, row.Entry)
+		if start := starts[len(starts)-1]; start.Role != claim.RoleImplementer || start.Phase != phase.Implementing || start.Entry != run.Entry.Entry || start.Task != run.Entry.Task {
+			t.Fatalf("the last start = %+v, want the implementer's start of implementing at entry %d with its run's task", start, run.Entry.Entry)
 		}
 		// The implementer's step of the plan `implementer tester` is step 1 of task a, which the
 		// gate's opening started once: the restart is that place's second run.
@@ -204,7 +204,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			if task.State != tc.state || task.StoppedReason != tc.reason || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
 				t.Fatalf("task a after the move to %s is %s (%q) at %+v, want %s at step 2 with the reason %q", tc.status, task.State, task.StoppedReason, task.Place, tc.state, tc.reason)
 			}
-			entry := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry
+			entry := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry
 			writes, statuses := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key))
 			starts := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
 			todo := personsTodo(root.Key)
@@ -220,7 +220,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
 				t.Fatalf("task a after the todo = %+v, want %+v as it stood", after, task)
 			}
-			if got := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry; got != entry {
+			if got := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry; got != entry {
 				t.Fatalf("the implementer's entry is %d after the todo, want %d", got, entry)
 			}
 			if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != starts {

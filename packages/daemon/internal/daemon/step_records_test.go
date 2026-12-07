@@ -368,7 +368,10 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 
 	// The earlier release: the implementer works that task and completes, which ends its turn,
 	// moves the issue to testing, clears the tester's last handoff and raises the tester's entry,
-	// whose run it starts and counts nowhere.
+	// whose run it starts and counts nowhere. That release keeps a phase worker's entry on its
+	// phases row, so the read of the row here is of that release's write: the step runs' way back
+	// above copied the entry the tester's run raised back onto the row, and the roll forward takes
+	// each run's entry from the row of its step again (store migration 20261207052831).
 	testerRow := r.phaseOf(claim.RoleTester)
 	if testerRow.CompletedAt.IsZero() || testerRow.HandoffRecord == "" {
 		t.Fatalf("at the rollback the tester's row is %+v, want its first round completed: a clear of nothing proves nothing", testerRow)
@@ -404,8 +407,9 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	r.onTodaysLine(true)
 	// No delivery of the earlier release stands in the store, so the tester's claim still serves
 	// the entry it confirmed before the rollback, and the boot's admission sends it the task of the
-	// entry its row names (workflow's SendOwedEntry), which the tester works. That send starts no
-	// run: only a raise of the entry does (workflow's enter).
+	// entry its run names, which the roll forward took from the row the earlier release raised
+	// (workflow's SendOwedEntry), which the tester works. That send starts no run: only a raise of
+	// the entry does (workflow's enter).
 	tester := r.worker(claim.RoleTester)
 	tester.take()
 	r.finish(tester, "test", testCompletion, phase.Reviewing)

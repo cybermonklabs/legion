@@ -1701,25 +1701,27 @@ func reviewStuckNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 const reviewClaim claim.Token = "legion-legion-legion-208-reviewer"
 
 // seedRoundOneRows seeds LEGION-208's implementer and reviewer rows as a first review round holds
-// them. The implementer's row names the claim its completion carried. The reviewer's row holds the
-// entry the round's start raised, with its task, raised before any review of the round
-// (record.PhaseRow.Entry, EntryTask and EntryRaisedAt), as every round's row does: only a review
-// submitted after that entry moves the commit the reviewer read (workflow's review). It names no
-// claim yet: the reviewer submits its review before it completes, and only a completion writes a
-// row's claim (record.PhaseRow.Claim, which the engine's completion handler writes). The reviewer's
-// claim is recorded as the daemon records it, under the token the daemon names it by
-// (reviewClaim) and with the session its agent registered, the session reviewBody's footer names.
+// them. The implementer's row names the claim its completion carried. The reviewer stands on the
+// entry the round's start raised, with its task, raised before any review of the round, on the run
+// that start opened (seedEntry, record.RunEntry and record.Run.StartedAt), as every round's entry
+// does: only a review submitted after that entry moves the commit the reviewer read (workflow's
+// review). Its row names no claim yet: the reviewer submits its review before it completes, and
+// only a completion writes a row's claim (record.PhaseRow.Claim, which the engine's completion
+// handler writes). The reviewer's claim is recorded as the daemon records it, under the token the
+// daemon names it by (reviewClaim) and with the session its agent registered, the session
+// reviewBody's footer names.
 func seedRoundOneRows(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Entry: 1,
-		EntryTask: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42.", EntryRaisedAt: seededRaisedAt})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer})
+	seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
+		record.RunEntry{Entry: 1, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: #42."}, seededRaisedAt)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 }
 
 // seedClaimSession records the claim's session identity for byReviewer's ClaimSession read.
-// It proves no started step: that needs the phases row's EntryTask. A row already seeded takes
-// the given session, so separate claim and session fixtures do not collide.
+// It proves no started step: that needs the entry's task on the role's run. A row already seeded
+// takes the given session, so separate claim and session fixtures do not collide.
 func seedClaimSession(t *testing.T, pool *pgxpool.Pool, token claim.Token, session string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,

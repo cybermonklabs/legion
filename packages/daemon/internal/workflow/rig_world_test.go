@@ -461,7 +461,7 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 			w.t.Fatalf("earlier step %d is a review with the verdict %q: this test passes a review by an approval alone", position, verdict)
 		}
 		verdict = ""
-		entry = roleRowOf(w.t, w.pool, w.engine, subject.Key, role).Entry
+		entry = roleEntryOf(w.t, w.pool, w.engine, subject.Key, role).Entry.Entry
 		if _, err := w.pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			values ($1, $2, $3, $4, 'reviewer', $5, $6, '', 'working', 0, 0, 0, 0)

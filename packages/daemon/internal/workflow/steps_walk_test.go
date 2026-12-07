@@ -219,11 +219,12 @@ func assertNoPlanRowsRunTodaysSteps(t *testing.T, engine *Engine) {
 }
 
 // stepOfRow is the step role's phases row of key names (record.PhaseRow.StepTask, StepPlace), as
-// `task/place`, and the row's entry, which says the row was raised at all.
+// `task/place`, and the entry of the role's run where key's task stands (roleEntryOf), which says
+// the step's entry was raised at all.
 func stepOfRow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) (string, int64) {
 	t.Helper()
 	row := roleRowOf(t, pool, engine, key, role)
-	return fmt.Sprintf("%s/%d", row.StepTask, row.StepPlace), row.Entry
+	return fmt.Sprintf("%s/%d", row.StepTask, row.StepPlace), roleEntryOf(t, pool, engine, key, role).Entry.Entry
 }
 
 // assertRowsName fails unless each role's phases row of key was raised and names the step want

@@ -107,7 +107,7 @@ var podUpdateStart = time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
 // this claim retired, zero for a claim that has retired none, which is what says which run of the
 // issue its worker is on (supervise.Claim.ServingRun, which the silence sweep reads); given is the
 // phase entry the claim was last given work of (supervise.Claim.GivenEntry), which a start weighs
-// against the entry its role's phases row names (workflow.OwedEntry).
+// against the entry its role's run names (record.RunEntry, workflow.OwedEntry).
 type podUpdateRole struct {
 	role        claim.Role
 	state       supervise.ClaimState

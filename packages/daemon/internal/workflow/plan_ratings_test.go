@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -283,8 +282,9 @@ func TestARetroRunningAtTheDeployRatesTheRecordItsEndMakes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Retro)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim", Entry: 1,
-		EntryRaisedAt: stepClock.Add(-time.Hour)})
+	// The release before raised the implementer's entry on its row, which this release neither
+	// writes (record.Store.PutPhase) nor reads for the retro's run, whose place holds none.
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
 	place := retroPlace
 	var ran bool
 	seedRecord(t, pool, func(tx pgx.Tx) error {
