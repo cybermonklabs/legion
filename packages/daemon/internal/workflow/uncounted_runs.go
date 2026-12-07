@@ -52,14 +52,15 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 	booting := &factRuns{}
 	opened := 0
 	for _, issue := range issues {
-		scopes, err := e.scopes(ctx, tx, issue)
+		plan, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return 0, err
 		}
 		// The issue's experiment variant is read once, at the first run of it opened here.
 		var drawn *record.StepExperiment
 		drawnRead := false
-		for _, s := range scopes {
+		for _, s := range scopesOn(issue, plan) {
+			s.attachRun(stored)
 			view := s.issue
 			step, ok := standingStep(s)
 			if !ok || counted[runAt{issue: issue.Key, place: step.place}] {
@@ -91,7 +92,8 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 				}
 				drawnRead = true
 			}
-			first, err := e.store.OpenUncountedStep(ctx, tx, issue.Key, step.place, record.RunStart{Claim: agent, Generation: view.Generation,
+			place := record.TaskPlace{Kind: step.place.Kind, Position: step.place.Place}
+			first, err := e.store.OpenUncountedStep(ctx, tx, s.taskID, place, record.RunStart{Claim: agent,
 				StartedAt: startedAt, Record: func(ref record.StepRef) record.StepRecord {
 					write := stepWrite(view, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 					if !startedAt.IsZero() {

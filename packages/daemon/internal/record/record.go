@@ -3532,9 +3532,11 @@ type Store interface {
 	// pull request is the one of the task its reader means, of the run it means (Run.Branch), or
 	// every task's (TaskPullRequests).
 	//
-	// PullRequestOfTask is the pull request of task of issue, the one on the branch task holds
-	// (PullRequest.Task), nil for none ("" is the task of an issue with no plan rows).
-	PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
+	// PullRequestOfTask is the pull request on the stored task's branch at its generation.
+	// PullRequestOfRun instead uses the branch the run stored when it started. Nil for none.
+	// Both refuse a zero identity before reading the store.
+	PullRequestOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error)
+	PullRequestOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	// MergePullRequest is the pull request of the task of issue that merges: the task of the plan
 	// at the issue's generation that merges (StoredPlan.MergingTask), or task "" where the issue
 	// has no plan rows at its generation; nil where that task has none, and where the plan holds no
@@ -3548,12 +3550,14 @@ type Store interface {
 	PullRequestOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error)
 	PullRequestByBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*PullRequest, error)
 	PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequest, error)
-	// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByBranch and
-	// PullRequestRowByNumber read what MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByBranch and PullRequestByNumber read, by the same query, as each pull request's
+	// PullRequestRowOfTask, PullRequestRowOfRun, MergePullRequestRow, TaskPullRequestRows,
+	// PullRequestRowOnBranch, PullRequestRowByBranch and PullRequestRowByNumber read what their
+	// whole-record counterparts read, by the same query, as each pull request's
 	// row alone: none of what it remembers of its settled heads, and a record PutPullRequest
 	// refuses, naming the read. They are the reads of every reader that never writes the record
 	// back.
+	PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error)
+	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	PullRequestRowOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error)
@@ -3985,12 +3989,16 @@ type Store interface {
 	// BranchRefusals is the refusal of each issue of project at the generation it stands in now,
 	// by issue key: what the state names (api.Issue.BranchRefused).
 	BranchRefusals(ctx context.Context, tx pgx.Tx, project string) ([]BranchRefusal, error)
-	// StartRun inserts the run a start of place on issue begins, open, at the place's next count of
-	// starts, with the claim, the generation, the moment, the entry and the record start names,
-	// in the start's own transaction (workflow's startStep), and answers it; a start that names no
-	// claim is refused. ClearGeneration and ClearTreeGeneration leave every run: the generation is
-	// part of the record's id already, and the count only rises.
-	StartRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start RunStart) (Run, error)
+	// StartRun inserts the run of the stored task at place, open at the next count of starts,
+	// with the claim, moment, entry and record start names. TaskID supplies the generation.
+	// Zero task identities, places with no kind and starts with no claim are refused.
+	// Generation clears leave every run: the generation is part of the record's id already,
+	// and the count only rises across generations.
+	StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (Run, error)
+	// Run reads exactly the stored run ref names, whether open or ended, refusing a zero ref.
+	Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error)
+	// RunOfNotice resolves the wire notice at the issue's current generation.
+	RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error)
 	// LatestRun is the latest run of place on issue, whatever its mark, and true; false where the
 	// place has none (Postgres.LatestRun).
 	LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error)
@@ -4015,7 +4023,7 @@ type Store interface {
 	// a latest run that reads RunUncounted, which it marks ended — and answers true; it queues
 	// nothing (workflow's OpenUncountedRuns). False, and nothing written, where the place's latest
 	// run is open or ended.
-	OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start RunStart) (bool, error)
+	OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, start RunStart) (bool, error)
 	// OpenRuns is every open run of each of issues, in one read: what the end of a step's run reads
 	// of the issues one fact touched (workflow's settleRuns).
 	OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
@@ -4029,6 +4037,9 @@ type Store interface {
 	// generation; false where it runs none (Postgres.RunOfClaim). It is the run a fact a claim
 	// reports is of, whose task is the fact's task.
 	RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error)
+	// RunOfEntry reads the run of the claim's reported entry at generation, even when a newer
+	// run of that claim has started.
+	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, entry int64) (Run, bool, error)
 	// RunPhase is the phase of the run of issue that token runs, or last ran, at generation
 	// (RunOfClaim): the phase of that run's place on its task's line, read from the role the run
 	// stores, the role it started as (Run.Role); false where token runs no such run
@@ -4041,13 +4052,13 @@ type Store interface {
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.
-	MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold) error
+	MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, ref StepRef, told OwnerTold) error
 	// MarkOwnerStepEnded records at as the end of the owner-step of the run step names where the
 	// outbox finished its row, told or not (Postgres.MarkOwnerStepEnded).
-	MarkOwnerStepEnded(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, at time.Time) error
+	MarkOwnerStepEnded(ctx context.Context, tx pgx.Tx, ref StepRef, at time.Time) error
 	// ForgetOwnerStepTold clears whom the owner-step of the run step names reached, and keeps the
 	// moment its notice ended (Postgres.ForgetOwnerStepTold).
-	ForgetOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error
+	ForgetOwnerStepTold(ctx context.Context, tx pgx.Tx, ref StepRef) error
 	// OwnerStepPending says whether issue's outbox still holds an unpublished owner-step of the
 	// run step names (Postgres.OwnerStepPending).
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
@@ -4114,15 +4125,15 @@ type Store interface {
 	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
 	// (HoldTask), clears a stop's reason and ends a hold's reason, its step's wait and what its
 	// start kept for after that wait.
-	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
+	MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error
 	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
 	// step's wait and what its start kept for after that wait.
-	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
+	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
-	HoldTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) error
+	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error
 	// ReleaseTask writes a held task running at the place it stands, with no hold reason.
-	ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
+	ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error
 	// SetStepWait writes what the step at a running task's place waits for, since at;
 	// StepWaitNone with a nil at ends its wait.
 	SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error

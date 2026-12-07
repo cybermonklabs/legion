@@ -71,7 +71,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 			return nil, err
 		}
 	}
-	if err := e.store.StopTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, why); err != nil {
+	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return nil, err
 	}
 	// Where the issue stood before the stop, which holdBegan reads: the copy the one writer last

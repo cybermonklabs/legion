@@ -148,7 +148,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 // reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 	issue, at := s.issue, s.standsAt()
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, s.pullRequestTask())
+	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil || pr == nil {
 		return err
 	}
@@ -645,7 +645,14 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	if err != nil {
 		return "", err
 	}
-	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, task)
+	target := noPlanScope(issue)
+	if s.plan != nil {
+		var ok bool
+		if target, ok = scopeOn(issue, s.plan, task); !ok {
+			return "", fmt.Errorf("read the merge owed by task %s of %s: the plan holds no such task", task, issue.Key)
+		}
+	}
+	pr, err := e.scopePullRequest(ctx, tx, target)
 	if err != nil || pr == nil {
 		return "", err
 	}

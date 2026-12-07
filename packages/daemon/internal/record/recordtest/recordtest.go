@@ -138,6 +138,21 @@ func SeedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.I
 	return *written, nil
 }
 
+// TaskOf reads the stored identity of task from the plan at generation.
+func TaskOf(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) (record.TaskID, error) {
+	var none record.TaskID
+	stored, err := records.Plan(ctx, tx, issue, generation)
+	if err != nil {
+		return none, err
+	}
+	if stored != nil {
+		if row, ok := stored.TaskOf(task); ok {
+			return row.ID, nil
+		}
+	}
+	return none, fmt.Errorf("read task %s of %s at generation %d: the plan holds no such task", task, issue, generation)
+}
+
 // SeedEntry writes entry, raised at raisedAt (now where it is zero), as the entry role of the issue
 // keyed key stands on, in tx, through records, where the raise of a phase worker's entry writes it:
 // on the run that raise starts (record.RunStart.Entry, workflow's enter), never on the role's phases
@@ -189,7 +204,8 @@ func SeedEntry(ctx context.Context, tx pgx.Tx, records record.Store, key string,
 		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
 			return record.Run{}, fmt.Errorf("%s: %w", describe, err)
 		}
-		started, err := startEntryRun(ctx, tx, records, key, issue.Generation, run.Ref.Place(), run.Claim, run.Kept, entry, raisedAt)
+		place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
+		started, err := startEntryRun(ctx, tx, records, run.Ref.Task(), place, run.Claim, run.Kept, entry, raisedAt)
 		if err != nil {
 			return record.Run{}, fmt.Errorf("%s: %w", describe, err)
 		}
@@ -232,7 +248,7 @@ func SeedEntry(ctx context.Context, tx pgx.Tx, records record.Store, key string,
 	}
 	step, _ := record.StepAt(steps, record.TaskPlace{Kind: place.Kind, Position: place.Place})
 	kept := record.StepRecord{Task: task.Task, Step: place.Place, Kind: place.Kind, Role: string(role), Type: string(step.Type), Agent: string(token)}
-	started, err := startEntryRun(ctx, tx, records, key, issue.Generation, place, token, kept, entry, raisedAt)
+	started, err := startEntryRun(ctx, tx, records, task.ID, record.TaskPlace{Kind: place.Kind, Position: place.Place}, token, kept, entry, raisedAt)
 	if err != nil {
 		return record.Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -243,15 +259,14 @@ func SeedEntry(ctx context.Context, tx pgx.Tx, records record.Store, key string,
 	return ended, nil
 }
 
-// startEntryRun opens the run of place on key at generation under token, raising entry at at, with
-// kept as the record its start keeps, under the workflow's id of that run (stepID), its generation
-// and its moment.
-func startEntryRun(ctx context.Context, tx pgx.Tx, records record.Store, key string, generation uint64, place record.StepPlace, token claim.Token,
+// startEntryRun opens a run of the stored task at place under token, raising entry at at, with
+// kept as the record its start keeps, under the workflow's id of that run (stepID).
+func startEntryRun(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID, place record.TaskPlace, token claim.Token,
 	kept record.StepRecord, entry record.RunEntry, at time.Time,
 ) (record.Run, error) {
-	return records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: generation, StartedAt: at, Entry: entry,
+	return records.StartRun(ctx, tx, task, place, record.RunStart{Claim: token, StartedAt: at, Entry: entry,
 		Record: func(ref record.StepRef) record.StepRecord {
-			kept.ID, kept.Generation, kept.StartedAt = stepID(key, generation, place, ref.Starts()), generation, &at
+			kept.ID, kept.Generation, kept.StartedAt = stepID(task.Issue(), task.Generation(), ref.Place(), ref.Starts()), task.Generation(), &at
 			return kept
 		}})
 }
@@ -362,7 +377,7 @@ func placeTasks(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 		if task.Task == merging {
 			place = record.TaskPlace{Kind: record.PlaceMerge}
 		}
-		if err := records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, place, record.TaskDone); err != nil {
+		if err := records.MoveTask(ctx, tx, task.ID, place, record.TaskDone); err != nil {
 			return err
 		}
 	}
@@ -405,7 +420,7 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 		}
 	}
 	if task.Place != place || task.State != moved {
-		if err := records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, place, moved); err != nil {
+		if err := records.MoveTask(ctx, tx, task.ID, place, moved); err != nil {
 			return err
 		}
 	}
@@ -416,22 +431,22 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	}
 	switch s.state {
 	case record.TaskHeld:
-		if err := records.HoldTask(ctx, tx, issue.Key, issue.Generation, task.Task, s.reason); err != nil {
+		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
 			return err
 		}
 	case record.TaskStopped:
-		if err := records.StopTask(ctx, tx, issue.Key, issue.Generation, task.Task, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
+		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
 			return err
 		}
 	}
-	return placeRuns(ctx, tx, records, issue, task.Task, steps, merges, place, s)
+	return placeRuns(ctx, tx, records, issue, task.ID, steps, merges, place, s)
 }
 
 // placeRuns writes the runs of task, the task of issue whose steps are steps, standing at place as s
 // says (SeedAt): each open run of the generation ended but the open run of place where s keeps one,
 // an ended run of each place before place and of every place for a done task, an ended run of
 // place for a stop, and an open run of place where s opens one and none stands.
-func placeRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task string, steps []record.PlanStep, merges bool,
+func placeRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, task record.TaskID, steps []record.PlanStep, merges bool,
 	place record.TaskPlace, s standing,
 ) error {
 	if !claim.IsIssueKey(issue.Key) {
@@ -447,7 +462,7 @@ func placeRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	}
 	var keep record.StepPlace
 	if s.run == openRun {
-		keep = place.StepPlace(task)
+		keep = place.StepPlace(task.String())
 	}
 	kept, err := endOpenRuns(ctx, tx, records, issue, keep)
 	if err != nil {
@@ -502,10 +517,10 @@ func endOpenRuns(ctx context.Context, tx pgx.Tx, records record.Store, issue rec
 
 // endedRunAt writes an ended run of place of task (startRun, then record.Store.EndRun) where the
 // place has no run at issue's generation.
-func endedRunAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, tokens, task string, steps []record.PlanStep,
+func endedRunAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, tokens string, task record.TaskID, steps []record.PlanStep,
 	place record.TaskPlace, started time.Time,
 ) error {
-	latest, ran, err := records.LatestRun(ctx, tx, issue.Key, place.StepPlace(task))
+	latest, ran, err := records.LatestRun(ctx, tx, issue.Key, place.StepPlace(task.String()))
 	if err != nil || ran && latest.Ref.Generation() == issue.Generation {
 		return err
 	}
@@ -524,7 +539,7 @@ func endedRunAt(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 // still open, which can only be an earlier generation's (placeRuns ends the generation's own
 // first), is ended first, as a start settles the run of its own place (workflow's settleStart):
 // the store holds one open run of a place.
-func startRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, tokens, task string, steps []record.PlanStep,
+func startRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, tokens string, task record.TaskID, steps []record.PlanStep,
 	place record.TaskPlace, started time.Time,
 ) (record.Run, error) {
 	step, _ := record.StepAt(steps, place)
@@ -533,7 +548,7 @@ func startRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record
 	if err != nil {
 		return record.Run{}, fmt.Errorf("the run of %s %s/%s/%d: %w", issue.Key, task, place.Kind, place.Position, err)
 	}
-	at := place.StepPlace(task)
+	at := place.StepPlace(task.String())
 	latest, ran, err := records.LatestRun(ctx, tx, issue.Key, at)
 	if err != nil {
 		return record.Run{}, err
@@ -543,10 +558,10 @@ func startRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record
 			return record.Run{}, err
 		}
 	}
-	return records.StartRun(ctx, tx, issue.Key, at, record.RunStart{Claim: token, Generation: issue.Generation, StartedAt: started,
+	return records.StartRun(ctx, tx, task, place, record.RunStart{Claim: token, StartedAt: started,
 		Record: func(ref record.StepRef) record.StepRecord {
-			return record.StepRecord{ID: stepID(issue.Key, issue.Generation, at, ref.Starts()), Task: task, Step: place.Position, Kind: place.Kind,
-				Role: string(role), Type: string(step.Type), Agent: string(token), Generation: issue.Generation, StartedAt: &started}
+			return record.StepRecord{ID: stepID(task.Issue(), task.Generation(), at, ref.Starts()), Task: task.String(), Step: place.Position, Kind: place.Kind,
+				Role: string(role), Type: string(step.Type), Agent: string(token), Generation: task.Generation(), StartedAt: &started}
 		}})
 }
 

@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -228,7 +227,8 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // the retro it had (retroAtClose), a retro after a close included. agent is never empty: the store
 // refuses a run with no claim, and a merge GitHub made, which no agent runs, starts no run and
 // writes its record whole (recordMadeMerge).
-func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token, entry record.RunEntry) error {
+func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step standing, agent claim.Token, entry record.RunEntry) error {
+	issue := s.issue
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
 	}
@@ -240,7 +240,8 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		return err
 	}
 	var write record.StepRecord
-	run, err := e.store.StartRun(ctx, tx, issue.Key, step.place, record.RunStart{Claim: agent, Generation: issue.Generation, StartedAt: now,
+	place := record.TaskPlace{Kind: step.place.Kind, Position: step.place.Place}
+	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
 		Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
@@ -249,6 +250,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if err != nil {
 		return err
 	}
+	s.run = run.Ref
 	if step.place.Kind == record.PlaceRetro {
 		if err := e.store.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, now); err != nil {
 			return err
@@ -322,43 +324,32 @@ func (e *Engine) endRun(ctx context.Context, tx pgx.Tx, run record.Run, end Step
 	return true, e.enqueue(ctx, tx, ended.Ref.Issue(), write)
 }
 
-// reportEndedStep writes report, the handoff role's completion of at named, onto the record of
-// the run of at's step that ended before that completion landed: a review the review event moved
-// on, whose end the transition wrote with no report, since the reviewer had not completed yet. A
-// record's report is the handoff the ending role's completion named, whichever of the two lands
-// first. The run is the latest of the place of role's step on the walk of s's task (stepAt): of
-// at's place where at stands once in the line, and of the step role runs at step, where two steps
-// can run, ended, since the issue has left it and no start of it came since (handoff's current).
-// The write carries the run's identity and the report alone, and Dispatch writes each field once,
-// so it and the end merge in either order (record.StepRecord). A completion that names no handoff
-// writes nothing, and neither does a place whose latest run is not marked ended (record.RunEnded)
-// — none ran, one is open, or one an earlier release started after a rollback, whose record this
-// release has not written — nor a record key that is no issue key.
-func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase, role claim.Role, report string) error {
-	if report == "" {
+// reportEndedStep adds the completion's report to its own ended run. The reference was resolved
+// from the reported entry before any newer run of that claim could be selected. Reading by ref,
+// not LatestRun, keeps a late report on that ended run even after the same place starts again.
+func (e *Engine) reportEndedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ref record.StepRef, report string) error {
+	if report == "" || ref.Kind() == "" || !recordsSteps(s.issue) {
 		return nil
 	}
-	issue, w := s.issue, s.walk
-	place, ok := w.PlaceOf(at)
-	if at == phase.Step {
-		place, ok = w.placeOfRole(role)
-	}
-	if !ok {
-		return nil
-	}
-	step, ok := stepAt(w, issue, placeNamed(place, at))
-	if !ok {
-		return nil
-	}
-	latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
-	if err != nil || !ran || latest.Mark != record.RunEnded {
+	run, ran, err := e.store.Run(ctx, tx, ref)
+	if err != nil || !ran || run.Mark != record.RunEnded {
 		return err
+	}
+	issue := s.issue
+	issue.Generation = run.Ref.Generation()
+	// The start kept the step's identity before any later plan could replace or remove it.
+	// Older rows with no kept identity still carry their role; read their type from the walk.
+	role, typ := stepRole(run.Kept.Role), plan.Type(run.Kept.Type)
+	if role == "" {
+		role = stepRole(run.Role)
+		step, _ := record.StepAt(s.walk.Steps, record.TaskPlace{Kind: ref.Kind(), Position: ref.Position()})
+		typ = step.Type
 	}
 	drawn, err := e.variantOf(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(latest.Claim), latest.Ref.Starts())
+	write := stepWrite(issue, drawn, run.Ref.Place(), role, typ, string(run.Claim), run.Ref.Starts())
 	write.Report = new(report)
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
@@ -544,7 +535,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 			return err
 		}
 	}
-	return e.startStep(ctx, tx, s.issue, step, agent, record.RunEntry{})
+	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{})
 }
 
 // recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
@@ -676,22 +667,12 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	var runs []record.Run
-	read := false
 	for _, s := range scopes {
 		step, ok := standingStep(s)
 		if !ok {
 			continue
 		}
-		if !read {
-			if runs, err = e.store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
-				return err
-			}
-			read = true
-		}
-		if slices.ContainsFunc(runs, func(run record.Run) bool {
-			return run.Ref.Place() == step.place && run.Ref.Generation() == issue.Generation
-		}) {
+		if s.run.Kind() != "" {
 			continue
 		}
 		if err := e.startNamedStep(ctx, tx, s, step); err != nil {

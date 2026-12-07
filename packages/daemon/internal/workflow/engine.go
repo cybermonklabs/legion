@@ -1249,7 +1249,7 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 // Verifying is a phase no role works, so a completion there is refused like any other, but for one:
 // the merger's completion of the generation that merged, while the record still owes it
 // (Issue.MergerCompletionOwed). The merger completes in the turn that merged, and the merge can
-// land first, so its completion is of the merge it left (the phase of its run, reportedPhase),
+// land first, so its completion is of the merge it left (the phase of its run, reportedRun),
 // recorded on its own row and on the generation it worked, and refused neither
 // HANDOFF_NOT_CURRENT_PHASE nor HANDOFF_STALE_GENERATION (D7). A next change waits for it
 // (changeDue).
@@ -1286,20 +1286,33 @@ func leavesAPhase(role claim.Role) bool {
 	return claim.IsDeploymentRole(role)
 }
 
-// reportedPhase is the phase a completion (fact) on s is of: the phase of the run its claim runs,
-// or last ran at the issue's generation, a report after its run ended (record.Store.RunPhase, the
-// one function of a completion's phase, which the completion route reads too: its retro at the
-// retro, merging at the merge, and at a step the phase its plan step works). A claim that runs no
-// run there reports s's task's own phase (TaskScope.at), so the phase is never worked out from
-// the role.
-func (e *Engine) reportedPhase(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete) (phase.Phase, error) {
+// reportedRun resolves the completion's own run before consulting the claim's newer work.
+// Facts with no entry, or no stored run at that entry, keep RunOfClaim's discovery fallback.
+// The run's stored role determines its phase even if its plan has changed since its start.
+func (e *Engine) reportedRun(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.HandoffComplete) (phase.Phase, record.StepRef, error) {
+	var run record.Run
+	var ran bool
+	var err error
 	if token := factClaim(s.issue, fact.Role, fact.Claim); token != "" {
-		at, ran, err := e.store.RunPhase(ctx, tx, s.issue.Key, s.issue.Generation, token)
-		if err != nil || ran {
-			return at, err
+		if fact.Entry > 0 {
+			run, ran, err = e.store.RunOfEntry(ctx, tx, s.issue.Key, s.issue.Generation, token, fact.Entry)
+			if err != nil {
+				return "", run.Ref, err
+			}
+		}
+		if !ran {
+			run, ran, err = e.store.RunOfClaim(ctx, tx, s.issue.Key, s.issue.Generation, token)
+			if err != nil {
+				return "", run.Ref, err
+			}
+		}
+		if ran {
+			if at, known := run.Phase(); known {
+				return at, run.Ref, nil
+			}
 		}
 	}
-	return s.at(), nil
+	return s.at(), run.Ref, nil
 }
 
 // ranUnreportedOn is ranUnreported of role on s, with the run of role's entry where s's task stands
@@ -1454,11 +1467,11 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// (reportEndedStep).
 	//
 	// reported is the phase this completion is of: the phase of the run its claim runs or last ran
-	// (reportedPhase, record.Store.RunPhase), which is the task's own where the run is open there and,
+	// (reportedRun), which is the task's own where the run is open there and,
 	// for a run the task has moved on without, the phase of that run's place, which pastCompletion
 	// answers. At step, a completion is current only from the role of the running step
 	// (TaskScope.stepIsOf).
-	reported, err := e.reportedPhase(ctx, tx, s, fact)
+	reported, ref, err := e.reportedRun(ctx, tx, s, fact)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1556,7 +1569,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, err
 	}
 	if !current {
-		if err := e.reportEndedStep(ctx, tx, s, reported, fact.Role, fact.HandoffRecord); err != nil {
+		if err := e.reportEndedStep(ctx, tx, s, ref, fact.HandoffRecord); err != nil {
 			return intake.Result{}, err
 		}
 		// The merger's completion of the merged generation, taken in verifying (leftItsPhase),
@@ -4411,7 +4424,7 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 // the issue stopped it.
 func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
 	why, told := lostStop(s, lost)
-	if err := e.store.StopTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, why); err != nil {
+	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return err
 	}
 	kept := s.issue.Status

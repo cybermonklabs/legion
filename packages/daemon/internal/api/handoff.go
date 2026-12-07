@@ -320,8 +320,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// The phase this completion is of is the phase of the run its claim runs, or last ran, at the
-	// issue's generation (record.Store.RunPhase, read with the position): the phase of that run's
-	// place on its task's line, which the workflow reads too (workflow's reportedPhase). A claim
+	// issue's generation (record.Run.Phase, read with the position): the phase of that run's
+	// place on its task's line, which the workflow reads too (workflow's reportedRun). A claim
 	// that runs no run there, the architect's at admitted among them, completes the phase its task
 	// stands in. The record a phase with a handoff ends with is read back and held to the
 	// completion before anything is recorded: always when that phase is the one the task stands

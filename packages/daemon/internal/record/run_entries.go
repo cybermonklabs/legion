@@ -63,7 +63,7 @@ func RoleEntryRun(runs []Run, issue string, role claim.Role) (Run, bool) {
 	var now Run
 	found := false
 	for _, run := range runs {
-		if run.Ref.issue == issue && run.Role == role && (!found || run.Entry.Entry > now.Entry.Entry) {
+		if run.Ref.Issue() == issue && run.Role == role && (!found || run.Entry.Entry > now.Entry.Entry) {
 			now, found = run, true
 		}
 	}
@@ -82,7 +82,7 @@ func EntryRunAt(runs []Run, issue string, generation uint64, role claim.Role, pl
 	var at Run
 	raised := false
 	for _, run := range runs {
-		if run.Ref.issue != issue || run.Role != role || run.Ref.generation != generation {
+		if run.Ref.Issue() != issue || run.Role != role || run.Ref.Generation() != generation {
 			continue
 		}
 		raised = true
@@ -105,7 +105,7 @@ func EntryRunAt(runs []Run, issue string, generation uint64, role claim.Role, pl
 // of its phase (workflow's entryWork, StopForChildren): the hold keeps the task, after the turn that
 // took it has ended too, and the return decorates it once (dispatch://INFRA-3320 R9 and R12).
 func (r Run) GivenFor(generation uint64) (string, bool) {
-	if r.Entry.Given == "" || r.Ref.generation != generation {
+	if r.Entry.Given == "" || r.Ref.Generation() != generation {
 		return "", false
 	}
 	return r.Entry.Given, true

@@ -239,7 +239,8 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		if !ok {
 			return fmt.Errorf("open the retro of %s run %d: the walk of its run holds no retro", issue.Key, plan.run)
 		}
-		if err := e.startStep(ctx, tx, stood, step, plan.agent, record.RunEntry{}); err != nil {
+		rs.issue = stood
+		if err := e.startStep(ctx, tx, &rs, step, plan.agent, record.RunEntry{}); err != nil {
 			return err
 		}
 		// The step's start marked the run's retro started at the moment the step row holds

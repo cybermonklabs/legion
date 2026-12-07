@@ -631,5 +631,5 @@ func (e *Engine) forgetOwnerTold(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !ran {
 		return err
 	}
-	return e.store.ForgetOwnerStepTold(ctx, tx, issue.Key, latest.Ref.Notice())
+	return e.store.ForgetOwnerStepTold(ctx, tx, latest.Ref)
 }

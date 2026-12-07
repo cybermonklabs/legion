@@ -25,9 +25,11 @@ import (
 // record.Issue reaches no step, and the one place a run with no plan rows becomes a scope is
 // noPlanScope.
 type TaskScope struct {
-	issue record.Issue
-	walk  Walk
-	plan  *record.StoredPlan
+	issue  record.Issue
+	walk   Walk
+	plan   *record.StoredPlan
+	taskID record.TaskID
+	run    record.StepRef
 }
 
 // standing is where s's task stands: for a run with plan rows the phase and the hold its walk's
@@ -168,7 +170,7 @@ func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskSc
 // merges is merging (record.StoredPlan.MergingTask), "" for none: the issue as read, and the
 // task's walk (walkOfTask), where the task stands (TaskScope.standing).
 func scopeOfTask(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, merging string) TaskScope {
-	return TaskScope{issue: issue, walk: walkOfTask(issue.Key, stored, row, merging), plan: stored}
+	return TaskScope{issue: issue, walk: walkOfTask(issue.Key, stored, row, merging), plan: stored, taskID: row.ID}
 }
 
 // noPlanScope is the scope of a run with no plan rows: the issue itself, walking today's line as
@@ -178,6 +180,34 @@ func scopeOfTask(issue record.Issue, stored *record.StoredPlan, row record.PlanT
 // (TaskScope.standing): no step of it can run.
 func noPlanScope(issue record.Issue) TaskScope {
 	return TaskScope{issue: issue, walk: todaysWalk()}
+}
+
+// attachRun keeps the open run at the scope's task and place. A retro beside the merge is
+// another run of the same task, so the place matters as well as the task identity.
+func (s *TaskScope) attachRun(runs []record.Run) {
+	var none record.StepRef
+	s.run = none
+	for _, run := range runs {
+		if run.Mark == record.RunOpen && run.Ref.Task() == s.taskID &&
+			run.Ref.Place() == s.walk.Place.StepPlace(s.walk.Task) {
+			s.run = run.Ref
+			return
+		}
+	}
+}
+
+// scopeWithRun attaches the stored open run to a scope built from plan rows.
+func scopeWithRun(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (TaskScope, error) {
+	if s.taskID.String() == "" {
+		var none record.StepRef
+		s.run = none
+		return s, nil
+	}
+	runs, err := store.OpenRuns(ctx, tx, []string{s.issue.Key})
+	if err == nil {
+		s.attachRun(runs)
+	}
+	return s, err
 }
 
 // scopesOn is the scope of each task of stored, the plan of issue's run, in task id order
@@ -217,7 +247,7 @@ func (e *Engine) scopeOf(ctx context.Context, tx pgx.Tx, issue record.Issue, tas
 	if !ok {
 		return s, fmt.Errorf("read %s at generation %d for task %s: its plan holds no such task", issue.Key, issue.Generation, task)
 	}
-	return s, nil
+	return scopeWithRun(ctx, e.store, tx, s)
 }
 
 // scopes is the scope of each task of issue's run, in task id order, read in tx (scopesOn): a
@@ -227,7 +257,18 @@ func (e *Engine) scopes(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]T
 	if err != nil {
 		return nil, err
 	}
-	return scopesOn(issue, stored), nil
+	scopes := scopesOn(issue, stored)
+	if stored == nil {
+		return scopes, nil
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	for at := range scopes {
+		scopes[at].attachRun(runs)
+	}
+	return scopes, nil
 }
 
 // mergingScope is the scope of the task of issue's plan whose work is the issue's that merges
@@ -240,7 +281,11 @@ func (e *Engine) mergingScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err
 	}
-	return mergingScopeOn(issue, stored)
+	s, err := mergingScopeOn(issue, stored)
+	if err != nil {
+		return s, err
+	}
+	return scopeWithRun(ctx, e.store, tx, s)
 }
 
 // mergingScopeOn is mergingScope on stored, the plan of issue's run, which the caller read and
@@ -267,7 +312,11 @@ func (e *Engine) standingScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return TaskScope{}, err
 	}
-	return standingScopeOn(issue, stored)
+	s, err := standingScopeOn(issue, stored)
+	if err != nil {
+		return s, err
+	}
+	return scopeWithRun(ctx, e.store, tx, s)
 }
 
 // standingScopeOn is standingScope on stored, the plan of issue's run, which the caller read: the
@@ -300,7 +349,11 @@ func pullRequestScope(ctx context.Context, store record.Store, tx pgx.Tx, issue 
 	if err != nil {
 		return noPlanScope(issue), err
 	}
-	return pullRequestScopeIn(issue, stored, pr)
+	s, err := pullRequestScopeIn(issue, stored, pr)
+	if err != nil {
+		return s, err
+	}
+	return scopeWithRun(ctx, store, tx, s)
 }
 
 // pullRequestScopeIn is pullRequestScope on stored, the plan of issue's run, which the caller read:
@@ -406,7 +459,11 @@ func (e *Engine) scopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return TaskScope{}, err
 	}
-	return scopeOfStepOn(issue, stored, step)
+	s, err := scopeOfStepOn(issue, stored, step)
+	if err != nil {
+		return s, err
+	}
+	return scopeWithRun(ctx, e.store, tx, s)
 }
 
 // scopeOfStepOn is scopeOfStep on stored, the plan of issue's run, which the caller read: the scope
@@ -438,13 +495,21 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	for _, step := range issue.Running {
 		if step.Role == role {
-			return scopeOrStanding(issue, stored, step.Task)
+			s, err := scopeOrStanding(issue, stored, step.Task)
+			if err != nil {
+				return s, err
+			}
+			return scopeWithRun(ctx, e.store, tx, s)
 		}
 	}
 	if s, ok := heldOrStoppedOf(issue, stored, role); ok {
-		return s, nil
+		return scopeWithRun(ctx, e.store, tx, s)
 	}
-	return standingScopeOn(issue, stored)
+	s, err := standingScopeOn(issue, stored)
+	if err != nil {
+		return s, err
+	}
+	return scopeWithRun(ctx, e.store, tx, s)
 }
 
 // heldOrStoppedOf is the scope of the held or stopped task of stored, the plan of issue's run, whose
@@ -543,14 +608,19 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	if task == "" && token != "" {
 		if s, ok := heldOrStoppedOf(issue, stored, fact.Role); ok {
-			return s, true, nil
+			s, err := scopeWithRun(ctx, e.store, tx, s)
+			return s, err == nil, err
 		}
 		if own, err := stepClaim(issue, issue.Key, fact.Role); err == nil && token == own {
 			task, _ = stored.MergingTask()
 		}
 	}
 	s, ok := scopeOn(issue, stored, task)
-	return s, ok, nil
+	if !ok {
+		return s, false, nil
+	}
+	s, err = scopeWithRun(ctx, e.store, tx, s)
+	return s, err == nil, err
 }
 
 // actScope is the scope an owner's call on the act at answers is read on (sign_off and the
@@ -573,7 +643,11 @@ func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, ta
 		return s, s.at() == at, nil, nil
 	}
 	s, ok, refusal := actScopeWith(issue, stored, task, at)
-	return s, ok, refusal, nil
+	if refusal != nil || !ok {
+		return s, ok, refusal, nil
+	}
+	s, err = scopeWithRun(ctx, e.store, tx, s)
+	return s, ok, nil, err
 }
 
 // actScopeWith is actScope on stored, the plan of issue's run, which the caller read and which is
@@ -739,30 +813,48 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 	return e.scopeOf(ctx, tx, *issue, s.walk.Task)
 }
 
-// scopePullRequest is the pull request of s's task, read whole (record.Store.PullRequestOfTask):
-// the row on the branch s's task holds (record.PullRequest.Task, pullRequestTask), nil where it has
-// none.
+// scopePullRequest reads the open run's branch, else the stored task's branch before its start,
+// else the issue's merge pull request for a scope with no task row.
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	return e.store.PullRequestOfTask(ctx, tx, s.issue.Key, s.pullRequestTask())
+	var noRun record.StepRef
+	var noTask record.TaskID
+	if s.run == noRun && s.taskID != noTask {
+		var err error
+		if s, err = scopeWithRun(ctx, e.store, tx, s); err != nil {
+			return nil, err
+		}
+	}
+	if s.run != noRun {
+		return e.store.PullRequestOfRun(ctx, tx, s.run)
+	}
+	if s.taskID != noTask {
+		return e.store.PullRequestOfTask(ctx, tx, s.taskID)
+	}
+	return e.store.MergePullRequest(ctx, tx, s.issue.Key)
 }
 
-// scopePullRequestRow is scopePullRequest's pull request as its row alone, among each task's rows
-// (record.Store.TaskPullRequestRows): none of what it remembers of its settled heads, and a record
-// PutPullRequest refuses. It is the read of a handler that writes the record back nowhere and reads
+// scopePullRequestRow reads the same branch as scopePullRequest, as its row alone:
+// none of what it remembers of its settled heads, and a record PutPullRequest refuses.
+// It is the read of a handler that writes the record back nowhere and reads
 // neither its SettledHeads nor its head run's Settled (handoff, backward, signOff and the sign_off
 // route's judgement, SignOffRefusal, and the merge-state read after a reviewer's completion,
 // askMergeState).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
-	prs, err := e.store.TaskPullRequestRows(ctx, tx, s.issue.Key)
-	if err != nil {
-		return nil, err
+	var noRun record.StepRef
+	var noTask record.TaskID
+	if s.run == noRun && s.taskID != noTask {
+		var err error
+		if s, err = scopeWithRun(ctx, e.store, tx, s); err != nil {
+			return nil, err
+		}
 	}
-	task := s.pullRequestTask()
-	at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == task })
-	if at < 0 {
-		return nil, nil
+	if s.run != noRun {
+		return e.store.PullRequestRowOfRun(ctx, tx, s.run)
 	}
-	return &prs[at], nil
+	if s.taskID != noTask {
+		return e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+	}
+	return e.store.MergePullRequestRow(ctx, tx, s.issue.Key)
 }
 
 // pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which
@@ -791,10 +883,14 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	open := OpenStepsOf(issue)
 	if at := slices.IndexFunc(open, func(step record.RunningStep) bool { return step.Role == role }); at >= 0 {
 		if s, ok := scopeOn(issue, stored, open[at].Task); ok {
-			return s, nil
+			return scopeWithRun(ctx, e.store, tx, s)
 		}
 	}
-	return mergingScopeOn(issue, stored)
+	s, err := mergingScopeOn(issue, stored)
+	if err != nil {
+		return s, err
+	}
+	return scopeWithRun(ctx, e.store, tx, s)
 }
 
 // putScope is the write of the issue a step handler acts on: it writes the issue s was read for
@@ -836,11 +932,17 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 	if err != nil {
 		return record.Issue{}, err
 	}
-	s.issue = written
+	s.issue, s.plan = written, stored
+	var taskID record.TaskID
 	if stored != nil {
-		s.plan = stored
+		if row, ok := stored.TaskOf(s.walk.Task); ok {
+			taskID = row.ID
+		}
 	}
-	return written, nil
+	s.taskID = taskID
+	refreshed, err := scopeWithRun(ctx, e.store, tx, *s)
+	*s = refreshed
+	return written, err
 }
 
 // carriesRun is record.Issue.CarriesRun's rule over a phase the issue is about to be written at:
@@ -929,7 +1031,7 @@ func (e *Engine) holdTask(ctx context.Context, tx pgx.Tx, s *TaskScope, reason r
 	if !s.walk.Stored {
 		return nil
 	}
-	if err := e.store.HoldTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, reason); err != nil {
+	if err := e.store.HoldTask(ctx, tx, s.taskID, reason); err != nil {
 		return err
 	}
 	s.walk.State, s.walk.HoldReason = record.TaskHeld, reason
@@ -946,7 +1048,7 @@ func (e *Engine) releaseTask(ctx context.Context, tx pgx.Tx, s *TaskScope) error
 	if !s.walk.Stored || s.walk.State != record.TaskHeld {
 		return nil
 	}
-	if err := e.store.ReleaseTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task); err != nil {
+	if err := e.store.ReleaseTask(ctx, tx, s.taskID); err != nil {
 		return err
 	}
 	s.walk.State, s.walk.HoldReason = record.TaskRunning, ""

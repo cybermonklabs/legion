@@ -425,10 +425,12 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		return fmt.Errorf("move task %s of %s to %s at %+v: that place of its line %v runs as %q", w.Task, issue.Key, to, place, w.Line, derived)
 	}
 	if place != w.Place || state != w.State {
-		if err := e.store.MoveTask(ctx, tx, issue.Key, issue.Generation, w.Task, place, state); err != nil {
+		if err := e.store.MoveTask(ctx, tx, s.taskID, place, state); err != nil {
 			return err
 		}
 		w.Place, w.State, w.Wait, w.WaitSince = place, state, record.StepWaitNone, nil
+		var none record.StepRef
+		s.run = none
 	}
 	if own != record.IssueStateNone {
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -537,7 +539,7 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 		if task.State != record.TaskHeld {
 			continue
 		}
-		if err := e.store.ReleaseTask(ctx, tx, issue.Key, issue.Generation, task.Task); err != nil {
+		if err := e.store.ReleaseTask(ctx, tx, task.ID); err != nil {
 			return err
 		}
 	}

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -33,7 +32,7 @@ import (
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
-// pull request is that task's own row among the issue's rows (record.Store.TaskPullRequestRows),
+// pull request is the row on the completing run's branch, or its task's before a run starts,
 // which for the one task of a plan of one is the issue's merge pull request, and branch its branch
 // (record.PlanTask.BranchOf), and taskState its state. phase and hold are where the completing
 // task stands alone (record.StandingOfTask), whatever the plan's count of tasks; of an issue with
@@ -101,9 +100,8 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 
 // handoffPosition reads key's position (completionPosition) for the claim completing, the
 // completing claim or the claim asking what it owes; an issue the workflow does not record is a
-// position with no issue and no error. The pull request is its row alone among the issue's task
-// rows (record.Store.TaskPullRequestRows): each route reads its head and its state and writes
-// nothing of it.
+// position with no issue and no error. The pull request is the completing run's row, else the
+// task's, else the issue's merge row: each route reads its head and state and writes nothing of it.
 func (s *server) handoffPosition(ctx context.Context, key string, completing claim.Token) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
@@ -135,8 +133,11 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 		pos := completionPosition{issue: issue, phase: issue.Phase, hold: issue.Hold, treeGeneration: root.TreeRun(), lingers: root.Lingers(),
 			branch: claim.IssueBranch(key), rows: rows, entries: entries}
 		counts := record.ImplementerCounts(rows)
+		var task record.PlanTask
+		var completingRun record.Run
 		if stored != nil {
-			task, ok, err := s.completingTask(ctx, tx, *issue, stored, completing)
+			var ok bool
+			task, completingRun, ok, err = s.completingTask(ctx, tx, *issue, stored, completing)
 			if err != nil {
 				return err
 			}
@@ -156,24 +157,30 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				// by the case of record.StandingOfTask that holds it.
 				pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
 			}
+		} else {
+			if completingRun, _, err = s.records.RunOfClaim(ctx, tx, key, issue.Generation, completing); err != nil {
+				return err
+			}
 		}
 		pos.pass = counts.Pass
 		if !pos.noStep {
 			// The phase of the run the completing claim runs or last ran, read in this snapshot
 			// beside where its task stands: the phase its completion is of.
-			if pos.completion, pos.ran, err = s.records.RunPhase(ctx, tx, key, issue.Generation, completing); err != nil {
-				return err
+			pos.completion, pos.ran = completingRun.Phase()
+			switch {
+			case completingRun.Ref.Kind() != "":
+				pos.pullRequest, err = s.records.PullRequestRowOfRun(ctx, tx, completingRun.Ref)
+			case task.ID.String() != "":
+				pos.pullRequest, err = s.records.PullRequestRowOfTask(ctx, tx, task.ID)
+			default:
+				pos.pullRequest, err = s.records.MergePullRequestRow(ctx, tx, key)
 			}
-			prs, err := s.records.TaskPullRequestRows(ctx, tx, key)
 			if err != nil {
 				return err
 			}
-			if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == pos.task }); at >= 0 {
-				pr := prs[at]
-				pos.pullRequest = &pr
-				// The worker a merge forward holds is the role of the open run of the pull
-				// request's task (record.MergeForwardWorker), so the runs are read where one is owed.
-				if _, owed := record.OwedMergeForward(pr, pos.phase); owed {
+			if pr := pos.pullRequest; pr != nil {
+				// Read the open runs only when a merge forward needs its worker.
+				if _, owed := record.OwedMergeForward(*pr, pos.phase); owed {
 					if pos.runs, err = s.records.OpenRuns(ctx, tx, []string{key}); err != nil {
 						return err
 					}
@@ -199,15 +206,15 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 // of the issue, the task that merges (record.StoredPlan.MergingTask), whose work a row raised before
 // the plan is of. ok is false where none of these is a task of stored: the completion is of no step
 // of the plan.
-func (s *server) completingTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, completing claim.Token) (record.PlanTask, bool, error) {
+func (s *server) completingTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, completing claim.Token) (record.PlanTask, record.Run, bool, error) {
 	run, ran, err := s.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, completing)
 	if err != nil {
-		return record.PlanTask{}, false, err
+		return record.PlanTask{}, record.Run{}, false, err
 	}
 	id := run.Ref.Task().String()
 	if !ran {
 		id, _ = stored.MergingTask()
 	}
 	task, ok := stored.TaskOf(id)
-	return task, ok, nil
+	return task, run, ok, nil
 }

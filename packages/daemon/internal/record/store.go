@@ -1661,15 +1661,35 @@ func (s *Postgres) PullRequestOnBranch(ctx context.Context, tx pgx.Tx, issue, br
 	return pr, nil
 }
 
-// PullRequestOfTask, MergePullRequest and TaskPullRequests read the pull requests of an issue
-// whole, each with what it remembers of its settled heads (loadSettledHeads), so each record they
-// answer is one a write may keep (PutPullRequest), as PullRequestByBranch and PullRequestByNumber
-// read theirs. MergePullRequestRow and TaskPullRequestRows read the same rows by the same queries,
-// each row alone (below, with PullRequestRowByBranch).
-func (s *Postgres) PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error) {
-	pr, err := pullRequestWhere(ctx, tx, issue, "", func(pr PullRequest) bool { return pr.Task == task })
+// pullRequestByTask reads the branch of a stored task at its own generation. A task with no
+// assigned branch uses its issue's branch, as PlanTask.BranchOf does.
+const pullRequestByTask = `select ` + pullRequestColumns + ` from pull_requests where issue = $1 and branch =
+	(select coalesce(nullif(branch, ''), $4) from plan_tasks where issue = $1 and generation = $2 and task = $3)`
+
+// pullRequestByRun reads the branch the run stored, not the branch its task may hold now.
+const pullRequestByRun = `select ` + pullRequestColumns + ` from pull_requests where issue = $1 and branch =
+	(select branch from step_starts where ` + runKey + `)`
+
+// PullRequestOfTask reads the stored task's pull request whole, including its settled heads.
+func (s *Postgres) PullRequestOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error) {
+	if task.zero() {
+		return nil, fmt.Errorf("read the pull request of task %q of %s: %w", task.id, task.issue, errNoTask)
+	}
+	pr, err := onePullRequest(ctx, tx, pullRequestByTask, task.issue, int64(task.generation), task.id, claim.IssueBranch(task.issue))
 	if err != nil {
-		return nil, fmt.Errorf("read the pull request of task %q of %s: %w", task, issue, err)
+		return nil, fmt.Errorf("read the pull request of task %q of %s at generation %d: %w", task.id, task.issue, task.generation, err)
+	}
+	return pr, nil
+}
+
+// PullRequestOfRun reads the pull request on the run's stored branch whole.
+func (s *Postgres) PullRequestOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error) {
+	if ref.zero() {
+		return nil, fmt.Errorf("read the pull request of %s: %w", ref.describe(), errNoRun)
+	}
+	pr, err := onePullRequest(ctx, tx, pullRequestByRun, ref.keyArgs()...)
+	if err != nil {
+		return nil, fmt.Errorf("read the pull request of %s: %w", ref.describe(), err)
 	}
 	return pr, nil
 }
@@ -1697,9 +1717,8 @@ func (s *Postgres) TaskPullRequests(ctx context.Context, tx pgx.Tx, issue string
 
 // pullRequestWhere is the first of taskPullRequests' rows of issue that keep keeps, nil for none,
 // marked with readBy, the read that made it (PullRequest.readBy): "" for a whole read, which loads
-// what that one pull request remembers of its settled heads. PullRequestOfTask keeps the rows of
-// its task (PullRequest.Task), and MergePullRequest and MergePullRequestRow the rows of the
-// issue's merge (PullRequest.merges).
+// what that one pull request remembers of its settled heads. MergePullRequest and
+// MergePullRequestRow keep the rows of the issue's merge (PullRequest.merges).
 func pullRequestWhere(ctx context.Context, tx pgx.Tx, issue, readBy string, keep func(PullRequest) bool) (*PullRequest, error) {
 	prs, err := taskPullRequests(ctx, tx, issue, readBy)
 	if err != nil {
@@ -1809,13 +1828,37 @@ func (s *Postgres) PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo stri
 	return pr, nil
 }
 
-// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByBranch and
-// PullRequestRowByNumber read the pull requests MergePullRequest, TaskPullRequests,
-// PullRequestOnBranch, PullRequestByBranch and PullRequestByNumber read, by the same query, each as
+// PullRequestRowOfTask, PullRequestRowOfRun, MergePullRequestRow, TaskPullRequestRows,
+// PullRequestRowOnBranch, PullRequestRowByBranch and PullRequestRowByNumber read what their
+// whole-record counterparts read, by the same query, each as
 // its row alone: with none of what it remembers of its settled heads, and marked with the read that
 // made it (PullRequest.readBy), so PutPullRequest refuses it. They are a reader's that never writes
 // the record back and reads neither its SettledHeads nor its head run's Settled, which the whole
 // read would load for nothing.
+func (s *Postgres) PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error) {
+	if task.zero() {
+		return nil, fmt.Errorf("read the pull request row of task %q of %s: %w", task.id, task.issue, errNoTask)
+	}
+	pr, err := queryPullRequestRow(ctx, tx, "PullRequestRowOfTask", pullRequestByTask,
+		task.issue, int64(task.generation), task.id, claim.IssueBranch(task.issue))
+	if err != nil {
+		return nil, fmt.Errorf("read the pull request row of task %q of %s at generation %d: %w", task.id, task.issue, task.generation, err)
+	}
+	return pr, nil
+}
+
+// PullRequestRowOfRun reads only the pull request row on the run's stored branch.
+func (s *Postgres) PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error) {
+	if ref.zero() {
+		return nil, fmt.Errorf("read the pull request row of %s: %w", ref.describe(), errNoRun)
+	}
+	pr, err := queryPullRequestRow(ctx, tx, "PullRequestRowOfRun", pullRequestByRun, ref.keyArgs()...)
+	if err != nil {
+		return nil, fmt.Errorf("read the pull request row of %s: %w", ref.describe(), err)
+	}
+	return pr, nil
+}
+
 func (s *Postgres) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
 	pr, err := pullRequestWhere(ctx, tx, issue, "MergePullRequestRow", func(pr PullRequest) bool { return pr.merges })
 	if err != nil {

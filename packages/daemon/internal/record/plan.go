@@ -253,6 +253,8 @@ type ReturnCounts struct {
 // start after the wait (KeepWaitedStart), the zero WaitedStart where no start kept one and after
 // any later move or stop.
 type PlanTask struct {
+	// ID is the task's stored identity, populated by store reads, not by plan writers.
+	ID          TaskID
 	Issue       string
 	Generation  uint64
 	Task        string
@@ -838,6 +840,7 @@ func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
 			return nil, err
 		}
 		task.Generation = uint64(generation)
+		task.ID = TaskID{issue: task.Issue, generation: task.Generation, id: task.Task}
 		if len(task.Needs) == 0 {
 			task.Needs = nil
 		}
@@ -1059,8 +1062,11 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 // that start kept for after the wait (WaitedStart): the start that follows the move writes its own
 // where its step waits. A place no task can stand at, a step the task does not have, a task the
 // plan does not hold and a task that left the workflow, which nothing moves again, are refused.
-func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error {
-	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task, issue, generation, place.Kind, place.Position, state)
+func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
+	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task.id, task.issue, task.generation, place.Kind, place.Position, state)
+	if task.zero() {
+		return fmt.Errorf("%s: %w", describe, errNoTask)
+	}
 	switch state {
 	case TaskWaiting, TaskRunning, TaskDone, TaskLeft:
 	case TaskStopped:
@@ -1079,7 +1085,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, issue string, genera
 		where issue = $1 and generation = $2 and task = $3 and state <> 'left'
 		and ($4 <> 'step' or exists (select 1 from plan_steps where plan_steps.issue = $1 and plan_steps.generation = $2
 			and plan_steps.task = $3 and plan_steps.position = $5))`,
-		issue, int64(generation), task, place.Kind, place.Position, state)
+		task.issue, int64(task.generation), task.id, place.Kind, place.Position, state)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -1096,14 +1102,17 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, issue string, genera
 // start kept for after the wait (WaitedStart): a stopped task's step waits for nothing, and its
 // restart is a start of its own. A stop without its reason, of a task that is done or left the
 // workflow, or of a task the plan does not hold, is refused.
-func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error {
-	describe := fmt.Sprintf("stop task %s of %s at generation %d", task, issue, generation)
+func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error {
+	describe := fmt.Sprintf("stop task %s of %s at generation %d", task.id, task.issue, task.generation)
+	if task.zero() {
+		return fmt.Errorf("%s: %w", describe, errNoTask)
+	}
 	if reason == "" {
 		return fmt.Errorf("%s: a stop records why", describe)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'stopped', stopped_reason = $4, hold_reason = '',
 		`+endsStepWait+`
-		where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left')`, issue, int64(generation), task, reason)
+		where issue = $1 and generation = $2 and task = $3 and state not in ('done', 'left')`, task.issue, int64(task.generation), task.id, reason)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
