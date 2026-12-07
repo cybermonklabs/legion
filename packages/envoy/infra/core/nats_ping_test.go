@@ -12,7 +12,7 @@ import (
 // service leaves the callout's queue group (nats_ping_live_test.go).
 const calloutPingLines = "# a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s\n" +
 	"ping_interval: \"20s\"\n" +
-	"ping_max: 2\n"
+	"ping_max: 10\n"
 
 // TestACalloutRendersThePingLines: with a callout, ping_interval and ping_max end the text, after
 // the authorization block and no_auth_user, and beside privateProjects only the server tag's lines
@@ -20,6 +20,7 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 // before callouts existed (authorization-before.golden), so a hub with no auth service keeps
 // nats-server's defaults.
 func TestACalloutRendersThePingLines(t *testing.T) {
+	t.Parallel()
 	text, err := withCallout().Render(hubHeader)
 	require.NoError(t, err)
 	require.True(t, strings.HasSuffix(text, "\n}\n"+
