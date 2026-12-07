@@ -209,7 +209,7 @@ func writePolicyChanges(ctx context.Context, tx pgx.Tx, previous json.RawMessage
 	if err := json.Unmarshal(head.Snapshot, &after); err != nil {
 		return err
 	}
-	names := make(map[string]struct{}, len(before.Audited)+len(after.Audited))
+	names := map[string]struct{}{}
 	for name := range before.Audited {
 		names[name] = struct{}{}
 	}
