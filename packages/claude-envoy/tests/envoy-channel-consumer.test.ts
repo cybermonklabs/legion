@@ -250,6 +250,10 @@ for (const refusal of [
   // A consumer filter past the server's max payload, which the listener used to answer 503
   // consumer_error and now answers 413: the session is told the same way.
   { status: 413, reason: "too_large" },
+  // A session at the edge that another token or credential registered, and a first registration
+  // past the most sessions one person holds at the edge: refusals, not registrations put off.
+  { status: 403, reason: "session_not_bound" },
+  { status: 429, reason: "edge_sessions_at_bound" },
 ] as const) {
   test(`a registration refused ${refusal.status} ${refusal.reason} leaves the session running with one notice naming it, the next heartbeat asks again, and the accepted registration is told once`, async () => {
     const directory = scratchState()
@@ -407,6 +411,114 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     stderr.mockRestore()
   }
 })
+
+// A registration the listener puts off changes nothing of the session: the edge's rate limit of
+// the session's agent token (429 `agent_token_rate_limited`), its bound of token buckets (503
+// `agent_tokens_at_bound`), or a first registration with the same token still in flight (503
+// `first_registration_in_flight`), each with the wait its Retry-After header names. A registered
+// session keeps its relay and its consumer, so a heartbeat put off is told once, on stderr and as a
+// notice, as a registration put off with that wait, and never as a session that receives nothing;
+// a frame relayed meanwhile still reaches the session, and the accepted registration after it is
+// told as one accepted after a registration put off.
+for (const deferral of [
+  {
+    status: 429,
+    reason: "agent_token_rate_limited",
+    error: "too many requests with this agent token; try again after the wait Retry-After names",
+    retryAfter: "2",
+  },
+  {
+    status: 503,
+    reason: "agent_tokens_at_bound",
+    error:
+      "the edge is counting the requests of as many agent tokens as it holds; try again after the wait Retry-After names",
+    retryAfter: "7",
+  },
+  {
+    status: 503,
+    reason: "first_registration_in_flight",
+    error:
+      "this session's first registration with this agent token has not been answered yet; register again once it has",
+    retryAfter: "1",
+  },
+] as const) {
+  test(`a registered session whose heartbeat is refused ${deferral.status} ${deferral.reason} is told once that its registration was put off, never that it receives nothing, and still receives`, async () => {
+    const why = `${deferral.error} (reason: ${deferral.reason}) (the listener names a wait of ${deferral.retryAfter} s)`
+    const directory = scratchState()
+    const nats = new FakeNats()
+    const notifier = heldNotifier()
+    let refusing = false
+    const { client, registrations } = listener(() => {
+      if (!refusing) return { ...noInterest(), delivery: CONSUMER }
+      throw new EnvoyApiError({
+        method: "POST",
+        url: "http://127.0.0.1:4000/v1/interests/subscribe",
+        status: deferral.status,
+        responseBody: JSON.stringify({ error: deferral.error, reason: deferral.reason }),
+        retryAfter: deferral.retryAfter,
+      })
+    })
+    const written: string[] = []
+    const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      written.push(String(chunk))
+      return true
+    })
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: nats,
+        notifier: notifier.notifier,
+        client,
+        heartbeatMs: 10,
+      }),
+    )
+    // A notice this server writes for itself is the one write that names no Envoy event.
+    const notices = () => notifier.written.filter((write) => write.eventId === undefined)
+    try {
+      expect(delivery(registrations[0])).toMatchObject({ consumer: true })
+      refusing = true
+      await waitFor(async () => notices().length === 1, "the notice")
+      expect(notices()[0]?.content).toContain("Envoy registration deferred")
+      expect(notices()[0]?.content).toContain(why)
+      expect(notices()[0]?.content).not.toContain("no durable consumer")
+      expect(written).toContain(
+        `envoy-channel: the listener put this session's registration off (${why}) and changed nothing: a consumer the session already has keeps delivering, and the session registers again at every heartbeat\n`,
+      )
+
+      // The relay stays open, and a frame the consumer relays meanwhile reaches the session.
+      expect([...nats.subscriptions.keys()]).toEqual([CONSUMER.subject])
+      const message = peerMessage(`deferred-${deferral.reason}`)
+      nats.emitRelay(SESSION, {
+        subject: DIRECT,
+        seq: 12,
+        raw: message.raw,
+        reply: `_INBOX.deferred-${deferral.reason}`,
+      })
+      await waitFor(async () => {
+        for (const write of notifier.pending) write.resolve()
+        return notifier.written.some((write) => write.eventId === message.id)
+      }, "the frame relayed while the registration is put off")
+      const asked = registrations.length
+      await waitFor(async () => registrations.length >= asked + 2, "two more registrations")
+      expect(notices()).toHaveLength(1)
+
+      refusing = false
+      await waitFor(async () => {
+        for (const write of notifier.pending) write.resolve()
+        return notices().length === 2
+      }, "the notice that a registration was accepted")
+      expect(notices()[1]?.content).toContain("Envoy registration accepted")
+      expect(written).toContain(
+        "envoy-channel: the listener accepted a registration of this session after it put one off\n",
+      )
+      expect(notices().filter((write) => write.content.includes("Envoy inbound"))).toEqual([])
+      expect(written.filter((line) => /receives (nothing|again)/.test(line))).toEqual([])
+    } finally {
+      for (const write of notifier.pending) write.resolve()
+      await session.shutdown()
+      stderr.mockRestore()
+    }
+  })
+}
 
 // R24 of dispatch://INFRA-3589, for this server: a session whose first relay open fails at its
 // start holds no relay subject, and it receives once a later try opens the relay. That start race

@@ -527,9 +527,11 @@ and a publish's error says that attempt may have stored the message, with `notSe
 refused with a 4xx other than a 408 on every attempt stays an `EnvoyApiError`. An `EnvoyApiError`
 keeps the listener's `error` as its message, with ` (reason: <reason>)` after it where the body
 names one,
-and keeps the body's `code`, `reason` and `expected`, and the `retry_after_seconds` of a refusal
-for the sender's rate as `retryAfterSeconds`. A 429 is not sent again: the client throws it at
-once, and the caller decides whether to wait `retryAfterSeconds` and send the message again.
+and keeps the body's `code`, `reason` and `expected`, and as `retryAfterSeconds` the
+`retry_after_seconds` of a refusal for the sender's rate, or else the answer's `Retry-After`
+header where it is a whole number of seconds above zero (an HTTP date names no wait there). A 429
+is not sent again: the client throws it at once, and the caller decides whether to wait
+`retryAfterSeconds` and send the message again.
 `isBusUnanswered` tells the listener's bus-outage answer apart: an `EnvoyApiError` with status
 503 whose `error` begins with `BUS_UNANSWERED_PREFIX` (`@legion/contracts`), `envoy: the message
 bus did not answer`. Part of the request can have landed before it: an unsubscribe gets it after

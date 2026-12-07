@@ -29,6 +29,16 @@ body: |-
   `topic_not_in_project` unless it is given another reason, and the relay socket's stand-in
   (`test/relay-socket-stand-in`) admits a bearer alone, with `StandInUpgrade.proof` and `revoke`
   gone.
+
+  A registration the listener puts off with nothing changed (an edge listener's 429
+  `agent_token_rate_limited` or 503 `agent_tokens_at_bound`, or a shared listener's 503
+  `first_registration_in_flight`, read from `EnvoyApiError`'s status and reason) is the new outage
+  kind `deferred` (`InboundOutageKind`), which `inboundUnavailable` tells at once in the notice
+  "Envoy registration deferred", saying that a consumer the session already has keeps delivering
+  and naming the wait the listener's `Retry-After` gives, where it told the session that it had no
+  durable consumer, and whose end `inboundRestoredNoticeText` words as "Envoy registration
+  accepted". `EnvoyApiError.retryAfterSeconds` now also takes the answer's `Retry-After` header,
+  where it is a whole number of seconds above zero and the body names no `retry_after_seconds`.
 time: 2026-12-07T01:32:41Z
 custom:
   Issue: pr7720

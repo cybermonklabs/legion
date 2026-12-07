@@ -1,6 +1,6 @@
 import { envoyNoticeText } from "./delivery-ledger";
 import { messageFor } from "./errors";
-import { isBusUnanswered } from "./transport";
+import { EnvoyApiError, isBusUnanswered } from "./transport";
 
 /**
  * The kind of failure an outage report (`inboundUnavailable`) tells a session of, sorted once,
@@ -19,6 +19,19 @@ import { isBusUnanswered } from "./transport";
  *   receives again. An accepted registration is answered only once the listener wrote its
  *   record, so that is true, except on a listener whose known-session store is not open, which
  *   records nothing and answers 200 all the same (the listener's `knownRecordWriteTimeout`).
+ * - `deferred`: the listener put the registration off and changed nothing of the session
+ *   (`DEFERRALS`, read from the typed error's status and reason): an edge listener's 429
+ *   `agent_token_rate_limited` (the session's agent token spent its bucket of requests) or 503
+ *   `agent_tokens_at_bound` (the edge counts the requests of as many tokens as it holds), or a
+ *   shared listener's 503 `first_registration_in_flight` (the session's first registration with
+ *   the same token is not answered yet), each with `Retry-After`. A session that already has a
+ *   consumer keeps it, and it goes on delivering what the last accepted registration follows; a
+ *   session that has none yet gets one with its first accepted registration. So the session is
+ *   told that its registration was put off, and never that it has no consumer. It is told at once,
+ *   as a refusal is, with the wait the listener's `Retry-After` names (`InboundOutage.why`), and
+ *   the session registers again at its heartbeat, as after any failed registration, which waits
+ *   out no `Retry-After`. The accepted registration after it is told as one that gives the
+ *   session a consumer of every topic it follows, and not as a session that receives again.
  * - `refused`: the listener refused the registration by any other reason `ErrorWireSchema.reason`
  *   lists (`transport.ts`), or the registration failed. The listener gave the session no consumer,
  *   which is the only path an Envoy message reaches it by, so it receives nothing until a
@@ -28,26 +41,76 @@ import { isBusUnanswered } from "./transport";
  *   receives nothing until a registration is accepted, as after `refused`.
  *
  * The kinds say how little reaches the session (`OUTAGE_DEPTH`): everything may still reach it
- * after `unrecorded`, and nothing does after `refused` or `no_relay`. An outage is told once, and a
- * later failure is told once more only where it lets less reach the session than the told one.
+ * after `unrecorded`; after `deferred`, what the last accepted registration follows reaches a
+ * session that has a consumer, a topic followed since then reaches it only once a registration is
+ * accepted, and nothing reaches a session that has no consumer yet; and nothing reaches it after
+ * `refused` or `no_relay`. An outage is told once, and a later failure is told once more only
+ * where it lets less reach the session than the told one. So a deferral after a told `unrecorded`
+ * is told, a refusal or a lost relay subject after a told deferral is told, and a deferral after a
+ * told refusal or lost relay subject is not, since it changed nothing of a session that already
+ * receives nothing.
  */
-export type InboundOutageKind = "unrecorded" | "refused" | "no_relay";
+export type InboundOutageKind = "unrecorded" | "deferred" | "refused" | "no_relay";
 
 /**
  * One failure an outage report told a session of (`inboundUnavailable`): its kind, and `why`, the
  * error's message (`messageFor`). For a refusal, `why` is the listener's own message, which
- * carries its machine-readable reason.
+ * carries its machine-readable reason. For a registration put off (`deferred`), it names the wait
+ * the listener gave too, where it gave one (`EnvoyApiError.retryAfterSeconds`): the listener's
+ * message points at its `Retry-After` and does not say it.
  */
 export interface InboundOutage {
   readonly kind: InboundOutageKind;
   readonly why: string;
 }
 
-/** How much each kind of outage keeps from the session (`InboundOutageKind`): more at 1 than 0. */
+/**
+ * The refusals by which a listener puts a registration off and changes nothing of the session
+ * (`deferred`), each by its status and its reason (`EnvoyApiError`, `ErrorWireSchema.reason`):
+ * an edge listener's 429 `agent_token_rate_limited` and 503 `agent_tokens_at_bound`
+ * (`listenerwire.EdgeReasonAgentTokenRateLimited` and `EdgeReasonAgentTokensAtBound`), which its
+ * gate answers before it asks Dispatch about the token or forwards the request, and a shared
+ * listener's 503 `first_registration_in_flight`
+ * (`listenerwire.EdgeReasonFirstRegistrationInFlight`), which it answers before it changes
+ * anything of the session.
+ */
+const DEFERRALS: readonly { readonly status: number; readonly reason: string }[] = [
+  { status: 429, reason: "agent_token_rate_limited" },
+  { status: 503, reason: "agent_tokens_at_bound" },
+  { status: 503, reason: "first_registration_in_flight" },
+];
+
+/** The kind of a registration the listener refused or that failed (`InboundOutageKind`). */
+function refusalKind(error: unknown): InboundOutageKind {
+  if (isBusUnanswered(error)) return "unrecorded";
+  if (
+    error instanceof EnvoyApiError &&
+    DEFERRALS.some(
+      ({ status, reason }) => error.details.status === status && error.reason === reason
+    )
+  ) {
+    return "deferred";
+  }
+  return "refused";
+}
+
+/**
+ * `InboundOutage.why` of `error`, told as an outage of `kind`: the error's message, and for a
+ * registration put off, the wait the listener gave, where it gave one.
+ */
+function outageWhy(kind: InboundOutageKind, error: unknown): string {
+  const message = messageFor(error);
+  if (kind !== "deferred" || !(error instanceof EnvoyApiError)) return message;
+  const wait = error.retryAfterSeconds;
+  return wait === undefined ? message : `${message} (the listener names a wait of ${wait} s)`;
+}
+
+/** How much each kind of outage keeps from the session (`InboundOutageKind`): more at 2 than 0. */
 const OUTAGE_DEPTH: Record<InboundOutageKind, number> = {
   unrecorded: 0,
-  refused: 1,
-  no_relay: 1,
+  deferred: 1,
+  refused: 2,
+  no_relay: 2,
 };
 
 /** The words of a session that has no consumer: a refusal's, and a missing relay subject's. */
@@ -66,6 +129,11 @@ const UNAVAILABLE_NOTICES: Record<
     notice: "Envoy inbound unavailable",
     detail:
       "This session's registration is not recorded for certain: the listener's message bus did not answer in time, so the listener may or may not have recorded it. Envoy messages may still reach the session, but nothing confirms it until a registration is accepted. Everything else works, and the session registers again at every heartbeat.",
+  },
+  deferred: {
+    notice: "Envoy registration deferred",
+    detail:
+      "The listener put this session's registration off and changed nothing of the session. A durable consumer the session already has keeps delivering what its last accepted registration follows, and a topic the session followed since then is followed once a registration is accepted. A session that has no consumer yet gets one with its first accepted registration. Everything else works, and the session registers again at every heartbeat.",
   },
   refused: NO_CONSUMER_NOTICE,
   no_relay: NO_CONSUMER_NOTICE,
@@ -87,6 +155,11 @@ const RESTORED_NOTICES: Record<
     notice: "Envoy inbound restored",
     detail:
       "The listener recorded a registration of this session. A message the stream stored that has not reached the session arrives now.",
+  },
+  deferred: {
+    notice: "Envoy registration accepted",
+    detail:
+      "The listener accepted a registration of this session after it put one off. The session has a durable consumer now, and it follows every topic the session follows.",
   },
   refused: RECEIVES_AGAIN_NOTICE,
   no_relay: RECEIVES_AGAIN_NOTICE,
@@ -147,10 +220,11 @@ export interface InboundUnavailable {
   /**
    * A registration was refused or failed: its kind is read from `error` (`InboundOutageKind`),
    * and the session is told at once, through the host's `tell`, unless this outage already told
-   * it. A registration the listener answered with the bus-outage 503 (`unrecorded`) is held
-   * instead, as the start race is: the first such refusal since the last accepted registration
-   * starts the bound, and only one at or after its end tells the session. A refusal that lets
-   * less reach the session than the told outage is told once more.
+   * it. A registration the listener put off (`deferred`) is told at once too, as one put off. A
+   * registration the listener answered with the bus-outage 503 (`unrecorded`) is held instead, as
+   * the start race is: the first such refusal since the last accepted registration starts the
+   * bound, and only one at or after its end tells the session. A refusal that lets less reach the
+   * session than the told outage is told once more.
    */
   refused(error: unknown): void;
   /**
@@ -212,8 +286,9 @@ export interface InboundUnavailableOptions {
  * it is not recorded for certain, the session's consumer may still deliver, and the next
  * heartbeat's registration is usually accepted, so the first such refusal since the last
  * accepted registration starts the bound and an accepted registration inside it ends the hold
- * with nothing said. Any other refusal is told at once, as is an outage with no relay subject
- * after the first accepted registration.
+ * with nothing said. A registration the listener put off is told at once, as one that changed
+ * nothing of the session, so a consumer it already has goes on delivering. Any other refusal is
+ * told at once, as is an outage with no relay subject after the first accepted registration.
  *
  * Each outage is told once, with one exception: a failure that lets less reach the session than
  * the told one is told once more (`InboundOutageKind`), and `restored` takes that later outage. A
@@ -238,7 +313,7 @@ export function inboundUnavailable(
   const say = (kind: InboundOutageKind, error: unknown) => {
     if (stopping()) return;
     if (told !== undefined && OUTAGE_DEPTH[kind] <= OUTAGE_DEPTH[told.kind]) return;
-    told = { kind, why: messageFor(error) };
+    told = { kind, why: outageWhy(kind, error) };
     tell(told);
   };
   return {
@@ -255,14 +330,13 @@ export function inboundUnavailable(
       say("no_relay", error);
     },
     refused(error) {
-      if (isBusUnanswered(error)) {
+      const kind = refusalKind(error);
+      if (kind === "unrecorded") {
         const at = now();
         unansweredSince ??= at;
         if (at < unansweredSince + firstOpenBoundMs) return;
-        say("unrecorded", error);
-        return;
       }
-      say("refused", error);
+      say(kind, error);
     },
     accepted() {
       everAccepted = true;

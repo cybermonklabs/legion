@@ -25,6 +25,12 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
     pane: (why) =>
       `envoy: this session's registration is not recorded for certain (${why}), and the session registers again at every heartbeat`,
   },
+  deferred: {
+    log: (why) =>
+      `envoy: the listener put this session's registration off and changed nothing: ${why}`,
+    pane: (why) =>
+      `envoy: the listener put this session's registration off (${why}) and changed nothing: a consumer the session already has keeps delivering, and the session registers again at every heartbeat`,
+  },
   refused: RECEIVES_NOTHING,
   no_relay: RECEIVES_NOTHING,
 };
@@ -50,6 +56,10 @@ export const INBOUND_RESTORED_LINES: Record<InboundOutageKind, RestoredLines> = 
   unrecorded: {
     log: "envoy: the listener recorded a registration of this session",
     pane: "envoy: the listener recorded a registration of this session",
+  },
+  deferred: {
+    log: "envoy: the listener accepted a registration of this session after it put one off",
+    pane: "envoy: the listener accepted a registration of this session after it put one off",
   },
   refused: RECEIVES_AGAIN,
   no_relay: RECEIVES_AGAIN,

@@ -4690,17 +4690,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     await registrationState.deregister(id, endsAt === undefined ? undefined : endsAt - Date.now());
   };
 
-  // Said once per outage: the listener refused this session's registration or may not have
-  // recorded it, or the session holds no relay subject. The session still runs, and the heartbeat
-  // registers again every tick until one is accepted. The outage's kind (`InboundOutageKind`,
-  // which says what each kind means for what reaches the session) picks the log line and the pane
-  // note (`INBOUND_UNAVAILABLE_LINES`), and `inboundUnavailableNoticeText` words the notice for
-  // every host. A first relay open still being tried at the start, or a run of bus-outage 503s,
-  // is told only once `INBOUND_FIRST_OPEN_BOUND_MS` has passed. The log does not wait for the
-  // start race: the first registration that found no relay subject is logged at once, at warn
-  // (`held`). That line says only what the registration found, and why, and makes no claim about
-  // what the session receives. The notice, its card, its pane note and the warning that the
-  // session receives nothing wait for the bound.
+  // Said once per outage: the listener refused this session's registration, put it off or may not
+  // have recorded it, or the session holds no relay subject. The session still runs, and the
+  // heartbeat registers again every tick until one is accepted. The outage's kind
+  // (`InboundOutageKind`, which says what each kind means for what reaches the session) picks the
+  // log line and the pane note (`INBOUND_UNAVAILABLE_LINES`), and `inboundUnavailableNoticeText`
+  // words the notice for every host. A first relay open still being tried at the start, or a run
+  // of bus-outage 503s, is told only once `INBOUND_FIRST_OPEN_BOUND_MS` has passed. The log does
+  // not wait for the start race: the first registration that found no relay subject is logged at
+  // once, at warn (`held`). That line says only what the registration found, and why, and makes no
+  // claim about what the session receives. The notice, its card, its pane note and the warning
+  // that the session receives nothing wait for the bound.
   // An accepted registration after a told outage tells the session once, by the same path, worded
   // for the kind of the last outage it was told (`INBOUND_RESTORED_LINES`). A session whose stop
   // has begun is told neither (`stopping`): the stop closed the relay on purpose, and the record
@@ -4824,12 +4824,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ...(place === undefined ? {} : { place }),
         }),
       // A registration the listener refused, for any of the reasons `ErrorWireSchema.reason`
-      // lists, leaves the session with no consumer at all: the session is told once, at once, and
-      // the heartbeat asks again. A registration the bus-outage 503 answered (`isBusUnanswered`)
-      // is not recorded for certain, but its consumer may still deliver. That failure is held
-      // for the bound first (`INBOUND_FIRST_OPEN_BOUND_MS`): the session is told once only when
-      // such a failure comes at or after the bound's end, and an accepted registration inside
-      // the bound ends the hold with nothing said.
+      // lists but the three that put it off, leaves the session with no consumer at all: the
+      // session is told once, at once, and the heartbeat asks again. A registration the listener
+      // put off (`deferred`: the edge's 429 `agent_token_rate_limited` or 503
+      // `agent_tokens_at_bound`, or a shared listener's 503 `first_registration_in_flight`)
+      // changed nothing, so a consumer the session already has goes on delivering: it is told
+      // once, at once, as a registration put off, and the heartbeat asks again. A registration the
+      // bus-outage 503 answered (`isBusUnanswered`) is not recorded for certain, but its consumer
+      // may still deliver. That failure is held for the bound first
+      // (`INBOUND_FIRST_OPEN_BOUND_MS`): the session is told once only when such a failure comes
+      // at or after the bound's end, and an accepted registration inside the bound ends the hold
+      // with nothing said.
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
       },

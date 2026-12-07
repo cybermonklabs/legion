@@ -432,6 +432,13 @@ describe("one registration", () => {
     ]);
   });
 
+  /** What a session is told of a registration the listener put off (`deferred`), and of the
+   *  accepted registration after it. */
+  const DEFERRED =
+    "The listener put this session's registration off and changed nothing of the session. A durable consumer the session already has keeps delivering what its last accepted registration follows, and a topic the session followed since then is followed once a registration is accepted. A session that has no consumer yet gets one with its first accepted registration. Everything else works, and the session registers again at every heartbeat.";
+  const DEFERRED_ACCEPTED =
+    "The listener accepted a registration of this session after it put one off. The session has a durable consumer now, and it follows every topic the session follows.";
+
   // Every kind words its notice and its restored notice in words of its own, and a refusal and a
   // lost relay subject in the same words: the session receives nothing, then receives again.
   test("each kind of outage is told, and its end told, in exactly its own words", () => {
@@ -451,6 +458,13 @@ describe("one registration", () => {
         error: "the why of unrecorded",
         detail:
           "This session's registration is not recorded for certain: the listener's message bus did not answer in time, so the listener may or may not have recorded it. Envoy messages may still reach the session, but nothing confirms it until a registration is accepted. Everything else works, and the session registers again at every heartbeat.",
+      })
+    );
+    expect(unavailable("deferred")).toBe(
+      envoyNoticeText({
+        notice: "Envoy registration deferred",
+        error: "the why of deferred",
+        detail: DEFERRED,
       })
     );
     expect(unavailable("refused")).toBe(
@@ -474,6 +488,9 @@ describe("one registration", () => {
         detail:
           "The listener recorded a registration of this session. A message the stream stored that has not reached the session arrives now.",
       })
+    );
+    expect(inboundRestoredNoticeText("deferred")).toBe(
+      envoyNoticeText({ notice: "Envoy registration accepted", detail: DEFERRED_ACCEPTED })
     );
     expect(inboundRestoredNoticeText("refused")).toBe(receivesAgain);
     expect(inboundRestoredNoticeText("no_relay")).toBe(receivesAgain);
@@ -627,23 +644,89 @@ describe("one registration", () => {
     ]);
   });
 
+  /** The listener's refusal of a registration, with this status and body, and the Retry-After
+   *  header it answered with, where it gave one. */
+  const listenerRefusal = (status: number, body: Record<string, string>, retryAfter?: string) =>
+    new EnvoyApiError({
+      method: "POST",
+      url: "http://listener/v1/interests/subscribe",
+      status,
+      responseBody: JSON.stringify(body),
+      retryAfter,
+    });
+
+  /**
+   * The three refusals by which a listener puts a registration off and changes nothing of the
+   * session, each with the listener's own message (`listenerwire`'s `EdgeReason` constants) and a
+   * wait in its Retry-After header, which none of their bodies names: the edge's per-token rate
+   * limit, the edge's bound of token buckets, and a second registration of a session whose first
+   * registration with the same token is still in flight.
+   */
+  const DEFERRALS = [
+    {
+      status: 429,
+      reason: "agent_token_rate_limited",
+      error: "too many requests with this agent token; try again after the wait Retry-After names",
+      retryAfter: 2,
+    },
+    {
+      status: 503,
+      reason: "agent_tokens_at_bound",
+      error:
+        "the edge is counting the requests of as many agent tokens as it holds; try again after the wait Retry-After names",
+      retryAfter: 7,
+    },
+    {
+      status: 503,
+      reason: "first_registration_in_flight",
+      error:
+        "this session's first registration with this agent token has not been answered yet; register again once it has",
+      retryAfter: 1,
+    },
+  ] as const;
+
+  /**
+   * The refusal of `deferral`, as the listener answers it, and the why a session is told of it:
+   * the listener's message, and the wait its Retry-After names.
+   */
+  const deferredBy = (deferral: (typeof DEFERRALS)[number]) => ({
+    refusal: () =>
+      listenerRefusal(
+        deferral.status,
+        { error: deferral.error, reason: deferral.reason },
+        String(deferral.retryAfter)
+      ),
+    why: `${deferral.error} (reason: ${deferral.reason}) (the listener names a wait of ${deferral.retryAfter} s)`,
+  });
+
   // The kind of a refusal is read from its typed error once: the bus-outage 503 is a 503 whose
-  // error begins with the prefix (`isBusUnanswered`), and every other failure is a refusal. A
-  // registration with no relay subject is a kind of its own.
+  // error begins with the prefix (`isBusUnanswered`), a refusal that puts the registration off is
+  // one whose status and reason are those of one of the three deferrals, and every other failure
+  // is a refusal. A registration with no relay subject is a kind of its own.
   test("each refusal is sorted into its kind by its error, and a registration with no relay subject into its own", () => {
-    const answer = (status: number, body: Record<string, string>) =>
-      new EnvoyApiError({
-        method: "POST",
-        url: "http://listener/v1/interests/subscribe",
-        status,
-        responseBody: JSON.stringify(body),
-      });
     const rows: [unknown, InboundOutageKind][] = [
       [unrecorded(), "unrecorded"],
+      ...DEFERRALS.map((deferral): [unknown, InboundOutageKind] => [
+        deferredBy(deferral).refusal(),
+        "deferred",
+      ]),
       [noGrant(), "refused"],
-      [answer(503, { error: "the consumer failed", reason: "consumer_error" }), "refused"],
-      [answer(403, { error: "bound to another session", reason: "session_not_bound" }), "refused"],
-      [answer(503, { error: `listener: ${BUS_UNANSWERED_PREFIX}` }), "refused"],
+      [listenerRefusal(503, { error: "the consumer failed", reason: "consumer_error" }), "refused"],
+      [
+        listenerRefusal(403, { error: "bound to another session", reason: "session_not_bound" }),
+        "refused",
+      ],
+      [
+        listenerRefusal(429, { error: "the person holds 16", reason: "edge_sessions_at_bound" }),
+        "refused",
+      ],
+      // A deferral's reason under a status it never comes with is no deferral: the status is read
+      // with the reason.
+      [
+        listenerRefusal(503, { error: "too many requests", reason: "agent_token_rate_limited" }),
+        "refused",
+      ],
+      [listenerRefusal(503, { error: `listener: ${BUS_UNANSWERED_PREFIX}` }), "refused"],
       [new Error("no_grant"), "refused"],
     ];
     for (const [error, kind] of rows) {
@@ -688,5 +771,159 @@ describe("one registration", () => {
       });
       expect(report.notices[0]).toContain("so it receives none");
     }
+  });
+
+  // The listener puts a registration off, and changes nothing of the session, when the edge's
+  // gate refuses its request for the rate of the session's agent token or for the edge's bound of
+  // token buckets, or when the session's first registration with the same token is still in
+  // flight. A session that already has a consumer keeps it and goes on receiving, so a heartbeat
+  // put off is told once, at once, as a registration put off, and never as a session that has no
+  // consumer; the accepted registration after it says that the session has a consumer of every
+  // topic it follows, and never that it receives again.
+  for (const deferral of DEFERRALS) {
+    test(`a registered session whose heartbeat is refused ${deferral.status} ${deferral.reason} is told once that its registration was put off, and never that it has no consumer`, async () => {
+      const report = reportWording();
+      const { refusal, why } = deferredBy(deferral);
+
+      await report.register(() => Promise.resolve("registered"));
+      report.at(90_000);
+      await report.register(() => Promise.reject(refusal()));
+      // The next heartbeat put off too tells nothing more.
+      report.at(120_000);
+      await report.register(() => Promise.reject(refusal()));
+      report.at(210_000);
+      await report.register(() => Promise.resolve("registered"));
+
+      expect(report.kinds).toEqual(["deferred", "deferred"]);
+      expect(report.notices).toEqual([
+        envoyNoticeText({ notice: "Envoy registration deferred", error: why, detail: DEFERRED }),
+        envoyNoticeText({ notice: "Envoy registration accepted", detail: DEFERRED_ACCEPTED }),
+      ]);
+      // The refusal rows below find these words in the notices of a session left no consumer.
+      for (const notice of report.notices) {
+        expect(notice).not.toContain("no durable consumer");
+        expect(notice).not.toMatch(/receives (none|nothing|Envoy messages again)/);
+      }
+    });
+
+    test(`a first registration refused ${deferral.status} ${deferral.reason} is told at once that it was put off, and the accepted one after it that the session has a consumer`, async () => {
+      const report = reportWording();
+      const { refusal, why } = deferredBy(deferral);
+
+      await report.register(() => Promise.reject(refusal()));
+      report.at(15_000);
+      await report.register(() => Promise.resolve("registered"));
+
+      expect(report.kinds).toEqual(["deferred", "deferred"]);
+      expect(report.notices).toEqual([
+        envoyNoticeText({ notice: "Envoy registration deferred", error: why, detail: DEFERRED }),
+        envoyNoticeText({ notice: "Envoy registration accepted", detail: DEFERRED_ACCEPTED }),
+      ]);
+    });
+  }
+
+  // A registration put off whose answer carried no Retry-After, as a hop in the listener's place
+  // can answer, is told in the listener's message alone: no wait is named that the listener did
+  // not give.
+  test("a registration put off with no Retry-After is told without a wait", async () => {
+    const report = reportWording();
+    const [deferral] = DEFERRALS;
+    const refusal = listenerRefusal(deferral.status, {
+      error: deferral.error,
+      reason: deferral.reason,
+    });
+
+    await report.register(() => Promise.reject(refusal));
+
+    expect(report.kinds).toEqual(["deferred"]);
+    expect(report.notices).toEqual([
+      envoyNoticeText({
+        notice: "Envoy registration deferred",
+        error: `${deferral.error} (reason: ${deferral.reason})`,
+        detail: DEFERRED,
+      }),
+    ]);
+  });
+
+  // The control of the rows above: the refusals that leave a session at the edge no consumer, 403
+  // `session_not_bound` (another token or credential registered the session) and 429
+  // `edge_sessions_at_bound` (its person holds the most sessions one person holds at the edge),
+  // are still refusals, told as a session that receives nothing.
+  for (const refused of [
+    {
+      status: 403,
+      reason: "session_not_bound",
+      error:
+        "session ses_a is not one this agent token registered, so a request with this token may not act as it",
+    },
+    {
+      status: 429,
+      reason: "edge_sessions_at_bound",
+      error:
+        "this agent token's person holds 16 live sessions at the edge, the most one person holds; end one, or wait for one to stop registering, and register again",
+    },
+  ] as const) {
+    test(`a registered session whose heartbeat is refused ${refused.status} ${refused.reason} is told that it has no consumer`, async () => {
+      const report = reportWording();
+      const refusal = listenerRefusal(refused.status, {
+        error: refused.error,
+        reason: refused.reason,
+      });
+
+      await report.register(() => Promise.resolve("registered"));
+      report.at(90_000);
+      await report.register(() => Promise.reject(refusal));
+
+      expect(report.kinds).toEqual(["refused"]);
+      expect(report.notices).toEqual([
+        envoyNoticeText({
+          notice: "Envoy inbound unavailable",
+          error: `${refused.error} (reason: ${refused.reason})`,
+          detail:
+            "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again at every heartbeat; what the stream stored meanwhile arrives once a registration is accepted.",
+        }),
+      ]);
+    });
+  }
+
+  // How much a deferral keeps from the session sits between the other kinds (`OUTAGE_DEPTH`): a
+  // bus-outage 503 leaves everything possibly reaching the session, a deferral keeps from it a
+  // topic followed since the last accepted registration (and everything, where it has no consumer
+  // yet), and a refusal or a lost relay subject keeps everything. So a deferral after a told
+  // bus-outage 503 is told, a refusal after a told deferral is told, and neither a deferral after a
+  // told refusal nor a bus-outage 503 after a told deferral tells anything; each restored notice is
+  // worded for the last outage told.
+  test("a deferral is told after a told bus-outage 503 and not after a told refusal, and a refusal is told after a told deferral and a bus-outage 503 is not", () => {
+    const report = reportWording();
+    const { refusal } = deferredBy(DEFERRALS[0]);
+
+    report.outage.accepted();
+    report.at(1_000);
+    report.outage.refused(unrecorded());
+    report.at(1_000 + BOUND);
+    report.outage.refused(unrecorded());
+    report.outage.refused(refusal());
+    report.outage.refused(
+      listenerRefusal(403, { error: "bound to another session", reason: "session_not_bound" })
+    );
+    report.outage.refused(refusal());
+    report.at(2_000 + BOUND);
+    report.outage.accepted();
+
+    report.at(3_000 + BOUND);
+    report.outage.refused(refusal());
+    report.outage.refused(unrecorded());
+    report.at(3_000 + 2 * BOUND);
+    report.outage.refused(unrecorded());
+    report.outage.accepted();
+
+    expect(report.kinds).toEqual([
+      "unrecorded",
+      "deferred",
+      "refused",
+      "refused",
+      "deferred",
+      "deferred",
+    ]);
   });
 });

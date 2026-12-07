@@ -230,11 +230,18 @@ describe("one registration", () => {
     // The refusals a listener answers a registration that are not a topic refusal: 403
     // `session_not_bound` (another token or an in-house credential registered the session), even
     // where its body names topics, and 503 `consumer_error` (it could give the session no
-    // consumer). And a topic refusal that names no topic. None drops a topic or sends again.
+    // consumer). And a topic refusal that names no topic. And the three that put a registration
+    // off with nothing changed, each with Retry-After: the edge's 429 `agent_token_rate_limited`
+    // and 503 `agent_tokens_at_bound`, and 503 `first_registration_in_flight`. None drops a topic
+    // or sends again, and each fails the registration with the listener's own refusal, whose
+    // message is what the session is told (`inbound-outage.test.ts` holds the kind of each).
     for (const [status, body] of [
       [403, { error: "bound to another session", reason: "session_not_bound", refused: [TEAM] }],
       [503, { error: "the consumer failed", reason: "consumer_error" }],
       [403, { error: "no project", reason: "topic_not_in_project" }],
+      [429, { error: "too many requests", reason: "agent_token_rate_limited" }],
+      [503, { error: "as many tokens as the edge holds", reason: "agent_tokens_at_bound" }],
+      [503, { error: "the first is in flight", reason: "first_registration_in_flight" }],
     ] as const) {
       const told: string[] = [];
       const dropped: (readonly string[])[] = [];

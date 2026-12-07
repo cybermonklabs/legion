@@ -12,7 +12,14 @@ body: |-
   listener serves the session no GitHub topic. A 503 `repositories_unknown`, which no listener
   sends, is told as Envoy inbound unavailable: the card "Envoy GitHub topics withheld", its pane
   note and its log line are gone, and so is the card "Envoy GitHub topics followed again". A 403
-  `repository_not_in_project` no longer drops a topic.
+  `repository_not_in_project` no longer drops a topic. A registration the listener puts off with
+  nothing changed (an edge listener's 429 `agent_token_rate_limited` or 503
+  `agent_tokens_at_bound`, or a shared listener's 503 `first_registration_in_flight`) is now told
+  once in the card "Envoy registration deferred", its pane note and its warning
+  `envoy: the listener put this session's registration off and changed nothing: <why>`, which say
+  that a consumer the session already has keeps delivering and name the wait the listener's
+  `Retry-After` gives, where they said that the session received nothing, and the accepted
+  registration after it in the card "Envoy registration accepted".
 time: 2026-12-07T01:32:41Z
 custom:
   Issue: pr7720
