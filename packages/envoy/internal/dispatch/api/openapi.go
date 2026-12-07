@@ -994,7 +994,7 @@ var callerCodes = []apicode.Code{
 //   - every route: the query decoder's (QUERY_KEY_UNKNOWN, INVALID_QUERY, and INVALID_LIMIT and
 //     INVALID_OFFSET where the query pages), the parameter check's (NUL_CHARACTER, INVALID_UTF8,
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
-//   - a route outside the read class: READ_ONLY_TOKEN; a read that holds no history
+//   - a read that holds no history
 //     (asOfNoHistory), which refuses a token that carries a cut: AS_OF_TOKEN_NOT_SERVED; a read
 //     that answers at a cut (asOfAnswers): the as_of gate's INVALID_AS_OF and the cut's
 //     AS_OF_NOT_SERVED (refuseCutElements, and a handler's refusal of what the records at the

@@ -122,7 +122,7 @@ type readEntry struct {
 
 // unset reports whether entry states nothing, as the read class of a route that is not a GET.
 func (entry readEntry) unset() bool {
-	return entry.Writes == readWritesUnset && entry.WriteNote == "" && entry.AsOf == asOfUnset && entry.AtACut == "" && entry.Refuses == nil
+	return entry.Writes == readWritesUnset && !entry.RefuseReadOnly && entry.WriteNote == "" && entry.AsOf == asOfUnset && entry.AtACut == "" && entry.Refuses == nil
 }
 
 // docsCompactionNote is the WriteNote of every read that reads a document's live text through

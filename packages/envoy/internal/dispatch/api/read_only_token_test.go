@@ -589,8 +589,8 @@ func plantedRefusal(t *testing.T, changes ...routeChange) string {
 // for what it writes, and a route that is not a GET stating one would open a write to a credential
 // minted only to read, so Register refuses a table holding either, naming the route: a GET route
 // stating nothing, one whose Writes is no class, a GET that writes stating no WriteNote, and a
-// write stating a class. With all four at once, the one refusal names every one of them. It
-// replaces the package's declarations for its length, so it is not parallel.
+// write stating a class or only a read-only refusal. With all cases at once, the refusal names
+// each route. It replaces the package's declarations for its length, so it is not parallel.
 //
 // There is no "a class naming no route" case, which the map beside the table needed: a class is a
 // field of the route's own declaration.
@@ -605,6 +605,7 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 		unknown   = "GET /api/v1/limits"
 		unnoted   = "GET /api/v1/going/requests/{id}/stream"
 		write     = "POST /api/v1/issues/{key}/comments"
+		flagged   = "PATCH /api/v1/comments/{id}"
 	)
 	changes := []struct {
 		why string
@@ -614,6 +615,7 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 		{"a class that is no class", routeChange{unknown, func(route *routeDecl) { route.Read.Writes = readWrites(99) }}},
 		{"a GET that writes with no WriteNote", routeChange{unnoted, func(route *routeDecl) { route.Read.WriteNote = "" }}},
 		{"a write stating a class", routeChange{write, func(route *routeDecl) { route.Read = readEntry{Writes: readWritesNothing} }}},
+		{"a write stating only a read-only refusal", routeChange{flagged, func(route *routeDecl) { route.Read = readEntry{RefuseReadOnly: true} }}},
 	}
 	refused := func(t *testing.T, refusal, route string) {
 		t.Helper()
@@ -626,7 +628,7 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 		all = append(all, change.routeChange)
 		t.Run(change.why, func(t *testing.T) { refused(t, plantedRefusal(t, change.routeChange), change.route) })
 	}
-	t.Run("all four at once", func(t *testing.T) {
+	t.Run("all invalid declarations at once", func(t *testing.T) {
 		refusal := plantedRefusal(t, all...)
 		for _, change := range all {
 			refused(t, refusal, change.route)
