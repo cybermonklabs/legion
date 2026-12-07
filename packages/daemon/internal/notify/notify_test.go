@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
+
+	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 )
 
 // The state topic is the subject the contract builds for a project token (legionStateSubject,
@@ -462,6 +464,30 @@ func TestHTTPPublisherTellsTheConfirmedSendAnswersApart(t *testing.T) {
 			}
 			if want := (ErrRefused{Status: tc.status, Code: tc.code}); final && refusal != want {
 				t.Fatalf("FinalRefusal(%v) names %+v, want %+v: the status of the answer and the code its body names", err, refusal, want)
+			}
+		})
+	}
+	for _, id := range []string{"409-stream-refused", "503-keep-failed", "503-keep-failed-maybe-stored"} {
+		t.Run("captured_"+id, func(t *testing.T) {
+			fixture, body, err := publishfixture.Read(capturedAnswersDir, id)
+			if err != nil {
+				t.Fatalf("read captured %s: %v; from a clean committed checkout in a builds Job run: CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT=\"$TMPDIR/publish-answers\" bash packages/daemon/internal/notify/testdata/publish/capture.sh HEAD 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored; copy its JSON files into packages/daemon/internal/notify/testdata/publish/", id, err)
+			}
+			for _, problem := range capturedFixtureProblems(capturedAnswersDir, id) {
+				t.Error(problem)
+			}
+			holder, _, err := publishCaptured(t, fixture, body)
+			if err == nil || holder != "" {
+				t.Fatalf("captured %s answered holder %q, error %v, want no holder and the listener's refusal", id, holder, err)
+			}
+			refusal, final := FinalRefusal(err)
+			var streamRefused ErrStreamRefused
+			if id == "409-stream-refused" {
+				if !errors.As(err, &streamRefused) || !final || refusal.Status != 409 || refusal.Code != listenerwire.CodeStreamRefused {
+					t.Fatalf("captured %s: error %v, final %+v/%t, want ErrStreamRefused and final 409 stream_refused", id, err, refusal, final)
+				}
+			} else if errors.As(err, &streamRefused) || final || errors.Is(err, ErrNoHolder) || errors.Is(err, ErrHolderUnresponsive) {
+				t.Fatalf("captured %s: error %v, final %+v/%t, want a retryable keep failure, not a final refusal or a no-holder wait", id, err, refusal, final)
 			}
 		})
 	}

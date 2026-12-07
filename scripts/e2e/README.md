@@ -318,6 +318,27 @@ Each item below names a script, then what it proves.
   The legacy log prints the Go verdict and HTTP replies.
   A build failure, skip or missing verdict cannot pass.
 
+- `role-publishers-retry.sh`
+
+  Runs the daemon's ten role-message flows over nine outbox kinds, the stall teller and the phase reminder against this checkout's listener and a three-server JetStream cluster.
+  The conflict notice is a separate `role_message` flow; `conflict_confirm` publishes no message.
+  Rows a to e cover a stalled NATS publish and recovery under one key, a sealed stream's `409 stream_refused`, each reachable final 4xx, sender-rate refusals, and each no-live-holder state.
+  Request faults and NATS state changes make the real listener write the answers; the HTTP gateway records and forwards them without replacing them.
+  The daemon has no source session and is not sender-rate limited.
+  The teller and reminder name their source session and receive `202 kept`, not 404, for an unheld role; the role's next holder receives each kept notice once through its durable consumer.
+  B2, B3, B4 and B5 run by name beside these live rows for the older-listener 404 contract.
+
+  Run `bash scripts/e2e/role-publishers-retry.sh` in a builds Job with a PostgreSQL 18 pgvector sidecar, never in an issue pod.
+  Set `LEGION_TEST_PG_DSN` to that loopback test server, with permission to create and drop databases, and `TMPDIR` to the Job's scratch volume.
+  Needs `go`, `bun`, `curl`, `jq`, `flock`, `python3` with libpq, GNU coreutils, and download access for the Go and Bun dependencies.
+  The script builds the listener and e2e Go driver from the checkout and installs the checkout's pinned `nats-server`; `ROLE_PUBLISH_NATS_BIN` may name an already built copy.
+  All three NATS client, monitoring and route ports, the fault proxy, the control service and both listener HTTP sockets are kernel-chosen ports bound on loopback.
+  No Docker, model credential, shared NATS server or live sessions database is used.
+  `ROLE_PUBLISH_WORK` may name the run's scratch directory and `ROLE_PUBLISH_GO_LOCK` its compile lock.
+  Every Go compile takes that lock with `GOGC=20`, `GOMAXPROCS=2`, `-p 1`, `-gcflags='all=-N -l -dwarf=false'` and `-ldflags='-w -s'`.
+  The script retains evidence under `ROLE_PUBLISH_WORK/evidence`, preserves every test command's exit status, requires each named test's verdict and prints one verdict per case and publisher.
+  It exits 0 only when every live row and the four contract tests pass.
+
 - `verification-results.sh`
 
   a recorded check result says where its commit stands against the commits and branches its check compares with, and the head it is compared with moves with the pull-request events Dispatch takes off the bus, driven over HTTP through the real `envoy-dispatch` against a loopback PostgreSQL the caller names, a NATS of the run's own and the e2e harness's fake GitHub:

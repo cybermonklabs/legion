@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 )
 
-// publishCaptured publishes, through Publish, the topic, message, payload and dedupe key of the
+// publishCaptured publishes, through Publish or PublishKept according to keep, the topic, message, payload and dedupe key of the
 // request fixture saved (sent, its bytes as publishfixture.Read gives them), to a stand-in
 // listener that answers with the answer fixture captured: its status, its headers but
 // Content-Length, and its body. It answers what Publish answered and the body of the one request
@@ -29,6 +29,7 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 		Message   string `json:"message"`
 		Payload   string `json:"payload"`
 		DedupeKey string `json:"dedupe_key"`
+		Keep      bool   `json:"keep"`
 	}
 	if err := json.Unmarshal(sent, &request); err != nil {
 		t.Fatalf("decode the request %s saved: %v", fixture.Answer, err)
@@ -54,8 +55,17 @@ func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) 
 	}))
 	defer server.Close()
 
-	holder, err := New(server.URL, "capture-token").Publish(context.Background(), request.Topic, request.Message,
-		json.RawMessage(request.Payload), request.DedupeKey)
+	publisher := NewWithTransport(server.URL, server.Client().Transport)
+	publisher.token = "capture-token"
+	var holder string
+	var err error
+	if request.Keep {
+		_, err = publisher.PublishKept(context.Background(), request.Topic, request.Message,
+			json.RawMessage(request.Payload), request.DedupeKey)
+	} else {
+		holder, err = publisher.Publish(context.Background(), request.Topic, request.Message,
+			json.RawMessage(request.Payload), request.DedupeKey)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(bodies) != 1 {
@@ -131,6 +141,8 @@ const (
 	readNotDelivered
 	// readMessageRefused is ErrMessageRefused with the answer's status: retried.
 	readMessageRefused
+	// readStreamRefused is ErrStreamRefused, a final 409 rather than an outage.
+	readStreamRefused
 	// readRetried is a plain error: retried on the row's backoff under the same dedupe key.
 	readRetried
 )
@@ -194,6 +206,7 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 			var refused ErrRefusedByHolder
 			var notDelivered ErrNotDelivered
 			var messageRefused ErrMessageRefused
+			var streamRefused ErrStreamRefused
 			switch reading {
 			case readNoHolder:
 				if !errors.Is(err, ErrNoHolder) || errors.Is(err, ErrHolderUnresponsive) {
@@ -222,6 +235,13 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 			case readMessageRefused:
 				if !errors.As(err, &messageRefused) || messageRefused.Status != fixture.Response.Status {
 					t.Fatalf("Publish answered %v, want ErrMessageRefused of %d", err, fixture.Response.Status)
+				}
+			case readStreamRefused:
+				if !errors.As(err, &streamRefused) {
+					t.Fatalf("Publish answered %v, want ErrStreamRefused", err)
+				}
+				if refusal, final := FinalRefusal(err); !final || refusal.Status != 409 || refusal.Code != "stream_refused" {
+					t.Fatalf("FinalRefusal(%v) = %+v, %t, want 409 stream_refused", err, refusal, final)
 				}
 			case readRetried:
 				if errors.As(err, &notDelivered) || errors.As(err, &messageRefused) {

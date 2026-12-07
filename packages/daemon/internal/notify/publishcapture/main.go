@@ -1,5 +1,5 @@
 // Command publishcapture makes one publish of an owner-step notice to an Envoy listener through
-// notify.HTTPPublisher.Publish, the daemon's own client at the commit this program is built at, and
+// notify.HTTPPublisher.Publish (PublishKept with -keep), the daemon's own client, and
 // saves the listener's answer beside the request that publish sent, as one fixture of the publish
 // route's answers, which publishfixture.Write writes in the one format publishfixture.Read reads
 // (../testdata/publish/README.md says the layout, ../testdata/publish/capture.sh, which builds and
@@ -55,6 +55,7 @@ func main() {
 		row            = flag.Int64("row", 1, "the outbox row the notice is, whose key is the publish's dedupe key")
 		taskBytes      = flag.Int("task-bytes", 0, "pad the notice's task to this many bytes (0 keeps it as it is)")
 		deliveryMode   = flag.String("delivery-mode", "", "add a top-level delivery.mode to the payload")
+		keep           = flag.Bool("keep", false, "publish through PublishKept, asking the listener to keep the notice")
 		listenerCommit = flag.String("listener-commit", "", "the commit of the listener that answers")
 		baseCommit     = flag.String("base-commit", "", "the commit this program and its Publish are built at")
 		command        = flag.String("command", "", "the capture.sh command that made the fixture")
@@ -87,7 +88,13 @@ func main() {
 	}
 	seen := &recorder{next: http.DefaultTransport, host: *host}
 	http.DefaultTransport = seen
-	_, publishErr := notify.New(*listener, token).Publish(context.Background(), topic, message, payload, key)
+	publisher := notify.New(*listener, token)
+	var publishErr error
+	if *keep {
+		_, publishErr = publisher.PublishKept(context.Background(), topic, message, payload, key)
+	} else {
+		_, publishErr = publisher.Publish(context.Background(), topic, message, payload, key)
+	}
 	exchanged, err := seen.one()
 	if err != nil {
 		fail(fmt.Errorf("%s: %w (Publish answered %v)", *answer, err, publishErr))

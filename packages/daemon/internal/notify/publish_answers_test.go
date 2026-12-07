@@ -115,6 +115,14 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 504, fields: map[string]any{"reason": ReasonDeliveryFailed}},
 	"504-receipt-timeout": {listener: capturedReceiptListener, reading: readNotDelivered,
 		status: 504, fields: map[string]any{"reason": ReasonReceiptTimeout}},
+	// These answers are captured from the committed checkout itself (listener == base),
+	// rather than from one of the older releases above.
+	"409-stream-refused": {reading: readStreamRefused,
+		status: 409, fields: map[string]any{"code": "stream_refused"}, errorHas: "invalid operation on sealed stream"},
+	"503-keep-failed": {reading: readRetried,
+		status: 503, retryAfter: "1", fields: map[string]any{"code": nil}, errorHas: "envoy: the message bus refused the message because its stream is full"},
+	"503-keep-failed-maybe-stored": {reading: readRetried,
+		status: 503, retryAfter: "1", fields: map[string]any{"code": "maybe_stored"}},
 }
 
 var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -171,10 +179,14 @@ func capturedFixtureProblems(dir, id string) []string {
 	if fixture.Answer != id {
 		fail("names the answer %q", fixture.Answer)
 	}
-	if fixture.Listener != rule.listener {
-		fail("was captured from the listener at %q, not at %s", fixture.Listener, rule.listener)
+	listener := rule.listener
+	if listener == "" {
+		listener = fixture.Base
 	}
-	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, "capture.sh "+rule.listener) || fixture.Run == "" {
+	if fixture.Listener != listener {
+		fail("was captured from the listener at %q, not at %s", fixture.Listener, listener)
+	}
+	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, "capture.sh "+listener) || fixture.Run == "" {
 		fail("names no capture that made it: base %q, command %q, run %q", fixture.Base, fixture.Command, fixture.Run)
 	}
 	problems = append(problems, capturedRequestProblems(id, fixture.Request, body)...)
@@ -216,7 +228,7 @@ func capturedFixtureProblems(dir, id string) []string {
 
 // capturedRequestProblems is every way the request saved with the fixture of id is not a captured
 // role publish request: POST /v1/messages/publish with the bearer and a JSON body naming a role's
-// topic, keep: false and handoff: false, and no source_session, whose bytes (body, as
+// topic, keep: false (true for the keep-failure fixtures) and handoff: false, and no source_session, whose bytes (body, as
 // publishfixture.Read gives them: the inline body compacted, or the bytes of the gzipped file) are
 // the ones body_sha256 names. A body that body_gzip names is <id>.request.json.gz, and the fixture
 // holds no inline body beside it.
@@ -250,8 +262,9 @@ func capturedRequestProblems(id string, request publishfixture.Request, body []b
 	if !strings.HasPrefix(topic, RoleTopicPrefix) || key == "" || !json.Valid([]byte(payload)) {
 		fail("names topic %q, dedupe_key %q and a payload that is JSON %t", topic, key, json.Valid([]byte(payload)))
 	}
-	if sent["keep"] != false || sent["handoff"] != false {
-		fail("carries keep %v and handoff %v, not false and false", sent["keep"], sent["handoff"])
+	wantKeep := id == "503-keep-failed" || id == "503-keep-failed-maybe-stored"
+	if sent["keep"] != wantKeep || sent["handoff"] != false {
+		fail("carries keep %v and handoff %v, want %t and false", sent["keep"], sent["handoff"], wantKeep)
 	}
 	if _, named := sent["source_session"]; named {
 		fail("names a source_session")

@@ -3,7 +3,7 @@
 Each fixture here is one answer of the Envoy listener's `POST /v1/messages/publish` to a role
 publish request, saved beside the request that drew it. The requests carry
 `Authorization: Bearer`, a role topic (`notifications.role.<token>`), `message`, `payload`,
-`dedupe_key`, `keep: false` and `handoff: false`, and no `source_session`.
+`dedupe_key`, `keep: false` (`true` for the keep-failure fixtures) and `handoff: false`, and no `source_session`.
 
 The fixtures come from live listeners: every answer the listener at
 `1917c68c619e8ead89046ff83011df4e392d5810` gives that request, and the `receipt_timeout` 504 of
@@ -93,6 +93,9 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `503-stored-copy-unreadable-maybe-stored` | A publish stored for holder B and its stored message removed, the role then claimed by holder A, and the listener started again, which keeps no record of the forward to B. The stream is filled to its `ENVOY_STREAM_MAX_BYTES`, and the same key sent: each forward to A fails with no refusal, the stream being full. A second into the send, B's claim record is written back with `nats kv put` (the listener's own claim route refuses a takeover while the stream is full, since it first stores a takeover record there), and the forward to B meets the stream's duplicate verdict, which names the removed copy. |
 | `504-delivery-failed` | A stream at its `ENVOY_STREAM_MAX_BYTES` (1 MiB), filled with `nats pub`: every forward is refused as full until the 4 s window ends. |
 | `504-receipt-timeout` | The listener at `d05a4bb416e`, and a live, self-subscribed holder no process answers for, so no receipt comes. |
+| `409-stream-refused` | This checkout's committed listener, a registered live holder, and `ENVOY_NOTIFICATIONS` sealed through the JetStream update API before the forward. |
+| `503-keep-failed` | This checkout's committed listener with `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, an unclaimed role and a full stream; `PublishKept` asks for a keep and the stream refuses it as full. The answer has no `code`. |
+| `503-keep-failed-maybe-stored` | The same keep setting and `PublishKept`, against the three-server cluster with its followers stopped. The keep went out but its acknowledgement never arrived, so the 503 carries `code: maybe_stored`. A full stream's answered refusal alone cannot prove this unknown outcome. |
 
 `503-stored-copy-unreadable-maybe-stored` is `deliveredHeld`'s stored-copy 503 with
 `code: maybe_stored`, which follows a forward that failed with no refusal
@@ -125,6 +128,21 @@ packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead8904
 packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
 cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/internal/notify/testdata/publish/
 ```
+
+The three answers added for the held role lane are captured from the checkout's own commit.
+Run this from the repository root of a clean, committed checkout in a builds Job:
+
+```sh
+export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT="$(mktemp -d "$TMPDIR/publish-answers.XXXXXX")"
+bash packages/daemon/internal/notify/testdata/publish/capture.sh HEAD 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored
+cp "$CAPTURE_OUT/409-stream-refused.json" "$CAPTURE_OUT/503-keep-failed.json" "$CAPTURE_OUT/503-keep-failed-maybe-stored.json" packages/daemon/internal/notify/testdata/publish/
+```
+
+It writes those three JSON files in `CAPTURE_OUT`; these requests need no separate gzipped body.
+The listener and capture program must come from the same commit for these answers.
+`TestHTTPPublisherTellsTheConfirmedSendAnswersApart` reads them as `captured_409-stream-refused`, `captured_503-keep-failed` and `captured_503-keep-failed-maybe-stored`.
+A missing capture fails the row and prints the capture command; it never skips.
+Without `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, the no-source-session rule answers the kept daemon request 404 before it can reach NATS.
 
 It takes the commit of the listener, and answer ids where it makes only those; with none it makes
 every answer of a listener that confirms a role message before it answers, which is every answer
