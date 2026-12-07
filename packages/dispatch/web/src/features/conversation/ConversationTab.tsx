@@ -6,11 +6,9 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
-  createContext,
   memo,
   type ReactNode,
   useCallback,
-  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -24,7 +22,6 @@ import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
-  Agent,
   Artifact,
   CommentWithTrees,
   MessageDelivery,
@@ -106,7 +103,6 @@ import {
   commentDeliveries,
   focusConversation,
   handoffFields,
-  isUnread,
   listedReplies,
   type MessageConversation,
   matchesFilter,
@@ -137,6 +133,7 @@ import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { CarriedBlockIds } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
+import { TabValuesContext, useTabAgents, useTabValuesStore, useUnread } from "./tab-values";
 import { useDrawnCount } from "./use-drawn-count";
 import { useFollowLatest } from "./use-follow-latest";
 import { useAgents } from "./useAgents";
@@ -189,21 +186,6 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
     : { sessionId: last.session_id, storedTitle: undefined };
 }
 
-/** The reader's unread boundary (`unreadFrom`: the moment of the first event they have not read),
- *  which the tab provides and each card's `New` mark reads for itself. A card carries no unread
- *  flag of its own, so the read mark the tab writes a second after the newest card is on screen
- *  draws the marks again and none of the cards (`sameConversation` compares no `unread`): on the
- *  largest issue that is a thousand cards (dispatch://INFRA-7630). */
-const UnreadFromContext = createContext<string | undefined>(undefined);
-
-/** The roster delivery capabilities are judged against (`capabilitiesForTarget`), which the tab
- *  provides and each component that judges one reads for itself: `undefined` while the agent
- *  list's read is not current, when every capability is unknown. A card carries no list of its
- *  own, so the list's read settling after the tab mounts - from no list to the list - draws those
- *  few components again and none of the cards: on the largest issue that is a thousand cards
- *  (dispatch://INFRA-7630). */
-const ConversationAgents = createContext<readonly Agent[] | undefined>(undefined);
-
 /**
  * Where the mark goes on a card that draws no metadata line to carry it: over the card's
  * top-right corner, out of the flow, as an ask's own urgency notch hangs over its top-left
@@ -217,15 +199,16 @@ const ConversationAgents = createContext<readonly Agent[] | undefined>(undefined
 const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
 
 /** The mark an unread conversation carries: its newest activity, `at`, is at or after the
- *  reader's watermark (`user_issue_state.last_read_seq`, as `UnreadFromContext`'s moment). It is
- *  exactly as tall as the `text-sm` line it sits in (`h-5`, that line's 20 px box) and centred in
- *  it rather than aligned on its own baseline, which in an `items-baseline` byline would push the
- *  pill down and grow the row by a pixel. So a byline holding the mark is already the height it
- *  will be once the read mark clears it a second later, and no card moves under a reader's
- *  finger. `corner` hangs it over the card's corner (`CORNER_MARK`). */
+ *  reader's watermark (`user_issue_state.last_read_seq`, as the tab's unread boundary: `useUnread`,
+ *  `tab-values.ts`). It is exactly as tall as the `text-sm` line it sits in (`h-5`, that line's
+ *  20 px box) and centred in it rather than aligned on its own baseline, which in an
+ *  `items-baseline` byline would push the pill down and grow the row by a pixel. So a byline
+ *  holding the mark is already the height it will be once the read mark clears it a second later,
+ *  and no card moves under a reader's finger. `corner` hangs it over the card's corner
+ *  (`CORNER_MARK`). */
 function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
-  const unreadFrom = useContext(UnreadFromContext);
-  if (!isUnread(at, unreadFrom)) return null;
+  const unread = useUnread(at);
+  if (!unread) return null;
   const mark = (
     <span
       className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs leading-none font-semibold ${surfaceMutedBg} ${linkText}`}
@@ -294,7 +277,7 @@ function ConversationReply({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  const agents = useContext(ConversationAgents);
+  const agents = useTabAgents();
   const queryClient = useQueryClient();
   const text = useAgentText();
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
@@ -674,7 +657,7 @@ function CommentDeliveryList({
   onRetry: (delivery: CommentDeliveryAttempt) => void;
   retrying: boolean;
 }): ReactNode {
-  const agents = useContext(ConversationAgents);
+  const agents = useTabAgents();
   if (deliveries.length === 0) return null;
   // Asked once for the comment: every attempt of a deleted comment offers no Retry and earns none
   // of the guidance that names one, so the attempt its delete ended reads the delete's words alone.
@@ -984,8 +967,8 @@ function TargetedMessageTurn({
   replyDisabled: boolean;
 }): ReactNode {
   // The card judges its delivery's capabilities itself, so it is one of the few drawn again when
-  // the agent list's read settles (`ConversationAgents`).
-  const agents = useContext(ConversationAgents);
+  // the agent list's read settles (`useTabAgents`).
+  const agents = useTabAgents();
   const queryClient = useQueryClient();
   const text = useAgentText();
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
@@ -1070,8 +1053,9 @@ interface ConversationActions {
  *  comment's reply into its thread - is handed each card on its own (`ConversationTurnProps`), so
  *  none of this decides it. Each value changes only by the reader's own act or the issue's: a
  *  send, the issue closing, its artifacts changing, another person signing in (which mounts the
- *  shell afresh). The agent list, whose read settles after the tab mounts, is no value here but a
- *  context of its own (`ConversationAgents`), so its answer draws no card again. */
+ *  shell afresh). The agent list, whose read settles after the tab mounts, is no value here but
+ *  the tab's store's (`tab-values.ts`), with the reader's unread boundary, so neither draws a card
+ *  again. */
 interface TurnShared {
   readonly actions: ConversationActions;
   /** The docked composer, or one beneath its send name, has a send out: every Reply holds. */
@@ -1621,6 +1605,9 @@ export function ConversationTab({
   // Delivery capabilities come only from a current list: one that is refilling or unreachable
   // leaves every mode unknown, never "not supported".
   const agents = agentsCurrent ? listedAgents : undefined;
+  // One store for the tab's life, which the context below hands down unchanged: a change of the
+  // list or the boundary tells the components that read it and walks no card (`tab-values.ts`).
+  const tabValues = useTabValuesStore({ agents, unreadFrom });
   const scrolledToFocus = useRef<string | undefined>(undefined);
   // `Jump to latest` is a float of the foot's top layer (`hooks/useFootInset.ts` lists the foot's
   // layers and the elements in each) while it shows, which is only once the reads have loaded and
@@ -1933,18 +1920,16 @@ export function ConversationTab({
         className="flex flex-col gap-1"
         inert={phoneThread === undefined ? undefined : true}
       >
-        <UnreadFromContext.Provider value={unreadFrom}>
-          <ConversationAgents.Provider value={agents}>
-            <DrawnTurns
-              cards={nearCards}
-              focusId={focus?.id}
-              onFocusDrawn={setDrawnFocus}
-              resetKey={`${issueKey} ${filter}`}
-              shown={shown}
-              turnProps={turnProps}
-            />
-          </ConversationAgents.Provider>
-        </UnreadFromContext.Provider>
+        <TabValuesContext.Provider value={tabValues}>
+          <DrawnTurns
+            cards={nearCards}
+            focusId={focus?.id}
+            onFocusDrawn={setDrawnFocus}
+            resetKey={`${issueKey} ${filter}`}
+            shown={shown}
+            turnProps={turnProps}
+          />
+        </TabValuesContext.Provider>
       </ol>
       {/* The older comment threads: said to be on their way while pages of them are out, and
           how many could not be read where a page of them failed. */}
@@ -1985,7 +1970,7 @@ export function ConversationTab({
           </header>
           {phoneThread === undefined ? null : (
             <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32">
-              <ConversationAgents.Provider value={agents}>
+              <TabValuesContext.Provider value={tabValues}>
                 <CommentTurn
                   actionFailure={
                     commentActions.actionFailure?.id === phoneThread.root.id
@@ -2020,7 +2005,7 @@ export function ConversationTab({
                   sendKey={sendKey}
                   setExpanded={(open) => setThreadOpen(phoneThread.root.id, open)}
                 />
-              </ConversationAgents.Provider>
+              </TabValuesContext.Provider>
             </ol>
           )}
           {phone.replyTo === null ? null : (

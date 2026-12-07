@@ -340,7 +340,7 @@ function sameObjects<T>(left: readonly T[], right: readonly T[]): boolean {
  * Conversation's comment pages' by id, `shareCommentsById`). `buildConversations` builds a new
  * conversation for every card each time any read or the unread boundary moves; this is what lets a
  * card that did not change skip drawing again. Whether the conversation is unread is not
- * compared: a card reads that from the tab's unread boundary itself (`UnreadFromContext`), so a
+ * compared: a card reads that from the tab's unread boundary itself (`useUnread`), so a
  * moved read mark draws the marks again and no card.
  */
 export function sameConversation(left: Conversation, right: Conversation): boolean {

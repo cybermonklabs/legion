@@ -94,21 +94,60 @@ export function shareCommentsById(previous: unknown, next: unknown): unknown {
     : { pageParams: after.pageParams, pages };
 }
 
+/** The issue's flat list of comments by id, for each list the cache has held. */
+const flatListsById = new WeakMap<readonly CommentWithTrees[], Map<string, CommentWithTrees>>();
+
+/**
+ * `page`, with each comment, root or reply, that is deep-equal to the one of its id the issue's
+ * flat list holds as that list's object. The flat list is the margin's read (`useMarginItems`,
+ * `["comments", key]` exact), which the issue's default tab draws before the reader opens the
+ * Conversation, and the route shapes a page's comments as it shapes the list's (`CommentWithTrees`
+ * in both), so without this the page holds every comment and its display trees a second time
+ * beside the list's: on the largest issue, thousands of them (dispatch://INFRA-7630). A comment
+ * that differs from the list's keeps the page's values (`replaceEqualDeep`, which shares only
+ * the parts the two hold alike), and with no list in the cache the page is kept as read.
+ */
+function shareWithFlatList(page: CommentThreadPage, flat: unknown): CommentThreadPage {
+  if (!Array.isArray(flat) || flat.length === 0 || page.threads === null) return page;
+  const list = flat as readonly CommentWithTrees[];
+  const byId = flatListsById.get(list) ?? new Map(list.map((comment) => [comment.id, comment]));
+  flatListsById.set(list, byId);
+  const keep = (comment: CommentWithTrees): CommentWithTrees => {
+    const listed = byId.get(comment.id);
+    return listed === undefined ? comment : replaceEqualDeep(listed, comment);
+  };
+  return {
+    ...page,
+    threads: page.threads.map(
+      (row): CommentThreadRow => ({
+        ...row,
+        comment: keep(row.comment),
+        replies: row.replies === null ? null : row.replies.map(keep),
+      })
+    ),
+  };
+}
+
 /** The Conversation's read of `issueKey`'s comment threads, every thread whoever wrote in it, the
  *  most a page holds (`MAX_THREAD_PAGE_LIMIT`), so the largest issue's walk is a dozen requests:
- *  each page's parameter is the `before` of the page above it. Under `["comments", key]`, so every
- *  refresh of the issue's comments (`api/event-refresh.ts`, a write's own) reads it again, and a
- *  correction writes into its pages (`THREADS_PAGE_FAMILIES`, `api/corrected-post.ts`). */
+ *  each page's parameter is the `before` of the page above it. Each page shares its comments with
+ *  the issue's flat list where the two hold them alike (`shareWithFlatList`). Under
+ *  `["comments", key]`, so every refresh of the issue's comments (`api/event-refresh.ts`, a
+ *  write's own) reads it again, and a correction writes into its pages (`THREADS_PAGE_FAMILIES`,
+ *  `api/corrected-post.ts`). */
 export const conversationCommentsQuery = (issueKey: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: ["comments", issueKey, "threads", { view: "conversation" }],
-    queryFn: ({ pageParam }) =>
-      api.listCommentThreads(issueKey, {
-        before: pageParam ?? undefined,
-        limit: MAX_THREAD_PAGE_LIMIT,
-      }),
+    queryFn: async ({ client, pageParam }) =>
+      shareWithFlatList(
+        await api.listCommentThreads(issueKey, {
+          before: pageParam ?? undefined,
+          limit: MAX_THREAD_PAGE_LIMIT,
+        }),
+        client.getQueryData(["comments", issueKey])
+      ),
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
     structuralSharing: shareCommentsById,
