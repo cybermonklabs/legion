@@ -13,4 +13,4 @@ body: |-
   `docs/rollbacks/20261207052831_step_runs.md`, folds the table back to one row for each place.
 time: 2026-12-07T09:00:00Z
 custom:
-  Issue: step-runs
+  Issue: pr7811
