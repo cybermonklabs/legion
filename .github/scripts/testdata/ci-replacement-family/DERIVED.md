@@ -15,5 +15,5 @@ after it where that input is true, and is derived, not captured.
 Every artifacts list is derived from the artifacts API's shape (`id`, `name`, `expired`,
 `archive_download_url`, as `../ci-replacement/artifacts-47251097814-ci-filters.json` holds them),
 every `shard-plan.json` from the planner's schema (`tools/bazelci/cmd/bazel-shards`'s package
-doc), and every results artifact is a directory of one stand-in file that names its run, which the
-script under test moves and never reads.
+doc), and every results artifact and browser row list artifact is a directory of one stand-in
+file that names its run, which the script under test moves and never reads.

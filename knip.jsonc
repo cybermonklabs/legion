@@ -126,7 +126,9 @@
         // served-addresses.e2e.ts runs it as a process.
         "served-hosts-proxy.ts",
         // __tests__/row-map.test.ts runs it as a process.
-        "tools/row-map.ts"
+        "tools/row-map.ts",
+        // .github/scripts/dispatch-browser-leg-rows.sh runs it, the launcher of //packages/dispatch:e2e_leg_rows.
+        "tools/leg-rows.ts"
       ],
       "playwright": {
         // packages/dispatch/package.json's e2e scripts run

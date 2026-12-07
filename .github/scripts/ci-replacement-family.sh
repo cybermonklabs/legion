@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# The family read of a replacement run's browser-report job (Decision 36): the runs whose shard and
-# browser results that job reads besides its own. A replacement runs again the one unit its
-# replaced merge_group run lost, so the work the group owes is spread over the replaced run and
-# every validated replacement of it, at its head. This script finds those runs, takes each as a
-# source only once it has validated it, and downloads each source's results artifacts
-# (bazel-results-shard-* and bazel-results-browser-*) into a directory of that run's own, apart
-# from every other run's, so no artifact name of one run is ever read as another's.
+# The family read of a replacement run (Decision 36): the runs whose results a job of that run
+# reads besides its own, browser-report's shard and browser results, and the shard job's row lists
+# (shard-owed.sh rows). A replacement runs again the one unit its replaced merge_group run lost, so
+# the work the group owes is spread over the replaced run and every validated replacement of it,
+# at its head. This script finds those runs, takes each as a source only once it has validated it,
+# and downloads each source's artifacts that the job reads (by default bazel-results-shard-* and
+# bazel-results-browser-*) into a directory of that run's own, apart from every other run's, so no
+# artifact name of one run is ever read as another's.
 #
-#   .github/scripts/ci-replacement-family.sh <out> <plan>
+#   .github/scripts/ci-replacement-family.sh <out> <plan> [<artifacts>]
 #
 # <plan> is this run's shard-plan.json, the replay of the replaced run's plan that its changes job
-# wrote. <out> must not exist yet. The script writes <out>/<run id>/ for each source, each
-# artifact in a directory of its name, and <out>/sources, one `<run id>=<out>/<run id>` a line,
-# the replaced run first: each line is one `--source` of `bazel-shards report-skips` and of
-# //packages/dispatch:e2e_report_merge. This run's own results are not among them; the job
-# downloads those itself.
+# wrote. <out> must not exist yet. <artifacts> is the names of the artifacts to download, a jq
+# regular expression, `^bazel-results-(shard|browser)-` where it is not given. The script writes
+# <out>/<run id>/ for each source, each artifact in a directory of its name, and <out>/sources, one
+# `<run id>=<out>/<run id>` a line, the replaced run first: each line is one `--source` of
+# `bazel-shards report-skips` and of //packages/dispatch:e2e_report_merge. This run's own results
+# are not among them; the job downloads those itself.
 #
 # The sources:
 #   - the replaced run, REPLACES_RUN: a merge_group run of .github/workflows/ci.yaml on this run's
@@ -48,12 +50,13 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
 
-if [ "$#" -ne 2 ] || [ -e "$1" ] || [ ! -f "$2" ]; then
-  echo "::error::usage: ci-replacement-family.sh <out, which must not exist> <this run's shard-plan.json>" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || [ -e "$1" ] || [ ! -f "$2" ]; then
+  echo "::error::usage: ci-replacement-family.sh <out, which must not exist> <this run's shard-plan.json> [<artifact names, a jq regular expression>]" >&2
   exit 2
 fi
 out=$1
 plan=$2
+artifacts=${3:-^bazel-results-(shard|browser)-}
 bot='github-actions[bot]'
 repo=${GITHUB_REPOSITORY:?}
 head=${GITHUB_SHA:?}
@@ -154,7 +157,7 @@ for id in "${sources[@]}"; do
     base64 -d <<<"$text" > "$work/artifact.zip"
     mkdir "$dir/$artifact"
     unzip -q "$work/artifact.zip" -d "$dir/$artifact" || fail "run $id's artifact $artifact is no zip this step can read"
-  done < <(jq -r 'select((.expired | not) and (.name | test("^bazel-results-(shard|browser)-"))) | [.name, .archive_download_url] | @tsv' \
+  done < <(jq -r --arg artifacts "$artifacts" 'select((.expired | not) and (.name | test($artifacts))) | [.name, .archive_download_url] | @tsv' \
     "$work/artifacts-$id.lines")
   printf '%s=%s\n' "$id" "$dir" >> "$out/sources"
 done

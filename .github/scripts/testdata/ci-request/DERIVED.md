@@ -19,18 +19,21 @@ Each file below is made from a captured or derived file of `README` with the one
 makes. After the edit, `node_modules/.bin/biome format --write <file>` (Biome 2.5.15) formatted it,
 as the lint job's whole-tree Biome check requires. Formatting changes no value.
 
-- `pull-one-closed.json`: `jq '.state = "closed"' pull-one.json`. #7154 read closed.
-- `pull-one-other-branch.json`: `jq '.head.ref = "legion/INFRA-7726"' pull-one.json`. #7154 read
-  with another head branch: #7153's, from the capture `README` names under "Live captures".
-- `pull-one-fork.json`: `jq '.head.repo.full_name = "someone/legion"' pull-one.json`. #7154 read as
-  a fork's.
-- `pull-one-moved.json`: `jq '.head.sha = "0951aead1a29e342d0fdade721ceaf64cdd9a35c"' pull-one.json`.
-  #7154 read after its head moved on, to #7153's captured head.
-- `pulls-one-symbols.json`: `jq '[.[] | .head.ref = "fix+docs&x#y%z"]' pulls-one.json`. The branch's
-  open-pulls list of a branch whose name holds `+`, `&`, `#` and `%`. Each of these reaches GitHub
-  whole only as `-f head=...`, not in a query string.
-- `pull-one-symbols.json`: `jq '.head.ref = "fix+docs&x#y%z"' pull-one.json`. The same pull request,
-  read directly.
+- `pull-one-closed.json`, which the command `jq '.state = "closed"' pull-one.json` writes: #7154
+  read closed.
+- `pull-one-other-branch.json`, which the command `jq '.head.ref = "legion/INFRA-7726"' pull-one.json`
+  writes: #7154 read with another head branch, #7153's, from the capture `README` names under
+  "Live captures".
+- `pull-one-fork.json`, which the command `jq '.head.repo.full_name = "someone/legion"' pull-one.json`
+  writes: #7154 read as a fork's.
+- `pull-one-moved.json`, which the command
+  `jq '.head.sha = "0951aead1a29e342d0fdade721ceaf64cdd9a35c"' pull-one.json` writes: #7154 read
+  after its head moved on, to #7153's captured head.
+- `pulls-one-symbols.json`, which the command `jq '[.[] | .head.ref = "fix+docs&x#y%z"]' pulls-one.json`
+  writes: the branch's open-pulls list of a branch whose name holds `+`, `&`, `#` and `%`. Each of
+  these reaches GitHub whole only as `-f head=...`, not in a query string.
+- `pull-one-symbols.json`, which the command `jq '.head.ref = "fix+docs&x#y%z"' pull-one.json`
+  writes: the same pull request, read directly.
 - `commit-pulls-page-two.json`: a commit's pull requests on two pages, as one array, the shape
   `gh api --paginate` prints. Page one is full: 100 open pull requests whose head is another commit
   (`338c6da3…`, the commit of `commit-pulls-inside.json`). #7207, whose head is the commit, comes

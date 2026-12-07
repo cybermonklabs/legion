@@ -819,9 +819,10 @@ harness_test(
     ],
 )
 
-# Job test: the family read of a replacement run's browser-report job, ci-replacement-family.sh:
-# the replaced run and each validated replacement of it as sources, each one's results downloaded
-# into a directory of its own, against the stand-in gh of testdata/ci-replacement-family over the
+# Job test: the family read of a replacement run, ci-replacement-family.sh, which browser-report
+# and the shard job's row comparison make: the replaced run and each validated replacement of it as
+# sources, each one's results, or the artifacts its third argument names, downloaded into a
+# directory of its own, against the stand-in gh of testdata/ci-replacement-family over the
 # captured run testdata/ci-replacement holds.
 harness_test(
     name = "ci_replacement_family_test",
@@ -907,9 +908,11 @@ harness_test(
 # dashboard and contracts' dist, the refusal of a connection limit the store does not count, the
 # JSON report it names; the reporters the shard and alone legs run and the own check each runs at
 # its end of its blob report against the count it printed (dispatch-browser-own-check.sh), over
-# real Playwright blob reports; and the row check the embedder, multiprocess and visual legs make
-# of each run against the `--list` of its selection, over real Playwright output, the visual leg
-# through the real e2e/visual-run.sh (stand-in bun, bunx, docker and weed).
+# real Playwright blob reports; the row check the embedder, multiprocess and visual legs make of
+# each run against the `--list` of its selection, over Playwright's output, the visual leg through
+# the real e2e/visual-run.sh (stand-in bun, docker and weed); and the class case, which reads the
+# browser targets of configurations.json and the suite each runs, as //packages/dispatch's
+# e2e_browser_suites writes it.
 harness_test(
     name = "dispatch_browser_target_test",
     src = "dispatch-browser-target.test.sh",
@@ -933,6 +936,10 @@ harness_test(
         "testdata/browser-rows/failed.zip",
         "testdata/browser-rows/retried.txt",
         "testdata/browser-rows/retried.zip",
+        "testdata/dispatch-browser-own-check/report-shard-1.zip",
+        "testdata/dispatch-browser-own-check/report-shard-1-short.zip",
+        "//:.github/ci/configurations.json",
+        "//packages/dispatch:e2e-browser-suites.json",
         "//packages/dispatch:e2e/visual-run.sh",
     ],
 )
@@ -958,23 +965,13 @@ harness_test(
 )
 
 # Job test: the own check each shard and alone browser target makes of its outputs at its end,
-# over real blob reports. It reads them with packages/dispatch's Playwright, run by the pinned Bun's
-# bunx, from the install the target places in the checkout from @bun_deps where the checkout has
-# none (bun_checkout, bazel/tools/defs.bzl): the harness runs in the checkout, outside the
-# sandbox, and the install's inputs decide which Playwright that is.
+# over real blob reports and one derived from them.
 harness_test(
     name = "dispatch_browser_own_check_test",
     src = "dispatch-browser-own-check.test.sh",
-    checkout = True,
     data = glob(["testdata/dispatch-browser-own-check/**"]) + [
         "dispatch-browser-own-check.sh",
         "test-lib.sh",
-        "//:bun_frozen_install_inputs",
-    ],
-    tags = ["no-sandbox"],
-    tools = [
-        "bun",
-        "bun_checkout",
     ],
 )
 
@@ -985,6 +982,7 @@ harness_test(
     name = "shard_owed_test",
     src = "shard-owed.test.sh",
     data = glob(["testdata/shard-owed/**"]) + [
+        "ci-replacement-family.sh",
         "gh-read.sh",
         "shard-owed.sh",
         "test-lib.sh",

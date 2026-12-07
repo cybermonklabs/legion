@@ -13,13 +13,14 @@
 #   .github/scripts/shard-owed.sh skips
 #
 # Who runs it: each shard job of ci.yaml, after "Compare the daily test results with the cache"
-# and before "Stop the cache reader and collect its request record", so the one Bazel invocation
-# a step makes still reads the remote cache. `rows` runs at the step "Compare the full-lane shard
-# targets' row ids" of every entry, after the step "Keep this entry's browser row lists" uploaded
-# the entry's lists as browser-rows-<entry>-<attempt>. `skip-item` runs at the step "Keep this
+# and before "Stop the cache reader", so the one Bazel invocation a step makes still reads the
+# remote cache. `rows` runs at the step "Compare the full-lane shard targets' row ids" of every
+# entry, after the step "Keep this entry's browser row lists" uploaded the entry's lists as
+# browser-rows-<entry>-<attempt>. `skip-item` and `skips` have no step of ci.yaml yet: the skip
+# counts stay browser-report's until INFRA-7839 moves them (Decision 38), to a step "Keep this
 # entry's counted invocations" of each arm64 entry, before the upload of
-# skip-count-<entry>-<attempt>, and `skips` at the step "Count the database skips of the arm64
-# shards' Go tests" of each arm64 entry, after that upload.
+# skip-count-<entry>-<attempt>, and a step "Count the database skips of the arm64 shards' Go
+# tests" after it.
 #
 # It reads everything from the environment, never from an argument:
 #   ENTRY               the job's plan entry, such as x86-64-3 or arm64-1;
@@ -32,8 +33,12 @@
 #                       groups";
 #   AUDIT               not empty: the step's one `bazel run` adds --config=audit, as the run's
 #                       other Bazel invocations do;
+#   REPLACES_RUN        for `rows`: on a replacement of a shard unit, the run it replaces (changes'
+#                       replaces_run), and empty on every other run, a replacement of changes
+#                       among them, whose plan is whole (below);
 #   GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT
-#                       for the reads of the run, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait.
+#                       for the reads of the run, GITHUB_REF and GITHUB_SHA too for a replacement's
+#                       family, and JOB_TIMEOUT_MINUTES for gh-read.sh's wait.
 #
 # The owed set. `rows`: each label //packages/dispatch:e2e_full_shard_<n> of a group of the plan's
 # shard entries, with the entry that holds it. Its item is its two row lists,
@@ -81,6 +86,22 @@
 # carried from an earlier attempt and runs no own step in this one (S16 of #7184). An item whose
 # job ended otherwise gets a notice that the job's own result decides the run.
 #
+# A replacement's rows. A replacement of one shard unit runs again the one entry its replaced
+# merge_group run lost, and its plan holds that entry alone, so its own plan's owed set is a part.
+# Its `rows` owes the replaced run's whole owed set instead, read from that run's own plan (Decision
+# 36): it reads the replaced run's family with .github/scripts/ci-replacement-family.sh, which
+# takes the replaced run and each other replacement of it at this head only once it has validated
+# it, and downloads each one's shard-plan and browser-rows-* into a directory of that run's own.
+# The replaced run's plan must be of this run's head, base and registry mode, and give ENTRY the
+# full-lane targets this run's plan gives it, or the step fails. ENTRY's item is this job's own
+# upload, as above. Each other owed entry's item is its newest complete source: of each run of the
+# family, that run's newest attempt's browser-rows-<entry>-<a>, complete where it holds both lists
+# of each of the entry's targets, and of those the one of the highest run id. An incomplete source
+# is none, and an entry that no run holds complete stays not seen: the step names it, acts on
+# none and exits 0, so the replacement whose upload completes last acts, and the comparison never
+# reruns a target it does not owe. Acting, it names the run, the artifact and the attempt each
+# entry's lists came from.
+#
 # Acting, `rows` copies every owed target's two lists, as the run's artifacts hold them, into one
 # directory, its own entry's from the copy its own check downloaded and the others' from their
 # downloads, with cp -R, so a directory in a list's place reaches leg-rows.ts and is named there,
@@ -115,6 +136,9 @@ source "$script_dir/gh-read.sh"
 # The root of the checkout: `bazel run` and collect-invocation.sh run there, and report-skips reads
 # its --configurations from there.
 cd "$script_dir/../.."
+# No OIDC request variable in this step's Bazel command's build events (setup-bazel's Go SDK step,
+# .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads); its reads take GH_TOKEN alone.
+unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
 
 # The configurations whose database skips report-skips counts
 # (`tools/bazelci/cmd/bazel-shards/report.go#skipSuites`).
@@ -164,13 +188,16 @@ is_counted() {
 }
 
 plan="$RUNNER_TEMP/shard-plan/shard-plan.json"
-# One line per group of the plan's shard entries: its entry, architecture, configuration and
-# labels file.
-if ! groups=$(jq -r '.shard[] | .entry as $entry | .architecture as $architecture
-    | .groups[] | [$entry, $architecture, .configuration, .labels_file] | @tsv' "$plan"); then
-  echo "::error::shard-owed.sh cannot read the run's shard plan, $plan"
-  exit 1
-fi
+# read_groups <plan>: sets groups, one line per group of the plan's shard entries: its entry,
+# architecture, configuration and labels file.
+read_groups() {
+  if ! groups=$(jq -r '.shard[] | .entry as $entry | .architecture as $architecture
+      | .groups[] | [$entry, $architecture, .configuration, .labels_file] | @tsv' "$1"); then
+    echo "::error::shard-owed.sh cannot read the shard plan $1"
+    exit 1
+  fi
+}
+read_groups "$plan"
 
 if [ "$mode" = skip-item ]; then
   out="$RUNNER_TEMP/skip-count"
@@ -197,33 +224,39 @@ if [ "$mode" = skip-item ]; then
   exit 0
 fi
 
-# The owed set, in the plan's order: owed_entries, each entry that owes an item; for `rows`,
-# targets_of[<entry>], the numbers n of its full-lane targets, with target_configuration[<n>], the
-# configuration of the group that holds it; for `skips`, configurations_of[<entry>], its counted
-# configurations.
-owed_entries=()
-declare -A targets_of=() target_configuration=() configurations_of=()
-while IFS=$'\t' read -r entry architecture configuration labels_file; do
-  [ -n "$entry" ] || continue
-  if [ "$mode" = rows ]; then
-    labels="$(dirname "$plan")/$labels_file"
-    if [ ! -f "$labels" ]; then
-      echo "::error::the run's shard plan gives shard ($entry) a group of $configuration whose" \
-        "labels are in $labels, and there is no such file"
-      exit 1
-    fi
-    while IFS= read -r label; do
-      if [[ $label =~ $full_lane_label ]]; then
-        [ -n "${targets_of[$entry]:-}" ] || owed_entries+=("$entry")
-        targets_of[$entry]+="${targets_of[$entry]:+ }${BASH_REMATCH[1]}"
-        target_configuration[${BASH_REMATCH[1]}]=$configuration
+# owe <plan>: the owed set of the plan whose groups read_groups read, in its order: owed_entries,
+# each entry that owes an item; for `rows`, targets_of[<entry>], the numbers n of its full-lane
+# targets, with target_configuration[<n>], the configuration of the group that holds it; for
+# `skips`, configurations_of[<entry>], its counted configurations.
+declare -a owed_entries
+declare -A targets_of target_configuration configurations_of
+owe() {
+  owed_entries=()
+  targets_of=() target_configuration=() configurations_of=()
+  local entry architecture configuration labels_file labels label
+  while IFS=$'\t' read -r entry architecture configuration labels_file; do
+    [ -n "$entry" ] || continue
+    if [ "$mode" = rows ]; then
+      labels="$(dirname "$1")/$labels_file"
+      if [ ! -f "$labels" ]; then
+        echo "::error::the shard plan $1 gives shard ($entry) a group of $configuration whose" \
+          "labels are in $labels, and there is no such file"
+        exit 1
       fi
-    done < "$labels"
-  elif [ "$architecture" = arm64 ] && is_counted "$configuration"; then
-    [ -n "${configurations_of[$entry]:-}" ] || owed_entries+=("$entry")
-    configurations_of[$entry]+="${configurations_of[$entry]:+ }$configuration"
-  fi
-done <<<"$groups"
+      while IFS= read -r label; do
+        if [[ $label =~ $full_lane_label ]]; then
+          [ -n "${targets_of[$entry]:-}" ] || owed_entries+=("$entry")
+          targets_of[$entry]+="${targets_of[$entry]:+ }${BASH_REMATCH[1]}"
+          target_configuration[${BASH_REMATCH[1]}]=$configuration
+        fi
+      done < "$labels"
+    elif [ "$architecture" = arm64 ] && is_counted "$configuration"; then
+      [ -n "${configurations_of[$entry]:-}" ] || owed_entries+=("$entry")
+      configurations_of[$entry]+="${configurations_of[$entry]:+ }$configuration"
+    fi
+  done <<<"$groups"
+}
+owe "$plan"
 
 if [ "${#owed_entries[@]}" -eq 0 ]; then
   if [ "$mode" = rows ]; then
@@ -252,6 +285,40 @@ if [ "$owes" != true ]; then
   fi
   exit 0
 fi
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+
+# A replacement of a shard unit owes the replaced run's whole owed set (the header's "A
+# replacement's rows"): its family's runs, each validated and downloaded apart, and that run's plan.
+family=''
+if [ "$mode" = rows ] && [ -n "${REPLACES_RUN:-}" ]; then
+  need GITHUB_REF GITHUB_SHA
+  family="$scratch/family"
+  if ! "$script_dir/ci-replacement-family.sh" "$family" "$plan" '^(shard-plan|browser-rows-.+)$'; then
+    echo "::error::the read of the family of run $REPLACES_RUN, which this run replaces, failed," \
+      "so this step has no owed set to compare"
+    exit 1
+  fi
+  replaced_plan="$family/$REPLACES_RUN/shard-plan/shard-plan.json"
+  if ! jq -e --slurpfile own "$plan" '.head == $own[0].head and .ci_base_sha == $own[0].ci_base_sha
+      and .registry_mode == $own[0].registry_mode' "$replaced_plan" > /dev/null 2>&1; then
+    echo "::error::run $REPLACES_RUN, which this run replaces, holds no shard plan of this run's" \
+      "head, base and registry mode ($replaced_plan), so this step has no owed set to compare"
+    exit 1
+  fi
+  own_targets=${targets_of[$ENTRY]}
+  read_groups "$replaced_plan"
+  owe "$replaced_plan"
+  if [ "${targets_of[$ENTRY]:-}" != "$own_targets" ]; then
+    echo "::error::this run's plan gives shard ($ENTRY) the full-lane targets $own_targets, and" \
+      "run $REPLACES_RUN's plan gives it ${targets_of[$ENTRY]:-none}: this run replays no entry of" \
+      "that plan"
+    exit 1
+  fi
+  echo "the owed set is run $REPLACES_RUN's: its plan's ${#owed_entries[@]} entries that hold a" \
+    "full-lane shard target, of which this run replays shard ($ENTRY)"
+fi
+
 if [ "$mode" = rows ]; then
   prefix=browser-rows
   # Every owed target's number, in numeric order.
@@ -265,9 +332,6 @@ else
   prefix=skip-count
 fi
 
-scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
-
 # read_list <what> <route> <filter> <name>: every page of the route, each through the filter,
 # into $scratch/<name>.json as one array. A list GitHub refused at every attempt fails the step.
 read_list() {
@@ -278,7 +342,8 @@ read_list() {
   fi
   jq -s . "$scratch/$4.jsonl" > "$scratch/$4.json"
 }
-read_list "this attempt's jobs" \
+# A replacement's other entries are its family's, whose jobs are no job of this run.
+[ -n "$family" ] || read_list "this attempt's jobs" \
   "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=30" \
   '.jobs[] | {name, status, conclusion, started_at}' jobs
 read_list "the run's artifacts" \
@@ -356,6 +421,45 @@ target_status() {
     2> /dev/null | tail -n 1 || true
 }
 
+# newest_complete <entry>: in a replacement's family, the entry's newest complete source: of each
+# run ci-replacement-family.sh took, the highest run id first, its newest attempt's
+# browser-rows-<entry>-<a>, complete where it holds both lists of each of the entry's targets. The
+# first complete one sets provenance[<entry>] and each target's lists. Where no run holds it
+# complete, each target is not seen, naming what each run holds, and it fails.
+declare -A provenance=()
+newest_complete() {
+  local entry=$1 id dir candidate a newest fault n
+  local -a numbers_of=() held=()
+  read -ra numbers_of <<<"${targets_of[$entry]}"
+  while IFS='=' read -r id dir; do
+    newest=''
+    for candidate in "$dir/$prefix-$entry-"*; do
+      a=${candidate#"$dir/$prefix-$entry-"}
+      [ -d "$candidate" ] && [[ $a =~ ^[1-9][0-9]*$ ]] || continue
+      [ -z "$newest" ] || [ "$a" -gt "$newest" ] || continue
+      newest=$a
+    done
+    if [ -z "$newest" ]; then
+      held+=("run $id lists no $prefix-$entry-<attempt>")
+      continue
+    fi
+    fault=''
+    for n in "${numbers_of[@]}"; do
+      lists_in "$dir/$prefix-$entry-$newest" "$n" || fault+="${fault:+, }$list_fault"
+    done
+    if [ -n "$fault" ]; then
+      held+=("run $id's $prefix-$entry-$newest holds $fault")
+      continue
+    fi
+    provenance[$entry]="run $id's $prefix-$entry-$newest (attempt $newest)"
+    return 0
+  done < <(sort -t= -k1,1nr "$family/sources")
+  for n in "${numbers_of[@]}"; do
+    unseen+=("$entry the row lists of //packages/dispatch:e2e_full_shard_$n (no run of the family holds them complete: $(printf '%s; ' "${held[@]}" | sed 's/; $//'))")
+  done
+  return 1
+}
+
 # Its own items. own_failed counts those whose absence fails the step; unseen holds one line per
 # owed item not seen, `<entry> <what>`.
 own_item=$(choose "$ENTRY" null)
@@ -417,10 +521,12 @@ else
 fi
 [ "$own_failed" -eq 0 ] || exit 1
 
-# Every owed entry's job must be in the read; then select each other entry's item.
+# Every owed entry's job must be in the read; then select each other entry's item. A
+# replacement's other entries are no job of this run, and each takes its newest complete source.
 declare -A job_of=() item_of=() item_dir=()
 absent=0
 for entry in "${owed_entries[@]}"; do
+  [ -z "$family" ] || continue
   job_of[$entry]=$(jq -c --arg name "shard ($entry)" 'map(select(.name == $name)) | first // empty' \
     "$scratch/jobs.json")
   if [ -z "${job_of[$entry]}" ]; then
@@ -432,6 +538,10 @@ done
 [ "$absent" -eq 0 ] || exit 1
 for entry in "${owed_entries[@]}"; do
   [ "$entry" != "$ENTRY" ] || continue
+  if [ -n "$family" ]; then
+    newest_complete "$entry" || true
+    continue
+  fi
   item_of[$entry]=$(choose "$entry" "${job_of[$entry]}")
   if [ -z "${item_of[$entry]}" ]; then
     if [ "$mode" = rows ]; then
@@ -464,7 +574,7 @@ if [ "${#unseen[@]}" -gt 0 ]; then
   for line in "${unseen[@]}"; do
     entry=${line%% *}
     what=${line#* }
-    if [ "$entry" = "$ENTRY" ]; then
+    if [ "$entry" = "$ENTRY" ] || [ -n "$family" ]; then
       waits+=("$what")
       continue
     fi
@@ -488,7 +598,8 @@ if [ "${#unseen[@]}" -gt 0 ]; then
   if [ "${#waits[@]}" -gt 0 ]; then
     joined=$(printf '%s; ' "${waits[@]}")
     echo "::notice::this step does not see every owed item, so it acts on none and does not" \
-      "wait: the step of the entry whose upload completes last acts. Not seen: ${joined%; }"
+      "wait: the step of the entry, or the replacement, whose upload completes last acts. Not seen:" \
+      "${joined%; }"
   fi
   [ "$carried" -eq 0 ] || exit 1
   exit 0
@@ -516,7 +627,12 @@ if [ "$mode" = rows ]; then
   lists="$scratch/lists"
   mkdir "$lists"
   for entry in "${owed_entries[@]}"; do
-    item_label=$(jq -r '"\(.name) (id \(.id), attempt \(.attempt))"' <<<"${item_of[$entry]}")
+    if [ -n "${provenance[$entry]:-}" ]; then
+      item_label=${provenance[$entry]}
+    else
+      item_label=$(jq -r '"\(.name) (id \(.id), attempt \(.attempt))"' <<<"${item_of[$entry]}")
+      [ -z "$family" ] || item_label="this run's $item_label"
+    fi
     echo "shard ($entry): $item_label, for e2e_full_shard_${targets_of[$entry]// /, e2e_full_shard_}"
   done
   legs=()

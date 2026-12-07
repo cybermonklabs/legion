@@ -14,6 +14,13 @@
 # A stand-in bazel-cache records the collect-invocation command and its CACHE_JOB and
 # CACHE_INVOCATION. No case starts Bazel, a browser, or a network request.
 #
+# The family cases run `rows` in a replacement of one shard unit (REPLACES_RUN): this run, 41,
+# replays one entry of run 40, a merge group at the plan's head whose plan is the case's whole
+# plan, and other runs are named as replacements of run 40, or of another run. Each run object,
+# runs list and artifacts list is derived from the fields .github/scripts/ci-replacement-family.sh
+# reads (testdata/ci-replacement-family/DERIVED.md says which), and the real
+# ci-replacement-family.sh reads them through the same stand-in gh.
+#
 # Run from the repository root: bash .github/scripts/shard-owed.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
@@ -62,6 +69,11 @@ exit "$(cat "$CASE/collect-status")"
 CACHE
 chmod +x "$work/bin/bazel" "$work/bin/git" "$work/bazel-cache"
 
+# The plan's head, and the queue branch a merge group and its replacements run on.
+head=0000000000000000000000000000000000000001
+queue=gh-readonly-queue/main/pr-7520-0000000000000000000000000000000000000002
+bot='github-actions[bot]'
+
 serial=0
 new_case() {
   serial=$((serial + 1))
@@ -81,7 +93,9 @@ new_case() {
   attempt=1
   audit=''
   outcome=success
+  replaces_run=''
   next_id=200
+  : > "$CASE/runs.jsonl"
   declare -gA row_numbers=()
   for n in {1..6}; do
     jq -r '.selection[]' "$data/rows.json" > "$CASE/rows/shard-$n.selection.jsonl"
@@ -113,6 +127,8 @@ rows_plan() {
   local layout=${1:-split} entry n configuration=x86-64-browser-full
   if [ "$layout" = single ]; then
     row_numbers[x86-64-1]='1 2 3 4 5 6'
+  elif [ "$layout" = six ]; then
+    for n in {1..6}; do row_numbers[x86-64-$n]=$n; done
   else
     row_numbers[x86-64-1]='1 2'
     row_numbers[x86-64-2]='3 4'
@@ -158,14 +174,25 @@ artifact() {
     '{id: $id, name: $name, expired: false, created_at: $created}' >> "$CASE/artifacts.jsonl"
   mkdir "$CASE/uploads/$upload_id"
 }
-upload_rows() {
-  local entry=$1 a=${2:-$attempt} n
-  artifact "browser-rows-$entry-$a" "${3:-2026-12-01T10:10:00Z}"
-  for n in ${row_numbers[$entry]}; do
-    # Two target outputs in one entry's upload have nested paths; a single target may be flat.
-    mkdir -p "$CASE/uploads/$upload_id/d00000$n/test.outputs/rows"
-    cp -R "$CASE/rows/shard-$n."* "$CASE/uploads/$upload_id/d00000$n/test.outputs/rows/"
+# put_rows <entry> <directory>: the entry's targets' lists in an upload's directory, as
+# upload-artifact lays out the shard job's path: under each target's testlogs directory, d00000<n>,
+# where the entry holds several targets, and at the root where it holds one.
+put_rows() {
+  local entry=$1 dir=$2 n
+  read -ra put <<<"${row_numbers[$entry]}"
+  for n in "${put[@]}"; do
+    if [ "${#put[@]}" -eq 1 ]; then
+      cp -R "$CASE/rows/shard-$n."* "$dir/"
+    else
+      mkdir -p "$dir/d00000$n/test.outputs/rows"
+      cp -R "$CASE/rows/shard-$n."* "$dir/d00000$n/test.outputs/rows/"
+    fi
   done
+}
+upload_rows() {
+  local entry=$1 a=${2:-$attempt}
+  artifact "browser-rows-$entry-$a" "${3:-2026-12-01T10:10:00Z}"
+  put_rows "$entry" "$CASE/uploads/$upload_id"
 }
 all_rows() {
   local entry
@@ -193,6 +220,61 @@ upload_skips() {
   invocation "$CASE/uploads/$upload_id" arm64-envoy "$a"
   if [ "$entry" = arm64-2 ]; then invocation "$CASE/uploads/$upload_id" arm64-race-4200 "$a"; fi
 }
+# run_object <id> <event> <title> [<actor>]: the object GitHub answers for another run, with the
+# fields ci-replacement-family.sh reads, at the plan's head on the queue branch; a
+# workflow_dispatch run is listed among ci.yaml's runs too.
+run_object() {
+  jq -nc --argjson id "$1" --arg event "$2" --arg title "$3" --arg actor "${4:-$bot}" \
+    --arg head "$head" --arg branch "$queue" \
+    '{id: $id, path: ".github/workflows/ci.yaml", event: $event, head_branch: $branch,
+      head_sha: $head, display_title: $title, actor: {login: $actor}, triggering_actor: {login: $actor}}' \
+    > "$CASE/run-$1.json"
+  [ "$2" != workflow_dispatch ] || cat "$CASE/run-$1.json" >> "$CASE/runs.jsonl"
+}
+# run_artifact <run> <name>: an unexpired artifact of another run, whose download the stand-in
+# serves from uploads/<id>; sets upload_id.
+run_artifact() {
+  next_id=$((next_id + 1))
+  upload_id=$next_id
+  jq -nc --argjson id "$upload_id" --arg name "$2" \
+    '{id: $id, name: $name, expired: false, created_at: "2026-12-01T10:10:00Z",
+      archive_download_url: "repos/o/r/actions/artifacts/\($id)/zip"}' >> "$CASE/artifacts-$1.jsonl"
+  mkdir "$CASE/uploads/$upload_id"
+}
+# family_case <entry>: this run, 41, replays shard (<entry>) of run 40, a merge group whose
+# shard-plan is rows_plan's whole plan; this run's own plan holds that entry alone, as changes
+# writes a replacement's, and its own upload holds that entry's lists. Run 40 uploads none yet.
+family_case() {
+  new_case
+  rows_plan
+  replaces_run=40
+  run_object 40 merge_group CI
+  run_artifact 40 shard-plan
+  cp -R "$CASE/temp/shard-plan/." "$CASE/uploads/$upload_id/"
+  replaced_plan_upload=$upload_id
+  jq --arg entry "$1" '.shard |= map(select(.entry == $entry))' "$CASE/temp/shard-plan/shard-plan.json" \
+    > "$CASE/own-plan.json"
+  mv "$CASE/own-plan.json" "$CASE/temp/shard-plan/shard-plan.json"
+  run_object 41 workflow_dispatch "CI replacement: run 40, work shard:$1, attempt 1, head $head"
+  upload_rows "$1"
+}
+# replacement <id> <entry> [<title>]: another run named as a replacement of run 40's shard
+# (<entry>), or with <title> as its name, which uploads the same replayed shard-plan as a run that
+# changes accepted; family_rows uploads its lists.
+replacement() {
+  run_object "$1" workflow_dispatch "${3:-CI replacement: run 40, work shard:$2, attempt 1, head $head}"
+  run_artifact "$1" shard-plan
+  cp -R "$CASE/uploads/$replaced_plan_upload/." "$CASE/uploads/$upload_id/"
+}
+# family_rows <run> <entry> [<attempt>]: that run's browser-rows-<entry>-<attempt>, laid out as
+# upload_rows lays out this run's.
+family_rows() {
+  run_artifact "$1" "browser-rows-$2-${3:-1}"
+  put_rows "$2" "$CASE/uploads/$upload_id"
+}
+# provenance <entry> <source>: whether the step named <source> as the run and artifact of the
+# entry's lists it compared.
+provenance() { contains "$out" "^shard ($1): $2, for "; }
 run_step() {
   # This step is running, so its own job exists in the attempt endpoint too.
   if ! jq -es --arg name "shard ($2)" 'any(.[]; .name == $name)' "$CASE/jobs.jsonl" >/dev/null; then
@@ -200,8 +282,9 @@ run_step() {
   fi
   status=0
   out=$(PATH="$work/bin:$PATH" RUNNER_TEMP="$CASE/temp" TMPDIR="$CASE/temp" \
-    ENTRY="$2" RUN_OUTCOME="$outcome" AUDIT="$audit" GH_TOKEN=fake \
+    ENTRY="$2" RUN_OUTCOME="$outcome" AUDIT="$audit" REPLACES_RUN="$replaces_run" GH_TOKEN=fake \
     GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT="$attempt" \
+    GITHUB_REF="refs/heads/$queue" GITHUB_SHA="$head" \
     GITHUB_STEP_SUMMARY="$CASE/summary" GH_RETRY_SECONDS=0 JOB_TIMEOUT_MINUTES=60 RUNNER_ARCH=X64 \
     bash "$script_dir/shard-owed.sh" "$1" 2>&1) || status=$?
 }
@@ -557,5 +640,141 @@ run_step rows x86-64-1
 check "refused read fails" "$(is "$status" 1)"
 check "names refused jobs read" "$(contains "$out" '::error::GitHub refused this attempt.s jobs')"
 check "no artifacts read" "$(is "$(grep -c '/runs/41/artifacts' "$CASE/gh.calls" || true)" 0)"; no_act
+
+echo "case: six one-target entries, each uploading its lists flat: only the last complete upload compares all six"
+new_case; rows_plan six
+for n in {1..6}; do job "x86-64-$n"; done
+early=0
+for n in {1..5}; do
+  upload_rows "x86-64-$n"
+  run_step rows "x86-64-$n"
+  [ "$status" -ne 0 ] || early=$((early + 1))
+done
+check "the first five steps pass, each seeing an owed upload not yet made" "$(is "$early" 5)"
+no_act
+upload_rows x86-64-6
+check "a one-target upload holds its lists at its root" "$(is "$(ls "$CASE/uploads/$upload_id" | paste -sd ' ')" 'shard-6.ran.jsonl shard-6.selection.jsonl')"
+run_step rows x86-64-6
+check "the last passes" "$(is "$status" 0)"
+check "and compares the six legs' lists" "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+check "over shard-1 to shard-6" "$(contains "$(<"$CASE/bazel.calls")" ' shard-1 shard-2 shard-3 shard-4 shard-5 shard-6$')"
+acted rows-0000 x86-64-6
+
+echo "case: a replacement of one lost entry compares all six lists: its own upload and the replaced run's"
+family_case x86-64-2
+family_rows 40 x86-64-1; family_rows 40 x86-64-3
+# The lost entry's partial upload in run 40, whose shard 3 ran the wrong rows: this run's own
+# upload holds its entry's lists, never the replaced run's.
+family_rows 40 x86-64-2
+jq -r '.ran["1"][]' "$data/rows.json" > "$CASE/uploads/$upload_id/d000003/test.outputs/rows/shard-3.ran.jsonl"
+run_step rows x86-64-2
+check "passes" "$(is "$status" 0)"
+check "names run 40's plan as the owed set" "$(contains "$out" "^the owed set is run 40's: its plan's 3 entries")"
+check "and compares all six legs" "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+check "shard 1 and 2 from run 40" "$(provenance x86-64-1 "run 40's browser-rows-x86-64-1-1 (attempt 1)")"
+check "shard 3 and 4 from this run's own upload" "$(provenance x86-64-2 "this run's browser-rows-x86-64-2-1 (id [0-9]*, attempt 1)")"
+check "shard 5 and 6 from run 40" "$(provenance x86-64-3 "run 40's browser-rows-x86-64-3-1 (attempt 1)")"
+acted rows-0000 x86-64-2
+
+echo "case: a replacement whose own upload lacks its passing targets' lists fails, though run 40 holds them"
+family_case x86-64-2
+family_rows 40 x86-64-1; family_rows 40 x86-64-2; family_rows 40 x86-64-3
+jq -c 'select(.name | startswith("browser-rows-") | not)' "$CASE/artifacts.jsonl" > "$CASE/own-artifacts"
+mv "$CASE/own-artifacts" "$CASE/artifacts.jsonl"
+run_step rows x86-64-2
+check "fails" "$(is "$status" 1)"
+check "names its own passed target and upload" "$(contains "$out" '::error:://packages/dispatch:e2e_full_shard_3 passed .*browser-rows-x86-64-2-1')"
+no_act
+
+echo "case: two lost entries, each replaced: the first replacement does not act, the last compares all six"
+family_case x86-64-2
+family_rows 40 x86-64-1
+replacement 43 x86-64-3
+run_step rows x86-64-2
+check "the first exits 0" "$(is "$status" 0)"
+check "names shard 5, held complete by no run of the family" \
+  "$(contains "$out" 'e2e_full_shard_5 (no run of the family holds them complete: run 43 lists no browser-rows-x86-64-3-<attempt>; run 40 lists no browser-rows-x86-64-3-<attempt>)')"
+no_act
+family_rows 43 x86-64-3
+run_step rows x86-64-2
+check "after run 43's upload it passes" "$(is "$status" 0)"
+check "and compares all six legs" "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+check "shard 5 and 6 from run 43" "$(provenance x86-64-3 "run 43's browser-rows-x86-64-3-1 (attempt 1)")"
+acted rows-0000 x86-64-2
+
+echo "case: all six lists lost together, the three entries each replaced: no list comes from the replaced run"
+family_case x86-64-2
+replacement 42 x86-64-1; family_rows 42 x86-64-1
+replacement 43 x86-64-3; family_rows 43 x86-64-3
+run_step rows x86-64-2
+check "passes" "$(is "$status" 0)"
+check "compares all six legs" "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+check "shard 1 and 2 from run 42" "$(provenance x86-64-1 "run 42's browser-rows-x86-64-1-1 (attempt 1)")"
+check "shard 5 and 6 from run 43" "$(provenance x86-64-3 "run 43's browser-rows-x86-64-3-1 (attempt 1)")"
+check "and nothing from run 40" "$(is "$(contains "$out" "^shard (.*): run 40's")" false)"
+acted rows-0000 x86-64-2
+
+echo "case: an entry's newest complete source: a newer complete one wins, an incomplete newer one is none"
+family_case x86-64-2
+family_rows 40 x86-64-1; family_rows 40 x86-64-3
+replacement 43 x86-64-3; family_rows 43 x86-64-3
+run_step rows x86-64-2
+check "the newer complete run 43 is shard 5 and 6's source" "$(provenance x86-64-3 "run 43's browser-rows-x86-64-3-1 (attempt 1)")"
+acted rows-0000 x86-64-2
+family_case x86-64-2
+family_rows 40 x86-64-1; family_rows 40 x86-64-3
+replacement 43 x86-64-3; family_rows 43 x86-64-3 1; family_rows 43 x86-64-3 2
+rm "$CASE/uploads/$upload_id/d000005/test.outputs/rows/shard-5."*
+run_step rows x86-64-2
+check "run 43's newest attempt lacks shard 5: run 40 is the source" "$(provenance x86-64-3 "run 40's browser-rows-x86-64-3-1 (attempt 1)")"
+acted rows-0000 x86-64-2
+family_case x86-64-2
+family_rows 40 x86-64-1
+replacement 43 x86-64-3; family_rows 43 x86-64-3
+rm "$CASE/uploads/$upload_id/d000005/test.outputs/rows/shard-5."*
+run_step rows x86-64-2
+check "with run 40's lost too, it exits 0" "$(is "$status" 0)"
+check "naming what the incomplete replacement holds" \
+  "$(contains "$out" "e2e_full_shard_5 (no run of the family holds them complete: run 43's browser-rows-x86-64-3-1 holds no shard-5.selection.jsonl, no shard-5.ran.jsonl; run 40 lists")"
+no_act
+
+echo "case: a wrong head: a run named for another head is no source, and a replaced plan of another head fails"
+family_case x86-64-2
+family_rows 40 x86-64-1
+replacement 44 x86-64-3 "CI replacement: run 40, work shard:x86-64-3, attempt 1, head 0000000000000000000000000000000000000003"
+family_rows 44 x86-64-3
+run_step rows x86-64-2
+check "exits 0 with shard 5 not seen" "$(is "$status:$(contains "$out" 'Not seen: .*e2e_full_shard_5')" 0:true)"
+check "run 44's artifacts never read" "$(is "$(grep -c 'actions/runs/44/artifacts' "$CASE/gh.calls" || true)" 0)"
+no_act
+family_case x86-64-2
+family_rows 40 x86-64-1; family_rows 40 x86-64-3
+jq '.head = "0000000000000000000000000000000000000003"' "$CASE/uploads/$replaced_plan_upload/shard-plan.json" > "$CASE/other-head.json"
+mv "$CASE/other-head.json" "$CASE/uploads/$replaced_plan_upload/shard-plan.json"
+run_step rows x86-64-2
+check "a replaced plan of another head fails" "$(is "$status" 1)"
+check "naming run 40's plan" "$(contains "$out" "::error::run 40, which this run replaces, holds no shard plan of this run's head")"
+no_act
+
+echo "case: an unrelated run is no source: a replacement of another run, and one an App dispatched"
+family_case x86-64-2
+family_rows 40 x86-64-1
+replacement 45 x86-64-3 "CI replacement: run 39, work shard:x86-64-3, attempt 1, head $head"
+family_rows 45 x86-64-3
+run_object 46 workflow_dispatch "CI replacement: run 40, work shard:x86-64-3, attempt 1, head $head" 'legion-implementer[bot]'
+family_rows 46 x86-64-3
+run_step rows x86-64-2
+check "exits 0 with shard 5 not seen" "$(is "$status:$(contains "$out" 'Not seen: .*e2e_full_shard_5')" 0:true)"
+check "neither run's artifacts read" "$(is "$(grep -c 'actions/runs/4[56]/artifacts' "$CASE/gh.calls" || true)" 0)"
+no_act
+
+echo "case: a replacement whose entry is no entry of the replaced plan's fails"
+family_case x86-64-2
+family_rows 40 x86-64-1; family_rows 40 x86-64-3
+echo '//packages/dispatch:e2e_full_shard_3' > "$CASE/uploads/$replaced_plan_upload/shard-plan-labels/x86-64-2/x86-64-browser-full.txt"
+run_step rows x86-64-2
+check "fails" "$(is "$status" 1)"
+check "names both plans' targets" "$(contains "$out" "::error::this run's plan gives shard (x86-64-2) the full-lane targets 3 4, and run 40's plan gives it 3")"
+no_act
 
 summary "the shard entries' owed row lists and database skip items"

@@ -8,45 +8,40 @@
 # makes the row comparison of its kind.
 #
 # Each case copies the scripts under test into a miniature checkout under a temporary directory,
-# with stand-in binaries, a stand-in dashboard and a stand-in bun, bunx, docker and weed first on
-# PATH, and runs one as a target runs it under bazel test, with TEST_TMPDIR and
-# TEST_UNDECLARED_OUTPUTS_DIR set. The shard, alone and multiprocess suites run Playwright through
-# the target's own Bun, so the stand-in bun, given `x playwright`, runs the stand-in Playwright;
-# the stand-in bunx runs it for the own check's merge and the visual suite's `--list`, which call
-# bunx. The suites' cases hold the json reporter to its place in the reporter list and the JSON
-# report to the file Bazel keeps as test.outputs/playwright-report.json: the stand-in Playwright
-# writes the report where PLAYWRIGHT_JSON_OUTPUT_FILE names it only when `json` is a reporter it
-# was given, as Playwright does. It writes the blob report the same way, when `blob` is one, and
-# that report is a real one Playwright 1.64.1 wrote, printed beside the list reporter's output of
-# the same run (testdata/browser-rows/README.md), so the own check is held to Playwright's own
-# format. What it prints for the other three suites, a run's output and a `--list`'s, is real
-# Playwright output too (testdata/browser-list-rows/README.md). The visual suite's cases run the
-# real e2e/visual-run.sh, with Bun's and Docker's parts stood in for.
+# with stand-in binaries, a stand-in dashboard and a stand-in bun, docker and weed first on PATH,
+# and runs one as a target runs it under bazel test, with TEST_TMPDIR and
+# TEST_UNDECLARED_OUTPUTS_DIR set. Every suite runs Playwright through the target's own Bun, which
+# holds no bunx, so the stand-in bun, given `x playwright`, runs the stand-in Playwright. The
+# suites' cases hold the json reporter to its place in the reporter list and the JSON report to the
+# file Bazel keeps as test.outputs/playwright-report.json: the stand-in Playwright writes the
+# report where PLAYWRIGHT_JSON_OUTPUT_FILE names it only when `json` is a reporter it was given, as
+# Playwright does. It writes the blob report the same way, when `blob` is one, and that report is a
+# real one Playwright 1.64.1 wrote, printed beside the list reporter's output of the same run
+# (testdata/browser-rows/README.md), so the own check is held to Playwright's own format. What it
+# prints for the other three suites, a run's output and a `--list`'s, is Playwright 1.64.1's output
+# too (testdata/browser-list-rows/README.md). The visual suite's cases run the real
+# e2e/visual-run.sh, with Bun's and Docker's parts stood in for.
 #
 # The shard and alone suites' cases run the real .github/scripts/dispatch-browser-own-check.sh over
 # what the stand-in run wrote: that blob report, the count the suite wrote and, for a shard leg,
-# the shard reporter's two row lists. The stand-in's merge-reports writes the rows of the blob
-# reports it is given as a JSON report's stats, all under `expected` since the own check reads only
-# their sum: a row each test with an `onTestEnd` event in a zip's report.jsonl, counted once by its
-# testId, as Playwright's stats count each row once whatever its outcome and its retries (real
-# Playwright 1.64.1 gives retried.zip 3 expected, 1 flaky and 2 skipped, and failed.zip 3
-# expected, 1 unexpected and 2 skipped). It writes them to PLAYWRIGHT_JSON_OUTPUT_FILE where that
-# is set, else to PLAYWRIGHT_JSON_OUTPUT_NAME, as Playwright's json reporter does, so a check that
-# let the target's PLAYWRIGHT_JSON_OUTPUT_FILE through would write over the leg's
-# playwright-report.json. The own check over real Playwright is
+# the shard reporter's two row lists. The own check over every fault of its own is
 # .github/scripts/dispatch-browser-own-check.test.sh's.
 #
 # The class case's members are every //packages/dispatch:e2e_* pattern of each pattern set of
 # .github/ci/configurations.json whose from starts with dispatch-browser/ or dispatch-browser-pr/,
 # read from the file (the dispatch-two-builds/browser targets are outside the class, Decision 37).
 # packages/dispatch/BUILD.bazel builds each browser target's suite from one dictionary, target name
-# to suite script, which a genrule writes as packages/dispatch/e2e-browser-suites.json, one JSON
-# object: {"e2e_full_shard_1": "dispatch-browser-shard-suite.sh", ...}. For each member the case
-# fails, naming it, where that file has no suite for it, where its suite is none of the five that
-# compare rows (the shard and alone suites a blob report's rows against the count the run printed,
-# the embedder, multiprocess and visual suites the rows the list reporter gave a final result
-# against the `--list` of their selection), or where its suite, run here as its target runs it
-# under stand-ins, does not pass a leg report that holds each of the three rows its leg selects
+# to suite script (`packages/dispatch/BUILD.bazel#_E2E_BROWSER_SUITES`), which its genrule
+# e2e_browser_suites writes as packages/dispatch/e2e-browser-suites.json, one JSON object:
+# {"e2e_full_shard_1": "dispatch-browser-shard-suite.sh", ...}. Under Bazel the case reads that
+# file, which the target holds. A run from a checkout, where no genrule ran, reads the same
+# dictionary out of BUILD.bazel with python3's ast, which the dictionary's literal form allows, so
+# both read the one dictionary the targets' commands take their suites from. For each member the
+# case fails, naming it, where the dictionary has no suite for it, where its suite is none of the
+# five that compare rows (the shard and alone suites a blob report's rows against the count the run
+# printed, the embedder, multiprocess and visual suites the rows the list reporter gave a final
+# result against the `--list` of their selection), or where its suite, run here as its target runs
+# it under stand-ins, does not pass a leg report that holds each of the three rows its leg selects
 # and fail one that omits one of them. A browser target added later to either source fails it
 # until it is wired to a comparison.
 #
@@ -180,32 +175,30 @@ check "says what it takes" "$(contains "$out" "takes the binaries, the dashboard
 # (testdata/browser-rows/README.md): retried.*, six rows and seven results, one row flaky and two
 # skipped; failed.*, the same six rows with one failed.
 fixtures="$script_dir/testdata/browser-rows"
-# Real Playwright 1.64.1 output of runs of one three-row selection and of its `--list`
+# Playwright 1.64.1's output of runs of one three-row selection and of its `--list`
 # (testdata/browser-list-rows/README.md): skip.txt, 2 passed and a row that skipped itself;
 # none.txt, every row skipped itself; failed.txt, a row failed; filtered.txt, skip.txt's run with
-# `--grep-invert=row 3` on its command; list.txt, `Total: 3`; list-filtered.txt, the `--list` with
-# that filter, `Total: 2`.
+# `--grep-invert=row 3` on its command; and two listings, of three rows (list.txt) and of the two
+# that filter leaves (list-filtered.txt).
 listings="$script_dir/testdata/browser-list-rows"
 
 # suite_checkout <name>: a checkout as `checkout` makes it, with a stand-in for each of a leg's
 # neighbours (the store's wait and check, the sampler, the two records, the history fetch, weed)
-# and a stand-in Playwright, which `bun x playwright` and bunx run, `bun run <script> --` runs as
+# and a stand-in Playwright, which `bun x playwright` runs, `bun run <script> --` runs as
 # package.json's script would, and docker runs as e2e/visual-run.sh's container would. The
 # stand-in Playwright appends each call to $STAND_IN_CALLS: how it was run, the variables of the
 # environment that pick a multiprocess run's rows, and its arguments. A `--list` prints
-# $STAND_IN_LIST. A `merge-reports`
-# of a directory that holds blob reports writes their rows as the JSON report's stats, as this
-# file's header says, and writes nothing and fails where one of them cannot be read; of one that
-# holds none, as the multiprocess cases' runs write none, it writes `{"suites": []}`. A run records
-# its arguments in $STAND_IN_ARGS, writes the JSON report where Playwright would when `json` is
-# among its reporters, copies $STAND_IN_BLOB where the blob report goes when `blob` is among them
-# and $STAND_IN_BLOB is not empty, writes the shard reporter's two row lists where it is sharded and
+# $STAND_IN_LIST and exits $STAND_IN_LIST_STATUS. A `merge-reports`, which only the multiprocess
+# suite runs, over a directory that holds no blob report since its stand-in runs write none, writes
+# `{"suites": []}` where Playwright's json reporter would. A run records its arguments in
+# $STAND_IN_ARGS, writes the JSON report where Playwright would when `json` is among its
+# reporters, copies $STAND_IN_BLOB where the blob report goes when `blob` is among them and
+# $STAND_IN_BLOB is not empty, writes the shard reporter's two row lists where it is sharded and
 # DISPATCH_E2E_LEG_ROWS_DIR names a directory, prints $STAND_IN_LOG as Playwright's output and
-# exits $STAND_IN_STATUS. A run or a `--list` that carries
-# `--grep-invert=row 3` prints what real Playwright printed for that filter instead
-# (filtered.txt and list-filtered.txt). The docker stand-in prints none.txt, every row skipped,
-# where no DISPATCH_E2E_VISUAL_SEED reaches the container, as each row of visual.e2e.ts skips
-# itself without one. Prints the checkout's root.
+# exits $STAND_IN_STATUS. A run or a `--list` that carries `--grep-invert=row 3` prints what
+# Playwright printed for that filter instead (filtered.txt and list-filtered.txt). The docker
+# stand-in prints none.txt, every row skipped, where no DISPATCH_E2E_VISUAL_SEED reaches the
+# container, as each row of visual.e2e.ts skips itself without one. Prints the checkout's root.
 suite_checkout() {
   local root
   root=$(checkout "$1")
@@ -236,23 +229,10 @@ done
 case " $* " in
   *" --list "*)
     if $filtered; then cat "$STAND_IN_LISTINGS/list-filtered.txt"; else cat "$STAND_IN_LIST"; fi
-    exit 0
+    exit "$STAND_IN_LIST_STATUS"
     ;;
   " merge-reports "*)
-    blobs=${*: -1}
-    rows=0
-    for blob in "$blobs"/*.zip; do
-      [ -f "$blob" ] || continue
-      events=$(unzip -p "$blob" report.jsonl) || exit 1
-      blob_rows=$(jq -n '[inputs | select(.method == "onTestEnd") | .params.test.testId] | unique | length' \
-        <<< "$events") || exit 1
-      rows=$((rows + blob_rows))
-      read_any=true
-    done
-    report='{"suites": []}'
-    [ -z "${read_any:-}" ] ||
-      report="{\"stats\": {\"expected\": $rows, \"unexpected\": 0, \"flaky\": 0, \"skipped\": 0}}"
-    echo "$report" > "${PLAYWRIGHT_JSON_OUTPUT_FILE:-$PLAYWRIGHT_JSON_OUTPUT_NAME}"
+    echo '{"suites": []}' > "${PLAYWRIGHT_JSON_OUTPUT_FILE:-$PLAYWRIGHT_JSON_OUTPUT_NAME}"
     exit 0
     ;;
 esac
@@ -283,15 +263,10 @@ done
 if $filtered; then cat "$STAND_IN_LISTINGS/filtered.txt"; else cat "$STAND_IN_LOG"; fi
 exit "$STAND_IN_STATUS"
 SH
-  cat > "$root/bin/bunx" <<'SH'
-#!/usr/bin/env bash
-[ "$1" != playwright ] || shift
-STAND_IN_VIA="bunx playwright" exec "$(dirname "$0")/playwright-stand-in" "$@"
-SH
   cat > "$root/bin/bun" <<'SH'
 #!/usr/bin/env bash
 case $1 in
-  # `bun x playwright`: how the shard, alone and multiprocess suites run Playwright.
+  # `bun x playwright`: how every suite runs Playwright.
   x)
     [ "${2:-}" = playwright ] || { echo "stand-in bun: not bun x playwright: $*" >&2; exit 2; }
     shift 2
@@ -333,7 +308,9 @@ SH
 # run_suite <root> <log> <blob> <code> <suite> <argument>...: dispatch-browser-<suite>-suite.sh
 # from packages/dispatch, as dispatch-browser-target.sh runs it, with the stand-in Playwright
 # printing <log> for a run, writing <blob> as the blob report (none where <blob> is empty) and
-# exiting <code>, and printing list.txt for a `--list`.
+# exiting <code>, and printing list.txt for a `--list` and exiting $list_status (0 unless a case
+# sets it).
+list_status=0
 run_suite() {
   local root=$1 log=$2 blob=$3 code=$4 suite=$5
   shift 5
@@ -341,6 +318,7 @@ run_suite() {
   out=$(cd "$root/packages/dispatch" &&
     PATH="$root/bin:$PATH" STAND_IN_ARGS="$root/args.txt" STAND_IN_CALLS="$root/calls.txt" STAND_IN_LOG="$log" \
       STAND_IN_BLOB="$blob" STAND_IN_STATUS="$code" STAND_IN_LIST="$listings/list.txt" STAND_IN_LISTINGS="$listings" \
+      STAND_IN_LIST_STATUS="$list_status" \
       TEST_TMPDIR="$root/test/tmp" TEST_UNDECLARED_OUTPUTS_DIR="$root/test/outputs" TMPDIR="$root/test/tmp" \
       PLAYWRIGHT_JSON_OUTPUT_FILE="$root/test/outputs/playwright-report.json" \
       "$root/.github/scripts/dispatch-browser-$suite-suite.sh" "$@" 2>&1)
@@ -515,8 +493,8 @@ selection="--config e2e/playwright.config.ts --project=visual --project=visual-p
 check "exits 0" "$(is "$status" 0)"
 check "runs Playwright in the container with the seed and the leg's selection" \
   "$(contains "$calls" "^call: via=docker args: run .* -e DISPATCH_E2E_VISUAL_SEED=/tmp/dispatch-visual-seed.json .* node node_modules/@playwright/test/cli.js test $selection $selection --reporter=list,json,./e2e/failure-reporter.ts --output $root/test/outputs/test-results$")"
-check "lists that selection on the host" \
-  "$(contains "$calls" "^call: via=bunx playwright args: test $selection --list --reporter=list$")"
+check "lists that selection on the host, through the target's own Bun (bun x)" \
+  "$(contains "$calls" "^call: via=bun x playwright args: test $selection --list --reporter=list$")"
 check "writes the JSON report" "$(is "$(cat "$root/test/outputs/playwright-report.json" 2>/dev/null)" '{"suites": []}')"
 check "prints both numbers and both files on one line" \
   "$(contains "$out" "$(rows_line visual "$root/test/tmp/playwright-log.txt" "$root/test/tmp/playwright-list.txt" "2 passed, 0 flaky, 1 skipped, 0 failed")")"
@@ -538,19 +516,38 @@ check "exits 1, the run's own status, though the row check passed" "$(is "$statu
 check "counts the failed row as a row" \
   "$(contains "$out" "$(rows_line visual "$root/test/tmp/playwright-log.txt" "$root/test/tmp/playwright-list.txt" "1 passed, 0 flaky, 1 skipped, 1 failed")")"
 
+echo "case: a listing that printed its selection's count and then failed, while the run passed"
+list_status=1
+for suite in embedder multiprocess visual; do
+  root=$(suite_checkout "$suite-listing-failed")
+  case $suite in
+    multiprocess) args=("$root/previous") ;;
+    visual) args=(1012) ;;
+    *) args=() ;;
+  esac
+  run_suite "$root" "$listings/skip.txt" "" 0 "$suite" "${args[@]}"
+  check "$suite: fails, though the count it printed is the run's" "$(is "$status" 1)"
+  check "$suite: names the listing's status" "$(contains "$out" "^::error::rows: [a-z-]*: .*exited 1, so its count is no count")"
+  if [ "$suite" = multiprocess ]; then
+    check "$suite: and starts no later run" "$(is "$(grep -c 'PLAYWRIGHT_BLOB_OUTPUT_NAME=' "$root/calls.txt")" 1)"
+  fi
+done
+list_status=0
+
 # class_checkout <name>: a checkout as `checkout` makes it, holding every dispatch-browser-*.sh
 # beside this harness and e2e/visual-run.sh, with a stand-in for each of a leg's neighbours (the
 # store's wait, the sampler, the two records, the history fetch, the collection check, weed) and a
-# stand-in Playwright, which `bun x playwright` and bunx run, `bun run <script> --` runs as
-# package.json's script would, and docker runs as e2e/visual-run.sh's container would. The leg
-# selects three rows, and a run
-# reports $STAND_IN_REPORTED of them: it prints the selection's count as Playwright's `Running N
-# tests` line, the rows it ran as the list reporter's lines and its summary, writes the JSON
-# report where Playwright would when `json` is a reporter, a blob report whose text is its row
-# count when `blob` is one, and for a sharded run the shard reporter's two row lists where
-# DISPATCH_E2E_LEG_ROWS_DIR names a directory. A `--list` prints the three rows and `Total: 3
-# tests in 1 file`, and a `merge-reports` writes the rows of the blob reports it is given as a JSON
-# report's stats, where the json reporter would. Prints the checkout's root.
+# stand-in Playwright, which `bun x playwright` runs, `bun run <script> --` runs as package.json's
+# script would, and docker runs as e2e/visual-run.sh's container would. The leg selects three
+# rows, and a run reports $STAND_IN_REPORTED of them: it prints the selection's count as
+# Playwright's `Running N tests` line, the rows it ran as the list reporter's lines and its
+# summary, writes the JSON report where Playwright would when `json` is a reporter, a real
+# Playwright 1.64.1 blob report of as many rows when `blob` is one (the own check's fixtures in
+# testdata/dispatch-browser-own-check: report-shard-1.zip, three rows, and report-shard-1-short.zip,
+# two), and for a sharded run the shard reporter's two row lists where DISPATCH_E2E_LEG_ROWS_DIR
+# names a directory. A `--list` prints the three rows and `Total: 3 tests in 1 file`, and a
+# `merge-reports`, the multiprocess suite's, writes `{"suites": []}` where the json reporter would.
+# Prints the checkout's root.
 class_checkout() {
   local root suite
   root=$(checkout "$1")
@@ -577,19 +574,7 @@ reported=${STAND_IN_REPORTED:?}
 rows() { for row in $(seq "$1"); do printf '["chromium","e2e/rows.e2e.ts","row %s"]\n' "$row"; done; }
 case " $* " in
   *" merge-reports "*)
-    blobs=${*: -1}
-    count=0
-    for blob in "$blobs"/*.zip; do
-      [ ! -f "$blob" ] || count=$((count + $(cat "$blob")))
-    done
-    report="{\"stats\": {\"expected\": $count, \"unexpected\": 0, \"flaky\": 0, \"skipped\": 0}}"
-    if [ -n "${PLAYWRIGHT_JSON_OUTPUT_FILE:-}" ]; then
-      echo "$report" > "$PLAYWRIGHT_JSON_OUTPUT_FILE"
-    elif [ -n "${PLAYWRIGHT_JSON_OUTPUT_NAME:-}" ]; then
-      echo "$report" > "$PLAYWRIGHT_JSON_OUTPUT_NAME"
-    else
-      echo "$report"
-    fi
+    echo '{"suites": []}' > "${PLAYWRIGHT_JSON_OUTPUT_FILE:-$PLAYWRIGHT_JSON_OUTPUT_NAME}"
     exit 0
     ;;
   *" --list "*)
@@ -606,7 +591,9 @@ for argument in "$@"; do
       [[ $reporters != *,json,* ]] || echo '{"suites": []}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE"
       if [[ $reporters == *,blob,* ]]; then
         mkdir -p "$PLAYWRIGHT_BLOB_OUTPUT_DIR"
-        echo "$reported" > "$PLAYWRIGHT_BLOB_OUTPUT_DIR/${PLAYWRIGHT_BLOB_OUTPUT_NAME:-report.zip}"
+        blob=report-shard-1-short.zip
+        [ "$reported" -ne "$selected" ] || blob=report-shard-1.zip
+        cp "$STAND_IN_BLOBS/$blob" "$PLAYWRIGHT_BLOB_OUTPUT_DIR/${PLAYWRIGHT_BLOB_OUTPUT_NAME:-report.zip}"
       fi
       ;;
     --shard=*)
@@ -622,11 +609,6 @@ done
 for row in $(seq "$reported"); do echo "  ✓  $row [chromium] › e2e/rows.e2e.ts:$row:1 › row $row (10ms)"; done
 echo
 echo "  $reported passed (1.0s)"
-SH
-  cat > "$root/bin/bunx" <<'SH'
-#!/usr/bin/env bash
-[ "$1" != playwright ] || shift
-exec "$(dirname "$0")/playwright-stand-in" "$@"
 SH
   cat > "$root/bin/bun" <<'SH'
 #!/usr/bin/env bash
@@ -669,6 +651,7 @@ class_run() {
   set +e
   out=$(cd "$root/packages/dispatch" &&
     PATH="$root/bin:$PATH" STAND_IN_REPORTED="$reported" STAND_IN_CALLS="$root/calls.txt" \
+      STAND_IN_BLOBS="$script_dir/testdata/dispatch-browser-own-check" \
       TEST_TMPDIR="$root/test/tmp" TEST_UNDECLARED_OUTPUTS_DIR="$root/test/outputs" TMPDIR="$root/test/tmp" \
       PLAYWRIGHT_JSON_OUTPUT_FILE="$root/test/outputs/playwright-report.json" DISPATCH_E2E_PG_CONNECTIONS=1012 \
       "$root/.github/scripts/$suite" "$@" 2>&1)
@@ -679,6 +662,20 @@ class_run() {
 echo "case: every browser target that configurations.json names makes the row comparison of its kind"
 configurations="$repo_root/.github/ci/configurations.json"
 suites="$repo_root/packages/dispatch/e2e-browser-suites.json"
+if [ ! -f "$suites" ] && [ -f "$repo_root/packages/dispatch/BUILD.bazel" ]; then
+  # A checkout, where no genrule wrote the file: the same dictionary, read out of BUILD.bazel.
+  suites="$work/e2e-browser-suites.json"
+  python3 - "$repo_root/packages/dispatch/BUILD.bazel" > "$suites" <<'PY' || : > "$suites"
+import ast
+import json
+import sys
+
+for node in ast.parse(open(sys.argv[1], encoding="utf-8").read()).body:
+    if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["_E2E_BROWSER_SUITES"]:
+        print(json.dumps(ast.literal_eval(node.value)))
+        break
+PY
+fi
 mapfile -t members < <(jq -r '.configurations[].pattern_sets[]
   | select((.from | startswith("dispatch-browser/")) or (.from | startswith("dispatch-browser-pr/")))
   | .patterns[] | select(startswith("//packages/dispatch:e2e_"))' "$configurations" | sort -u)
@@ -689,7 +686,7 @@ for member in "${members[@]}"; do
   name=${member#//packages/dispatch:}
   suite=$(jq -r --arg name "$name" '.[$name] // empty' "$suites" 2>/dev/null) || suite=
   if [ -z "$suite" ]; then
-    check "$member has its suite in packages/dispatch/e2e-browser-suites.json" false
+    check "$member has its suite in packages/dispatch/BUILD.bazel's _E2E_BROWSER_SUITES" false
     continue
   fi
   case $suite in

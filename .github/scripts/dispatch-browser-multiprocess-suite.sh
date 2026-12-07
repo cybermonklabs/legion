@@ -28,8 +28,8 @@
 #
 # After each run it holds the rows the list reporter gave a final result to the count that
 # `--list` prints for that run's selection (dispatch-browser-list-rows.sh): a run whose rows
-# differ from that count, or in which no row passed or was flaky, fails as a run that failed
-# does, and a failed run keeps its own status.
+# differ from that count, whose listing failed, or in which no row passed or was flaky, fails as a
+# run that failed does, and a failed run keeps its own status.
 #
 # Run from packages/dispatch under bazel test, through dispatch-browser-target.sh:
 #   bazel test --config=ci <the flags of .github/ci/configurations.json's browser-multiprocess> \
@@ -68,16 +68,17 @@ sign_in=(env DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall" DISPATCH_E2E_PROC
 # dispatch-browser-shard-suite.sh gives. It returns the run's own status where the run failed, and
 # the row check's where it passed.
 run() {
-  local name=$1 code=0
+  local name=$1 code=0 listed=0
   shift
   rm -f "$TEST_TMPDIR/$name.status"
   { PLAYWRIGHT_BLOB_OUTPUT_NAME=$name.zip "$@" "$reporters" --output "$out/test-results/$name" 2>&1 ||
       echo "$?" > "$TEST_TMPDIR/$name.status"; } | tee "$TEST_TMPDIR/$name.log"
   [ ! -f "$TEST_TMPDIR/$name.status" ] || code=$(cat "$TEST_TMPDIR/$name.status")
-  # A listing that fails prints no count, and the row check fails on that by name.
-  "$@" --list --reporter=list > "$TEST_TMPDIR/$name.list" || :
-  "$root/.github/scripts/dispatch-browser-list-rows.sh" "$name" "$TEST_TMPDIR/$name.log" "$TEST_TMPDIR/$name.list" ||
-    [ "$code" -ne 0 ] || code=1
+  # The listing's own status goes to the row check, which fails a listing that failed whatever it
+  # printed first.
+  "$@" --list --reporter=list > "$TEST_TMPDIR/$name.list" || listed=$?
+  "$root/.github/scripts/dispatch-browser-list-rows.sh" "$name" "$TEST_TMPDIR/$name.log" "$TEST_TMPDIR/$name.list" \
+    "$listed" || [ "$code" -ne 0 ] || code=1
   return "$code"
 }
 

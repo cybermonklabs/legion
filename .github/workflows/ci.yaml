@@ -491,6 +491,24 @@ jobs:
           "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
           --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
           --request-record "$RUNNER_TEMP/bazel-s3-requests"
+      # The full-lane shard targets' row lists, from the native results' testlogs/dNNNNNN/test.outputs/rows.
+      # why: .github/ci-notes/dispatch-browser.md#why-each-shard-entry-compares-the-full-lane-shard-targets-row-ids
+      - name: Keep this entry's browser row lists
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: browser-rows-${{ matrix.entry.entry }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel-results/*-0000/testlogs/*/test.outputs/rows/shard-*.jsonl
+          if-no-files-found: ignore
+      # The rule each entry acts by: .github/scripts/shard-owed.sh's header.
+      - name: Compare the full-lane shard targets' row ids
+        if: ${{ !cancelled() }}
+        env:
+          ENTRY: ${{ matrix.entry.entry }}
+          AUDIT: ${{ (github.event_name == 'schedule' || inputs.audit) && 'true' || '' }}
+          GH_TOKEN: ${{ github.token }}
+          REPLACES_RUN: ${{ needs.changes.outputs.requested_job != 'changes' && needs.changes.outputs.replaces_run || '' }}
+        run: .github/scripts/shard-owed.sh rows
       - &stop_reader
         name: Stop the cache reader
         if: always()

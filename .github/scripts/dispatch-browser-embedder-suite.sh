@@ -15,7 +15,8 @@
 #
 # After the run it holds the rows the list reporter gave a final result to the count that
 # `--list` prints for the leg's selection (dispatch-browser-list-rows.sh), and fails where they
-# differ or where no row passed or was flaky; a failed run keeps its own status.
+# differ, where the listing failed or where no row passed or was flaky; a failed run keeps its own
+# status.
 #
 # Run from packages/dispatch under bazel test, through dispatch-browser-target.sh:
 #   bazel test --config=ci <the flags of .github/ci/configurations.json's browser-embedder> \
@@ -42,11 +43,13 @@ rm -f "$TEST_TMPDIR/suite-status"
   tee "$TEST_TMPDIR/playwright-log.txt"
 status=0
 [ ! -f "$TEST_TMPDIR/suite-status" ] || status=$(cat "$TEST_TMPDIR/suite-status")
-# A listing that fails prints no count, and the row check fails on that by name.
-"${selection[@]}" --list --reporter=list > "$TEST_TMPDIR/playwright-list.txt" || :
+# The listing's own status goes to the row check, which fails a listing that failed whatever it
+# printed first.
+listed=0
+"${selection[@]}" --list --reporter=list > "$TEST_TMPDIR/playwright-list.txt" || listed=$?
 rows_status=0
 "$root/.github/scripts/dispatch-browser-list-rows.sh" embedder "$TEST_TMPDIR/playwright-log.txt" \
-  "$TEST_TMPDIR/playwright-list.txt" || rows_status=$?
+  "$TEST_TMPDIR/playwright-list.txt" "$listed" || rows_status=$?
 # A failed run ends the leg on its own status, so the row check never turns it green; a run that
 # passed ends it on the row check's.
 [ "$status" -ne 0 ] || status=$rows_status

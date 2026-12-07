@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tests for `.github/scripts/ci-replacement-family.sh`, the family read of a replacement run's
-# browser-report job (plan of INFRA-7843, #replacement, Decision 36): it takes as sources the
-# replaced run and each validated replacement of it, and downloads each one's results artifacts
-# into a directory of its own.
+# Tests for `.github/scripts/ci-replacement-family.sh`, the family read of a replacement run
+# (plan of INFRA-7843, #replacement, Decision 36): it takes as sources the replaced run and each
+# validated replacement of it, and downloads each one's results artifacts, or the artifacts its
+# third argument names, into a directory of its own.
 #
 # The data: every run object is the captured run 47251097814
 # (testdata/ci-replacement/run-47251097814.json), with the fields a case gives changed, at the
@@ -16,7 +16,8 @@
 # them, runs named as replacements of R0 that are not: X1, dispatched by an App; X2, which lists no
 # shard plan, as a refused replacement does not; X3, whose plan is of another base; X4, named as a
 # replacement of another run. R0 and R2 both upload bazel-results-shard-x86-64-2-1, as the lost
-# entry and its replacement do.
+# entry and its replacement do, and each its browser row lists, browser-rows-<entry>-1, which the
+# shard job's row comparison reads through the third argument.
 #
 # Each case is one check that holds on the script and fails on its control, a broken copy of the
 # script under $work/controls (or the script behind a gh that drops --paginate).
@@ -67,9 +68,11 @@ artifact "$R0" 101 shard-plan shard-plan.json "$(plan_of "$B")"
 artifact "$R0" 102 bazel-results-shard-x86-64-1-1 shard-x86-64-0000/manifest.json 'R0 x86-64-1'
 artifact "$R0" 103 bazel-results-shard-x86-64-2-1 shard-x86-64-0000/manifest.json 'R0 x86-64-2, lost'
 artifact "$R0" 104 merge-group-work merge-group-work.json '{}'
+artifact "$R0" 105 browser-rows-x86-64-1-1 d000001/test.outputs/rows/shard-1.ran.jsonl 'R0 shard-1'
 run "$R2" workflow_dispatch "$bot" "$(named "$R0" shard:x86-64-2)"
 artifact "$R2" 201 shard-plan shard-plan.json "$(plan_of "$B")"
 artifact "$R2" 202 bazel-results-shard-x86-64-2-1 shard-x86-64-0000/manifest.json 'R2 x86-64-2'
+artifact "$R2" 203 browser-rows-x86-64-2-1 shard-3.ran.jsonl 'R2 shard-3'
 run "$R3" workflow_dispatch "$bot" "$(named "$R0" browser-report ' reconcile')"
 artifact "$R3" 301 shard-plan shard-plan.json "$(plan_of "$B")"
 artifact "$R3" 302 bazel-results-browser-alone-1 alone-0000/manifest.json 'R3 alone'
@@ -77,6 +80,7 @@ run "$SELF" workflow_dispatch "$bot" "$(named "$R0" shard:x86-64-1)"
 run "$X1" workflow_dispatch 'legion-implementer[bot]' "$(named "$R0" shard:x86-64-2)"
 artifact "$X1" 401 shard-plan shard-plan.json "$(plan_of "$B")"
 artifact "$X1" 402 bazel-results-shard-x86-64-2-1 shard-x86-64-0000/manifest.json 'X1'
+artifact "$X1" 403 browser-rows-x86-64-2-1 shard-3.ran.jsonl 'X1 shard-3'
 run "$X2" workflow_dispatch "$bot" "$(named "$R0" shard:x86-64-2)"
 artifact "$X2" 501 bazel-results-shard-x86-64-2-1 shard-x86-64-0000/manifest.json 'X2'
 run "$X3" workflow_dispatch "$bot" "$(named "$R0" shard:x86-64-2)"
@@ -100,13 +104,16 @@ control() {
 # name-only reads a candidate on through its run object's mismatch; no-plan-check reads one on
 # through a missing shard plan or a plan that is no replay; one-directory downloads every run into
 # one directory; list-as-empty takes a refused runs list for an empty one; any-replaced takes any
-# run as the replaced one.
+# run as the replaced one; no-names downloads the default artifacts whatever the third argument
+# names; any-default downloads every artifact where no third argument is given.
 control name-only '/not a replacement.s: not a source"$/{n;s/^    continue$/    :/}'
 control no-plan-check '/lists no one unexpired shard-plan, which/{n;s/^    continue$/    :/}; /is no replay of the plan of run/{n;s/^    continue$/    :/}'
 control one-directory 's/^  dir=\$out\/\$id$/  dir=$out\/all/'
 control list-as-empty 's/^  fail "the read of the workflow_dispatch runs of ci.yaml on \$branch at \$head failed"$/  : > "$work\/runs.lines"/'
 control any-replaced 's/^  fail "run \$replaced, which this run replaces, is a .*$/  true/'
 control zip-skipped 's/^      fail "the read of run \$id.s artifact \$artifact failed"$/      continue/'
+control no-names 's/^artifacts=\${3:-\(.*\)}$/artifacts="\1"/'
+control any-default 's/^artifacts=\${3:-.*}$/artifacts=${3:-.}/'
 mkdir -p "$work/shims/drop-paginate"
 printf '#!/usr/bin/env bash\nargs=()\nfor arg in "$@"; do [ "$arg" = --paginate ] || args+=("$arg"); done\nexec %q "${args[@]}"\n' \
   "$script_dir/testdata/ci-replacement-family/gh" > "$work/shims/drop-paginate/gh"
@@ -114,8 +121,9 @@ chmod +x "$work/shims/drop-paginate/gh"
 mkdir -p "$work/bin"
 ln -s "$script_dir/testdata/ci-replacement-family/gh" "$work/bin/gh"
 
-# family [<script>] [NAME=value]...: runs the script (or a control) once into a fresh <out>; sets
-# status, out, err and calls.
+# family [<script>] [NAME=value]...: runs the script (or a control) once into a fresh <out>, with
+# $artifact_names as its third argument where that is set; sets status, out, err and calls.
+artifact_names=
 runs=0
 family() {
   local script=$script_dir/ci-replacement-family.sh path=$work/bin
@@ -129,7 +137,8 @@ family() {
   status=0
   env PATH="$path:$PATH" CI_FAMILY_GH_DIR="$gh_dir" CI_FAMILY_GH_LOG="$work/gh.log" GH_RETRY_SECONDS=0 \
     GH_TOKEN=stand-in GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_REF="refs/heads/$branch" GITHUB_SHA="$H" \
-    GITHUB_RUN_ID=$SELF REPLACES_RUN=$R0 "$@" timeout 120 "$script" "$out" "$work/plan.json" > "$work/stdout" 2> "$work/err" || status=$?
+    GITHUB_RUN_ID=$SELF REPLACES_RUN=$R0 "$@" timeout 120 "$script" "$out" "$work/plan.json" ${artifact_names:+"$artifact_names"} \
+    > "$work/stdout" 2> "$work/err" || status=$?
   err=$(<"$work/err")
   calls=$(<"$work/gh.log")
 }
@@ -144,6 +153,18 @@ the_family() {
     [ "$(cat "$out/$R3/bazel-results-browser-alone-1/alone-0000/manifest.json" 2> /dev/null)" = 'R3 alone' ] &&
     [ "$(cd "$out" && find . -mindepth 2 -maxdepth 2 | LC_ALL=C sort | tr '\n' ' ')" = \
       "./$R0/bazel-results-shard-x86-64-1-1 ./$R0/bazel-results-shard-x86-64-2-1 ./$R2/bazel-results-shard-x86-64-2-1 ./$R3/bazel-results-browser-alone-1 " ] &&
+    echo true || echo false
+}
+# the_rows_family: with the third argument ^browser-rows-, the same sources, each directory holding
+# that run's browser row lists alone, as each run uploaded them: no results artifact, and nothing
+# of X1, whose App dispatch is no source.
+the_rows_family() {
+  [ "$status" -eq 0 ] &&
+    [ "$(cat "$out/sources" 2> /dev/null)" = "$R0=$out/$R0"$'\n'"$R2=$out/$R2"$'\n'"$R3=$out/$R3" ] &&
+    [ "$(cat "$out/$R0/browser-rows-x86-64-1-1/d000001/test.outputs/rows/shard-1.ran.jsonl" 2> /dev/null)" = 'R0 shard-1' ] &&
+    [ "$(cat "$out/$R2/browser-rows-x86-64-2-1/shard-3.ran.jsonl" 2> /dev/null)" = 'R2 shard-3' ] &&
+    [ "$(cd "$out" && find . -mindepth 2 -maxdepth 2 | LC_ALL=C sort | tr '\n' ' ')" = \
+      "./$R0/browser-rows-x86-64-1-1 ./$R2/browser-rows-x86-64-2-1 " ] &&
     echo true || echo false
 }
 # row <description> <control> <predicate> [<family argument>]...: the predicate holds over the
@@ -172,6 +193,10 @@ echo "case: the family is the replaced run and each validated replacement, each 
 row "R0, R2 and the reconcile R3, each downloaded apart; X1's App dispatch is no source" name-only the_family
 row "X2, which lists no shard plan, and X3, whose plan is of another base, are no sources" no-plan-check the_family
 row "R0's and R2's x86-64-2 kept apart, never one directory" one-directory the_family
+row "with no third argument, the results artifacts alone: no row list and no other artifact" any-default the_family
+artifact_names='^browser-rows-'
+row "the third argument names the artifacts each source's directory holds: the row lists alone" no-names the_rows_family
+artifact_names=
 # lists_whole: the runs list and each artifacts list were read with --paginate, -X GET, 100 a page.
 lists_whole() {
   local line

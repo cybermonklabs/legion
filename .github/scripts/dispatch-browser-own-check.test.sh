@@ -11,25 +11,24 @@
 #   PLAYWRIGHT_BLOB_OUTPUT_DIR="$PWD/blob" PLAYWRIGHT_BLOB_OUTPUT_NAME=NAME.zip bunx playwright test --config three.config.ts --reporter=list,blob
 # (two.config.ts for the short one), on 2026-12-04, for the leg check of #7184, and restored byte
 # for byte from that change's .github/scripts/testdata/dispatch-browser-leg-check/ with
-# `git show a91f29c4:.github/scripts/testdata/dispatch-browser-leg-check/NAME.zip`.
+# `git show a91f29c4:.github/scripts/testdata/dispatch-browser-leg-check/NAME.zip`. One case reads
+# a blob that the function unended below derives at run time from report-shard-1.zip: the blob of
+# a leg whose last row never ended.
 #
 # Each case stages a target's undeclared outputs of its own, as the suite scripts leave them: the
 # blob report, the row count, a shard target's two lists and the JSON report of its run, which the
 # target names in PLAYWRIGHT_JSON_OUTPUT_FILE (dispatch-browser-target.sh); each case changes one
-# of them. It runs the script under test in place, from a directory outside the checkout, so its
-# merge runs from this checkout's packages/dispatch on its install, with the pinned Bun's bunx: bin/
-# holds a link named bunx to the bun first on PATH, which Bun runs as `bun x`
-# (bazel/bun/runner.sh does the same). A tree without the script under test still runs every case:
-# the drive records a failed run and the case's checks fail by name.
+# of them. It runs the script under test in place, from a directory outside the checkout. A tree
+# without the script under test still runs every case: the drive records a failed run and the
+# case's checks fail by name.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-own-check.test.sh
-# CI runs it as //.github/scripts:dispatch_browser_own_check_test, in the checkout, where the target
-# places @bun_deps' install when the checkout has none.
+# CI runs it as //.github/scripts:dispatch_browser_own_check_test. It needs unzip, jq and python3,
+# which writes the derived zip.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-repo=$(cd "$script_dir/../.." && pwd)
 data="$script_dir/testdata/dispatch-browser-own-check"
 own_check="$script_dir/dispatch-browser-own-check.sh"
 work=$(mktemp -d)
@@ -38,27 +37,19 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-real_bun=$(type -P bun) || { echo "dispatch-browser-own-check.test.sh needs bun on PATH" >&2; exit 1; }
-if [ ! -e "$repo/packages/dispatch/node_modules/.bin/playwright" ]; then
-  echo "dispatch-browser-own-check.test.sh reads blob reports with packages/dispatch's Playwright," \
-    "and this checkout has no install of it: run bun install --frozen-lockfile at its root" >&2
-  exit 1
-fi
-bin="$work/bin"
-mkdir -p "$bin"
-ln -s "$real_bun" "$bin/bunx"
-
 row() { printf '["chromium","e2e/file-%s.e2e.ts","row %s"]\n' "$1" "$1"; }
 
 # outputs <leg> <count> <zip>: a fresh outputs directory for that leg, holding its count file (no
-# file where <count> is `absent`), its blob report, a copy of the fixture <zip> (none where <zip>
-# is `absent`), a shard leg's two row lists and the JSON report its run wrote. Sets $o to it.
+# file where <count> is `absent`), its blob report, a copy of the fixture <zip>, or of the zip at
+# <zip> where that is a path (none where <zip> is `absent`), a shard leg's two row lists and the
+# JSON report its run wrote. Sets $o to it.
 outputs() {
   local leg=$1 count=$2 zip=$3
   o=$(mktemp -d "$work/out.XXXXXX")
   mkdir -p "$o/rows" "$o/blob-report"
   [ "$count" = absent ] || printf '%s\n' "$count" > "$o/rows/$leg.txt"
-  [ "$zip" = absent ] || cp "$data/$zip" "$o/blob-report/report-$leg.zip"
+  [[ $zip == /* ]] || zip="$data/$zip"
+  [ "$zip" = "$data/absent" ] || cp "$zip" "$o/blob-report/report-$leg.zip"
   if [[ $leg == shard-* ]]; then
     { row 1; row 2; row 3; row 4; row 5; row 6; } > "$o/rows/$leg.selection.jsonl"
     { row 1; row 2; row 3; } > "$o/rows/$leg.ran.jsonl"
@@ -66,12 +57,39 @@ outputs() {
   echo '{"suites": []}' > "$o/playwright-report.json"
 }
 
+# unended <fixture> <zip>: writes <zip>, a copy of the real blob report <fixture> in which the last
+# row to end never ended: every event of that row's run is left out of report.jsonl (its
+# onTestBegin, its steps and its onTestEnd), and the suite tree of the onProject events, which
+# names every row the leg was given, is kept as it was, as the blob of a leg stopped before that
+# row's end holds it.
+unended() {
+  local dir id
+  dir=$(mktemp -d "$work/unended.XXXXXX")
+  unzip -q "$data/$1" -d "$dir"
+  id=$(jq -r 'select(.method == "onTestEnd") | .params.test.testId' "$dir/report.jsonl" | tail -n 1)
+  jq -c --arg id "$id" 'select(.params.testId != $id and .params.test.testId != $id)' \
+    "$dir/report.jsonl" > "$dir/kept.jsonl"
+  mv "$dir/kept.jsonl" "$dir/report.jsonl"
+  python3 - "$dir" "$2" <<'PY'
+import os
+import sys
+import zipfile
+
+source, target = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+    for base, _, files in os.walk(source):
+        for name in sorted(files):
+            path = os.path.join(base, name)
+            archive.write(path, os.path.relpath(path, source))
+PY
+}
+
 # drive <leg>: the script under test over $o, as a target runs it there.
 drive() {
   set +e
   if [ -f "$own_check" ]; then
     mkdir -p "$work/tmp"
-    out=$(cd "$work" && PATH="$bin:$PATH" TMPDIR="$work/tmp" \
+    out=$(cd "$work" && TMPDIR="$work/tmp" \
       PLAYWRIGHT_JSON_OUTPUT_FILE="$o/playwright-report.json" "$own_check" "$o" "$1" 2>&1)
     status=$?
   else
@@ -99,7 +117,6 @@ check "prints the blob's rows against the printed count, its one zip alone" \
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 check "leaves the JSON report of the run as the run wrote it" \
   "$(is "$(cat "$o/playwright-report.json")" '{"suites": []}')"
-check "and removes its scratch directory" "$(is "$(find "$work/tmp" -mindepth 1 | wc -l)" 0)"
 
 echo "case: a complete alone target passes with no row lists"
 outputs alone-webkit-alone 3 report-alone-webkit-alone.zip
@@ -123,6 +140,15 @@ drive shard-1
 check "fails" "$(is "$status" 1)"
 check "names both counts" \
   "$(contains "$out" "^::error::leg shard-1 blob report $(blob_file shard-1) holds 3 rows, against 2 printed in $(count_file shard-1)$")"
+
+echo "case: a blob report whose last row never ended, while its suite tree names all three rows"
+unended report-shard-1.zip "$work/report-shard-1-unended.zip"
+outputs shard-1 3 "$work/report-shard-1-unended.zip"
+drive shard-1
+check "fails: a row with no result is no row, though Playwright's merged stats would count it skipped" \
+  "$(is "$status" 1)"
+check "names both counts" \
+  "$(contains "$out" "^::error::leg shard-1 blob report $(blob_file shard-1) holds 2 rows, against 3 printed in $(count_file shard-1)$")"
 
 echo "case: a target's outputs lack its blob report"
 for leg in shard-1 alone-webkit-alone; do

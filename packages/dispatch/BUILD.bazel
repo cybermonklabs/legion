@@ -421,6 +421,37 @@ _E2E_PLACE = [
     "--",
 ]
 
+# The suite script each browser leg's target runs, by target: the one place it is written. Each
+# leg's command and data below take its suite from here, and the genrule after it writes the same
+# dictionary as e2e-browser-suites.json, which the class case of
+# //.github/scripts:dispatch_browser_target_test reads beside .github/ci/configurations.json: every
+# browser target a pattern set of dispatch-browser or dispatch-browser-pr names runs one of the five
+# suites that compare its rows (.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
+# It stays a literal, so that harness reads it out of this file too where it runs from a checkout,
+# with no genrule.
+_E2E_BROWSER_SUITES = {
+    "e2e_chromium_alone": "dispatch-browser-alone-suite.sh",
+    "e2e_chromium_bus": "dispatch-browser-alone-suite.sh",
+    "e2e_embedder": "dispatch-browser-embedder-suite.sh",
+    "e2e_firefox_alone": "dispatch-browser-alone-suite.sh",
+    "e2e_full_shard_1": "dispatch-browser-shard-suite.sh",
+    "e2e_full_shard_2": "dispatch-browser-shard-suite.sh",
+    "e2e_full_shard_3": "dispatch-browser-shard-suite.sh",
+    "e2e_full_shard_4": "dispatch-browser-shard-suite.sh",
+    "e2e_full_shard_5": "dispatch-browser-shard-suite.sh",
+    "e2e_full_shard_6": "dispatch-browser-shard-suite.sh",
+    "e2e_multiprocess": "dispatch-browser-multiprocess-suite.sh",
+    "e2e_visual": "dispatch-browser-visual-suite.sh",
+    "e2e_webkit_alone": "dispatch-browser-alone-suite.sh",
+}
+
+genrule(
+    name = "e2e_browser_suites",
+    outs = ["e2e-browser-suites.json"],
+    cmd = "echo '%s' > $@" % json.encode(_E2E_BROWSER_SUITES),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The shard legs of the full lane: six, each running .github/scripts/dispatch-browser-shard-suite.sh
 # <shard> full <connections> <legs> in the browser image with four Playwright workers, whose own
 # --shard=<shard>/<legs> splits the lane's rows, so a spec added later lands in some leg with no
@@ -430,16 +461,13 @@ _SHARDS = 6
 
 [
     step_test(
-        name = "e2e_%s_shard_%d" % (
-            lane.replace("-", "_"),
-            shard,
-        ),
+        name = name,
         timeout = "eternal",
         command = [
             "../../.github/scripts/dispatch-browser-target.sh",
             "--in-image",
         ] + _E2E_PLACE + [
-            "../../.github/scripts/dispatch-browser-shard-suite.sh",
+            "../../.github/scripts/" + _E2E_BROWSER_SUITES[name],
             str(shard),
             lane,
             "$${DISPATCH_E2E_PG_CONNECTIONS}",
@@ -452,9 +480,8 @@ _SHARDS = 6
             "//.github/scripts:dispatch-browser-own-check.sh",
             "//.github/scripts:dispatch-browser-samples.sh",
             "//.github/scripts:dispatch-browser-shard-record.sh",
-            "//.github/scripts:dispatch-browser-shard-suite.sh",
             "//.github/scripts:dispatch-browser-wait-for-store.sh",
-        ],
+        ] + ["//.github/scripts:" + _E2E_BROWSER_SUITES[name]],
         directory = "packages/dispatch",
         tags = [
             "cpu:4",
@@ -470,19 +497,23 @@ _SHARDS = 6
         1,
         _SHARDS + 1,
     )
+    for name in ["e2e_%s_shard_%d" % (
+        lane.replace("-", "_"),
+        shard,
+    )]
 ]
 
 # The alone legs (the full lane): one Playwright project each, one worker, one stack, in the
 # browser image, each with the runner to itself (exclusive), since their rows measure time.
 [
     step_test(
-        name = "e2e_" + project.replace("-", "_"),
+        name = name,
         timeout = "moderate",
         command = [
             "../../.github/scripts/dispatch-browser-target.sh",
             "--in-image",
         ] + _E2E_PLACE + [
-            "../../.github/scripts/dispatch-browser-alone-suite.sh",
+            "../../.github/scripts/" + _E2E_BROWSER_SUITES[name],
             project,
             "$${DISPATCH_E2E_PG_CONNECTIONS}",
         ],
@@ -491,10 +522,9 @@ _SHARDS = 6
             ":e2e_dashboard",
             ":e2e_data",
             "//.github/scripts:dispatch-browser-alone-record.sh",
-            "//.github/scripts:dispatch-browser-alone-suite.sh",
             "//.github/scripts:dispatch-browser-own-check.sh",
             "//.github/scripts:dispatch-browser-samples.sh",
-        ],
+        ] + ["//.github/scripts:" + _E2E_BROWSER_SUITES[name]],
         directory = "packages/dispatch",
         tags = [
             "exclusive",
@@ -509,6 +539,7 @@ _SHARDS = 6
         "firefox-alone",
         "webkit-alone",
     ]
+    for name in ["e2e_" + project.replace("-", "_")]
 ]
 
 # The multiprocess leg (the full lane), on the runner: the two-builds rows with B serving the
@@ -522,7 +553,7 @@ step_test(
     name = "e2e_multiprocess",
     timeout = "long",
     command = ["../../.github/scripts/dispatch-browser-target.sh"] + _E2E_PLACE + [
-        "../../.github/scripts/dispatch-browser-multiprocess-suite.sh",
+        "../../.github/scripts/" + _E2E_BROWSER_SUITES["e2e_multiprocess"],
         "$${TEST_SRCDIR}/$(rlocationpath //packages/envoy/scripts:dispatch_previous_build)",
     ],
     data = [
@@ -530,11 +561,10 @@ step_test(
         ":e2e_dashboard",
         ":e2e_data",
         "//.github/scripts:dispatch-browser-list-rows.sh",
-        "//.github/scripts:dispatch-browser-multiprocess-suite.sh",
         "//.github/scripts:fetch-main-history.sh",
         "//packages/envoy/scripts:build-dispatch-build.sh",
         "//packages/envoy/scripts:dispatch_previous_build",
-    ],
+    ] + ["//.github/scripts:" + _E2E_BROWSER_SUITES["e2e_multiprocess"]],
     directory = "packages/dispatch",
     tags = [
         "no-sandbox",
@@ -617,15 +647,14 @@ step_test(
     name = "e2e_embedder",
     timeout = "moderate",
     command = ["../../.github/scripts/dispatch-browser-target.sh"] + _E2E_PLACE + [
-        "../../.github/scripts/dispatch-browser-embedder-suite.sh",
+        "../../.github/scripts/" + _E2E_BROWSER_SUITES["e2e_embedder"],
     ],
     data = [
         ":e2e-bin/dispatch",
         ":e2e_dashboard",
         ":e2e_data",
-        "//.github/scripts:dispatch-browser-embedder-suite.sh",
         "//.github/scripts:dispatch-browser-list-rows.sh",
-    ],
+    ] + ["//.github/scripts:" + _E2E_BROWSER_SUITES["e2e_embedder"]],
     directory = "packages/dispatch",
     tags = [
         "no-sandbox",
@@ -641,7 +670,7 @@ step_test(
     name = "e2e_visual",
     timeout = "moderate",
     command = ["../../.github/scripts/dispatch-browser-target.sh"] + _E2E_PLACE + [
-        "../../.github/scripts/dispatch-browser-visual-suite.sh",
+        "../../.github/scripts/" + _E2E_BROWSER_SUITES["e2e_visual"],
         "$${DISPATCH_E2E_PG_CONNECTIONS}",
     ],
     data = [
@@ -649,8 +678,7 @@ step_test(
         ":e2e_dashboard",
         ":e2e_data",
         "//.github/scripts:dispatch-browser-list-rows.sh",
-        "//.github/scripts:dispatch-browser-visual-suite.sh",
-    ],
+    ] + ["//.github/scripts:" + _E2E_BROWSER_SUITES["e2e_visual"]],
     directory = "packages/dispatch",
     tags = [
         "no-sandbox",

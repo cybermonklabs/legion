@@ -15,8 +15,10 @@ trap 'rm -rf "$work"' EXIT
 
 source "$script_dir/test-lib.sh"
 
-# compare <run> <log> <listing>: the check, with its output in $out and its exit in $status.
+# compare <run> <log> <listing> [<listing status>]: the check, the listing's status 0 where the
+# call gives three arguments, with its output in $out and its exit in $status.
 compare() {
+  [ "$#" -ne 3 ] || set -- "$@" 0
   set +e
   out=$("$script_dir/dispatch-browser-list-rows.sh" "$@" 2>&1)
   status=$?
@@ -68,14 +70,21 @@ compare embedder "$fixtures/skip.txt" "$work/no-such-listing.txt"
 check "and a listing that is not there fails by the same line" \
   "$(contains "$out" "^::error::rows: embedder: .*; $work/no-such-listing.txt holds no 'Total: N tests' line")"
 
+echo "case: a listing that printed the selection's count and then failed"
+compare embedder "$fixtures/skip.txt" "$fixtures/list.txt" 1
+check "fails, though the count it printed matches the run's rows" "$(is "$status" 1)"
+check "names the listing and its status" "$(contains "$out" "^::error::rows: embedder: .*; the --list that wrote $fixtures/list.txt exited 1")"
+
 echo "case: a run that printed no summary"
 : > "$work/empty.txt"
 compare sign-in "$work/empty.txt" "$fixtures/list.txt"
 check "fails" "$(is "$status" 1)"
 check "counts no row" "$(contains "$out" "gave 0 rows a final result .*; they differ$")"
 
-echo "case: two arguments"
+echo "case: two arguments, or a listing status that is no number"
 compare embedder "$fixtures/skip.txt"
-check "is refused" "$(is "$status" 2)"
+check "two are refused" "$(is "$status" 2)"
+compare embedder "$fixtures/skip.txt" "$fixtures/list.txt" x
+check "a status that is no number is refused" "$(is "$status" 2)"
 
 summary "dispatch-browser-list-rows.sh"

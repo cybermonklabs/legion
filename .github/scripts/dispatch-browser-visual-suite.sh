@@ -18,9 +18,10 @@
 # test.outputs/.
 #
 # After the run it holds the rows the list reporter gave a final result to the count that `--list`
-# prints for the leg's selection (dispatch-browser-list-rows.sh), and fails where they differ or
-# where no row passed or was flaky, which is a run whose every row skipped itself because
-# DISPATCH_E2E_VISUAL_SEED did not reach it; a failed run keeps its own status.
+# prints for the leg's selection (dispatch-browser-list-rows.sh), and fails where they differ,
+# where the listing failed, or where no row passed or was flaky, which is a run whose every row
+# skipped itself because DISPATCH_E2E_VISUAL_SEED did not reach it; a failed run keeps its own
+# status.
 #
 # Run from packages/dispatch under bazel test, through dispatch-browser-target.sh:
 #   bazel test --config=ci <the flags of .github/ci/configurations.json's browser-visual> \
@@ -73,11 +74,14 @@ rm -f "$TEST_TMPDIR/suite-status"
   tee "$TEST_TMPDIR/playwright-log.txt"
 status=0
 [ ! -f "$TEST_TMPDIR/suite-status" ] || status=$(cat "$TEST_TMPDIR/suite-status")
-# A listing that fails prints no count, and the row check fails on that by name.
-bunx playwright test "${selection[@]}" --list --reporter=list > "$TEST_TMPDIR/playwright-list.txt" || :
+# The listing runs Playwright through the target's own Bun (`bun x`), as the shard, alone and
+# multiprocess legs do: the target holds no bunx. Its own status goes to the row check, which fails
+# a listing that failed whatever it printed first.
+listed=0
+bun x playwright test "${selection[@]}" --list --reporter=list > "$TEST_TMPDIR/playwright-list.txt" || listed=$?
 rows_status=0
 "$root/.github/scripts/dispatch-browser-list-rows.sh" visual "$TEST_TMPDIR/playwright-log.txt" \
-  "$TEST_TMPDIR/playwright-list.txt" || rows_status=$?
+  "$TEST_TMPDIR/playwright-list.txt" "$listed" || rows_status=$?
 # A failed run ends the leg on its own status, so the row check never turns it green; a run that
 # passed ends it on the row check's.
 [ "$status" -ne 0 ] || status=$rows_status
