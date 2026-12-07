@@ -4,7 +4,7 @@
 # conflict it did not make. `.github/workflows/ci.yaml#priority-conflicts` job runs this script on
 # every pull request and every merge group, and ci-ok needs that job, so its failure keeps the
 # change out of main
-# (.github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails says why
+# (.github/ci-notes/ci-job-priority-conflicts.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails says why
 # it is a check of its own and what it costs).
 #
 # Which change a run is:

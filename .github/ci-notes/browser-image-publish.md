@@ -8,14 +8,8 @@ rests on. In the text here, "this workflow" refers to `.github/workflows/browser
 
 Browser targets that can launch WebKit or Firefox use this image through `.github/scripts/dispatch-browser-target.sh`.
 That script pins the digest of the `built:` row in `.github/ci-images.yaml`.
-Pull requests and merge groups request the existing `//:browser_image` Bazel target.
-It builds, labels and loads a local candidate, then runs `.github/scripts/browser-image.sh`'s shared probe.
-The probe starts PostgreSQL as UID 1001, loads vector, stops PostgreSQL, runs `weed version` and checks browser directories.
-It uses `--ipc=host --init` and does not launch Chromium, Firefox or WebKit.
-Native input-keyed reuse decides whether the target executes. No registry label skips a build.
-Its data include the Docker context, build workflow, hash module and helper.
-The helper is outside the Docker context and participates in `recipe_sha256`.
-The main-only publisher uses the reusable `browser-image.yaml` build and the same loaded-image probe.
+
+The main-only publisher uses the reusable `browser-image.yaml` build and the [same loaded-image probe](ci-job-browser-image.md#why-only-main-publishes-the-browser-image).
 Only that publisher requests an OCI archive. Candidates push nothing and export no large archive.
 The reusable build and its caller grant only `contents: read`.
 The workflow check enforces that ceiling on the build and every caller.

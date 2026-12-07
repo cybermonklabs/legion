@@ -10,7 +10,7 @@
 #   - tool-fallback-arm-bazel: setup-bazel's three arm64 rows (bazelisk-aarch64, bazel-aarch64 and
 #     bazel-diff-aarch64), proved the same way.
 # Each install action runs whole, as the runner runs it (steps.sh and the Bazel-built
-# tools/cmd/ci-composite command); .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof says what
+# tools/cmd/ci-composite command); .github/ci-notes/ci-job-tool-fallback-arm.md#the-arm64-half-of-the-tool-fallback-proof says what
 # this half proves, and .github/ci-notes/ci-job-tool-fallback.md's first lines where a run of these
 # targets departs from the jobs' steps.
 #

@@ -334,7 +334,7 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # group would hand that group the check it merges on, concluded by nothing. Each of those jobs
 # runs on every attempt and refuses an attempt above the first in a step, which fails and makes
 # the check a failure; .github/ci-notes/ci.md#why-pr-title-refuses-a-re-run-attempt-in-a-step-of-its-own
-# and .github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
+# and .github/ci-notes/ci-job-ci-ok.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step say so.
 # A MERGE_GROUP_CHECKS job is the exception, held as a merge-group-only job is: its name is an
 # expression that is the required check only where a group's first attempt runs it
 # (workflow_paths.MERGE_GROUP_CHECK_IF), so a skip posts that expression's text and no check of

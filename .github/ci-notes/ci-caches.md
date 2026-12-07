@@ -394,7 +394,7 @@ The go-modules job fills it from nothing with what each target that runs the hos
 It also fills the standalone module graph of the boundary check's golangci-lint at `tools/quality/internal/tools/golangci.go#GolangciVersion`: `GOWORK=off go mod download` of that module version, then `go list -deps ./cmd/golangci-lint` in the downloaded module with `-mod=readonly`.
 That loads exactly the modules the target's build of `./cmd/golangci-lint` in that module reads, outside the workspace, and compiles no binary in the fill.
 The key holds that pin file in both the fill and setup-bazel's restore.
-After the restore, `//.github/scripts:dispatch_envoy_boundary` finds the module's tree with `go list -m` and builds the tool there with Bazel's Go SDK and `GOFLAGS=-mod=readonly`, so a run with `GOPROXY=off GOSUMDB=off` resolves from the cache alone; it is not an outage exception.
+
 One entry serves both architectures: a module's files are the same on each.
 
 ### The Bun install cache

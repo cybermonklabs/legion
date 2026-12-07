@@ -1170,7 +1170,7 @@ A Legion issue pod does not run that whole package either: `skills/legion-worker
 
 Every package of `packages/daemon` and of `packages/envoy` runs in CI as the `go_test` target
 Gazelle writes into its `BUILD.bazel` (`<dir>_test`), in each configuration of
-`.github/ci/configurations.json` whose pattern sets hold that target (`.github/ci-notes/ci.md`,
+`.github/ci/configurations.json` whose pattern sets hold that target (`.github/ci-notes/ci-job-changes.md`,
 "What the changes job does: the image copy and the shard plan"). When you add, remove, rename or
 move a package of either module, run `bazel run //:gazelle` in the same change. A new package
 needs no other edit: the pattern set `daemon-go/legs` holds `//packages/daemon/...` and

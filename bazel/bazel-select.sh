@@ -3,7 +3,7 @@
 # .github/actions/bazel-test, which the workflows that run their Bazel targets by unit still use
 # (docs-site.yaml and worker-image.yaml). ci.yaml's own
 # jobs run the shard plan of tools/bazelci/cmd/bazel-shards instead
-# (.github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan).
+# (.github/ci-notes/ci-job-changes.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan).
 #
 # A job's units are written in the workflows, in the env: of the sub-job that runs each:
 # BAZEL_UNIT is `<job>/<unit>[<legs>]` ([1] when it has no brackets) and BAZEL_TARGETS its Bazel

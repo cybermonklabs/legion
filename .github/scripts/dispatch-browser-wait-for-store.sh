@@ -3,7 +3,7 @@
 #
 # Who runs it: the step "Wait for the S3-compatible server" of
 # .github/workflows/dispatch-browser.yaml's shard job;
-# .github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object
+# .github/ci-notes/ci-job-dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object
 # says why a bucket alone is not enough to wait for, why no write may grow a collection, and how
 # long each bound below is and why. It takes no argument. $RUNNER_TEMP is where the step before it
 # redirected the server's log, which is what a job in a container has in place of `docker logs`.
@@ -39,7 +39,7 @@ s3() {
 }
 # The S3 port's wait ends when the store answers; its 2 minutes decide only a store that never
 # does. They are the shard job's budget rule over the slowest store start read in CI, 66.2 s
-# (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object),
+# (.github/ci-notes/ci-job-dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object),
 # and packages/envoy/internal/tests3/seaweedfs.go's portDeadline, the Go tests' bound for the same
 # start, which TestTheStoreStepsRunTheRuleWholeUnderTheirBounds holds these seconds to.
 deadline=$(( $(date +%s) + 120 ))

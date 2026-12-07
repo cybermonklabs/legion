@@ -3,7 +3,7 @@ description: >-
   Runs one leg of a unit declared by a reusable job, currently in docs-site.yaml or worker-image.yaml.
   The job's BAZEL_UNIT and BAZEL_TARGETS name that unit and its target patterns.
   ci.yaml itself runs the shard plan instead
-  (.github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan).
+  (.github/ci-notes/ci-job-changes.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan).
   When available, this action reads bazel-reached/<job>/<unit>.<leg>.txt from the bazel-reached artifact.
   It runs `bazel <startup-flags> <command> --config=ci <flags>` and keeps the Build Event Protocol file.
   A leg file starting with `whole` supplies patterns instead of labels.

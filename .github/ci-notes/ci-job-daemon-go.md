@@ -3,11 +3,24 @@
 The derivation of how internal/daemon's tests split into the groups of
 `packages/daemon/internal/daemon/test_groups.bzl`, measured while the daemon-go job ran them in legs
 of its own. Its targets run in the shard jobs now, in the configurations of
-`.github/ci/configurations.json` whose pattern sets come from daemon-go (x86-64-daemon,
-x86-64-race-900, x86-64-race-1800 and x86-64-stamped). A value's own arithmetic stays beside the
+`.github/ci/configurations.json` whose pattern sets come from daemon-go. A value's own arithmetic stays beside the
 value.
 
-## Why internal/daemon's tests run in three legs
+[Source context for “The Go legion's version arguments and the command that prints its envoy packages” copied from release.md](release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages)
+
+## daemon-go/legs
+
+### The Go legion's version arguments and the command that prints its envoy packages
+
+packages/daemon/cmd/legion/release_list_test.go
+(TestTheReleaseListNamesWhatLegionIsBuiltFrom, in daemon-go) runs that command for each target
+and fails naming each package the list misses, with the targets that link it, or that no target
+links any longer. It fails too naming each module file the build reads that no listed path
+covers: the go.mod of each first-party module it links, and go.work.
+
+## daemon-go/race-daemon
+
+### Why internal/daemon's tests run in three legs
 
 One leg of internal/daemon alone was the race job's time: 616 s with the Postgres service's crash
 safety on, where the four other race packages took 290 s together. Measured on GitHub's own

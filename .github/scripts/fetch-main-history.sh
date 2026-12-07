@@ -6,7 +6,7 @@
 # Run from the repository root: .github/scripts/fetch-main-history.sh
 #
 # .github/scripts/dispatch-browser-multiprocess-suite.sh runs it first
-# (.github/ci-notes/dispatch-browser.md#why-the-multiprocess-leg-fetches-mains-history-and-the-release-tags).
+# (.github/ci-notes/ci-job-dispatch-browser.md#why-the-multiprocess-leg-fetches-mains-history-and-the-release-tags).
 # A shallow checkout (actions/checkout's one commit) is unshallowed; `--filter=blob:none` leaves
 # every file out, which git archive fetches later, commit by commit, as it reads them.
 #
