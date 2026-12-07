@@ -151,6 +151,7 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 	require.Equal(t, "-1", egress["protocol"].StringValue())
 	require.Equal(t, "0.0.0.0/0", egress["cidrBlocks"].ArrayValue()[0].StringValue())
 	require.NotContains(t, children, "dispatch-task-egress-https")
+	require.Equal(t, "The Fargate tasks of Dispatch dispatch", children["dispatch-task-sg"].Inputs["description"].StringValue())
 }
 
 // With a namePrefix, which a deployment that names its own pieces sets, bucket names are exact.

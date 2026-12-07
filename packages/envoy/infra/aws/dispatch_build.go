@@ -152,12 +152,12 @@ func (b *dispatchBuild) newTaskGroup() error {
 		// internet or the tailnet on whatever ports its URLs name: the task may reach any address,
 		// as every task group the components make may (newTaskSecurityGroup), and nothing reaches it.
 		var err error
-		b.taskGroup, err = newTaskSecurityGroup(b.ctx, b.s.logical("task"), "Native Dispatch Fargate task",
+		b.taskGroup, err = newTaskSecurityGroup(b.ctx, b.s.logical("task"), b.s.taskGroupDescription,
 			b.vpcId, b.network.cidrOf(b.ctx, b.invoke), nil, b.tags(""), b.child)
 		return err
 	}
 	group, err := ec2.NewSecurityGroup(b.ctx, b.s.logical("task-sg"), &ec2.SecurityGroupArgs{
-		VpcId: b.vpcId, Description: pulumi.String("Native Dispatch Fargate task"), Tags: b.tags(""),
+		VpcId: b.vpcId, Description: pulumi.String(b.s.taskGroupDescription), Tags: b.tags(""),
 	}, b.child...)
 	if err != nil {
 		return err

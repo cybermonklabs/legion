@@ -4078,6 +4078,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
 | `backupSchedule` | `cron(0 0 * * ? *)` | the nightly dump's schedule |
 | `backupScheduleBoundaryDescription` | a Legion sentence | the backup schedule boundary policy's description; IAM replaces the policy when it changes |
+| `taskSecurityGroupDescription` | `The Fargate tasks of Dispatch <namePrefix><N>` | the task security group's description; EC2 replaces the group when it changes |
 | `censusReportOnly` | `false` | a census refusal passes while no Dispatch task runs (a planned stop) |
 | `startService` | `true` | `false` holds back what runs or watches Dispatch's own task (below) |
 | `adopt` | `false` | as for the Envoy components |

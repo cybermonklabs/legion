@@ -293,6 +293,7 @@ func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
 		AlarmTopicArn:                     pulumi.String(v.str(t, "refs.get_stack_output.eng_alerts_topic_arn")),
 		CensusReportOnly:                  v.str(t, "config.censusReportOnly") == "true",
 		BackupScheduleBoundaryDescription: v.str(t, "literals.dispatch.backupScheduleBoundaryDescription"),
+		TaskSecurityGroupDescription:      v.str(t, "literals.dispatch.taskSecurityGroupDescription"),
 	}
 	priority := 0
 	_, err := fmt.Sscan(v.str(t, "config.albRulePriority"), &priority)

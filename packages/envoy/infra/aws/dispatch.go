@@ -109,7 +109,10 @@ type DispatchArgs struct {
 	// The description of the backup schedule's boundary policy; unset, a Legion sentence. IAM
 	// replaces a policy whose description changes, so an adopted deployment passes its own.
 	BackupScheduleBoundaryDescription string `pulumi:"backupScheduleBoundaryDescription,optional"`
-	CensusReportOnly                  bool   `pulumi:"censusReportOnly,optional"`
+	// The description of the task's security group; unset, a Legion sentence. EC2 replaces a group
+	// whose description changes, so an adopted deployment passes its own.
+	TaskSecurityGroupDescription string `pulumi:"taskSecurityGroupDescription,optional"`
+	CensusReportOnly             bool   `pulumi:"censusReportOnly,optional"`
 	// StartService (unset: true) registers Dispatch's service, its pre-deploy census and the
 	// backup's first run. False holds exactly those back, with the start command and the alarms on
 	// the service, and registers everything else, the sign-in client included: a deployment whose
@@ -249,6 +252,7 @@ type dispatchSettings struct {
 	protect, scheduleBoundary, disposable  bool
 	startService                           bool
 	scheduleBoundaryDescription            string
+	taskGroupDescription                   string
 	minCapacity, maxCapacity               float64
 	publicURL                              string
 	signInClientName                       string
@@ -396,6 +400,7 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,
 		startService:          args.StartService == nil || *args.StartService,
+		taskGroupDescription:  or(args.TaskSecurityGroupDescription, "The Fargate tasks of Dispatch "+args.NamePrefix+name),
 		scheduleBoundaryDescription: or(args.BackupScheduleBoundaryDescription,
 			"The boundary of the role that starts Dispatch's nightly backup: it may run the backup task and pass its two roles, and nothing else."),
 		minCapacity: 0.5,

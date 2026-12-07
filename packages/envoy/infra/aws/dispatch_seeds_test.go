@@ -123,6 +123,7 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 		str("broker.eksClusterCaData", func(a *A, v string) { a.Broker.EksClusterCaData = pulumi.String(v) }, testSeed, "other-ca-data"),
 		str("alarmTopicArn", func(a *A, v string) { a.AlarmTopicArn = pulumi.String(v) }, alarmTopicArn+"-"+testSeed, alarmTopicArn+"-other"),
 		str("backupSchedule", func(a *A, v string) { a.BackupSchedule = v }, "cron("+testSeed+")", "cron(0 1 * * ? *)"),
+		str("taskSecurityGroupDescription", func(a *A, v string) { a.TaskSecurityGroupDescription = v }, "tasks "+testSeed, "other task group text"),
 		str("backupScheduleBoundaryDescription", func(a *A, v string) { a.BackupScheduleBoundaryDescription = v }, "boundary "+testSeed, "other boundary text"),
 	}
 }
