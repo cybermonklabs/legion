@@ -98,10 +98,12 @@ func requireDispatchStepOffPodGoldens(t *testing.T, edit func(*gcp.DispatchArgs)
 }
 
 func TestDispatchWithoutTheMigrateStepRendersTodaysPods(t *testing.T) {
+	t.Parallel()
 	requireDispatchStepOffPodGoldens(t, nil)
 }
 
 func TestConstructRefusesTheRemovedSignInInputs(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		value property.Value
@@ -164,6 +166,7 @@ func dispatchServerSettingNames(t *testing.T) map[string]bool {
 }
 
 func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
+	t.Parallel()
 	names := dispatchServerSettingNames(t)
 	fixtures := append(dispatchPodFixtures(t), dispatchPodFixture{golden: "settings without pod goldens", args: dispatchArgsWith(func(a *gcp.DispatchArgs) {
 		a.ServedOrigins = []string{dispatchServedOrigin}
@@ -239,6 +242,7 @@ func renderedPodTemplate(r pulumitest.Registration) map[string]any {
 }
 
 func TestTheMigrateStepRendersAJobOfTheAppPod(t *testing.T) {
+	t.Parallel()
 	m := runDispatchWithMigrateStep(t, nil)
 	job := m.One(t, dispatchMigrateJobType)
 	require.Equal(t, dispatchMigrateJobName, job.Name)
@@ -252,6 +256,7 @@ func TestTheMigrateStepRendersAJobOfTheAppPod(t *testing.T) {
 }
 
 func TestTheMigrateJobsEnvironmentIsTheAppsEnvironment(t *testing.T) {
+	t.Parallel()
 	m := runDispatchWithMigrateStep(t, func(a *gcp.DispatchArgs) {
 		a.PriorityClassName = pulumi.StringRef("example-priority")
 		setAzureChat(a)
@@ -278,6 +283,7 @@ func TestTheMigrateJobsEnvironmentIsTheAppsEnvironment(t *testing.T) {
 }
 
 func TestTheMigrateJobsPodIsOutsideTheAppSelectors(t *testing.T) {
+	t.Parallel()
 	m := runDispatchWithMigrateStep(t, func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(1) })
 	job := renderedPodTemplate(m.One(t, dispatchMigrateJobType))
 	metadata := job["metadata"].(map[string]any)
@@ -298,6 +304,7 @@ func TestTheMigrateJobsPodIsOutsideTheAppSelectors(t *testing.T) {
 }
 
 func TestTheAppDeploymentDependsOnTheMigrateJob(t *testing.T) {
+	t.Parallel()
 	inputs := dispatchConstructBaseInputs()
 	inputs["migrateStep"] = property.New(true)
 	m, _, err := constructDispatch(t, inputs, false)
@@ -321,6 +328,7 @@ func TestTheAppDeploymentDependsOnTheMigrateJob(t *testing.T) {
 }
 
 func TestAFailedMigrateJobRegistersNoAppDeployment(t *testing.T) {
+	t.Parallel()
 	m := newMocks()
 	m.RegistrationError = func(args pulumi.MockResourceArgs) error {
 		if args.TypeToken == dispatchMigrateJobType {
@@ -343,12 +351,14 @@ func TestAFailedMigrateJobRegistersNoAppDeployment(t *testing.T) {
 }
 
 func TestTheMigrateStepSetsTheStepSettingAndTheProbes(t *testing.T) {
+	t.Parallel()
 	m := runDispatchWithMigrateStep(t, nil)
 	require.Equal(t, "on", appEnv(t, m)["DISPATCH_MIGRATE_STEP"])
 	requirePodGolden(t, m, "example-dispatch", dispatchMigratePodGolden)
 }
 
 func TestARolloutChangeChangesTheMigrateJobsTemplate(t *testing.T) {
+	t.Parallel()
 	base := runDispatchWithMigrateStep(t, nil)
 	baseJob := renderedPodTemplate(base.One(t, dispatchMigrateJobType))
 	baseApp := deploymentPodTemplate(t, base, "example-dispatch")

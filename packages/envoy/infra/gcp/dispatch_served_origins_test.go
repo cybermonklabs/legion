@@ -80,6 +80,7 @@ func appOriginEnv(t *testing.T, m *pulumitest.Mocks) []string {
 // redirect rule holds a served address only with browser sign-in on, so a tailnet Dispatch
 // without it serves a host Google would refuse.
 func TestDispatchRendersServedAndFormerOrigins(t *testing.T) {
+	t.Parallel()
 	bothLists := func(a *gcp.DispatchArgs) {
 		a.ServedOrigins = []string{dispatchServedOrigin}
 		a.FormerOrigins = []string{dispatchFormerOrigin}
@@ -140,6 +141,7 @@ func TestDispatchRendersServedAndFormerOrigins(t *testing.T) {
 // the tailnet inputs, a second served address beside it changing nothing; publicOrigin beside the
 // tailnet inputs and without them; and the app's own Service in the sandbox.
 func TestDispatchUrlIsTheCanonicalAddress(t *testing.T) {
+	t.Parallel()
 	withoutTheTailnet := func(inputs map[string]property.Value) {
 		for _, in := range dispatchSandboxTailnetGroup {
 			delete(inputs, in.input)
@@ -193,6 +195,7 @@ func TestDispatchUrlIsTheCanonicalAddress(t *testing.T) {
 // publicOrigin, the sandbox's own Service, servedOrigins and formerOrigins. The same addresses,
 // each on a host of its own, resolve.
 func TestDispatchRefusesOverlappingOrigins(t *testing.T) {
+	t.Parallel()
 	const ownHost = ": each address of Dispatch's needs a host of its own"
 	frontDoorHost := strings.TrimPrefix(dispatchFrontDoorURL, "https://")
 	for _, row := range []struct {
@@ -267,6 +270,7 @@ func TestDispatchRefusesOverlappingOrigins(t *testing.T) {
 // without browser sign-in or behind the IAP door, so those take http and a host Google would
 // refuse.
 func TestDispatchRefusesAServedOrFormerAddressItCannotServe(t *testing.T) {
+	t.Parallel()
 	notOrigin := func(entry string) string {
 		return entry + ": must be an absolute http or https URL with no path, user, query or fragment, as an origin is (not echoed)"
 	}
@@ -329,6 +333,7 @@ func TestDispatchRefusesAServedOrFormerAddressItCannotServe(t *testing.T) {
 // added or dropped. Control: the app's own Deployment, whose pods these inputs configure, differs,
 // so the comparison sees a change where there is one.
 func TestDispatchFrontDoorIsByteEqualWithAndWithoutTheNewInputs(t *testing.T) {
+	t.Parallel()
 	base, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	args := dispatchFrontDoorPublicOriginArgs()
@@ -363,6 +368,7 @@ func TestDispatchFrontDoorIsByteEqualWithAndWithoutTheNewInputs(t *testing.T) {
 // Sending the address lists and drain at their defaults renders the same pods as leaving them
 // unset. The Serve configuration and registrations also stay unchanged in both modes.
 func TestDispatchWithNoNewInputRendersTheBaseGoldens(t *testing.T) {
+	t.Parallel()
 	setDefaults := func(a *gcp.DispatchArgs) {
 		a.ServedOrigins, a.FormerOrigins, a.TrustedProxyRanges = []string{}, []string{}, []string{}
 		a.PreStopSeconds, a.TerminationGracePeriodSeconds = pulumi.IntRef(5), pulumi.IntRef(35)
@@ -398,6 +404,7 @@ func TestDispatchWithNoNewInputRendersTheBaseGoldens(t *testing.T) {
 // two integers, each decoded and rendered as the direct path renders it, with the url output the
 // canonical address.
 func TestConstructRendersTheNewInputsInAPreview(t *testing.T) {
+	t.Parallel()
 	inputs := dispatchConstructBaseInputs()
 	inputs["publicOrigin"] = property.New(dispatchPublicOrigin)
 	inputs["servedOrigins"] = stringArray(dispatchServedOrigin)

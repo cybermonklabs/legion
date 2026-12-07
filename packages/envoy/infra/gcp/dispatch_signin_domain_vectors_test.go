@@ -71,6 +71,7 @@ func requireDispatchJudgesDomainsAsDispatchDoes(t *testing.T, vectors dispatchDo
 // two labels or more, each of at most 63 characters, and at most 253 characters in all. A padded
 // domain renders trimmed on the pod, under Google sign-in and under IAP.
 func TestDispatchTakesTheSignInDomainsDispatchTakes(t *testing.T) {
+	t.Parallel()
 	requireDispatchJudgesDomainsAsDispatchDoes(t, readDispatchDomainVectors(t).SignInDomain)
 	t.Run("a padded domain renders trimmed", func(t *testing.T) {
 		for _, row := range []struct {
