@@ -369,3 +369,138 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 		t.Fatalf("after the retry the drift lists %+v (%v), want nothing", drifted, err)
 	}
 }
+
+// The reconciliation lists a document at version 2, and its first read of that document is the
+// stored state of version 1, whose text was empty: a document made empty, then given its text in
+// a version too large to cut. An empty document renders no text and no blocks, so that read is
+// not version 2's text, and it is held to what any other read of an older version is held to: the
+// first pass records no mention row and moves no freshness, and defers the document, so that the
+// loop's own retry, with no wake, reads version 2 and records its cuts, stamped 2.
+//
+// A pass that takes the empty read for version 2's stored text with no blocks stores each mention
+// with no excerpt, stamped 2, and moves the freshness to 2, so the block-index pass of version 2
+// leaves those rows (RecordExcerpts' rule 4) and the mentions answer the document's name until its
+// next version, though version 2 cuts an excerpt for each. That fails at the first pass's rows.
+func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const listed, older = 2, 1
+	targets := []string{"CORE-101", "CORE-102", "CORE-103"}
+	var text strings.Builder
+	for _, target := range targets {
+		fmt.Fprintf(&text, "This paragraph cites dispatch://%s in the words version two wrote.\n\n", target)
+	}
+
+	database, writer := blockIndexService(t)
+	document := writeIndexedDocument(t, database, writer, "empty-then-large", "")
+	settle(t, database, document)
+	persisted := NewPgVersioned(database)
+	stale, err := persisted.LoadDocument(ctx, document)
+	if err != nil {
+		t.Fatalf("load version %d of the document: %v", older, err)
+	}
+	probe, err := persisted.LoadDocument(ctx, document)
+	if err != nil {
+		t.Fatalf("load version %d of the document again: %v", older, err)
+	}
+	if rendered, err := foldLoaded(document, probe); err != nil || rendered.read == nil || rendered.read.markdown != "" || len(rendered.read.blocks) != 0 {
+		t.Fatalf("the captured load renders as %+v (%v), want version %d's empty text with no blocks", rendered.read, err, older)
+	}
+
+	// A process of the release before, live in the fleet, has the upload owe each mention row.
+	registerProcessOwingExcerptsByRow(t, database)
+	uploadDocumentVersion(t, database, writer, document, text.String()+largeListSuffix(deferBlockIndexBlocks))
+	if owed := owedVersionOfDocument(t, database, document); owed != listed {
+		t.Fatalf("the upload of version %d left the document owed at %d, want %d", listed, owed, listed)
+	}
+	owedRows := heldCuts(t, database, document)
+	if len(owedRows) != len(targets) {
+		t.Fatalf("version %d wrote %d mention rows, want %d: %+v", listed, len(owedRows), len(targets), owedRows)
+	}
+	for target, cut := range owedRows {
+		if cut != (heldCut{}) {
+			t.Fatalf("the upload of version %d left the mention of %v holding %+v, want it owed with no excerpt", listed, target, cut)
+		}
+	}
+	// Version 2 cuts an excerpt for every mention, so a row holding none stamped 2 holds the
+	// empty read's cut.
+	markdown, blocks, err := writer.TextWithBlocks(ctx, document)
+	if err != nil {
+		t.Fatalf("read version %d: %v", listed, err)
+	}
+	record, err := refs.ReadIndexedVersion(ctx, database.Pool, document, listed)
+	if err != nil {
+		t.Fatalf("read version %d's writer: %v", listed, err)
+	}
+	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", document, writer.origins)
+	cuts := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), writer.origins)
+	for target := range owedRows {
+		if cuts[target].Text == "" {
+			t.Fatalf("version %d cuts no excerpt for the mention of %v; want one for every mention", listed, target)
+		}
+	}
+
+	loads := &staleFirstLoad{VersionedStore: persisted, document: document, stale: stale}
+	logs, logger := testLogger(slog.LevelInfo)
+	fake := clocktest.New(time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC))
+	deps := testServiceDeps(database)
+	deps.Persistence, deps.Logger, deps.Clock, deps.Settle = loads, logger, fake, time.Hour
+	reconciler := newSeamService(t, deps)
+	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, referenceExcerptBatch, reconciler.excerptMoment())
+	if err != nil || len(drifted) != 1 || drifted[0].FromID != document || drifted[0].Version != listed {
+		t.Fatalf("the drift lists %+v (%v), want %s at version %d", drifted, err, document, listed)
+	}
+
+	rested := make(chan struct{}, 1)
+	leases := excerptLeases(t, database)
+	runExcerpts(t, func(ctx context.Context) {
+		reconciler.runReferenceExcerptReconciliation(ctx, leases, nil, excerptSchedule{
+			minGap:    50 * time.Millisecond,
+			retryBase: 200 * time.Millisecond,
+			idle: func() {
+				select {
+				case rested <- struct{}{}:
+				default:
+				}
+			},
+		})
+	})
+	lines := logs.Stream()
+	passEnded := loggedLine("dispatch duty: leased pass ran", "lease="+ReferenceExcerptLease)
+	testwait.Next(t, "the reconciliation's first pass to end", lines, passEnded)
+
+	if read := loads.documentLoads(); read != 1 {
+		t.Fatalf("the first pass loaded the document %d times, want once, through the captured load of version %d", read, older)
+	}
+	if held := heldCuts(t, database, document); !maps.Equal(held, owedRows) {
+		t.Fatalf("the first pass wrote mention rows from its empty read of version %d: %+v, want them as the upload left them, owed: %+v", older, held, owedRows)
+	}
+	if freshness := excerptFreshnessOf(t, database, document); freshness != nil && *freshness >= listed {
+		t.Fatalf("the first pass moved the freshness to %d on its empty read of version %d, want it below %d", *freshness, older, listed)
+	}
+	if backoff, attempts := backoffAttempts(t, database, document); backoff != listed || attempts != 1 {
+		t.Fatalf("after the first pass the backoff row holds version %d, %d attempts, want version %d, 1 attempt", backoff, attempts, listed)
+	}
+	var retry time.Time
+	if err := database.Pool.QueryRow(ctx,
+		`select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&retry); err != nil {
+		t.Fatalf("read the document's retry: %v", err)
+	}
+
+	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
+	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,
+		loggedLine("dispatch: reconciled reference excerpts", "documents=1"))
+	testwait.Next(t, "the pass that recorded the document to end", lines, passEnded)
+	testwait.Receive(t, "the loop to rest once the pass that recorded the document has ended", rested)
+
+	if read := loads.documentLoads(); read != 2 {
+		t.Fatalf("the reconciliation loaded the document %d times, want twice: the captured load, then the store's", read)
+	}
+	assertStoredExcerptsEqualCut(t, database, writer, document, listed, listed)
+	if freshness := excerptFreshnessOf(t, database, document); freshness == nil || *freshness != listed {
+		t.Fatalf("after the retry the freshness is %v, want %d", freshness, listed)
+	}
+	if owed := owedVersionOfDocument(t, database, document); owed != 0 {
+		t.Fatalf("after the retry the document is owed at %d, want no owed row", owed)
+	}
+}
