@@ -4,6 +4,7 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
+import { issuesListRefreshTargets } from "../features/issues-list/list-refresh";
 import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
@@ -2320,6 +2321,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+  targets.push(...issuesListRefreshTargets(event, signedInLogin));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

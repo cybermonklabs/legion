@@ -520,6 +520,10 @@ hold; positive bound failures still exit nonzero after their results are written
 `e2e/issues-list-speed.ts` names every input, and every reading is a JSON line appended to the
 row's output, to `DISPATCH_E2E_SPEED_OUT` and to stdout as it is taken.
 
+`bun e2e/capture-list-model.ts --server-commit <sha>` captures the fixture of the Issues list model's unit tests: a real server's answers to each sort, grouping and filter of the list, and, for each row of the list's refresh rule, the event a write appends with the pages before and after it.
+It writes only through the API, into a fresh harness stack on loopback with test hooks on, such as one `e2e/harness-up.ts` starts, once a `--capture-retained` run against a server from before events carried `issue_list` has written `retained-event.json`.
+What it writes, `web/src/features/issues-list/testdata/list-model.json.gz` and that `retained-event.json`, is what `list-order.test.ts`, `list-pages.test.ts` and `list-refresh.test.ts` of that directory read, through `list-test-capture.ts`.
+
 ## The Playwright configuration
 
 Each paragraph below holds the record of one setting of `e2e/playwright.config.ts`, named by the setting.

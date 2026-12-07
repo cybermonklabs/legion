@@ -36,6 +36,7 @@ import {
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import type { paths as V2Paths } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -84,6 +85,10 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
+
+/** The v2 list's own query and page envelope, from its separate route document. */
+export type ListIssuesV2Query = QueryParams<V2Paths["/api/v2/issues"]["get"]>;
+export type ListIssuesV2Page = Json200<V2Paths["/api/v2/issues"]["get"]>;
 
 export type FetchImplementation = (
   input: RequestInfo | URL,
@@ -1448,6 +1453,12 @@ export class DispatchApiClient {
   async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
     const answer = await this.read("/api/v1/issues", {}, query);
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
+  }
+
+  /** One visibility-aware, server-ordered page. It uses the same read transport, credentials,
+   *  bounds and error handling as v1; no other caller changes API version. */
+  listIssuesV2(query: ListIssuesV2Query, init: RequestInit = {}): Promise<ListIssuesV2Page> {
+    return this.json<ListIssuesV2Page>(routeUrl("/api/v2/issues", {}, query), init);
   }
   /** `GET /api/v1/search/results`, or `GET /api/v1/search` for a request `everyBuildReadsSearch`
    *  keeps there: the same search either way, from the same handler. `kind` names the kinds to

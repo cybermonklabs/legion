@@ -1,0 +1,175 @@
+import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
+import type { ListIssuesV2Page } from "../../api/client";
+import { issueProject } from "../../lib/issue-key";
+import { compareTimestamps } from "../../lib/timestamps";
+import { type ListAddress, type ListGrouping, listParameters } from "./list-declaration";
+
+export type ListIssue = NonNullable<ListIssuesV2Page["items"]>[number];
+export type ListMembership = Readonly<
+  Pick<ListIssue, "key" | "status" | "assignee" | "resolved_priority">
+> & { readonly labels: readonly string[] | null };
+export type ListPosition = Pick<
+  ListIssue,
+  "key" | "status" | "rank" | "resolved_priority" | "created_at" | "updated_at"
+>;
+
+/** UTF-8 byte order is Unicode scalar order, not locale order or UTF-16 code-unit order. The
+ *  rank and project alphabets are ASCII, but this also keeps non-BMP values in byte order. */
+export function compareListBytes(left: string, right: string): number {
+  let a = 0;
+  let b = 0;
+  while (a < left.length && b < right.length) {
+    const x = left.codePointAt(a)!;
+    const y = right.codePointAt(b)!;
+    if (x !== y) return x < y ? -1 : 1;
+    a += x > 0xffff ? 2 : 1;
+    b += y > 0xffff ? 2 : 1;
+  }
+  return Number(a < left.length) - Number(b < right.length);
+}
+
+const statusOrder: ReadonlyMap<string, number> = new Map(
+  ISSUE_STATUSES.map((status, index) => [status, index])
+);
+/** The resolved priority order, P0–P3 then known-no-priority. Unknown event priorities must
+ *  be considered as alternatives before calling this comparator, never passed as null. */
+export function compareListPriorities(left: number | null, right: number | null): number {
+  return (left ?? 4) - (right ?? 4);
+}
+
+export function listGroupValue(issue: ListMembership, group: ListGrouping): string | number | null {
+  switch (group) {
+    case "none":
+      return null;
+    case "project":
+      return issueProject(issue.key);
+    case "status":
+      return issue.status;
+    case "priority":
+      return issue.resolved_priority;
+  }
+}
+
+/** The prefix known even when a secondary event supplies no rank or creation timestamp. */
+export function compareListGroups(
+  left: Pick<ListPosition, "key" | "status" | "resolved_priority">,
+  right: Pick<ListPosition, "key" | "status" | "resolved_priority">,
+  group: ListGrouping
+): number {
+  switch (group) {
+    case "none":
+      return 0;
+    case "project":
+      return compareListBytes(issueProject(left.key), issueProject(right.key));
+    case "status":
+      return (
+        (statusOrder.get(left.status) ?? ISSUE_STATUSES.length) -
+        (statusOrder.get(right.status) ?? ISSUE_STATUSES.length)
+      );
+    case "priority":
+      return compareListPriorities(left.resolved_priority, right.resolved_priority);
+  }
+}
+
+/** The server groups first, then applies the selected total order. This is for event placement
+ *  only: the page never sorts the rows the server answered. */
+export function compareListIssues(
+  left: ListPosition,
+  right: ListPosition,
+  address: Pick<ListAddress, "group" | "sort">
+): number {
+  const group = compareListGroups(left, right, address.group);
+  if (group !== 0) return group;
+  switch (address.sort) {
+    case "-updated":
+      return (
+        compareTimestamps(right.updated_at, left.updated_at) ||
+        compareListBytes(right.key, left.key)
+      );
+    case "-created":
+      return (
+        compareTimestamps(right.created_at, left.created_at) ||
+        compareListBytes(right.key, left.key)
+      );
+    case "priority": {
+      const priority = compareListPriorities(left.resolved_priority, right.resolved_priority);
+      if (priority !== 0) return priority;
+    }
+  }
+  return (
+    compareListBytes(left.rank, right.rank) ||
+    compareTimestamps(left.created_at, right.created_at) ||
+    compareListBytes(left.key, right.key)
+  );
+}
+
+// strings.TrimSpace's Unicode White_Space set. JS trim differs at U+0085 and U+FEFF.
+const SERVER_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
+
+/** `model.CanonicalLogin`: trim, then lower ASCII alone. Unicode lowercasing would make the
+ *  Kelvin sign in one person's login equal another person's k. */
+export function listLogin(login: string): string {
+  return login.replace(SERVER_SPACE, "").replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/** ECMAScript's Unicode ignore-case matching uses SimpleFold, as the server's EqualFold does.
+ *  No normalization or full fold: dotted I stays distinct, and ß does not become two s's. */
+function labelPattern(label: string): RegExp {
+  const trimmed = label.replace(SERVER_SPACE, "");
+  return new RegExp(`^(?:${trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})(?![\\s\\S])`, "iu");
+}
+
+/** The project filter's values as the server applies them: each trimmed, any one matching, and
+ *  none named keeps every project. A caller that knows an event's project and not its issue
+ *  (a pin) reads it without the rest of the predicate. */
+export function listProjectFilter(values: readonly string[]): (project: string) => boolean {
+  const projects = values.map((project) => project.replace(SERVER_SPACE, ""));
+  return (project) => projects.length === 0 || projects.includes(project);
+}
+
+export interface ListReader {
+  readonly visibleProjects: readonly string[] | null;
+  readonly signedInLogin?: string;
+  readonly pinnedKeys: ReadonlySet<string>;
+}
+
+/** The same AND of filters the declaration sends. Visibility comes only from the page's
+ *  visible_projects, never from a project registry. Pins belong to this reader's cached state. */
+export function listIssuePredicate(
+  address: ListAddress,
+  reader: ListReader
+): (issue: ListMembership) => boolean {
+  const parameters = new URLSearchParams(
+    listParameters(address).map(([key, value]) => [key, value])
+  );
+  const included = parameters.getAll("label").map(labelPattern);
+  const excluded = parameters.getAll("without_label").map(labelPattern);
+  const selectedAssignee = (parameters.get("assignee") ?? "").replace(SERVER_SPACE, "");
+  const assignee = selectedAssignee === "me" ? reader.signedInLogin : selectedAssignee;
+  const login = assignee === undefined ? undefined : listLogin(assignee);
+  const inProjects = listProjectFilter(parameters.getAll("project"));
+  const statuses = parameters.getAll("status");
+  const priorities = parameters.getAll("priority");
+  return (issue) => {
+    const project = issueProject(issue.key);
+    if (reader.visibleProjects !== null && !reader.visibleProjects.includes(project)) return false;
+    if (!inProjects(project)) return false;
+    if (statuses.length !== 0 && !statuses.includes(issue.status)) return false;
+    const priority = issue.resolved_priority === null ? "none" : String(issue.resolved_priority);
+    if (priorities.length !== 0 && !priorities.includes(priority)) return false;
+    if (address.view === "pinned" && !reader.pinnedKeys.has(issue.key)) return false;
+    if (selectedAssignee !== "") {
+      if (login === undefined) return false;
+      if (selectedAssignee === "none") {
+        if (issue.assignee !== null) return false;
+      } else if (issue.assignee === null || listLogin(issue.assignee) !== login) {
+        return false;
+      }
+    }
+    const labels = issue.labels ?? [];
+    return (
+      included.every((pattern) => labels.some((label) => pattern.test(label))) &&
+      excluded.every((pattern) => !labels.some((label) => pattern.test(label)))
+    );
+  };
+}

@@ -1,0 +1,365 @@
+import { hashKey, type Query, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import type { ListIssuesV2Page } from "../../api/client";
+import type { RefreshTarget } from "../../api/query-refresh";
+import type { DispatchEvent, UserState } from "../../api/types";
+import { issueProject } from "../../lib/issue-key";
+import { compareTimestamps } from "../../lib/timestamps";
+import {
+  controlSet,
+  defaultListAddress,
+  type ListAddress,
+  type ListParameter,
+} from "./list-declaration";
+import {
+  compareListGroups,
+  compareListIssues,
+  compareListPriorities,
+  type ListIssue,
+  type ListPosition,
+  listIssuePredicate,
+  listLogin,
+  listProjectFilter,
+} from "./list-order";
+
+interface PageKey {
+  readonly identity: string;
+  readonly offset: number;
+  readonly address: ListAddress;
+}
+
+/** The key contains server parameters, not address words. Decode through the same declaration;
+ *  Mine and Triage's effective filters already occupy their normal filter slots. */
+function pageKey(key: QueryKey): PageKey | undefined {
+  if (key[0] !== "issues-list" || !Array.isArray(key[1]) || typeof key[2] !== "number") {
+    return undefined;
+  }
+  const parameters = key[1] as ListParameter[];
+  const values: Record<string, string[]> = {};
+  for (const [name, value] of parameters) {
+    values[name] ??= [];
+    values[name].push(value);
+  }
+  const address = { ...defaultListAddress };
+  for (const filter of controlSet.filters) {
+    const value = values[filter.serverKey] ?? [];
+    if (filter.key === "assignee") address.assignee = value[0] ?? "";
+    else address[filter.key] = value;
+  }
+  address.view = values.pinned?.[0] === "true" ? "pinned" : "all";
+  address.sort =
+    controlSet.sort.options.find(({ value }) => value === values.sort?.[0])?.value ??
+    defaultListAddress.sort;
+  address.group =
+    controlSet.group.options.find(({ value }) => value === values.group?.[0])?.value ??
+    defaultListAddress.group;
+  return { address, identity: hashKey([key[1]]), offset: key[2] };
+}
+
+interface HeldPage {
+  readonly offset: number;
+  readonly answer: ListIssuesV2Page;
+}
+
+type CandidatePosition = Partial<ListPosition> &
+  Pick<ListPosition, "key" | "status" | "resolved_priority">;
+
+function isPage(data: unknown): data is ListIssuesV2Page {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    "items" in data &&
+    "visible_projects" in data &&
+    "total" in data &&
+    "offset" in data
+  );
+}
+
+/** One snapshot per event and canonical list. Every predicate in the scheduler's flush sees the
+ *  same boundaries, even if a read answers before another page's deferred predicate runs. */
+function heldPages(
+  client: QueryClient | undefined,
+  query: Query,
+  identity: string,
+  data: unknown
+): HeldPage[] {
+  const queries = client?.getQueryCache().findAll({ queryKey: ["issues-list"] }) ?? [query];
+  const pages: HeldPage[] = [];
+  for (const held of queries) {
+    const key = pageKey(held.queryKey);
+    const answer = held === query ? data : held.state.data;
+    if (key?.identity === identity && isPage(answer)) pages.push({ answer, offset: key.offset });
+  }
+  return pages.sort((a, b) => a.offset - b.offset);
+}
+
+function cachedPins(client: QueryClient | undefined): ReadonlySet<string> {
+  const state = client?.getQueryData<UserState>(["user-state"]);
+  const keys = new Set(
+    Object.entries(state ?? {})
+      .filter(([, row]) => row.pinned)
+      .map(([key]) => key)
+  );
+  if (state !== undefined) return keys;
+  for (const row of client?.getQueryData<ListIssue[]>(["issues", "pinned"]) ?? [])
+    keys.add(row.key);
+  return keys;
+}
+
+const NO_PINS: ReadonlySet<string> = new Set();
+const POSSIBLE_PRIORITIES = [0, 1, 2, 3, null] as const;
+
+/** Only fields the selected order reads need be present. Secondary events have updated_at and
+ *  membership on their envelope, not a pretend issue row in their payload. */
+function positioned(row: Partial<ListPosition>, address: ListAddress): row is ListPosition {
+  if (row.key === undefined) return false;
+  if (address.group === "status" && row.status === undefined) return false;
+  if (
+    (address.group === "priority" || address.sort === "priority") &&
+    row.resolved_priority === undefined
+  )
+    return false;
+  switch (address.sort) {
+    case "rank":
+    case "priority":
+      return row.rank !== undefined && row.created_at !== undefined;
+    case "-created":
+      return row.created_at !== undefined;
+    case "-updated":
+      return row.updated_at !== undefined;
+  }
+}
+
+/** The insertion's page after the old copy leaves. If the secondary sort is unknown, use the
+ *  earliest position its known group/priority prefix permits, not the start of every list.
+ *  An insertion there can shift every later offset. A full-list append changes continuation
+ *  on the last loaded page even when the new issue starts an unobserved page. */
+function arrivalPage(
+  pages: readonly HeldPage[],
+  row: CandidatePosition,
+  address: ListAddress,
+  oldIndex: number | undefined
+): number | undefined {
+  const complete = positioned(row, address);
+  for (const page of pages) {
+    for (const [index, current] of (page.answer.items ?? []).entries()) {
+      if (current.key === row.key) continue;
+      const order = complete
+        ? compareListIssues(row, current, address)
+        : compareListGroups(row, current, address.group) ||
+          (address.sort === "priority"
+            ? compareListPriorities(row.resolved_priority, current.resolved_priority)
+            : 0);
+      if (order <= 0) {
+        const before = page.offset + index;
+        const shifted = before - Number(oldIndex !== undefined && oldIndex < before);
+        return Math.floor(shifted / page.answer.limit) * page.answer.limit;
+      }
+    }
+  }
+  const last = pages[pages.length - 1];
+  if (last === undefined) return undefined;
+  const end = last.offset + (last.answer.items?.length ?? 0);
+  return end >= last.answer.total ? last.offset : undefined;
+}
+
+const DISPLAY_FIELDS: Readonly<Record<string, true>> = {
+  title: true,
+  status: true,
+  labels: true,
+  assignee: true,
+  priority: true,
+  resolved_priority: true,
+  priority_from: true,
+  claim: true,
+  created_at: true,
+};
+
+function affectedOffsets(
+  event: DispatchEvent,
+  key: PageKey,
+  pages: readonly HeldPage[],
+  client: QueryClient | undefined,
+  login: string | undefined,
+  visibleProjects?: ListIssuesV2Page["visible_projects"]
+): ReadonlySet<number> {
+  const offsets = new Set<number>();
+  const first = pages[0];
+  if (first === undefined) return offsets;
+  const project =
+    event.project ?? (event.issue_key === null ? undefined : issueProject(event.issue_key));
+  const visible = visibleProjects === undefined ? first.answer.visible_projects : visibleProjects;
+  if (visible !== null && project !== undefined && !visible.includes(project)) return offsets;
+  const tail = (from: number, to = Number.POSITIVE_INFINITY) => {
+    for (const page of pages) {
+      if (page.offset >= from && page.offset <= to) offsets.add(page.offset);
+    }
+  };
+  const address = key.address;
+  if (event.type === "user_state.updated") {
+    // A pin is its project's event, not its issue's: the server writes it with a null issue_key
+    // (`projectOwner` in the server's api/state.go), so the issue it pins or unpins can enter or
+    // leave at any loaded page (E19, E20), unless the view's project filter leaves its project out.
+    if (
+      address.view === "pinned" &&
+      login !== undefined &&
+      (project === undefined || listProjectFilter(address.project)(project)) &&
+      listLogin(event.payload.login) === listLogin(login) &&
+      (event.payload.changed === undefined || event.payload.changed.includes("pinned"))
+    ) {
+      tail(0);
+    }
+    return offsets;
+  }
+  if (event.issue_key === null) return offsets;
+  let old: ListIssue | undefined;
+  let oldOffset: number | undefined;
+  let oldIndex: number | undefined;
+  for (const page of pages) {
+    const index = (page.answer.items ?? []).findIndex((row) => row.key === event.issue_key);
+    if (index >= 0) {
+      old = page.answer.items![index];
+      oldOffset = page.offset;
+      oldIndex = page.offset + index;
+      break;
+    }
+  }
+  const write =
+    event.type === "issue.created" ||
+    event.type === "issue.updated" ||
+    event.type === "issue.closed";
+  const payload = write ? event.payload : undefined;
+  const next = { ...old, ...payload, ...event.issue_list, key: event.issue_key };
+  // A missing envelope priority is not null. A full issue write payload still carries the
+  // transaction-resolved value, so it supplies exact membership and placement (E36–E38).
+  // Only an event without that value remains uncertain; never reuse an older cached priority.
+  const priority =
+    event.issue_list?.resolved_priority !== undefined
+      ? event.issue_list.resolved_priority
+      : payload?.resolved_priority;
+  const unknownPriority = priority === undefined;
+  const changed = write ? event.payload.changed : undefined;
+  const moves = (field: string) => changed === undefined || changed.includes(field);
+  const priorityMoved =
+    unknownPriority || (write && (moves("resolved_priority") || moves("priority")));
+  const ordered =
+    address.sort === "-updated" ||
+    ((address.sort === "priority" || address.group === "priority") && priorityMoved) ||
+    (write &&
+      (((address.sort === "rank" || address.sort === "priority") &&
+        (moves("rank") || moves("created_at"))) ||
+        (address.sort === "-created" && moves("created_at")) ||
+        (address.group === "status" && moves("status"))));
+  const membershipMoved =
+    (address.priority.length !== 0 && priorityMoved) ||
+    (write &&
+      ((address.status.length !== 0 && moves("status")) ||
+        ((address.label.length !== 0 || address.nolabel.length !== 0) && moves("labels")) ||
+        (address.assignee !== "" && moves("assignee"))));
+  const displayed = write
+    ? changed === undefined || changed.some((field) => DISPLAY_FIELDS[field] === true)
+    : event.type === "issue.claimed" || event.type === "issue.released";
+  if (old === undefined && !ordered && !membershipMoved && event.type !== "issue.created")
+    return offsets;
+  if (old !== undefined && !ordered && !membershipMoved) {
+    if (displayed) offsets.add(oldOffset!);
+    return offsets;
+  }
+  const updated = next.updated_at;
+  next.updated_at =
+    updated === undefined || compareTimestamps(updated, event.created_at) < 0
+      ? event.created_at
+      : updated;
+  if (next.status === undefined || next.labels === undefined || next.assignee === undefined) {
+    // An unloaded retained event has no membership snapshot. It may enter any loaded page;
+    // a loaded row supplies those fields without another request.
+    tail(oldOffset ?? 0);
+    return offsets;
+  }
+  const matches = listIssuePredicate(address, {
+    pinnedKeys: address.view === "pinned" ? cachedPins(client) : NO_PINS,
+    signedInLogin: login,
+    visibleProjects: visible,
+  });
+  // Five explicit possibilities, not a fabricated known-null value. Their union reaches only
+  // pages the issue could enter or leave; known status, labels, assignee and visibility still
+  // rule out nonmembers before any offset is selected.
+  for (const resolvedPriority of priority === undefined ? POSSIBLE_PRIORITIES : [priority]) {
+    const candidate = {
+      ...next,
+      status: next.status,
+      labels: next.labels,
+      assignee: next.assignee,
+      resolved_priority: resolvedPriority,
+    };
+    if (!matches(candidate)) {
+      if (oldOffset !== undefined) tail(oldOffset);
+      continue;
+    }
+    const arrival = arrivalPage(pages, candidate, address, oldIndex);
+    if (oldOffset === undefined) {
+      if (arrival !== undefined) tail(arrival);
+    } else if (arrival === undefined) {
+      tail(oldOffset);
+    } else if (!positioned(candidate, address)) {
+      tail(Math.min(oldOffset, arrival));
+    } else if (displayed || compareListIssues(old!, candidate, address) !== 0) {
+      tail(Math.min(oldOffset, arrival), Math.max(oldOffset, arrival));
+    }
+  }
+  return offsets;
+}
+
+/** Feature-only targets: the shared scheduler owns timing, visibility, in-flight debt and stale
+ *  inactive queries. No event listener, membership request or second timer lives in this feature. */
+export function issuesListRefreshTargets(
+  event: DispatchEvent,
+  signedInLogin?: string
+): RefreshTarget[] {
+  if (event.type === "project.updated") return [];
+  if (event.type === "project.access_changed") return [{ queryKey: ["issues-list"] }];
+  if (event.type === "project.created") {
+    return [
+      { queryKey: ["issues-list"], when: (_data, query) => pageKey(query.queryKey)?.offset === 0 },
+    ];
+  }
+  if (event.issue_key === null && event.type !== "user_state.updated") return [];
+  const snapshots = new Map<string, { pages: HeldPage[]; offsets: ReadonlySet<number> }>();
+  return [
+    {
+      queryKey: ["issues-list"],
+      when: (data, query, client) => {
+        const key = pageKey(query.queryKey);
+        if (key === undefined) return false;
+        let snapshot = snapshots.get(key.identity);
+        if (snapshot === undefined) {
+          const pages = heldPages(client, query, key.identity, data);
+          snapshot = { pages, offsets: affectedOffsets(event, key, pages, client, signedInLogin) };
+          snapshots.set(key.identity, snapshot);
+        }
+        // A continuation's first answer may still have been out when other pages were judged.
+        // A visibility refresh can also land after an earlier page rejected this event against
+        // the old access set. Its answer's visibility must decide its deferred check.
+        if (isPage(data)) {
+          const visibilityChanged =
+            hashKey([data.visible_projects]) !==
+            hashKey([snapshot.pages[0]?.answer.visible_projects]);
+          if (!snapshot.pages.some((page) => page.offset === key.offset) || visibilityChanged) {
+            const pages = [
+              ...snapshot.pages.filter((page) => page.offset !== key.offset),
+              { answer: data, offset: key.offset },
+            ].sort((a, b) => a.offset - b.offset);
+            return affectedOffsets(
+              event,
+              key,
+              pages,
+              client,
+              signedInLogin,
+              data.visible_projects
+            ).has(key.offset);
+          }
+        }
+        return snapshot.offsets.has(key.offset);
+      },
+    },
+  ];
+}
