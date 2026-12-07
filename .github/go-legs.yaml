@@ -246,6 +246,7 @@ packages/envoy:
       - internal/cipher/natshold                # 1 s
       - internal/cipher/githubmeter
       - internal/cipher/epochfence
+      - internal/cipher/ownhttp
       - internal/cipher/secretstore/memory      # 1 s (locally)
       - internal/cipher/secretstore/secretstoretest  # 1 s (locally)
       - internal/cipher/secretstore/aws         # 1 s (locally)

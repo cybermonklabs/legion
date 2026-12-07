@@ -192,6 +192,7 @@ on:
       - 'packages/envoy/internal/cipher/oauth/*'
       - 'packages/envoy/internal/cipher/oauthstore/**'
       - 'packages/envoy/internal/cipher/oauthwire/**'
+      - 'packages/envoy/internal/cipher/ownhttp/**'
       - 'packages/envoy/internal/cipher/placeholder/**'
       - 'packages/envoy/internal/cipher/policy/*'
       - 'packages/envoy/internal/cipher/projectaccess/*'
