@@ -909,3 +909,27 @@ func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 		}
 	})
 }
+
+// TestSweepDoesNotRetireIssuerKeys verifies that Store.Sweep deletes spent OAuth state without
+// retiring verifying issuer keys; issuer-key retirement runs exclusively through RetireIssuerKeys.
+func TestSweepDoesNotRetireIssuerKeys(t *testing.T) {
+	s, pool := newStore(t)
+	if _, err := s.Secret(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ActivateIssuerKey(t.Context(), stagedIssuer(t, s, pool)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Sweep(t.Context()); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if state, _ := initialKey(t, pool); state != "verifying" {
+		t.Fatalf("after Sweep alone, unused old key state = %q, want verifying (Sweep must not retire keys)", state)
+	}
+	if err := s.RetireIssuerKeys(t.Context()); err != nil {
+		t.Fatalf("RetireIssuerKeys: %v", err)
+	}
+	if state, _ := initialKey(t, pool); state != "retired" {
+		t.Fatalf("after RetireIssuerKeys, unused old key state = %q, want retired", state)
+	}
+}

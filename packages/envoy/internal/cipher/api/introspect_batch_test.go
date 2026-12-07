@@ -165,6 +165,33 @@ func (b *batchBroker) rewrite(t *testing.T, token, set string) {
 	}
 }
 
+// insertMalformed inserts a genuine library-signed token row copied from seed with one stored
+// claim written malformed on insert, rather than updating a row whose recorded account or
+// creation time is immutable after creation.
+func (b *batchBroker) insertMalformed(t *testing.T, seed, session string, path []string, valueJSON string) string {
+	t.Helper()
+	ctx := testwait.Context(t)
+	secret, err := oauthstore.New(b.Store.Pool).Secret(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, signature, err := compose.NewOAuth2HMACStrategy(&oauth2.Config{GlobalSecret: secret}).GenerateAccessToken(ctx, nil)
+	if err != nil {
+		t.Fatal("generate malformed fixture token")
+	}
+	tag, err := b.Store.Pool.Exec(ctx, `insert into oauth_access_tokens
+		(signature, request_id, request, active, expires_at, signer_key_id)
+		select $1, $2,
+			jsonb_set(jsonb_set(seed.request, '{session,extra,session}', to_jsonb($2::text)), $3::text[], $4::jsonb),
+			true, seed.expires_at, seed.signer_key_id
+		from oauth_access_tokens seed where seed.signature = $5`,
+		signature, session, path, valueJSON, batchSignature(seed))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("insert malformed fixture row: %v, rows=%d", err, tag.RowsAffected())
+	}
+	return token
+}
+
 // narrow moves a genuine library-minted token to the narrowed namespace with the same stored
 // request. Only storage placement and its backing links change, which isolates NarrowedLive.
 func (b *batchBroker) narrow(t *testing.T, token, credential, subject string) {
@@ -479,6 +506,11 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	b.rewrite(t, badDecode, `request = jsonb_set(request, '{session,public_key_jwk}', '"not base64!"')`)
 	badRun := b.mint(t, "mixed-run", servedBob, nil)
 	b.rewrite(t, badRun, `request = jsonb_set(request, '{session,extra,ci}', '"not a run"')`)
+	badCredentialID := b.mint(t, "mixed-bad-credential-id", servedBob, nil)
+	b.rewrite(t, badCredentialID, `request = jsonb_set(request, '{session,extra,credential_id}', '42')`)
+	badOperator := b.mint(t, "mixed-bad-operator", servedBob, nil)
+	b.rewrite(t, badOperator, `request = jsonb_set(request, '{session,extra,operator}', '42')`)
+	badTime := b.insertMalformed(t, served, "mixed-bad-time", []string{"session", "extra", "credential_created_at"}, `"not-a-timestamp"`)
 	personless := b.mint(t, "mixed-personless", "", func(g *oauthstore.MintedGrant) { g.Claims.Service = "example-service" })
 	narrowed := b.mint(t, "mixed-narrowed", servedBob, func(g *oauthstore.MintedGrant) {
 		g.Claims.ProjectScope = oauthwire.ProjectScopeReadPerson
@@ -519,7 +551,10 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 		{"old named token", missingProjects, 200, "", false},
 		{"unregistered client", badClient, 503, "DATABASE_UNAVAILABLE", false},
 		{"undecodable row", badDecode, 503, "DATABASE_UNAVAILABLE", false},
-		{"bad CI run", badRun, 503, "DATABASE_UNAVAILABLE", false},
+		{"bad CI run", badRun, 500, "STORED_CLAIM_MALFORMED", false},
+		{"bad credential_id", badCredentialID, 500, "STORED_CLAIM_MALFORMED", false},
+		{"bad operator", badOperator, 500, "STORED_CLAIM_MALFORMED", false},
+		{"bad credential_created_at", badTime, 500, "STORED_CLAIM_MALFORMED", false},
 		{"personless", personless, 200, "", true}, {"narrowed", narrowed, 200, "", true},
 		{"machine operator", machine.token.AccessToken, 200, "", true},
 		{"ended credential", ended, 200, "", false}, {"ended subject", endedSubject, 200, "", false},
@@ -620,5 +655,51 @@ func TestTheBatchBodyStopsAtItsFirstExcessToken(t *testing.T) {
 	ts.handler.ServeHTTP(w, r)
 	if w.Code != http.StatusBadRequest || decode[wireError](t, w.Body.Bytes()).Code != "INVALID_REQUEST" || body.readRemainder {
 		t.Fatalf("excess token = %d %s, read remainder=%t, want 400 before reading its remainder", w.Code, w.Body.String(), body.readRemainder)
+	}
+}
+
+func TestABatchLogsTheHoldUncheckableCauseOnce(t *testing.T) {
+	// Not parallel: captures the process-wide default logger.
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	b := newBatchBroker(t, true)
+	b.account.refused.Store(true)
+	first := b.mint(t, "uncheckable-log-1", servedBob, nil)
+	second := b.mint(t, "uncheckable-log-2", heldAda, nil)
+	results := batchResults(t, batchCall(t, b.testServer, []string{first, second}), 2)
+	for i, item := range results {
+		if item.Error == nil || item.Error.Status != http.StatusServiceUnavailable || item.Error.Code != hold.CodeUncheckable {
+			t.Fatalf("result[%d] = %+v, want 503 %s", i, item, hold.CodeUncheckable)
+		}
+	}
+	var holdLogs []slog.Record
+	for _, rec := range capture.Records() {
+		if rec.Level != slog.LevelError {
+			continue
+		}
+		var code string
+		rec.Attrs(func(a slog.Attr) bool {
+			if a.Key == "code" {
+				code = a.Value.String()
+			}
+			return true
+		})
+		if code == hold.CodeUncheckable {
+			holdLogs = append(holdLogs, rec)
+		}
+	}
+	if len(holdLogs) != 1 {
+		t.Fatalf("logged %d %s error records, want 1", len(holdLogs), hold.CodeUncheckable)
+	}
+	attrs := map[string]string{}
+	holdLogs[0].Attrs(func(a slog.Attr) bool {
+		attrs[a.Key] = a.Value.String()
+		return true
+	})
+	if attrs["person"] != servedBob {
+		t.Errorf("logged person = %q, want %q", attrs["person"], servedBob)
+	}
+	if attrs["error"] == "" || attrs["error"] == results[0].Error.Message {
+		t.Errorf("logged error = %q, want underlying Verdict.Err cause distinct from public words %q", attrs["error"], results[0].Error.Message)
 	}
 }

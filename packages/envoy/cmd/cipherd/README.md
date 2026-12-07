@@ -72,8 +72,8 @@ Each call spends the introspection address bucket once, before caller verificati
 The response is `{"results":[...]}`, with one item per input position, including duplicates.
 Each item contains either `answer`, the full scalar answer with `valid_for`, or `error` with `status`, `code` and `message`.
 An uncheckable hold is a per-position `503 HOLD_UNCHECKABLE`, never an inactive answer.
-A malformed stored `projects` claim is `500 STORED_CLAIM_MALFORMED`.
-A row that cannot decode, an unregistered client, a malformed CI run or any other stored claim that does not read is `503 DATABASE_UNAVAILABLE`.
+A malformed stored claim is `500 STORED_CLAIM_MALFORMED`.
+A row that cannot decode or names an unregistered client is `503 DATABASE_UNAVAILABLE`.
 One primary array statement reads ordinary and narrowed token state.
 The existing hold gate then decides once per distinct canonical person, including machine operators.
 A failed shared statement returns a whole-request `503 DATABASE_UNAVAILABLE`, with no results.

@@ -137,9 +137,8 @@ type sweepCursor struct {
 // short or sweepMaxBatches have run; what is left waits for the next Sweep. Refresh tokens are
 // walked with a cursor held on the Store: each batch examines the sweepBatch rows after the last
 // one examined, deleted or kept, and a short batch returns the cursor to the start, so a live
-// family's rows are read once per pass over the table rather than every tick. A Sweep whose ctx
-// carries no transaction then retires each issuer key that no credential needs any longer
-// (RetireIssuerKeys): a serving broker retires a key nowhere else.
+// family's rows are read once per pass over the table rather than every tick. Issuer-key
+// retirement runs separately (RetireIssuerKeys), as its own sweeper step.
 func (s *Store) Sweep(ctx context.Context) error {
 	db := s.db(ctx)
 	for _, q := range sweepStatements {
@@ -182,9 +181,6 @@ func (s *Store) Sweep(ctx context.Context) error {
 			break
 		}
 		s.sweepAt = next
-	}
-	if _, nested := TxFrom(ctx); !nested {
-		return s.RetireIssuerKeys(ctx)
 	}
 	return nil
 }
@@ -350,6 +346,9 @@ func sessionOf(request oauth2.Requester) (*oauth2.DefaultSession, error) {
 	switch session := request.GetSession().(type) {
 	case *ExchangeSession:
 		if session != nil && session.DefaultSession != nil {
+			if session.actorErr != nil {
+				return nil, session.actorErr
+			}
 			return session.DefaultSession, nil
 		}
 	case *oauth2.DefaultSession:

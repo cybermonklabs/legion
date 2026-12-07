@@ -116,6 +116,7 @@ func TestK3TradesByDispatchState(t *testing.T) {
 				ctx := context.Background()
 				p := &Provider{exchange: ExchangeConfig{Registry: registry, Projects: state.access(t)}}
 				session := oauthstore.NewExchangeSession()
+				var decided oauthwire.Claims
 				var err error
 				if trade.tokenType == tokenTypeAccessToken {
 					request := oauth2.NewAccessRequest(session)
@@ -125,12 +126,13 @@ func TestK3TradesByDispatchState(t *testing.T) {
 						oauthwire.FormProjects: {oauthwire.JoinProjects(trade.projects)},
 					}
 					_, err = p.decide(ctx, request, map[string]any{oauthwire.ExtraCredentialID: "credential-1", "sub": trade.person})
+					decided = session.Decided
 				} else {
-					session.SetClaims(oauthwire.Claims{Person: trade.person, ProjectScope: trade.scope, Session: "agent-1",
-						Projects: storedProjects(trade.projects)})
+					decided = oauthwire.Claims{Person: trade.person, ProjectScope: trade.scope, Session: "agent-1",
+						Projects: storedProjects(trade.projects)}
 				}
 				if err == nil {
-					err = p.projectAccess(ctx, trade.tokenType, session)
+					err = p.projectAccess(ctx, trade.tokenType, session.Principal, decided)
 				}
 				got := minted
 				if err != nil {
@@ -139,10 +141,6 @@ func TestK3TradesByDispatchState(t *testing.T) {
 						t.Fatalf("the trade answered %v, not an OAuth error", err)
 					}
 					got = refusal.ErrorField
-				}
-				decided, readErr := session.Claims()
-				if readErr != nil {
-					t.Fatalf("the session's claims do not read: %v", readErr)
 				}
 				answer := got
 				if answer == minted {

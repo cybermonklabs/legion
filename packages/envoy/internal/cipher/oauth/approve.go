@@ -77,17 +77,13 @@ func (p *Provider) approveGrantLifetime() time.Duration {
 // is no access token (RFC 8693 Section 2.2.1), the seconds the grant lasts, the grant's id and the
 // proxy release a session runs with. The library mints nothing, and no approve-capable token ever
 // leaves the broker.
-func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.ExchangeSession, subjectTokenType, credentialID string) (map[string]any, error) {
+func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.ExchangeSession, claims oauthwire.Claims, subjectTokenType, credentialID string) (map[string]any, error) {
 	if !p.signIn(subjectTokenType) || p.approve == nil || credentialID == "" {
 		return nil, oauth2.ErrInvalidRequest.WithHint("Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.")
 	}
 	held, err := placeholder.Mint(placeholder.MintedPrefix(ApproveWord))
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
-	}
-	claims, err := decidedClaims(session)
-	if err != nil {
-		return nil, err
 	}
 	// The grant holds no projects: its token approves, and a person's approval names none.
 	claims.Projects = nil

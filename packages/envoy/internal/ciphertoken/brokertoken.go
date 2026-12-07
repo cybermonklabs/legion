@@ -582,13 +582,14 @@ func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time
 // in the cache, it is held to the one deadline the flight's send set, which neither the answer's
 // arrival nor the request's own arrival moves. It is checked at the reading known took after the
 // answer reached this request (read): after the cache lookup, which may wait on the cache's lock,
-// or after this request resumed from the flight. A cached answer always passes it, since known
-// serves no hit that ran out during the lookup and takes the flight path for it instead. Only this
-// package's own reading of the answer runs between that reading and the check, and it waits on
-// nothing. A flight's answer that ran out here, one that took longer than its validity to reach
-// this request, is never asked for again within the request (Exhausted). Verify alone calls live a
-// second time in a request, once, for an answer that passed this check and ran out while its proof
-// was checked; that second answer is held to this same check.
+// or after this request resumed from the flight. An outer cache hit always passes it, since known
+// checks that same reading before returning the hit and takes the flight path otherwise. A flight
+// answer, whether from an introspection or from the flight's own cache hit, is checked against the
+// fresh reading each caller takes after resuming from the flight; one that ran out by then is
+// never asked for again within the request (Exhausted). Only this package's own reading of the
+// answer runs between that reading and the check, and it waits on nothing. Verify alone calls live
+// a second time in a request, once, for an answer that passed this check and ran out while its
+// proof was checked; that second answer is held to this same check.
 func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, timedAnswer, Caller, error) {
 	token, ok := Presented(r)
 	if !ok {
@@ -711,10 +712,12 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // known is the broker's answer about token with its deadline: the one remembered for it while that
 // deadline has not come, or a fresh introspection's, and the elapsed reading the answer reached
 // this request at, which live checks the deadline against: after the cache lookup, or after the
-// flight ended for this request. A hit is served only while its deadline is after the reading
-// taken once the lookup returned. A hit that ran out while the lookup waited on the cache's lock
-// reached this request already spent, so known takes it for a miss and joins the flight: a request
-// is never refused because its cached answer ran out during the lookup.
+// flight ended for this request. Both the outer cache lookup and the flight's own cache lookup
+// check the hit's deadline against a fresh reading taken once the lookup returned. A hit that ran
+// out while waiting on the cache's lock is treated as a miss — the outer lookup joins the flight,
+// and the flight's own lookup falls through to introspect — rather than returning an expired hit.
+// Once a flight finishes, each caller takes its own post-flight reading for live to check against
+// the shared answer's deadline.
 //
 // The cache is read first, because an answer served from it reaches no broker and so spends
 // nothing of the budget the bucket guards. A miss joins the single flight for that token, and the
@@ -773,7 +776,9 @@ func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spe
 	shared, err, _ := v.flight.Do(string(key[:]), func() (any, error) {
 		// The flight's own look at the cache: a request that waited for this flight's
 		// predecessor to finish would otherwise introspect again for an answer just remembered.
-		if kept, ok := v.cache.lookup(key, v.elapsed()); ok {
+		// A hit whose deadline passed while the lookup waited on the cache's lock is a miss, as
+		// in the outer lookup, so the flight introspects rather than returning an expired hit.
+		if kept, ok := v.cache.lookup(key, v.elapsed()); ok && v.elapsed() < kept.deadline {
 			return kept, nil
 		}
 		giveBack := func(time.Time) {}

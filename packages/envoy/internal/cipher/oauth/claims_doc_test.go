@@ -292,6 +292,7 @@ func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *
 		t.Fatalf("the exchange refused the %s subject token this check decides against: %v; "+
 			"the claims are then unknown and nothing is being held to the list", subject.tokenType, err)
 	}
+	session.SetClaims(session.Decided)
 	return request
 }
 

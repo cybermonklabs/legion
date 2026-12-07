@@ -32,6 +32,26 @@ var (
 // knows which name is taken without having to find the request again.
 var ErrSessionHeld = errors.New("oauthstore: another identity holds this session name")
 
+// ErrUnsupportedActorClaim is the sentinel wrapped by *UnsupportedActorClaimError when the
+// delegation act claim built by rfc8693 cannot be represented in the broker's typed Actor schema
+// (oauthwire.ActorFrom), such as a nested subject-token act map with extra members.
+var ErrUnsupportedActorClaim = errors.New("oauthstore: delegation act claim cannot be stored")
+
+// UnsupportedActorClaimError is the typed issuance failure recorded by SetClaimActor when
+// oauthwire.ActorFrom rejects an act claim. Storage refuses to persist the session rather than
+// issuing a token with its actor chain silently dropped.
+type UnsupportedActorClaimError struct {
+	Err error
+}
+
+func (e *UnsupportedActorClaimError) Error() string {
+	return fmt.Sprintf("%s: %v", ErrUnsupportedActorClaim, e.Err)
+}
+
+func (e *UnsupportedActorClaimError) Unwrap() []error {
+	return []error{ErrUnsupportedActorClaim, e.Err}
+}
+
 // SessionRetention is how long a session name stays its principal's after the last token minted
 // under it expires: 90 days. Until then the name is refused to every other principal but an
 // account paired with its principal (SetSessionPairs), which takes it unless the configuration
@@ -148,6 +168,15 @@ type ExchangeSession struct {
 	// none. CreateAccessTokenSession clamps a narrowed token's expiry to it, so a narrowed token
 	// never outlives its subject. It is not stored either.
 	SubjectExpiresAt time.Time `json:"-"`
+
+	// Decided holds the typed claims the exchange builds across its decision and issuance steps,
+	// avoiding repeated decoding of Extra between steps. It is written to Extra once before
+	// issuance (SetClaims) and is not serialized directly.
+	Decided oauthwire.Claims `json:"-"`
+
+	// actorErr records a typed failure from SetClaimActor, whose library interface returns no
+	// error. Storage checks it in sessionOf before persisting any token row.
+	actorErr error
 }
 
 // NewExchangeSession is an empty exchange session with its extra claims ready to be written, the
@@ -200,18 +229,32 @@ func (s *ExchangeSession) SetActorToken(token map[string]any) { s.ActorToken = t
 func (s *ExchangeSession) GetActorToken() map[string]any { return s.ActorToken }
 
 // SetClaimActor records the 'act' claim of a delegation among the session's claims, which is where
-// this provider's opaque access tokens carry everything an introspection answers. The library
-// builds it as a map of the actor token's sub and client_id (rfc8693's buildActClaim), which is
-// read as an oauthwire.Actor and written back through the one writer (SetClaims). The library's
-// interface returns no error, so an act claim not of that shape, which the library never builds,
-// is recorded as none.
+// this provider's opaque access tokens carry everything an introspection answers. The library's
+// buildActClaim builds it from the actor token's sub and client_id and copies any nested act map
+// from the subject token whole, including additional members. Because oauthwire.Actor accepts only
+// sub, client_id and nested act and the library's interface returns no error, an act claim that
+// oauthwire.ActorFrom rejects is never silently dropped: SetClaimActor records an
+// *UnsupportedActorClaimError on the session without wiping existing claims, and storage refuses
+// token issuance before writing any row (sessionOf).
 func (s *ExchangeSession) SetClaimActor(act map[string]any) {
-	claims, err := s.Claims()
+	actor, err := oauthwire.ActorFrom(act)
 	if err != nil {
+		s.actorErr = &UnsupportedActorClaimError{Err: err}
 		return
 	}
-	claims.Act, _ = oauthwire.ActorFrom(act)
+	claims, err := s.Claims()
+	if err != nil {
+		s.actorErr = &UnsupportedActorClaimError{Err: err}
+		return
+	}
+	s.actorErr = nil
+	claims.Act = actor
 	s.SetClaims(claims)
+}
+
+// ActorError returns the typed failure recorded by SetClaimActor, or nil when none occurred.
+func (s *ExchangeSession) ActorError() error {
+	return s.actorErr
 }
 
 // Claims are the session's claims, read through the one reader (oauthwire.ReadClaims), the zero
@@ -266,6 +309,8 @@ func (s *ExchangeSession) Clone() oauth2.Session {
 		AccessDeadline:   s.AccessDeadline,
 		SubjectSignature: s.SubjectSignature,
 		SubjectExpiresAt: s.SubjectExpiresAt,
+		Decided:          s.Decided,
+		actorErr:         s.actorErr,
 	}
 	if s.DefaultSession != nil {
 		cloned.DefaultSession, _ = s.DefaultSession.Clone().(*oauth2.DefaultSession)

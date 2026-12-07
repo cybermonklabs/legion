@@ -30,9 +30,15 @@ func (s *server) introspectBatch(w http.ResponseWriter, r *http.Request, _ strin
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "introspect token", err)
 		return
 	}
+	writeIntrospectionBatchResults(w, read)
+}
+
+// writeIntrospectionBatchResults writes the batch response items and logs the first cause per
+// failure code so a single dependency outage affecting 50,000 positions does not log 50,000 copies.
+// For HOLD_UNCHECKABLE, it logs the person and Verdict.Err (as the scalar handler does) rather
+// than the wrapper's safe public words.
+func writeIntrospectionBatchResults(w http.ResponseWriter, read []oauth.IntrospectionResult) {
 	out := introspectionBatchResponse{Results: make([]oauthwire.IntrospectionBatchItem, len(read))}
-	// A single dependency failure can affect 50,000 positions. Log its first cause per code,
-	// not 50,000 copies. Each position still gets its own scalar status, code and safe message.
 	logged := make(map[string]bool)
 	for i := range read {
 		if read[i].Err == nil {
@@ -43,7 +49,13 @@ func (s *server) introspectBatch(w http.ResponseWriter, r *http.Request, _ strin
 		out.Results[i].Error = &failure
 		if !logged[failure.Code] {
 			logged[failure.Code] = true
-			slog.Error("broker: introspect token failed", "code", failure.Code, "error", read[i].Err)
+			var uncheckable *oauth.HoldUncheckableError
+			if errors.As(read[i].Err, &uncheckable) {
+				slog.Error("broker: introspect token failed: whether Dispatch holds its person cannot be read",
+					"code", failure.Code, "person", uncheckable.Verdict.Person, "error", uncheckable.Verdict.Err)
+			} else {
+				slog.Error("broker: introspect token failed", "code", failure.Code, "error", read[i].Err)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

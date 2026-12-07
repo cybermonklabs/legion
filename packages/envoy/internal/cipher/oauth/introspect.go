@@ -31,9 +31,8 @@ import (
 // trusted to the hint. An error is returned only where the broker itself failed — a storage
 // outage, or a row it could not decode — because answering that as "not live" would both deny a
 // sound token and hide the outage; notLive is how the two are told apart, and brokerFailure makes
-// that error say which of the two it was. A row whose claims other than its projects do not read
-// (oauthwire.ReadClaims), its run (oauthwire.ClaimCI) among them, is the broker's failure too, for
-// the same reason.
+// that error say which of the two it was. A row whose stored claims do not read in their typed
+// form (oauthwire.ReadClaims) is ErrStoredClaimMalformed rather than an outage.
 //
 // A token whose HMAC is not the broker's is answered not live before anything is read: the
 // provider's own HMAC strategy (codeStrategy, built in New) checks it, as ValidateAccessToken ends
@@ -161,9 +160,8 @@ func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Intr
 // applying the person's hold or counting validity, and answers the person the hold gate is asked
 // about beside it: the answer's person or, for a machine login's own token, which names none, the
 // login's operator (oauthwire.Claims.Operator). Batch introspection uses the same mapping. The
-// token's claims are read through the one reader (oauthwire.ReadClaims): a projects claim that
-// does not read is ErrStoredClaimMalformed, and any other claim that does not read, the run
-// (oauthwire.ClaimCI) among them, is the broker's failure.
+// token's claims are read through the one reader (oauthwire.ReadClaims): any *oauthwire.ClaimsError
+// is ErrStoredClaimMalformed, naming the row (malformedClaimOwner).
 func introspectionAnswer(request oauth2.Requester) (oauthwire.Introspection, string, error) {
 	answer := oauthwire.Introspection{Active: true, Scope: strings.Join(request.GetGrantedScopes(), " ")}
 	if client := request.GetClient(); client != nil {
@@ -179,13 +177,11 @@ func introspectionAnswer(request oauth2.Requester) (oauthwire.Introspection, str
 	}
 	claims, err := session.Claims()
 	if err != nil {
-		// The stored projects claim is the list's space-joined spelling
-		// (oauthwire.ClaimProjects), which the store hands back as the string it wrote; one that
-		// is not a string or does not parse is a row this broker did not write:
-		// ErrStoredClaimMalformed, naming the row (malformedClaimOwner) so an operator reads which
-		// row to look at rather than an outage, and never a token naming no project.
+		// Any stored claim that does not read in its typed form (*oauthwire.ClaimsError) is a
+		// permanent row error, not a database outage: ErrStoredClaimMalformed, naming the row
+		// (malformedClaimOwner) so an operator reads which row to look at rather than an outage.
 		var malformed *oauthwire.ClaimsError
-		if errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimProjects) {
+		if errors.As(err, &malformed) {
 			return oauthwire.Introspection{}, "", fmt.Errorf("%w: %s: %w", ErrStoredClaimMalformed, malformedClaimOwner(claims), err)
 		}
 		return oauthwire.Introspection{}, "", fmt.Errorf("oauth: the token's claims: %w", err)
@@ -285,10 +281,10 @@ func malformedClaimOwner(claims oauthwire.Claims) string {
 	return owner
 }
 
-// ErrStoredClaimMalformed is a token row whose stored project claim this broker could not have
-// written: not its string, or a string that is no list. It is no outage, so the introspection route
-// answers it as what it is rather than as a database it could not reach.
-var ErrStoredClaimMalformed = errors.New("oauth: the token's stored project claim is malformed")
+// ErrStoredClaimMalformed is a token row whose stored claims this broker could not have written.
+// It is no outage, so the introspection routes answer it as what it is rather than as a database
+// they could not reach.
+var ErrStoredClaimMalformed = errors.New("oauth: a stored claim on the token is malformed")
 
 // notLiveCauses are the library's own sentinels for a token it found wanting: a string with no
 // signature to look up (oauth2.ErrNotFound, which the library wraps itself), a row the store

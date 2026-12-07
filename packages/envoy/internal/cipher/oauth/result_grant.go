@@ -105,11 +105,7 @@ func (p *Provider) resultGrantLifetime() time.Duration {
 // the placeholder's hash alone, and the results entry it is made under (AirlockSettings.EntryDigest).
 // The session's access-token expiry is set to the grant's end, so claimSession holds the name until
 // then.
-func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) (string, oauthstore.MintedGrant, error) {
-	claims, err := session.Claims()
-	if err != nil {
-		return "", oauthstore.MintedGrant{}, err
-	}
+func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, claims oauthwire.Claims) (string, oauthstore.MintedGrant, error) {
 	held, err := placeholder.Mint(placeholder.MintedPrefix(oauthwire.AirlockResultsWord))
 	if err != nil {
 		return "", oauthstore.MintedGrant{}, err
@@ -136,11 +132,11 @@ func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requeste
 // 2.2.1), the seconds the grant lasts, the grant's id and the proxy release a command runs with
 // (oauthwire.ExtraProxy). The library mints nothing for it, and the broker never calls its own
 // public URL.
-func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) (map[string]any, error) {
+func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, claims oauthwire.Claims) (map[string]any, error) {
 	if p.airlock == nil {
 		return nil, oauth2.ErrServerError.WithHint("This broker's proxy binds no " + oauthwire.AirlockResultsName + ", so it grants no result entry's run a placeholder.")
 	}
-	held, grant, err := p.writeResultGrant(ctx, request, session)
+	held, grant, err := p.writeResultGrant(ctx, request, session, claims)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}

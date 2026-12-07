@@ -101,12 +101,12 @@ func TestASecondSignInProviderIsHeldToTheHolderRule(t *testing.T) {
 		// The second provider's sign-in passes the question: whatever the trade answers next (no
 		// credential-1 is stored, so the grant is not written), it is not the refusal of a type
 		// that mints no sign-in.
-		_, err = p.grantApprove(t.Context(), oauthstore.NewExchangeSession(), secondSignInType, "credential-1")
+		_, err = p.grantApprove(t.Context(), oauthstore.NewExchangeSession(), oauthwire.Claims{}, secondSignInType, "credential-1")
 		if err != nil && strings.Contains(describe(err), approveTypeRefusal) {
 			t.Errorf("grantApprove of the second provider's sign-in was refused as a type that mints no sign-in: %q", describe(err))
 		}
 		// A pod's trade mints no sign-in, and is refused by the same question.
-		_, err = p.grantApprove(t.Context(), oauthstore.NewExchangeSession(), oauthwire.SubjectTokenTypeKubernetes, "credential-1")
+		_, err = p.grantApprove(t.Context(), oauthstore.NewExchangeSession(), oauthwire.Claims{}, oauthwire.SubjectTokenTypeKubernetes, "credential-1")
 		if err == nil || !strings.Contains(describe(err), approveTypeRefusal) {
 			t.Errorf("grantApprove of a pod's trade = %v, want the refusal of a type that mints no sign-in", err)
 		}
@@ -127,7 +127,7 @@ func TestALauncherSubjectIsNeverEmpty(t *testing.T) {
 		t.Fatalf("identity.NewRegistry: %v", err)
 	}
 	p := &Provider{exchange: ExchangeConfig{Registry: registry}}
-	subject, _, err := p.launcherSubject(secondSignInType, oauthstore.NewExchangeSession(), "thumbprint")
+	subject, _, err := p.launcherSubject(secondSignInType, oauthstore.NewExchangeSession(), oauthwire.Claims{}, "thumbprint")
 	if err == nil || !strings.Contains(err.Error(), "wrote no launcher subject") {
 		t.Errorf("launcherSubject of a provider that writes \"\" = %q, %v; want the refusal", subject, err)
 	}

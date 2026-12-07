@@ -78,8 +78,8 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	if !slices.Equal(document.TokenEndpointAuthMethodsSupported, []string{"none"}) {
 		t.Errorf("token_endpoint_auth_methods_supported = %v, want [none]: neither registered client presents a credential", document.TokenEndpointAuthMethodsSupported)
 	}
-	if !slices.Contains(document.DPoPSigningAlgValuesSupported, "ES256") {
-		t.Errorf("dpop_signing_alg_values_supported = %v, want the algorithms a DPoP proof may be signed with, ES256 among them: every token this broker issues is bound to one", document.DPoPSigningAlgValuesSupported)
+	if !slices.Equal(document.DPoPSigningAlgValuesSupported, []string{"ES256"}) {
+		t.Errorf("dpop_signing_alg_values_supported = %v, want [ES256]: every DPoP proof this broker accepts is signed with ES256 alone", document.DPoPSigningAlgValuesSupported)
 	}
 	// The rig's exchange is told about a cluster and GitHub and about no Google issuer, so it
 	// names those two kinds and the access token a dev box session presents, and no other.

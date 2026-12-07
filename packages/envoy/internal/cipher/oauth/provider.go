@@ -575,9 +575,13 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 	var held error
 	if grant == oauth2.GrantTypeDeviceCode {
 		// The login's operator (oauthwire.Claims.Operator), whom the device code grant asks the
-		// hold of; a session whose claims do not read is the broker's own failure.
+		// hold of. ReadClaims answers every claim that reads beside any *oauthwire.ClaimsError,
+		// so a malformed claim is left for hooks.Before to refuse on its own terms (the edge
+		// hook's EDGE_WORKSPACE_LOGIN for a malformed operator, and the machine hook's
+		// ErrLoginEnded for a malformed credential_id) rather than turned into server_error here.
 		login, err := oauthwire.ReadClaims(extra)
-		if err != nil {
+		var malformed *oauthwire.ClaimsError
+		if err != nil && !errors.As(err, &malformed) {
 			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 			return
 		}

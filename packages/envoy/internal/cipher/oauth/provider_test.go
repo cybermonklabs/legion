@@ -20,11 +20,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/testpool"
@@ -726,4 +728,138 @@ func TestNewUserCodeIsTheBrokersFormat(t *testing.T) {
 			t.Fatalf("NewUserCode() = %q, want XXXX-XXXX with no 0, 1, I or O", code)
 		}
 	}
+}
+
+// TestDeviceGrantMalformedClaimsReachTokenHooks verifies that Provider.Token uses partial typed
+// claims for the device-grant hold check and lets hooks.Before refuse malformed claims on their
+// own terms rather than answering 500 server_error before hooks run:
+//   - a malformed operator at the edge reaches edgeTokenHooks -> 400 invalid_grant EDGE_WORKSPACE_LOGIN;
+//   - a malformed credential_id reaches machine.Service.TokenHooks -> 400 invalid_grant;
+//   - a held operator beside another malformed claim still reaches heldRefusal -> 400 membership_held.
+func TestDeviceGrantMalformedClaimsReachTokenHooks(t *testing.T) {
+	postForm := func(t *testing.T, target string, form url.Values, key *ecdsa.PrivateKey, extraHeaders map[string]string) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if key != nil {
+			req.Header.Set("DPoP", dpopProof(t, key, target))
+		}
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var body map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode %s answer: %v", target, err)
+		}
+		return resp.StatusCode, body
+	}
+
+	startApproved := func(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey) string {
+		t.Helper()
+		compact, err := record.Sign(key, rig.URL, []record.AuthorizationDetail{
+			{Type: "launcher_credential", Identifier: "example-host-devbox"},
+		}, "", "outside@outside.example", nil, time.Now())
+		if err != nil {
+			t.Fatalf("record.Sign: %v", err)
+		}
+		status, body := postForm(t, rig.URL+"/v1/oauth/device_authorization", url.Values{
+			"client_id": {oauthwire.ClientID},
+			"scope":     {oauthwire.Scope},
+			"dpop_jkt":  {thumbprint(t, key)},
+			"request":   {compact},
+		}, nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("device_authorization = %d %v, want 200", status, body)
+		}
+		deviceCode, _ := body["device_code"].(string)
+		userCode, _ := body["user_code"].(string)
+		rig.DecideMachineLoginAs(t, "outside@outside.example", userCode, true)
+		return deviceCode
+	}
+
+	edgeHeaders := map[string]string{"X-Forwarded-For": "203.0.113.10, 35.191.0.1"}
+
+	t.Run("malformed operator reaches edge hook", func(t *testing.T) {
+		rig := ciphertest.NewRig(t, ciphertest.WithEdge())
+		key := newKey(t)
+		deviceCode := startApproved(t, rig, key)
+		_, sig, _ := strings.Cut(deviceCode, ".")
+		tag, err := rig.Store.Pool.Exec(context.Background(),
+			`update oauth_device_codes set request = jsonb_set(request, '{session,extra,operator}', '42') where signature = $1`, sig)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("rewrite operator claim: %v (rows=%d)", err, tag.RowsAffected())
+		}
+		status, body := postForm(t, rig.EdgeURL+"/v1/oauth/token", url.Values{
+			"grant_type":  {deviceGrant},
+			"client_id":   {oauthwire.ClientID},
+			"device_code": {deviceCode},
+		}, key, edgeHeaders)
+		if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["code"] != "EDGE_WORKSPACE_LOGIN" {
+			t.Fatalf("edge token poll with malformed operator = %d %v, want 400 invalid_grant EDGE_WORKSPACE_LOGIN", status, body)
+		}
+	})
+
+	t.Run("malformed credential_id reaches machine hook", func(t *testing.T) {
+		rig := ciphertest.NewRig(t, ciphertest.WithEdge())
+		for _, tc := range []struct {
+			name    string
+			url     string
+			headers map[string]string
+		}{
+			{"broker address", rig.URL + "/v1/oauth/token", nil},
+			{"edge address", rig.EdgeURL + "/v1/oauth/token", edgeHeaders},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				key := newKey(t)
+				deviceCode := startApproved(t, rig, key)
+				_, sig, _ := strings.Cut(deviceCode, ".")
+				tag, err := rig.Store.Pool.Exec(context.Background(),
+					`update oauth_device_codes set request = jsonb_set(request, '{session,extra,credential_id}', '42') where signature = $1`, sig)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("rewrite credential_id claim: %v (rows=%d)", err, tag.RowsAffected())
+				}
+				status, body := postForm(t, tc.url, url.Values{
+					"grant_type":  {deviceGrant},
+					"client_id":   {oauthwire.ClientID},
+					"device_code": {deviceCode},
+				}, key, tc.headers)
+				if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+					t.Fatalf("%s token poll with malformed credential_id = %d %v, want 400 invalid_grant", tc.name, status, body)
+				}
+			})
+		}
+	})
+
+	t.Run("partial typed claims still drive the hold check", func(t *testing.T) {
+		d := newHoldDispatch(t, nil, person)
+		d.hold(person)
+		f := newFixtureWith(t, d.configure)
+		key := newKey(t)
+		deviceCode, userCode := f.authorize(t, key)
+		credID := f.newCredential(t)
+		if err := f.provider.ApproveDevice(context.Background(), userCode, true, oauthwire.Claims{
+			CredentialID: credID,
+			Operator:     person,
+		}); err != nil {
+			t.Fatalf("ApproveDevice: %v", err)
+		}
+		_, sig, _ := strings.Cut(deviceCode, ".")
+		tag, err := f.pool.Exec(context.Background(),
+			`update oauth_device_codes set request = jsonb_set(request, '{session,extra,session}', '42') where signature = $1`, sig)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("rewrite unrelated session claim: %v (rows=%d)", err, tag.RowsAffected())
+		}
+		status, body := f.poll(t, deviceCode, key)
+		if status != http.StatusBadRequest || body["error"] != oauthwire.MembershipHeld {
+			t.Fatalf("token poll for held operator with another malformed claim = %d %v, want 400 %s", status, body, oauthwire.MembershipHeld)
+		}
+	})
 }

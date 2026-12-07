@@ -41,15 +41,20 @@ type monotonic struct {
 	at time.Duration
 	// next runs once, after the next reading is taken (afterNextReading).
 	next func()
+	// hook runs after every reading while set (setHook).
+	hook func()
 }
 
 func (m *monotonic) elapsed() time.Duration {
 	m.mu.Lock()
-	at, next := m.at, m.next
+	at, next, hook := m.at, m.next, m.hook
 	m.next = nil
 	m.mu.Unlock()
 	if next != nil {
 		next()
+	}
+	if hook != nil {
+		hook()
 	}
 	return at
 }
@@ -60,6 +65,13 @@ func (m *monotonic) afterNextReading(run func()) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.next = run
+}
+
+// setHook installs run to execute after each reading until cleared with nil.
+func (m *monotonic) setHook(run func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.hook = run
 }
 
 func (m *monotonic) advance(d time.Duration) {
@@ -247,6 +259,10 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		if err := <-decided; err != nil || r.broker.Count() != 2 {
 			t.Fatalf("a cached answer whose deadline passed while its lookup waited = %v after %d introspections, want a fresh introspection's answer and 2: a hit that ran out in its lookup is a miss", err, r.broker.Count())
 		}
+	})
+
+	t.Run("a flight's own cache hit that runs out while its lookup waits on the cache's lock", func(t *testing.T) {
+		assertFlightExpiredCacheHitIntrospects(t, newDeadlineRig(t))
 	})
 
 	for _, row := range []struct {
@@ -866,4 +882,83 @@ func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
 			}
 		}
 	})
+}
+
+// assertFlightExpiredCacheHitIntrospects drives two callers past their outer cache lookups, lets a
+// predecessor populate the cache before their flight runs, and advances the clock past that
+// predecessor answer's deadline while the flight's own cache lookup runs. Both callers must be
+// answered from a fresh introspection, not ErrBrokerUnreachable.
+func assertFlightExpiredCacheHitIntrospects(t *testing.T, r *deadlineRig) {
+	t.Helper()
+	caller := newSigner(t)
+	const token = "a-token-whose-flight-cache-hit-runs-out-in-lookup"
+	r.broker.Says(token, answerFor(caller.jkt, 3))
+	if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
+		t.Fatalf("initial Verify: %v", err)
+	}
+	// Two callers hit the first cached answer at 3s-1ns, wait on the cache lock past its 3s
+	// deadline, and pause right before entering flight.Do.
+	r.mono.advance(3*time.Second - time.Nanosecond)
+	unlock := ciphertoken.LockCache(r.verifier)
+	outerEntered := make(chan struct{}, 2)
+	r.mono.setHook(func() { outerEntered <- struct{}{} })
+	req1 := caller.at(resourcePath+"/first", token)
+	req2 := caller.at(resourcePath+"/second", token)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, errs[0] = r.verifier.Verify(context.Background(), req1)
+	}()
+	go func() {
+		defer wg.Done()
+		_, errs[1] = r.verifier.Verify(context.Background(), req2)
+	}()
+	<-outerEntered
+	<-outerEntered
+	r.mono.advance(time.Nanosecond)
+	outerDone := make(chan struct{}, 2)
+	releaseOuter := make(chan struct{})
+	r.mono.setHook(func() {
+		outerDone <- struct{}{}
+		<-releaseOuter
+	})
+	unlock()
+	<-outerDone
+	<-outerDone
+	r.mono.setHook(nil)
+
+	// A predecessor populates the cache after the two callers' outer lookups missed their deadline.
+	if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath+"/predecessor", token)); err != nil {
+		t.Fatalf("predecessor Verify: %v", err)
+	}
+	if r.broker.Count() != 2 {
+		t.Fatalf("after predecessor, broker count = %d, want 2", r.broker.Count())
+	}
+
+	// Advance to 6s-1ns, one nanosecond before the predecessor answer's deadline. Pause the
+	// flight's own lookup right after it reads 6s-1ns, advance to 6s, then release it.
+	r.mono.advance(3*time.Second - time.Nanosecond)
+	innerEntered := make(chan struct{})
+	releaseInner := make(chan struct{})
+	r.mono.afterNextReading(func() {
+		close(innerEntered)
+		<-releaseInner
+	})
+	close(releaseOuter)
+	<-innerEntered
+	time.Sleep(50 * time.Millisecond)
+	r.mono.advance(time.Nanosecond)
+	close(releaseInner)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("caller %d after flight cache hit expired during lookup = %v, want admitted from a fresh introspection", i, err)
+		}
+	}
+	if r.broker.Count() != 3 {
+		t.Fatalf("introspection count = %d, want 3: an expired flight cache hit must fall through to introspect", r.broker.Count())
+	}
 }

@@ -631,6 +631,9 @@ func TestRetirementPreservesRefreshFamilyReuseDetection(t *testing.T) {
 	if err := f.store.Sweep(ctx); err != nil {
 		t.Fatalf("Sweep: %v", err)
 	}
+	if err := f.store.RetireIssuerKeys(ctx); err != nil {
+		t.Fatalf("RetireIssuerKeys: %v", err)
+	}
 	_, firstSignature, _ := strings.Cut(first, ".")
 	var kept bool
 	if err := f.pool.QueryRow(ctx, `select exists (select 1 from oauth_refresh_tokens where signature = $1)`, firstSignature).Scan(&kept); err != nil || !kept {
