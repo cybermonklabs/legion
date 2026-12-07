@@ -1,0 +1,2158 @@
+---
+type: requirement
+id: plan-workflow-model-is-whole
+kind: property
+text:
+  - The modules of the plan workflow model and its generators typecheck, and their tests pass.
+  - Each planted fault removes one rule of the model, and its test fails unless the property that the fault names breaks.
+  - Each committed value of a corpus plan is the output of its script, and a test fails when a committed value differs from that output.
+---
+type: check
+id: plan-workflow-checks-typecheck-plan-workflow
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-checks-typecheck-plan-workflow
+  job: model-plan-workflow / model-plan-workflow
+claim: Quint typechecks the main module of the plan workflow, which the fast check and its witnesses run, with no error.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind typecheck on the main module of the plan workflow.
+  - The check passes only when Quint exits 0.
+failing_example:
+  - A guard of the workflow that compares the phase of a task with a number.
+---
+type: check
+id: plan-workflow-checks-typecheck-deep
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-checks-typecheck-deep
+  job: model-plan-workflow / model-plan-workflow
+claim: Quint typechecks the deep module, which the setups part of the deep run checks in each text, with no error.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind typecheck on the deep module.
+  - The check passes only when Quint exits 0.
+failing_example:
+  - A binding of the deep module that gives a bound of the workflow a text in place of a number.
+---
+type: check
+id: plan-workflow-checks-typecheck-sim-deep
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-checks-typecheck-sim-deep
+  job: model-plan-workflow / model-plan-workflow
+claim: Quint typechecks the deep simulator module, with its plans of at least twelve tasks and three levels of parts, with no error.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind typecheck on the deep simulator module.
+  - The check passes only when Quint exits 0.
+failing_example:
+  - A generated plan of twelve tasks that gives a step a role that the plan form does not define.
+---
+type: check
+id: plan-workflow-checks-test-workflow
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-checks-test-workflow
+  job: model-plan-workflow / model-plan-workflow
+claim: Every test of the workflow test module passes, with the tests of the plan form, of each witness and of each finding by fixed actions.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind test on the workflow test module.
+  - Pass seed 0x6542 and 1 sample, as the step does.
+  - The check passes only when every test of the module passes.
+failing_example:
+  - A change of the approved text that starts the retro of a task only once, which the finding test of two retros for one merge refuses.
+---
+type: check
+id: plan-workflow-checks-test-faults
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-checks-test-faults
+  job: model-plan-workflow / model-plan-workflow
+claim: Every test of the faults test module passes, so each planted fault breaks the property that it names by fixed actions, in the unreduced and in the reduced model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind test on the faults test module.
+  - Pass seed 0x6542 and 1 sample, as the step does.
+  - The check passes only when every test of the module passes.
+failing_example:
+  - A change of the workflow that keeps the start rule of needs in force when its planted fault removes it, so that the fault no longer breaks start order.
+---
+type: check
+id: plan-workflow-checks-test-faults-deep
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-checks-test-faults-deep
+  job: model-plan-workflow / model-plan-workflow
+claim: Every test of the deep faults test module passes, so each planted fault with a test there breaks its property from its fixture under the reduction of the deep run.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind test on the deep faults test module.
+  - Pass seed 0x6542 and 1 sample, as the step does.
+  - The check passes only when every test of the module passes.
+failing_example:
+  - A fixture of a planted fault whose run, reduced as the deep run reduces it, hides the break of the property that the fault names.
+---
+type: check
+id: plan-workflow-checks-test-corpus-infra1232-normal
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-checks-test-corpus-infra1232-normal
+  job: model-plan-workflow / model-plan-workflow
+claim: The plan form counts the corpus plan INFRA-1232 normal as three tasks, no parts, depth one, five steps, no shared keys, one separate merge and a longest chain of needs of two.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind test on the module of the corpus plan INFRA-1232 normal.
+  - Pass seed 0x6542 and 1 sample, as the step does.
+  - The check passes only when the test of the plan's shape passes.
+failing_example:
+  - A change of the shape count of the plan form that counts the needs of a chain in place of its tasks, so that INFRA-1232 normal gets a longest chain of one.
+---
+type: check
+id: plan-workflow-gen-test
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-gen-test
+  job: model-plan-workflow / model-plan-workflow
+claim: Every test of the plan workflow generators passes, with the tests that hold each committed corpus value and plan family to the output of its script.
+procedure_text:
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, install the packages from the frozen lock file.
+  - From the repository root, run the Bun tests of the plan workflow generators, as the step does.
+  - The check passes only when every test passes.
+failing_example:
+  - A committed Quint value of a corpus plan that differs from the output of the script that writes it.
+---
+type: check
+id: plan-workflow-gen-typecheck
+serves: plan-workflow-model-is-whole
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-gen-typecheck
+  job: model-plan-workflow / model-plan-workflow
+claim: The TypeScript compiler finds no type error in the plan workflow generators and their tests.
+procedure_text:
+  - Install Bun and the packages, as for the tests of the generators.
+  - From the repository root, run the TypeScript compiler with no output on the project of the plan workflow model.
+  - The check passes only when the compiler exits 0.
+failing_example:
+  - A change of the family generator that passes a number where its function takes the name of a family.
+---
+type: requirement
+id: plan-workflow-properties-are-reported-for-each-text
+kind: property
+text:
+  - For each text, the job that checks a property gives its result over every plan of each exhaustive check, and in every run of the fast check and of the simulator.
+  - Each run checks the hold properties together with each violate property that it keeps, and each violate property that it breaks alone, with the trace of each break in its log.
+  - A property that breaks in a text is a finding of the model.
+---
+type: check
+id: plan-workflow-approved-hold
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-approved-hold
+  job: model-plan-workflow / model-plan-workflow
+claim: The 16 hold properties hold in every run that the simulator samples from the plans and setups of the approved text, at seed 0x6542.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind hold on the fast module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the names of the 16 hold properties, as the step does.
+  - The check passes only when Quint gives the status ok.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-approved-violate-attested-merge
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-approved-violate-attested-merge
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the approved text finds a plan on which attested merge breaks, by a merge that puts an implementation task's work on main with no current pass from each step that attests it, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the fast module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the name of the attested merge property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the approved text to the rules of the variant, which record a later failure of a done task as a defect and keep its pass.
+---
+type: check
+id: plan-workflow-approved-violate-only-allowed-starts
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-approved-violate-only-allowed-starts
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the approved text finds a plan on which only allowed starts breaks, by a step that becomes ready before its task's needs and earlier steps allow it, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the fast module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the name of the only allowed starts property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the approved text to the rules of the second variant, which return a failed attestation only to an implementation step at or before the failed step.
+---
+type: check
+id: plan-workflow-approved-violate-one-retro-per-merge
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-approved-violate-one-retro-per-merge
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the approved text finds a plan on which one retro per merge breaks, by a merge that does not have exactly one retro, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the fast module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the name of the one retro per merge property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the approved text to the rules of the second variant, which start the retro of a task only once.
+---
+type: check
+id: plan-workflow-approved-violate-completion
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-approved-violate-completion
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the approved text finds a plan on which completion breaks, by a state where nothing can happen, the issue is open and no task stopped with its owner told, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the fast module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the name of the completion property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the approved text to the rules of the second variant, which stop a task that no fix can repair and tell its owner.
+---
+type: check
+id: plan-workflow-approved-violate-no-silent-stuck
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-approved-violate-no-silent-stuck
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the approved text finds a plan on which no silent stuck breaks, by a state where nothing can happen and nobody was told, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the fast module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the name of the no silent stuck property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the approved text to the rules of the variant, which refuse a task whose attester has its implementer's key.
+---
+type: check
+id: plan-workflow-variant-hold
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-variant-hold
+  job: model-plan-workflow / model-plan-workflow
+claim: The 16 hold properties, attested merge, only allowed starts and no silent stuck hold in every run that the simulator samples from the plans and setups of the variant, at seed 0x6542.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind hold on the fast module of the variant.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the names of the 16 hold properties and the three kept properties, as the step does.
+  - The check passes only when Quint gives the status ok.
+failing_example:
+  - A variant rule that lets two joined steps that share an agent run at one time.
+---
+type: check
+id: plan-workflow-variant-violate-one-retro-per-merge
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-variant-violate-one-retro-per-merge
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the variant finds a plan on which one retro per merge breaks, by a merge that does not have exactly one retro, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the fast module of the variant.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the name of the one retro per merge property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the variant to the rules of the second variant, which start the retro of a task only once.
+---
+type: check
+id: plan-workflow-variant-violate-completion
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-variant-violate-completion
+  job: model-plan-workflow / model-plan-workflow
+claim: A run of the variant in the simulator, or in TLC where the simulator finds no break, finds a plan on which completion breaks, by a state where nothing can happen, the issue is open and no task stopped with its owner told, and keeps its trace, a finding of the model.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the leg's step of that name does.
+  - From the repository root, run the shared Quint script with the kind violate on the fast module of the variant.
+  - Pass seed 0x6542, 2,000 samples, 30 steps, the TLC fallback option and the name of the completion property, as the step does.
+  - The check passes only when the simulator gives the status violation, or TLC exits 12 where the simulator gives ok.
+failing_example:
+  - A change of the variant to the rules of the second variant, so that neither the simulator nor TLC finds a break of completion.
+---
+type: check
+id: plan-workflow-variant2-hold
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-variant2-hold
+  job: model-plan-workflow / model-plan-workflow
+claim: The 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold in every run that the simulator samples from the plans and setups of the second variant, at seed 0x6542.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind hold on the fast module of the second variant.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the names of the 16 hold properties and the five kept properties, as the step does.
+  - The check passes only when Quint gives the status ok.
+failing_example:
+  - A rule of the second variant that starts the retro of a task again after GitHub refused its merge.
+---
+type: check
+id: plan-workflow-setups-deep-hold-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties hold in every state that the setups of the deep module reach in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the deep module of the approved text, a trace file and the names of the 16 hold properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A done rule that lets a task become done while a fix of it runs or waits.
+---
+type: check
+id: plan-workflow-setups-deep-violate-attested-merge-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-violate-attested-merge-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds a setup of the deep module in the approved text on which attested merge breaks, by a merge that puts an implementation task's work on main with no current pass from each step that attests it, and keeps its trace, a finding of the model.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and violation.
+  - Give it the deep module of the approved text, a trace file and the name of the attested merge property, as the step does.
+  - The check passes only when TLC exits 12, a broken invariant.
+failing_example:
+  - A change of the approved text to the rules of the variant, which record a later failure of a done task as a defect and keep its pass.
+---
+type: check
+id: plan-workflow-setups-deep-violate-only-allowed-starts-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-violate-only-allowed-starts-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds a setup of the deep module in the approved text on which only allowed starts breaks, by a step that becomes ready before its task's needs and earlier steps allow it, and keeps its trace, a finding of the model.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and violation.
+  - Give it the deep module of the approved text, a trace file and the name of the only allowed starts property, as the step does.
+  - The check passes only when TLC exits 12, a broken invariant.
+failing_example:
+  - A change of the approved text to the rules of the second variant, which return a failed attestation only to an implementation step at or before the failed step.
+---
+type: check
+id: plan-workflow-setups-deep-violate-one-retro-per-merge-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-violate-one-retro-per-merge-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds a setup of the deep module in the approved text on which one retro per merge breaks, by a merge that does not have exactly one retro, and keeps its trace, a finding of the model.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and violation.
+  - Give it the deep module of the approved text, a trace file and the name of the one retro per merge property, as the step does.
+  - The check passes only when TLC exits 12, a broken invariant.
+failing_example:
+  - A change of the approved text to the rules of the second variant, which start the retro of a task only once.
+---
+type: check
+id: plan-workflow-setups-deep-violate-completion-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-violate-completion-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds a setup of the deep module in the approved text on which completion breaks, by a state where nothing can happen, the issue is open and no task stopped with its owner told, and keeps its trace, a finding of the model.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and violation.
+  - Give it the deep module of the approved text, a trace file and the name of the completion property, as the step does.
+  - The check passes only when TLC exits 12, a broken invariant.
+failing_example:
+  - A change of the approved text to the rules of the second variant, which stop a task that no fix can repair and tell its owner.
+---
+type: check
+id: plan-workflow-setups-deep-violate-no-silent-stuck-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-violate-no-silent-stuck-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds a setup of the deep module in the approved text on which no silent stuck breaks, by a state where nothing can happen and nobody was told, and keeps its trace, a finding of the model.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and violation.
+  - Give it the deep module of the approved text, a trace file and the name of the no silent stuck property, as the step does.
+  - The check passes only when TLC exits 12, a broken invariant.
+failing_example:
+  - A change of the approved text to the rules of the variant, which refuse a task whose attester has its implementer's key.
+---
+type: check
+id: plan-workflow-setups-family-hold-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-family-hold-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold in every state of INFRA-1232 normal alone in the approved text, at the bounds of the family of its shape.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the family module of INFRA-1232 normal in the approved text and a trace file.
+  - Give it the names of the 16 hold properties and the four kept properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets a task merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-setups-family-violate-completion-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-family-violate-completion-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds a state of INFRA-1232 normal alone in the approved text, at the bounds of the family of its shape, where completion breaks, and keeps its trace, a finding of the model for that family.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and violation.
+  - Give it the family module of INFRA-1232 normal in the approved text, a trace file and the name of the completion property.
+  - The check passes only when TLC exits 12, a broken invariant.
+failing_example:
+  - A change of the approved text to the rules of the variant, which keep completion on INFRA-1232 normal at the bounds of the family.
+---
+type: check
+id: plan-workflow-setups-deep-hold-variant
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-variant
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts and no silent stuck hold in every state that the setups of the deep module reach in the variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the deep module of the variant, a trace file, the names of the 16 hold properties and the three kept properties.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A variant rule that lets an attesting task finish before its targets are done.
+---
+type: check
+id: plan-workflow-setups-deep-violate-one-retro-per-merge-variant
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-violate-one-retro-per-merge-variant
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds a setup of the deep module in the variant on which one retro per merge breaks, by a merge that does not have exactly one retro, and keeps its trace, a finding of the model.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and violation.
+  - Give it the deep module of the variant, a trace file and the name of the one retro per merge property, as the step does.
+  - The check passes only when TLC exits 12, a broken invariant.
+failing_example:
+  - A change of the variant to the rules of the second variant, which start the retro of a task only once.
+---
+type: check
+id: plan-workflow-setups-deep-violate-completion-variant
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-violate-completion-variant
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds a setup of the deep module in the variant on which completion breaks, by a state where nothing can happen, the issue is open and no task stopped with its owner told, and keeps its trace, a finding of the model.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and violation.
+  - Give it the deep module of the variant, a trace file and the name of the completion property, as the step does.
+  - The check passes only when TLC exits 12, a broken invariant.
+failing_example:
+  - A change of the variant to the rules of the second variant, which stop a task that no fix can repair and tell its owner.
+---
+type: check
+id: plan-workflow-setups-family-hold-variant
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-family-hold-variant
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold in every state of INFRA-1232 normal alone in the variant, at the bounds of the family of its shape.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the family module of INFRA-1232 normal in the variant and a trace file.
+  - Give it the names of the 16 hold properties and the five kept properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A done rule that lets an implementation task become done before each step that attests it passed at its head.
+---
+type: check
+id: plan-workflow-setups-deep-hold-variant2
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-deep-hold-variant2
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold in every state that the setups of the deep module reach in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the deep module of the second variant, a trace file, the names of the 16 hold properties and the five kept properties.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A rule of the second variant that leaves a task with no implementation step waiting after a failed CI check, with nobody told.
+---
+type: check
+id: plan-workflow-setups-family-hold-variant2
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-setups-family-hold-variant2
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold in every state of INFRA-1232 normal alone in the second variant, at the bounds of the family of its shape.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the family module of INFRA-1232 normal in the second variant and a trace file.
+  - Give it the names of the 16 hold properties and the five kept properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard0
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard0
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 0 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 0 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 0, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard1
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard1
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 1 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 1 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 1, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard2
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard2
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 2 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 2 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 2, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard3
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard3
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 3 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 3 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 3, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard4
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard4
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 4 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 4 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 4, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard5
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard5
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 5 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 5 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 5, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard6
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard6
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 6 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 6 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 6, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard7
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard7
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 7 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 7 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 7, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard8
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard8
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 8 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 8 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 8, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard9
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard9
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 9 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 9 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 9, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard10
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard10
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 10 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 10 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 10, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard11
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard11
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 11 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 11 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 11, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard12
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard12
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 12 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 12 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 12, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard13
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard13
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 13 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 13 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 13, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard14
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard14
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 14 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 14 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 14, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-approved-shard15
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-approved-shard15
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge and no silent stuck hold on every plan of shard 15 of the 16 shards of the family of INFRA-1232 normal's shape, in the approved text.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 15 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the approved module of shard 15, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A start rule that lets a task start before each task that it needs passed its last step.
+---
+type: check
+id: plan-workflow-shard-variant2-shard0
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard0
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 0 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 0 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 0, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard1
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard1
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 1 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 1 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 1, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard2
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard2
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 2 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 2 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 2, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard3
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard3
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 3 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 3 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 3, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard4
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard4
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 4 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 4 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 4, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard5
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard5
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 5 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 5 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 5, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard6
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard6
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 6 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 6 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 6, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard7
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard7
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 7 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 7 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 7, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard8
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard8
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 8 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 8 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 8, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard9
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard9
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 9 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 9 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 9, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard10
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard10
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 10 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 10 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 10, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard11
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard11
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 11 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 11 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 11, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard12
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard12
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 12 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 12 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 12, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard13
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard13
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 13 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 13 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 13, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard14
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard14
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 14 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 14 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 14, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-shard-variant2-shard15
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-shard-variant2-shard15
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold on every plan of shard 15 of the 16 shards of the family of INFRA-1232 normal's shape, in the second variant.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Install Bun as the setup action for Bun does.
+  - From the repository root, write shard 15 of 16 of the family with the shards command of the family generator.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the second variant's module of shard 15, a trace file and each property that the module declares, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that lets the task that merges by itself merge before each task that it needs is done.
+---
+type: check
+id: plan-workflow-simulator-hold-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-hold-approved
+  job: formal-models-deep / formal-models-deep
+claim: The 16 hold properties hold in every run that the simulator samples from the deep simulator module of the approved text, with plans of twelve tasks and three levels of parts among them, at seed 0x6542 and 60 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind hold on the deep simulator module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the names of the 16 hold properties, as the step does.
+  - The check passes only when Quint gives the status ok.
+failing_example:
+  - A start rule that lets a part start before the task of its sub-owner runs.
+---
+type: check
+id: plan-workflow-simulator-violate-attested-merge-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-violate-attested-merge-approved
+  job: formal-models-deep / formal-models-deep
+claim: A simulator run of the deep simulator module in the approved text finds a plan on which attested merge breaks, by a merge that puts an implementation task's work on main with no current pass from each step that attests it, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the deep simulator module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the name of the attested merge property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the approved text to the rules of the variant, which record a later failure of a done task as a defect and keep its pass.
+---
+type: check
+id: plan-workflow-simulator-violate-only-allowed-starts-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-violate-only-allowed-starts-approved
+  job: formal-models-deep / formal-models-deep
+claim: A simulator run of the deep simulator module in the approved text finds a plan on which only allowed starts breaks, by a step that becomes ready before its task's needs and earlier steps allow it, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the deep simulator module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the name of the only allowed starts property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the approved text to the rules of the second variant, which return a failed attestation only to an implementation step at or before the failed step.
+---
+type: check
+id: plan-workflow-simulator-violate-one-retro-per-merge-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-violate-one-retro-per-merge-approved
+  job: formal-models-deep / formal-models-deep
+claim: A simulator run of the deep simulator module in the approved text finds a plan on which one retro per merge breaks, by a merge that does not have exactly one retro, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the deep simulator module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the name of the one retro per merge property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the approved text to the rules of the second variant, which start the retro of a task only once.
+---
+type: check
+id: plan-workflow-simulator-violate-completion-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-violate-completion-approved
+  job: formal-models-deep / formal-models-deep
+claim: A simulator run of the deep simulator module in the approved text finds a plan on which completion breaks, by a state where nothing can happen, the issue is open and no task stopped with its owner told, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the deep simulator module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the name of the completion property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the approved text to the rules of the second variant, which stop a task that no fix can repair and tell its owner.
+---
+type: check
+id: plan-workflow-simulator-violate-no-silent-stuck-approved
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-violate-no-silent-stuck-approved
+  job: formal-models-deep / formal-models-deep
+claim: A simulator run of the deep simulator module in the approved text finds a plan on which no silent stuck breaks, by a state where nothing can happen and nobody was told, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the deep simulator module of the approved text.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the name of the no silent stuck property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the approved text to the rules of the variant, which refuse a task whose attester has its implementer's key.
+---
+type: check
+id: plan-workflow-simulator-hold-variant
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-hold-variant
+  job: formal-models-deep / formal-models-deep
+claim: The 16 hold properties, attested merge and no silent stuck hold in every run that the simulator samples from the deep simulator module of the variant, at seed 0x6542 and 60 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind hold on the deep simulator module of the variant.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the names of the 16 hold properties and the two kept properties, as the step does.
+  - The check passes only when Quint gives the status ok.
+failing_example:
+  - A fix rule that lets a second fix start for one check at one head.
+---
+type: check
+id: plan-workflow-simulator-violate-only-allowed-starts-variant
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-violate-only-allowed-starts-variant
+  job: formal-models-deep / formal-models-deep
+claim: A simulator run of the deep simulator module in the variant finds a plan on which only allowed starts breaks, by a step that becomes ready before its task's needs and earlier steps allow it, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the deep simulator module of the variant.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the name of the only allowed starts property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the variant to the rules of the second variant, which return a failed attestation only to an implementation step at or before the failed step.
+---
+type: check
+id: plan-workflow-simulator-violate-one-retro-per-merge-variant
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-violate-one-retro-per-merge-variant
+  job: formal-models-deep / formal-models-deep
+claim: A simulator run of the deep simulator module in the variant finds a plan on which one retro per merge breaks, by a merge that does not have exactly one retro, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the deep simulator module of the variant.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the name of the one retro per merge property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the variant to the rules of the second variant, which start the retro of a task only once.
+---
+type: check
+id: plan-workflow-simulator-violate-completion-variant
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-violate-completion-variant
+  job: formal-models-deep / formal-models-deep
+claim: A simulator run of the deep simulator module in the variant finds a plan on which completion breaks, by a state where nothing can happen, the issue is open and no task stopped with its owner told, and prints its trace, a finding of the model.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the deep simulator module of the variant.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the name of the completion property, as the step does.
+  - The check passes only when Quint gives the status violation.
+failing_example:
+  - A change of the variant to the rules of the second variant, which stop a task that no fix can repair and tell its owner.
+---
+type: check
+id: plan-workflow-simulator-hold-variant2
+serves: plan-workflow-properties-are-reported-for-each-text
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-simulator-hold-variant2
+  job: formal-models-deep / formal-models-deep
+claim: The 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold in every run that the simulator samples from the deep simulator module of the second variant, at seed 0x6542 and 60 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind hold on the deep simulator module of the second variant.
+  - Pass seed 0x6542, 2,000 samples, 60 steps and the names of the 16 hold properties and the five kept properties, as the step does.
+  - The check passes only when Quint gives the status ok.
+failing_example:
+  - A fix rule that lets another step push to a task's branch while its fix runs.
+---
+type: requirement
+id: plan-workflow-witnesses-are-reachable
+kind: property
+text:
+  - For each property, a run within the bounds reaches the condition that the property is about, such as a merge, a failed attestation and its return, a fix, a stale pass, a report of a sub-owner, a stop and a later version.
+  - The check fails when a witness is not reachable, so that no property holds only because its case never happens.
+---
+type: check
+id: plan-workflow-witnesses-did-merge
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-merge
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a task merged, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A merge rule that never lets GitHub merge a task that merges by itself.
+---
+type: check
+id: plan-workflow-witnesses-did-return-after-attestation
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-return-after-attestation
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a failed attestation returned its task, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A settle rule that stops each task whose attestation failed, in place of its return.
+---
+type: check
+id: plan-workflow-witnesses-did-fix
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-fix
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a fix after a failed CI check pushed a commit, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A fix rule that lets no fix push a commit.
+---
+type: check
+id: plan-workflow-witnesses-did-fix-no-commit
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-fix-no-commit
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a fix ended with no commit and CI ran again at the same head, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A fix rule that makes each fix push a commit.
+---
+type: check
+id: plan-workflow-witnesses-did-stale-pass
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-stale-pass
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a later write made a pass stale, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A start rule that starts an attesting step only after every write of its task, so that no pass becomes stale.
+---
+type: check
+id: plan-workflow-witnesses-did-sub-report
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-sub-report
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a sub-owner reported its task passed, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A sub-owner rule that never lets a sub-owner report its task passed.
+---
+type: check
+id: plan-workflow-witnesses-did-add-part
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-add-part
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a sub-owner added a part after a return, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A return rule that returns a sub-owner task to its sub-owner with no part added.
+---
+type: check
+id: plan-workflow-witnesses-did-stop-and-restart
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-stop-and-restart
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which the owner stopped a task and a later version started it again, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - An owner rule that never lets a later version restart a stopped task.
+---
+type: check
+id: plan-workflow-witnesses-did-restarted-done
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-restarted-done
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a restarted task became done, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A done rule that never lets a restarted task become done.
+---
+type: check
+id: plan-workflow-witnesses-did-close
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-close
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which the issue closed, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A close rule that waits for a check that no step can pass.
+---
+type: check
+id: plan-workflow-witnesses-did-notice-failed
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-notice-failed
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which Legion told a started task's agent that a task it needs failed its attestation, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A notice rule that never tells a started task's agent that a task it needs failed its attestation.
+---
+type: check
+id: plan-workflow-witnesses-did-take-head
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-take-head
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which an agent took an attested head that Legion told it, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - An agent rule that never lets an agent take an attested head that Legion told it.
+---
+type: check
+id: plan-workflow-witnesses-did-agent-wait
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-agent-wait
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a ready step waited while its agent did another step, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A refusal that refuses every plan in which two steps share an agent.
+---
+type: check
+id: plan-workflow-witnesses-did-retro
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-retro
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a merger and its retro started, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A merge rule that starts the merger with no retro.
+---
+type: check
+id: plan-workflow-witnesses-did-merge-refused
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-merge-refused
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which GitHub refused a merge and the task returned, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A GitHub rule that takes every merge and refuses none.
+---
+type: check
+id: plan-workflow-witnesses-did-defect
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-defect
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a defect waited after the last step, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A role rule that never lets a role report a defect after the last step.
+---
+type: check
+id: plan-workflow-witnesses-did-next-change
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-next-change
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which the next change took a waiting defect, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A rule that never starts the next change for a waiting defect.
+---
+type: check
+id: plan-workflow-witnesses-did-stop-no-return
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-stop-no-return
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a failed step had no step to return to, its task stopped and its owner was told, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A settle rule that leaves a failed step with no step to return to waiting, with no stop of its task.
+---
+type: check
+id: plan-workflow-witnesses-did-early-start
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-early-start
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a task started before a task that it needs was attested, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A start rule that starts a task only after each task that it needs was attested.
+---
+type: check
+id: plan-workflow-witnesses-did-joined-return
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-joined-return
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state in which a group of several steps returned once after every report, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A refusal that refuses every plan in which steps run together.
+---
+type: check
+id: plan-workflow-witnesses-did-substitute
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-substitute
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state of the variant in which a fresh agent took an attesting step whose agent wrote part of the change, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A variant rule that keeps an attester whose agent wrote part of the change, with no fresh agent in its place.
+---
+type: check
+id: plan-workflow-witnesses-did-confirm
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-confirm
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state of the variant in which a stale pass ran again, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A variant rule that never runs a stale pass again at the head that holds the write.
+---
+type: check
+id: plan-workflow-witnesses-did-late-defect
+serves: plan-workflow-witnesses-are-reachable
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-witnesses-did-late-defect
+  job: model-plan-workflow / model-plan-workflow
+claim: A simulator run of the main module of the plan workflow reaches a state of the variant in which a later failure of a done task became a defect, at seed 0x6542 within 2,000 samples of 30 steps.
+procedure_text:
+  - Install the pinned Quint as the install action for model tools does.
+  - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
+  - Pass seed 0x6542, 2,000 samples, 30 steps and the negation of the witness that the step names, as the property.
+  - The check passes only when Quint gives the status violation, which shows a run that reaches the witness.
+failing_example:
+  - A variant rule that records no defect when a done task fails later.
+---
+type: requirement
+id: plan-workflow-corpus-plans-are-checked
+kind: property
+text:
+  - The model checks each corpus plan exhaustively at one failure for each step, for the approved text and for each variant.
+  - For each plan and each text, the job or the part that checks it gives each property's result and the trace of each counterexample in its log.
+---
+type: check
+id: plan-workflow-corpus-infra4681-normal-approved
+serves: plan-workflow-corpus-plans-are-checked
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-corpus-infra4681-normal-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties hold in every state of the corpus plan INFRA-4681 normal alone in the approved text, at one failed report for each step and every other count 0.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the corpus module of INFRA-4681 normal in the approved text and a trace file.
+  - Give it the names of the 16 hold properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A done rule that lets an implementation task become done before each step that attests it passed at its head.
+---
+type: check
+id: plan-workflow-corpus-infra4681-normal-variant
+serves: plan-workflow-corpus-plans-are-checked
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-corpus-infra4681-normal-variant
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge and no silent stuck hold in every state of the corpus plan INFRA-4681 normal alone in the variant, at one failed report for each step and every other count 0.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the corpus module of INFRA-4681 normal in the variant and a trace file.
+  - Give it the names of the 16 hold properties and the two kept properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that puts a task's work on main before each step that attests it has a current pass.
+---
+type: check
+id: plan-workflow-corpus-infra4681-normal-variant2
+serves: plan-workflow-corpus-plans-are-checked
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-corpus-infra4681-normal-variant2
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold in every state of the corpus plan INFRA-4681 normal alone in the second variant, at one failed report for each step and every other count 0.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the corpus module of INFRA-4681 normal in the second variant and a trace file.
+  - Give it the names of the 16 hold properties and the five kept properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that leaves an implementation commit of the merging task off main.
+---
+type: check
+id: plan-workflow-corpus-infra3193-normal-approved
+serves: plan-workflow-corpus-plans-are-checked
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-corpus-infra3193-normal-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties hold in every state of the corpus plan INFRA-3193 normal alone in the approved text, at one failed report for each step and every other count 0.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the corpus module of INFRA-3193 normal in the approved text and a trace file.
+  - Give it the names of the 16 hold properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A done rule that lets an implementation task become done before each step that attests it passed at its head.
+---
+type: check
+id: plan-workflow-corpus-infra3193-normal-variant
+serves: plan-workflow-corpus-plans-are-checked
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-corpus-infra3193-normal-variant
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge and no silent stuck hold in every state of the corpus plan INFRA-3193 normal alone in the variant, at one failed report for each step and every other count 0.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the corpus module of INFRA-3193 normal in the variant and a trace file.
+  - Give it the names of the 16 hold properties and the two kept properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that puts a task's work on main before each step that attests it has a current pass.
+---
+type: check
+id: plan-workflow-corpus-infra3193-normal-variant2
+serves: plan-workflow-corpus-plans-are-checked
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-corpus-infra3193-normal-variant2
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold in every state of the corpus plan INFRA-3193 normal alone in the second variant, at one failed report for each step and every other count 0.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the corpus module of INFRA-3193 normal in the second variant and a trace file.
+  - Give it the names of the 16 hold properties and the five kept properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that leaves an implementation commit of the merging task off main.
+---
+type: check
+id: plan-workflow-corpus-infra3585-normal-approved
+serves: plan-workflow-corpus-plans-are-checked
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-corpus-infra3585-normal-approved
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties hold in every state of the corpus plan INFRA-3585 normal alone in the approved text, at one failed report for each step and every other count 0.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the corpus module of INFRA-3585 normal in the approved text and a trace file.
+  - Give it the names of the 16 hold properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A done rule that lets an implementation task become done before each step that attests it passed at its head.
+---
+type: check
+id: plan-workflow-corpus-infra3585-normal-variant
+serves: plan-workflow-corpus-plans-are-checked
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-corpus-infra3585-normal-variant
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge and no silent stuck hold in every state of the corpus plan INFRA-3585 normal alone in the variant, at one failed report for each step and every other count 0.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the corpus module of INFRA-3585 normal in the variant and a trace file.
+  - Give it the names of the 16 hold properties and the two kept properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that puts a task's work on main before each step that attests it has a current pass.
+---
+type: check
+id: plan-workflow-corpus-infra3585-normal-variant2
+serves: plan-workflow-corpus-plans-are-checked
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: plan-workflow plan-workflow-corpus-infra3585-normal-variant2
+  job: formal-models-deep / formal-models-deep
+claim: TLC finds that the 16 hold properties, attested merge, only allowed starts, one retro per merge, completion and no silent stuck hold in every state of the corpus plan INFRA-3585 normal alone in the second variant, at one failed report for each step and every other count 0.
+procedure_text:
+  - Run this check only in CI or in a build Job, since TLC needs Java.
+  - Install the pinned Quint, Java and Apalache as the install action for model tools does with Java.
+  - Start the pinned Apalache server on port 8822, as the part's step of that name does.
+  - From the repository root, run the shared Quint script with the tlc kind and hold.
+  - Give it the corpus module of INFRA-3585 normal in the second variant and a trace file.
+  - Give it the names of the 16 hold properties and the five kept properties, as the step does.
+  - The check passes only when TLC exits 0.
+failing_example:
+  - A merge rule that leaves an implementation commit of the merging task off main.
