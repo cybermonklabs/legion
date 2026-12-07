@@ -240,11 +240,12 @@ func evalPython(ctx context.Context, img Image) (string, bool) {
 	return "omp setup python --check reports available=true", true
 }
 
-// browser runs the Chromium Oh My Pi's browser tools would launch, resolved as Oh My Pi resolves
-// it — the executable PUPPETEER_EXECUTABLE_PATH names, else `chromium` on PATH — with --version.
-// Running it, not merely finding it, is the point: a shared library the image lacks fails the
-// loader, which no stat shows, and a wrong PUPPETEER_EXECUTABLE_PATH in the operator's pod env
-// fails here rather than in every worker's first browser call.
+// browser runs the executable Oh My Pi's browser tools would launch, resolved as Oh My Pi
+// resolves it — PUPPETEER_EXECUTABLE_PATH, else `chromium` on PATH — with --version.
+// The worker image's chromium is a first-use downloader: --version reads only its pin and
+// downloads nothing. This row proves that launcher runs, not that Chrome or its shared libraries
+// load; the first real browser launch checks those. An operator-supplied executable still runs
+// its own --version here, so a wrong PUPPETEER_EXECUTABLE_PATH fails before workers start.
 func browser(ctx context.Context, img Image) (string, bool) {
 	path, how := envValue(img.Env, "PUPPETEER_EXECUTABLE_PATH"), "PUPPETEER_EXECUTABLE_PATH"
 	switch {

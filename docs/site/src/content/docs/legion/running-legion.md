@@ -543,11 +543,17 @@ Every agent runs from `ghcr.io/cybermonklabs/legion-worker`, which carries Oh My
 (`@sjawhar/pi-envoy` and `@sjawhar/pi-legion`), the `legion` CLI, a general toolchain (git, jj, gh,
 mise, Go (with gcc for cgo and the race detector), Node, uv, the AWS CLI, the Google Cloud SDK's
 gcloud and bq, azure-cli's az, kubectl, yq, unzip, patch, xz, bzip2, pigz, zstd, tmux, busybox, and
-the host libraries Playwright's WebKit needs) and the client tools a role's own work needs (`psql`,
-`redis-cli`, `sqlite3`, `nc`, `dig`): `apt` cannot write a system
+the host libraries Playwright's WebKit needs), a `chromium` launcher with an exact Chrome for
+Testing download pin and `agent-browser` (the browser driver compound-engineering's `ce-dogfood`
+skill runs for the tester and the architect), and the client tools a role's own work needs (`psql`, `redis-cli`, `sqlite3`,
+`nc`, `dig`): `apt` cannot write a system
 prefix in an unprivileged container, unpacking
 one by hand works for some tools and not others, and what rules out a client a role unpacks onto
 its own `PATH` is the withheld `operator-setup` capability, not the unpacking itself.
+The public image contains no Chrome browser.
+The first real `chromium` launch downloads the pinned archive from Google, verifies its SHA-256,
+removes Widevine and installs it atomically in the pod's reusable cache; later calls reuse it.
+`chromium --version` and the image's browser capability probe download nothing.
 `legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`). A digest
 is published in the summary of each run that pushes the worker image and in the body of each `legion-v<version>`
 GitHub release; for a `sha-` or release-version worker-image tag,

@@ -275,6 +275,22 @@ It carries:
   A corepack shim runs the version a project's `packageManager` names, or else the default that corepack ships (the image sets `COREPACK_DEFAULT_TO_LATEST=0`, so never npm's newest release), fetched on first use into the user's corepack cache.
   Node, Go, the AWS CLI, the Google Cloud SDK and azure-cli keep their trees at `/opt/node`, `/opt/go`, `/opt/aws-cli`, `/opt/google-cloud-sdk` and `/opt/azure-cli`, outside `HOME`, so no volume a pod mounts under `HOME` shadows any of it;
 
+- `agent-browser` 0.45.0, the browser driver compound-engineering's `ce-dogfood` skill runs when the session offers no built-in browser that covers its test matrix (the tester's and the architect's skill rows hold that skill):
+  the release's own linux-x64 binary at `/opt/agent-browser/bin/agent-browser-linux-x64`, checked against the `digest` GitHub gives that asset, and beside it the `skill-data/` and `skills/` of the npm package `agent-browser` at the same version, checked against the sha512 `dist.integrity` the registry gives it.
+  The binary serves those files with its `skills` command, so `agent-browser skills get core`, the first step of `ce-dogfood`'s driver, reads the pinned release's guide and downloads nothing.
+  `/usr/local/bin/agent-browser` is a link to a wrapper, `packages/daemon/docker/agent-browser/agent-browser`, which runs that binary with `AGENT_BROWSER_USE_SYSTEM_CA=1` only when that variable is unset or empty, for the reason `az`'s wrapper gives ([Per-deployment toolchains layer on top](#per-deployment-toolchains-layer-on-top)); the paragraph on Debian's root bundle after this list says what the variable reaches and how a caller keeps the release's own roots.
+  When `AGENT_BROWSER_EXECUTABLE_PATH` is unset and the command selects the Chrome engine, the wrapper defaults it to `/usr/local/bin/chromium`, so agent-browser uses the pinned launcher even if its own browser cache exists.
+  The wrapper reads the engine as agent-browser 0.45.0's `cli/src/flags.rs` does: the word after the last `--engine` before any `--`, else `AGENT_BROWSER_ENGINE` when it is set, else `chrome`; only exactly `chrome` gets the default, since the lightpanda, obscura and firefox launchers take the same variable as their executable.
+  It skips no other flag's value, so an `--engine` given as another flag's value also withholds the default, and agent-browser then finds its browser itself.
+  The wrapper reads no agent-browser config file, so a config `engine` alone keeps the default: such a command also passes `--engine`, sets `AGENT_BROWSER_ENGINE`, or sets `AGENT_BROWSER_EXECUTABLE_PATH` to empty.
+  It decides per command: a later command of a session on another engine that names no engine gets the default, and `agent-browser mcp` runs its tools with the environment the server started with, so a server for another engine starts with `AGENT_BROWSER_ENGINE` or the empty value.
+  A nonempty caller value or `--executable-path` chooses another executable; the environment default outranks `executablePath` in config.
+  An explicitly empty `AGENT_BROWSER_EXECUTABLE_PATH` opts out: the wrapper unsets it before exec, restoring upstream config, `executablePath` among it, and browser discovery.
+  The wrapper sets no browser launch argument or sandbox default.
+  The standalone `agent-browser install` command remains unchanged: upstream ignores the executable override there and downloads current Stable into `~/.agent-browser/browsers`.
+  That command is unnecessary in this image, and its unused download does not replace the image's default launcher.
+  agent-browser keeps its sessions' state under `$HOME/.agent-browser`;
+
 - what the capability check (`packages/daemon/internal/capabilities`, which `legion probe-image` runs
   — [the probe subsection](#the-image-is-probed-before-it-publishes)) requires of the image, each outside `HOME` for the same reason:
   the language servers Oh My Pi's LSP tools start when a working directory carries their root markers
@@ -317,11 +333,19 @@ It carries:
     the C compiler Go's cgo builds with, and Go refuses `-race` without cgo, so they are what lets a role run the race detector;
     the paragraph after the list of what the image carries says how cgo's default is kept)
 
-  - `chromium` for the browser tools, installed without its Recommends (no setuid sandbox: Oh My Pi launches it with `--no-sandbox --disable-setuid-sandbox`).
-    Oh My Pi picks its browser from `PUPPETEER_EXECUTABLE_PATH` first, else the first Chrome or Chromium it finds on `PATH`, and downloads Chrome for Testing into its cache only with none of those
-    — so the image's `chromium` is the one every worker gets, with nothing downloaded, and the probe runs that same resolution.
-    The image sets no `PUPPETEER_EXECUTABLE_PATH`:
-    a variable the image's `ENV` sets is one `runtime.kubernetes.pod.env` is refused, and an operator's pod env naming another browser is what the probe checks (it runs that executable), not something to refuse.
+  - `chromium`, a launcher at `/usr/local/bin/chromium`, not a browser in the image.
+    `/opt/chromium-launcher/pin` holds the exact `CHROMIUM_VERSION` and `CHROMIUM_SHA256` from `worker.Dockerfile`.
+    On the first real browser call it downloads that version's `chrome-linux64.zip` from Google's Chrome for Testing archive, verifies the SHA-256 before unpacking or executing anything, removes `WidevineCdm`, and atomically installs the tree in the pod's shared cache.
+    A failed download or hash mismatch fails the call and runs no browser; there is no Debian or latest-version fallback.
+    Later calls reuse that install, including calls from another role in the same pod or under another `XDG_CACHE_HOME`.
+    The launcher forwards the caller's arguments unchanged, including Oh My Pi's existing `--no-sandbox --disable-setuid-sandbox`; it adds no sandbox default.
+    The image installs the shared libraries listed in the pinned archive's `deb.deps` directly, not Debian's `chromium` package, so no image layer contains either browser.
+    Chrome and its runtime `ABOUT` and `chrome://credits` notices arrive only in the pod's cache; the public image ships none of them.
+    `chromium --version` reads the pin and prints `Chrome for Testing <version>` with an explanation that this is the launcher's pin.
+    It downloads nothing, creates no browser cache and loads no Chrome shared libraries.
+    The image build and browser capability check use that version path; a real browser launch, not that check, proves the downloaded browser can load.
+    Oh My Pi and agent-browser find `chromium` on `PATH`, so their normal browser launch uses this pinned installer rather than downloading a browser of their own.
+    The image sets no `PUPPETEER_EXECUTABLE_PATH`; an operator who supplies another executable has chosen another browser, whose own `--version` the capability check runs.
 
   `jq` and `ssh-keygen` are real binaries so a worker's subprocesses
   — `bun test`, a script, a subagent's shell — find them, where the harness's `jq` builtin reaches only the bash tool.
@@ -377,6 +401,12 @@ A role's own gcloud configuration, or `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE`, over
 The wrapper sets them rather than the image's `ENV`, because Oh My Pi's Python tool starts its kernel with an allowlisted environment, which an `ENV` default would not reach ([Per-deployment toolchains layer on top](#per-deployment-toolchains-layer-on-top)).
 azure-cli 2.93.0 has no setting that stops its version check:
 `az` reads `https://azcliprod.blob.core.windows.net/cli` at the first command in a configuration directory, at the first command after its own version changes, and at every `az version` and `az --version` (the wrapper's comment cites the source).
+`agent-browser`'s `--use-system-ca` and its variable, `AGENT_BROWSER_USE_SYSTEM_CA`, choose the trust store of four kinds of request the CLI makes itself: those of `read`, `install`, `upgrade` and `doctor`'s network checks.
+Without the choice they trust the Mozilla roots the release compiles in (webpki-roots 1.0.5 at 0.45.0), which hold emSign ECC Root CA - G3, a root Debian's bundle in the image does not carry (read in an issue pod on 2026-12-07).
+So the wrapper, `packages/daemon/docker/agent-browser/agent-browser`, sets `AGENT_BROWSER_USE_SYSTEM_CA=1`, the system trust store, Debian's bundle, only when the variable is unset or empty.
+It reaches nothing else: every other HTTPS request the CLI makes keeps the compiled-in roots, among them the Chrome release feed it reads to warn of an outdated browser (`AGENT_BROWSER_NO_VERSION_CHECK=1` stops that read), a remote browser's endpoint under `--cdp` or `connect`, a `--provider`'s API and a flow replay's requests, and the pages the browser opens are the browser's to verify, against the Chrome Root Store revision the pinned Chrome for Testing carries.
+A caller keeps the compiled-in roots with `AGENT_BROWSER_USE_SYSTEM_CA=0` (or `false`, or `no`) or with `--use-system-ca false`, which outranks the variable.
+The variable outranks the `useSystemCa` of `~/.agent-browser/config.json`, so under the wrapper that setting has no effect.
 
 It runs as user `legion` (uid 1000, declared numerically so `runAsNonRoot` can verify it from the image alone) with `HOME=/home/legion`, which must be writable (OMP writes logs and `models.db` under `~/.omp/profiles/legion`;
 every session is a row in the session database).
@@ -388,12 +418,12 @@ It is `linux/amd64` only: the OMP fork release has no linux/arm64 build.
 One commit ⇒ one image, with one exception:
 a fresh pod still loads the image's own copies of `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, from the commit, never from an npm release, but a role relaunched onto a newer plugin contract in a kept pod loads the release's published pair, installed from npm under the generation directory ("Contract discipline" below)
 — what the image does take from npm is pinned:
-the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language servers all by the committed lockfiles under `packages/daemon/docker/` (`codegraph`, `omp-plugins`, `language-servers`).
+the CodeGraph CLI, the CodeGraph plugin, TypeScript and the two npm language servers all by the committed lockfiles under `packages/daemon/docker/` (`codegraph`, `omp-plugins`, `language-servers`), and `agent-browser`'s skill files by the sha512 the registry gives its package (`ARG AGENT_BROWSER_PACKAGE_SHA512`).
 
 ### The tools a role's own work needs
 
 The image carries the five clients above
-— `psql`, `redis-cli`, `sqlite3`, `nc` and `dig` — the PostgreSQL 18 server with `pgvector` and `/usr/local/bin/legion-testpg` ("A test database in the pod" below, where the roles container's launcher starts it), `unzip`, `xz`, `bzip2`, `pigz`, `zstd`, `yq`, `gcloud`, `bq`, `az`, `mise`, `tmux`, `busybox` and WebKit's host libraries (the list above), and for everything the image does not carry the one documented step is the pinned form of the three package runners it already has:
+— `psql`, `redis-cli`, `sqlite3`, `nc` and `dig` — the PostgreSQL 18 server with `pgvector` and `/usr/local/bin/legion-testpg` ("A test database in the pod" below, where the roles container's launcher starts it), `unzip`, `xz`, `bzip2`, `pigz`, `zstd`, `yq`, `gcloud`, `bq`, `az`, `agent-browser`, `mise`, `tmux`, `busybox` and WebKit's host libraries (the list above), and for everything the image does not carry the one documented step is the pinned form of the three package runners it already has:
 `uvx`, `bunx` and `go run`, plus `uv run --with` where what a role needs is a library rather than a command.
 The two answer different halves of the question.
 The image answers the tools a role may not arrange for itself
@@ -910,10 +940,12 @@ that row reads `unchecked`, and the OK line carries `capabilities=browser-skippe
 The daemon's probe never passes the flag and refuses that line, so such an image runs only where no probe runs, under `runtime: tmux`.
 Oh My Pi downloads Chrome for Testing on first use when it finds no browser, so the deployment's own overlay must turn the browser off.
 A step of its own, before that final one, runs every toolchain command listed above as `legion`, from the image `PATH` — the language servers (`gopls version`, `typescript-language-server --version`, `tsc --version`, and `pyright --version` for `pyright-langserver`, which takes no `--version`), `go
-version` with `go env GOROOT` required to be `/opt/go`, `gcc --version` (Go's cgo, and so its race detector, needs it), `go env CGO_ENABLED` with `CGO_ENABLED` removed from the environment required to be `0` (so the build fails if `/opt/go/go.env`'s `CGO_ENABLED=0` line, the default a scrubbed environment depends on, is ever lost), `go env GOPROXY` read the same way and required to be the `file:///home/legion/go/pkg/mod/cache/download|https://proxy.golang.org|direct` that same `go.env` carries, with the cache it names held to the runtime user, to a writable download directory and to carrying no `@v/list` and no `@latest` file, `gofmt`, `kubectl version --client`, `yq --version`, `gcloud --version`, `bq version`, `az version`, and trixie's commands included
+version` with `go env GOROOT` required to be `/opt/go`, `gcc --version` (Go's cgo, and so its race detector, needs it), `go env CGO_ENABLED` with `CGO_ENABLED` removed from the environment required to be `0` (so the build fails if `/opt/go/go.env`'s `CGO_ENABLED=0` line, the default a scrubbed environment depends on, is ever lost), `go env GOPROXY` read the same way and required to be the `file:///home/legion/go/pkg/mod/cache/download|https://proxy.golang.org|direct` that same `go.env` carries, with the cache it names held to the runtime user, to a writable download directory and to carrying no `@v/list` and no `@latest` file, `gofmt`, `kubectl version --client`, `yq --version`, `gcloud --version`, `bq version`, `az version`, `agent-browser --version`, `agent-browser skills path core` required to print `/opt/agent-browser/skill-data/core` (so an image whose binary no longer finds the skill files `ce-dogfood` loads fails the build; neither command starts a browser), and trixie's commands included
 — the corepack shims fetching their shipped default pnpm and yarn into a scratch directory the step removes.
 `gcloud`, `bq` and `az` keep their configuration in that scratch directory too (`CLOUDSDK_CONFIG`, `AZURE_CONFIG_DIR`), so nothing of theirs lands in the runtime user's home.
 The step then reads the SDK's two installation properties back through `gcloud config get-value`, from a configuration directory that sets neither, and requires Debian's root bundle for `core/custom_ca_certs_file` and `true` for `component_manager/disable_update_check`.
+The toolchain step also runs the `chromium` launcher's `--version`, which reads only `/opt/chromium-launcher/pin`.
+No image build step launches or downloads Chrome; the version probe does not test Chrome's dynamic loader or its runtime libraries.
 Trixie's commands are these:
 
 - `python3` with `python3 -c "import yaml"` for its PyYAML
@@ -945,8 +977,6 @@ Trixie's commands are these:
 - `zstd --version`
 
 - `bzip2 --version`, its first line alone
-
-- `chromium --version`
 
 - `socat -V`
 
@@ -1007,6 +1037,8 @@ docker run --rm --entrypoint sh ghcr.io/cybermonklabs/legion-worker@sha256:… -
   busybox --help >/dev/null &&
   ssh-keygen -t ed25519 -N "" -f /tmp/k &&
   chromium --version &&
+  agent-browser --version &&
+  agent-browser skills path core &&
   uv python install 3.13 &&
   uv run --python 3.13 python -c "print(1)"'
 ```
@@ -1105,6 +1137,13 @@ If a required download still fails after its retries, the build fails.
 **The image is built only by this workflow, on the GitHub-hosted runner.**
 Never build it on a workstation — no `docker build`, `docker buildx`, or `docker compose build`:
 an unrelated buildx job took the devbox host to load 646 on 2026-09-12 and the Legion daemon with it (the CI runner is not a workstation).
+After every copy, setup step and tool probe, the final runtime stage asserts that the completed filesystem contains no Chrome payload, Chrome archive or downloaded browser cache.
+That root-only check scans ELF contents for the pinned browser's `ChromeMain` symbol, including renamed binaries, and rejects browser resources, Chrome-containing ZIP archives and download-cache directories.
+The shell launcher is allowed; matching a filename alone is not the ELF check.
+The scan streams ELF reads over the finite image tree and fails the build on a detected payload or an unexpected read error.
+It inspects the merged root filesystem, not bytes hidden in deleted lower layers; the Dockerfile therefore downloads Chrome in no stage and never installs Debian's `chromium` package.
+The image returns to uid 1000 afterward.
+This assertion runs before the existing workflow can publish; it adds no workflow input or separate build route.
 Iterate on a branch by dispatching the build there (trigger 3, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
 check the Dockerfile and workflow statically (`hadolint`, and actionlint with the command in `.github/ci-notes/README.md`, which runs the actionlint, the shellcheck and the severity that CI runs) and run `bun test` for the TypeScript.
 A branch's dispatch pushes the `sha-` tag of the branch's head, and its attestation names the branch, so the verify command above refuses it:
@@ -8950,6 +8989,20 @@ Oh My Pi names its browser broker's lock from the state root, the name is an abs
 Sharing the cache home gives the issue's roles one Playwright browser registry, since playwright-core resolves it to `$XDG_CACHE_HOME/ms-playwright`, and `Registry.install()` takes an exclusive lock on that directory with about ten minutes of back-off, so a second role installing at the same time waits rather than races.
 Two things follow and are worth knowing before meeting them:
 an install still waiting when the back-off is spent fails with a lock error, and `playwright install --force`, which removes a current installation before writing the new one, can remove a browser tree another role of the issue is running from.
+
+The `chromium` launcher uses `/legion/scratch/cache/ms-playwright/legion-chrome-for-testing/<version>-<sha256>` for its verified Chrome for Testing install.
+The existing `ms-playwright` trimmer exception retains it; no new trimmer policy is needed.
+Playwright 1.64.1's `isBrowserDirectory` recognizes only its browser-name prefixes, none of which match `legion-chrome-for-testing`, so its normal registry cleanup does not delete this child.
+The launcher uses this fixed pod path even when a command overrides `XDG_CACHE_HOME`, so roles reuse the same install.
+Outside a pod with writable `/legion/scratch`, it uses `${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright/legion-chrome-for-testing`.
+Concurrent first calls take a `flock` on the cache directory, then recheck for the install.
+The installer stages the archive under that directory, checks the pinned SHA-256, unpacks without `WidevineCdm`, removes the archive, and renames the complete tree into place.
+Each installer first removes every `.install.*` staging directory there: every installer holds the lock while any of its processes lives, so such a directory is a killed installer's, and the trimmer, which protects this cache, would never remove it.
+An installer killed after its rename leaves at most an empty staging directory, since the launcher then runs that install without calling the installer again.
+The sweep touches only that staging namespace, never a launcher's `install.*.log`.
+The installer's download has a 15-second connection timeout and a 300-second request timeout, with one retry; waiting for the lock is bounded at 600 seconds.
+The installer runs under `setsid`: if a browser client kills a first launch after its own timeout, the verified installation can finish for the next launch.
+The launcher reports download, checksum or extraction failures on stderr and starts no browser on a failed installation.
 
 Sharing `BUN_INSTALL_CACHE_DIR` gives them one bun install cache, which no lock of bun's own guards:
 filling a cold entry of it from several roles at once races.

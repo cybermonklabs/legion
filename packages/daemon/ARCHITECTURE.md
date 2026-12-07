@@ -145,6 +145,10 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   The operator sizes it with `runtime.kubernetes.issue_volume`.
   `roleEnvironment` in `internal/runtime/sandbox/manifest.go` points each role's caches to that volume; `docker/worker.Dockerfile` supplies `uv`, Bun and Go.
   Playwright's browser cache also uses `XDG_CACHE_HOME` there.
+  The image ships a `chromium` launcher and an exact download pin, not Chrome.
+  Its first real launch verifies and installs Chrome for Testing without Widevine into `/legion/scratch/cache/ms-playwright/legion-chrome-for-testing`, shared across roles even under per-command XDG overrides.
+  The existing `ms-playwright` trimmer protection retains that install; `chromium --version` and the browser capability probe download nothing and do not prove the browser's libraries load.
+  A final runtime-stage filesystem assertion rejects Chrome ELF payloads, archives, resources and downloaded caches after all setup and probes, before publication.
 
 - Idle release checks that no unpushed work remains, then ends every role process while keeping its session, phase and pending task (`internal/daemon/idle.go`).
   It deletes the pod, disk and Sandbox unless the microVM configuration keeps the volume; durable work therefore belongs in pushed commits or Dispatch, not on an unkept pod's disk.
