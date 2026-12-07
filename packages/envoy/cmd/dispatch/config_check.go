@@ -136,7 +136,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		}
 	}
 	boot := collectBootConfig(env, &problems)
-	for _, row := range settings {
+	for _, row := range settings() {
 		if !row.File || (row.Name == "DISPATCH_AZURE_EMBED_KEY" && boot.Embedder.Place == embed.PlaceAzure) {
 			continue // The Azure parser already read its key when that place is selected.
 		}

@@ -1,0 +1,263 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/redact"
+)
+
+func (startup *startupState) prepareServices() {
+	boot, dataDir := startup.boot, startup.dataDir
+	database, serverURL := startup.database, startup.serverURL
+	// INFRA-555: neither issuer is read at boot. The sign-in issuer's code flow and the
+	// service-account token verifier each discover their issuer in the background once
+	// startIssuers starts them, and until then what needs one answers 503 (SIGNIN_UNAVAILABLE,
+	// OIDC_ISSUER_UNAVAILABLE) while everything else serves; /healthz reports each as `signin` and
+	// `service_tokens`.
+	signIn := signInFlow(boot)
+	if signIn != nil {
+		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
+	}
+
+	people, signingKey, err := openPeople(boot, dataDir, database.Pool, signIn)
+	if err != nil {
+		slog.Error("dispatch: load signing key", "error", err)
+		startup.exitBoot()
+	}
+	sessions := store.NewPgSessionStore(database.Pool)
+
+	if boot.IdentityHeader != "" {
+		slog.Warn("dispatch: using test/local header identity", "header", boot.IdentityHeader)
+	}
+	if boot.IAPAudience != "" {
+		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
+	}
+	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn)
+
+	broker := events.NewBroker()
+	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
+		Store:       database,
+		Events:      broker,
+		Identity:    requestIdentity,
+		BuildCommit: buildCommit,
+	})
+	// The leased wording restoration can schedule settlements, whose version writes carry
+	// approvals. Set the gate before the repairs start; the API judges with this same form.
+	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
+	if err != nil {
+		slog.Error("dispatch: read the roots of The Spec", "error", err)
+		startup.exitBoot()
+	}
+	publishRoomFigures(documentService)
+	// The decisions step's third phase writes the issues' documents through this service: the
+	// restore of the answered asks that left their specs and the conversion of the decisions
+	// documents, on the step's tick, which startStoreLoops starts, or serve once the gate opens in
+	// step-on mode.
+	// kept for one release: decisions-step
+	startup.decisionStep.UseDocuments(documentService)
+	startup.signIn = signIn
+	startup.people = people
+	startup.signingKey = signingKey
+	startup.sessions = sessions
+	startup.requestIdentity = requestIdentity
+	startup.broker = broker
+	startup.documentService = documentService
+	startup.specForm = specForm
+}
+
+func (startup *startupState) configureRuntime() {
+	boot, ctx := startup.boot, startup.ctx
+	signingKey, webDistDir := startup.signingKey, startup.webDistDir
+	dashboardEntry, people, sessions := startup.dashboardEntry, startup.people, startup.sessions
+	requestIdentity, signIn := startup.requestIdentity, startup.signIn
+	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
+	specForm, broker, renames := startup.specForm, startup.broker, startup.renames
+	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
+	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
+	mergeWindow, met := startup.mergeWindow, startup.met
+	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,
+	// the default place, finds no AWS region/credentials at boot - a CI job or a devbox with no
+	// AWS_REGION set - which newEmbedder logs as a warning rather than a reason to refuse to boot.
+	// DISPATCH_TEST_EMBEDDER_OFF=1 is the same nil without that check, for a test process that
+	// does have the variables and no model service to spend them on.
+	var embedder embed.Embedder
+	if boot.EmbedderOff {
+		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
+	} else {
+		client, err := newEmbedder(ctx, boot.Embedder)
+		if err != nil {
+			slog.Error("dispatch: build the embedder", "error", err)
+			startup.exitBoot()
+		}
+		embedder = client
+	}
+
+	// answerer is nil where the deployment configured no model, which newAnswerer logs: the
+	// server boots and says it cannot answer. A shape it could not build from is a refusal to
+	// boot, as the embedder's is, since the deployment asked for a model and got none.
+	answerer, err := newAnswerer(boot.Answerer)
+	if err != nil {
+		slog.Error("dispatch: build the answerer", "error", err)
+		startup.exitBoot()
+	}
+	// The process's one count of its own calls to GitHub, by installation, counter and caller
+	// kind, which the two GitHub clients of the process that call with an installation token
+	// count on, and the rate reading reports (runRateReading): the API's, which the architecture
+	// importer and the delivery intakes and reconcile share, and the CI reconcile's. The webhook
+	// redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
+	// installation, so it counts on nothing.
+	gitHubCalls := githubrate.NewCounter()
+
+	// The answers reads this process serves, each timed from the moment it enters the route's
+	// handler chain, as its access-log line times it: the API records them, and the keyword fill
+	// (textversions.Run, in prepareServer) pauses on them, so the two share this one Latency.
+	answersLatency := sessionanswers.NewLatency(time.Now)
+	built := routes.AppContextOptions{
+		SigningKey:     signingKey,
+		WebDistDir:     webDistDir,
+		AssetStore:     dashboard.NewStore(database.Pool),
+		DashboardEntry: dashboardEntry,
+		BuildCommit:    buildCommit,
+		People:         people,
+		Sessions:       sessions,
+		Identity:       requestIdentity,
+		SignIn:         signIn,
+		Store:          database,
+		ServerURL:      serverURL,
+		Docs:           documentService,
+		SpecForm:       &specForm,
+		Embedder:       embedder,
+		Events:         broker,
+		Renames:        renames,
+		App:            appCfg,
+		GitHubRate:     gitHubCalls,
+		AgentStream:    agentStream,
+		AgentPublisher: agentPublisher,
+		Files:          fileStore,
+		Lifetime:       ctx,
+		AnswersLatency: answersLatency,
+	}
+	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
+	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
+	// this process's evaluator judges by.
+	built.MergeWindowRepos = mergeWindow
+	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
+	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
+	// configured verifier, and every JWT-shaped bearer would be sent to it.
+	if serviceTokens != nil {
+		built.OIDC = serviceTokens
+	}
+	// Set only when configured, for the reason above: a nil *going.Answerer in the interface
+	// field would read as a model configured, and the capability route would say so.
+	if answerer != nil {
+		built.Answerer = answerer
+	}
+	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
+	if err != nil {
+		slog.Error("dispatch: build the broker access-token verifier", "error", err)
+		startup.exitBoot()
+	}
+	built.BrokerTokens = brokerTokens
+	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
+		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
+		return int64(entries)
+	})
+	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_bytes", "Estimated bytes held in the question-blocks cache", func() int64 {
+		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
+		return approxBytes
+	})
+	// The same registry serves /metrics on the starting and full handlers.
+	built.Metrics = met
+	if brokerTokens != nil {
+		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
+	}
+	startup.embedder = embedder
+	startup.gitHubCalls = gitHubCalls
+	startup.answersLatency = answersLatency
+	startup.built = built
+}
+
+// newDocumentService is the document service main serves the document websocket and the API's
+// documents from: built, what main made from the rest of the configuration, with every setting the
+// service takes from boot filled in and its origins beside serverURL (documentDeps). It answers
+// those origins too, so the form of The Spec reads links against the same list (api.NewSpecForm).
+func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*docs.Service, text.Origins) {
+	deps := documentDeps(boot, serverURL, built)
+	return docs.New(deps), deps.Origins
+}
+
+// documentDeps is built with every setting the document service takes from boot filled in, and
+// its origins: serverURL, the canonical origin, then boot's served addresses and former addresses,
+// built by the constructor api.NewDeps builds the API's with (text.ServerOrigins), so the document
+// service and the API read one list and a server URL ending in `//` alike. The settings tests read
+// its answer, as they build the router through appContextOptions, so dropping a hand-off here
+// fails a case (TestDocumentDepsCarryEveryBootSetting, TestDocumentDepsReadLinksAsTheAPIDoes).
+func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
+	built.Settle = boot.SettleDelay
+	built.MarkWait = boot.MarkWait
+	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
+	built.EditNoticeQuiet = boot.EditNoticeQuiet
+	built.MaxLiveRooms = boot.MaxLiveRooms
+	built.MaxDocConnections = boot.MaxDocConnections
+	built.TestHooks = boot.TestHooksEnabled
+	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
+	return built
+}
+
+// repoRenamesReadTimeout bounds the boot's read of the rename pairs (store.ReadRepoRenames).
+// The read is of a table of tens of rows, so the bound is reached only when another session
+// holds a lock on that table, and a boot that waited for it would not serve.
+const repoRenamesReadTimeout = 30 * time.Second
+
+// bootClock bounds a boot repair pass and each read of the keyword fill's deferral line
+// (searchFillTableHoldsRow). A test can move the bound on a fake clock.
+type bootClock interface {
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+}
+
+// appContextOptions is what main hands routes.BuildAppContext: built, what main made from the
+// configuration, with every setting the router takes from boot filled in. The settings tests build
+// the router through it, so dropping any hand-off here fails a case.
+func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
+	built.SignInRule = signInRule(boot)
+	built.AgentTokens = boot.AgentTokens
+	built.NewIssueLabel = boot.NewIssueLabel
+	built.NewIssueSession = boot.NewIssueSession
+	built.ServedOrigins = boot.ServedOrigins
+	built.FormerOrigins = boot.FormerOrigins
+	built.TrustedProxyRanges = boot.TrustedProxyRanges
+	built.InsecureCookie = boot.InsecureCookie
+	built.EnvoyURL = boot.EnvoyURL
+	built.EnvoyToken = boot.EnvoyToken
+	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
+	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
+	built.GitHubAPIBase = boot.GitHubAPIBase
+	built.AgentSecretsURL = boot.AgentSecretsURL
+	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
+	built.LegionStatusScope = boot.LegionStatusScope
+	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.RouteRosterTTL = boot.RouteRosterTTL
+	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
+	built.HorizonStallAfter = boot.HorizonStallAfter
+	built.HorizonWarnEvery = boot.HorizonWarnEvery
+	built.ListenerRosterUncached = boot.ListenerRosterUncached
+	built.OutboxPublishes = !boot.NATSDisabled
+	built.DevSignIn = boot.DevSignIn
+	built.APIV1End = boot.APIV1End
+	built.RUM = boot.RUM
+	return built
+}

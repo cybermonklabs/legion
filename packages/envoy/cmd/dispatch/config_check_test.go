@@ -233,7 +233,7 @@ func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {
 	for _, name := range configCheckFreeText {
 		rows[name]++
 	}
-	for _, s := range settings {
+	for _, s := range settings() {
 		if rows[s.Name] != 1 {
 			t.Errorf("%s: %d config check cases or free-text marks, want exactly one", s.Name, rows[s.Name])
 		}

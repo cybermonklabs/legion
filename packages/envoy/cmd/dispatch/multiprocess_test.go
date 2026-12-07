@@ -4245,7 +4245,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	// lists the App webhook's failed deliveries before it writes anything. What the release below
 	// needs is that pass to be inside that call, and the proof of that is the fake's own count:
 	// the fake counts the listing and only then holds it, so a counted listing means a pass is in
-	// the call or about to block in it. The pass's own log line is not that proof - main.go writes
+	// the call or about to block in it. The pass's own log line is not that proof - startup_github_loops.go writes
 	// it at boot, before the sweeper goroutine starts, so it is there before any GitHub call is
 	// made. The other process's skip is no proof either, since a tick that lands in the next
 	// period passes rather than skipping, and waiting for a skip here failed for exactly that
@@ -8507,7 +8507,7 @@ const hookViewerSession = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
 // startHookPair starts both processes as the browser harness starts its server: with the test
 // hooks, as every process here runs, and without NATS, so the agent conversation relay each
-// serves is the in-process source the publish hook feeds (main.go), one per process.
+// serves is the in-process source the publish hook feeds (startup_message_bus.go), one per process.
 func startHookPair(t *testing.T) *dispatchPair {
 	t.Helper()
 	pair := &dispatchPair{database: storetest.Open(t)}
