@@ -72,25 +72,30 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 // refuses it. A display reader's parse is marked as one (displayParseKey), since a block nested
 // past a bound is no refusal there (nestingRefusal).
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
-	pc, count := readContext(unclosedFrontmatter, budget, server, reader.display)
+	pc, count := reader.readContext(unclosedFrontmatter, budget, server)
 	root, err := parseSource(reader.md.Parser(), source, pc)
 	return root, count, pc, err
 }
 
-// readContext is the context one parse of a document's markdown runs in - the front-matter opener
-// no line closes (frontmatterAttempt), the write's budget, and the count of what the parse makes on
-// it, nil for a budget that counts no elements - with that count. Every read of a document's
-// markdown starts here, the read-only reader of a body the parse refuses included
-// (FindDecisionCard), so each of them hands goldmark the same context and reads the same tree.
-func readContext(unclosedFrontmatter bool, budget *WriteBudget, server int, display bool) (parser.Context, *parseCount) {
+// readContext is the context one parse of a document's markdown with reader runs in - the
+// front-matter opener no line closes (frontmatterAttempt), the write's budget, the mark of a
+// display or a stored version's reader, and the count of what the parse makes on it, nil for a
+// budget that counts no elements - with that count. Every read of a document's markdown starts
+// here, the read-only reader of a body the parse refuses included (FindDecisionCard), so each of
+// them hands goldmark the same context and reads the same tree.
+func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *WriteBudget, server int) (parser.Context, *parseCount) {
 	pc := parser.NewContext()
 	if unclosedFrontmatter {
 		pc.Set(unclosedFrontmatterKey, true)
 	}
 	// A display reader's parse is marked as one, since a block nested past a bound is no refusal
-	// there (nestingRefusal); every other reader of a document's markdown parses as a write does.
-	if display {
+	// there (nestingRefusal); every other reader refuses such a block as a write does.
+	if reader.display {
 		pc.Set(displayParseKey, true)
+	}
+	// A stored version's reader's parse is marked as one (parseStoredDirectiveOpen).
+	if reader.stored {
+		pc.Set(storedOpeningKey, true)
 	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)
@@ -477,11 +482,7 @@ func setPadding(reader gmtext.Reader, padding int) {
 }
 
 func lineFeedOnly(segment gmtext.Segment, source []byte) gmtext.Segment {
-	start := segment.Stop
-	if start > segment.Start && source[start-1] == '\n' {
-		start--
-	}
-	return gmtext.NewSegment(start, segment.Stop)
+	return gmtext.NewSegment(lineEnd(source, segment), segment.Stop)
 }
 
 var (
