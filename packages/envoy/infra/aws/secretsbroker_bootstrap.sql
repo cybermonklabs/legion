@@ -59,7 +59,8 @@ END $$;
 -- The broker connects as the database's owner; the backup needs the grant.
 GRANT CONNECT ON DATABASE agent_secrets TO agent_secrets_backup;
 -- The master gives up any membership in the two roles before the transaction ends.
-REVOKE agent_secrets_broker, agent_secrets_backup FROM CURRENT_USER;
+REVOKE agent_secrets_broker FROM current_user;
+REVOKE agent_secrets_backup FROM current_user;
 GRANT rds_iam TO agent_secrets_broker, agent_secrets_backup;
 GRANT pg_read_all_data TO agent_secrets_backup;
 DO $$ BEGIN
