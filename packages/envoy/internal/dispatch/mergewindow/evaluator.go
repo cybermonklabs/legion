@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -140,10 +141,12 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 	return next
 }
 
-// pass judges every repository once, posts the new runs of each installation as its repositories
-// are judged (publish), then posts every repository's patches (patch), so every create of every
-// repository posts before any patch, and then ends each repository's pass (end). An installation's
-// creates wait for its own repositories and for the installations judged before it in the pass.
+// pass first stands down, judging nothing, while a project's delivery-rank setting is one this
+// build cannot read (settingsReadable). Otherwise it judges every repository once, posts the new
+// runs of each installation as its repositories are judged (publish), then posts every
+// repository's patches (patch), so every create of every repository posts before any patch, and
+// then ends each repository's pass (end). An installation's creates wait for its own repositories
+// and for the installations judged before it in the pass.
 //
 // A pass that judges any repository of the installation also judges each held one whose check token
 // is cached, so its failures go first. A held repository without a token, an unread repository,
@@ -152,6 +155,9 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	next := e.clock().Now().Add(PassInterval)
+	if !e.settingsReadable(ctx, lease) {
+		return next
+	}
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -208,6 +214,40 @@ func sooner(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// settingsReadable reads every project's stored delivery-rank setting (deliveryrank.SettingColumn)
+// on the lease's connection, and answers whether this build reads each one
+// (deliveryrank.ParseSetting). A value it cannot read is one a later release stored, whose ranks
+// this build's rule (CompareRank) does not know, and the whole pass stands down on it, judging no
+// repository: a pass that went on with unread ranks would keep posting verdicts beside that
+// release's own. Standing down leaves the window's verdicts to that release: each process retries a
+// pass until one of its own runs (duty.WokenLoop.Retry), so a process of the release that stores
+// the value takes the lease for its own pass. duty.Exclusive frees the lease after this pass as
+// after any pass.
+func (e *Evaluator) settingsReadable(ctx context.Context, lease *pgxpool.Conn) bool {
+	type setting struct{ project, value string }
+	rows, err := lease.Query(ctx, `select p.key, `+deliveryrank.SettingColumn+` from projects p order by p.key`)
+	var settings []setting
+	if err == nil {
+		settings, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (setting, error) {
+			var s setting
+			err := row.Scan(&s.project, &s.value)
+			return s, err
+		})
+	}
+	if err != nil {
+		e.log().Error("dispatch: merge window: the pass stands down: read the projects' delivery-rank settings", "error", err)
+		return false
+	}
+	for _, s := range settings {
+		if _, err := deliveryrank.ParseSetting(s.value); err != nil {
+			e.log().Warn("dispatch: merge window: the pass stands down: a project's delivery-rank setting is one this build cannot read",
+				"project", s.project, "value", s.value)
+			return false
+		}
+	}
+	return true
 }
 
 // passCost is what one repository's pass did, for its log line.
