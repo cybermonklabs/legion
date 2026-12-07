@@ -63,7 +63,7 @@ const (
 // removal begins to verify broker tokens on.
 func newListenerRequests(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_listener_requests_total",
-		"Requests /v1 admitted, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker) and the route it reached")
+		"Requests /v1 admitted, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker, agent_token) and the route it reached")
 }
 
 // listenerAPIAuth is everything apiAuth admits a /v1 caller with, and where it records each caller
@@ -92,6 +92,11 @@ type listenerAPIAuth struct {
 	// private_projects_unconfirmed (writeUnconfirmed) before any route runs. v1API, which main
 	// builds /v1 with, refuses an auth without one.
 	privateProjects *privateProjects
+	// edgeHop admits the agent token an edge listener forwards (edge_hop.go), nil on a listener
+	// whose ENVOY_EDGE_HOP_OIDC_*, ENVOY_EDGE_ACCOUNTS and ENVOY_AGENT_TOKEN_DISPATCH_URL are
+	// unset. It is no bearer requiresBearer reads: a listener open to its other callers stays
+	// open to them with the hop configured.
+	edgeHop *edgeHop
 	// allowedHosts is ENVOY_ALLOWED_HOSTS, the names an open /v1 serves beside loopback.
 	allowedHosts []string
 	// logger takes every refusal and every warned admission; apiAuth refuses an auth without one.
@@ -121,7 +126,9 @@ func (a listenerAPIAuth) clk() clock.Clock {
 }
 
 // requiresBearer reports whether /v1 takes a bearer, which is what closes it to a caller that
-// presents none. An edge listener always does: it admits a broker token alone.
+// presents none. An edge listener always does: it admits a broker token alone. The edge hop
+// (edgeHop) is no such bearer: it admits only a request that also carries an agent token, so
+// configuring it closes /v1 to no caller.
 func (a listenerAPIAuth) requiresBearer() bool {
 	return a.token != "" || a.verifier != nil || a.google != nil || len(a.edgeProjects) > 0
 }
@@ -408,6 +415,14 @@ func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path st
 // credential a caller may hold rather than one this listener can require: every client of /v1
 // that holds none would be locked out by a setting whose purpose is to tell callers apart.
 //
+// A request carrying a Dispatch agent token (listenerwire.AgentTokenHeader) is judged before every
+// other branch, the broker token's and the open /v1's included, and only as an edge listener's
+// forward (admitForwarded, edge_hop.go): admitted on the hop's own verifier and accounts and on
+// Dispatch's answer for the token, held to that answer's projects, and refused as an unknown
+// credential on every other request. The edge's own platform token with no agent token beside it
+// is refused 403, since an edge account only forwards (edgeAccountOnly). Neither changes the
+// branches of any other caller: the hop is no bearer requiresBearer reads.
+//
 // An auth without its logger, or with Google identities that carry no verifier, is a programming
 // error, refused here at construction rather than at the first request that would reach either:
 // every refusal and every warned admission writes to the logger, and every identity token the
@@ -435,6 +450,8 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				record.principal = caller.Session
 			case credentialOIDC, credentialGoogle:
 				record.principal = verifiedPrincipal(r)
+			case credentialAgentToken:
+				record.principal = requestPrincipal(r)
 			}
 		}
 		warnings.admitted(auth.logger, credential, path, r)
@@ -449,7 +466,11 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		if !read {
 			return
 		}
-		if open && !servesHost(r.Host, auth.allowedHosts) {
+		// An agent token is judged before every other credential, and only as an edge's forward
+		// (admitForwarded): a request that carries one is no caller of any other branch, so no
+		// open /v1 serves it and no other bearer beside it is weighed.
+		agentToken, forwarded := r.Header[http.CanonicalHeaderKey(listenerwire.AgentTokenHeader)]
+		if open && !forwarded && !servesHost(r.Host, auth.allowedHosts) {
 			auth.logger.Warn("listener: request for a host it does not serve",
 				slog.String("host", r.Host),
 				slog.String("path", r.URL.Path))
@@ -463,6 +484,18 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 				return
 			}
+		}
+		if forwarded {
+			auth.admitForwarded(w, r, strings.Join(agentToken, ","), admit)
+			return
+		}
+		// The edge's own platform token with no agent token beside it is the edge acting as a
+		// caller of its own, which it never is: it only forwards.
+		if auth.edgeAccountOnly(r) {
+			auth.logger.Warn("listener: edge account refused: it presented no agent token to forward",
+				slog.String("path", r.URL.Path))
+			writeJSONError(w, http.StatusForbidden, "this account is an edge listener's, which only forwards a request carrying its caller's agent token ("+listenerwire.AgentTokenHeader+")")
+			return
 		}
 		_, presented := ciphertoken.Presented(r)
 		if auth.brokers != nil && presented {
@@ -927,7 +960,8 @@ func splitAccountList(setting, value string) ([]string, error) {
 
 // describeListenerAPIAuth names the credentials /v1 accepts, for the boot log: the shared token,
 // the projected-token issuer with the subjects ENVOY_OIDC_ACCOUNTS holds it to, the Google
-// audience with its accounts, and the broker. Broker tokens are named beside the bearers, and an
+// audience with its accounts, the broker, and the agent tokens the edge forwards (edgeHop). Broker
+// tokens are named beside the bearers, and an
 // operator reading the line beside the `listener API hosts:` one below gets the whole picture: a
 // listener that accepts only broker tokens still serves /v1 with no credential, since that
 // credential says who is calling rather than whether they may.
@@ -950,6 +984,9 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 		if len(auth.edgeProjects) > 0 {
 			described += " alone, as the edge listener of " + strings.Join(auth.edgeProjects, ", ")
 		}
+		named = append(named, described)
+	}
+	if described := auth.edgeHop.describe(); described != "" {
 		named = append(named, described)
 	}
 	if len(named) == 0 {

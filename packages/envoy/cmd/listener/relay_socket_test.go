@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -182,6 +183,8 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)
+	// The probed session's record names no agent token, so it is probed on its plain subjects.
+	var unbound session.SessionEntry
 	const session = "ses_edge_probed"
 	client, _ := rig.open(t, session)
 	held := rig.client.Connection().NumSubscriptions()
@@ -189,7 +192,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 
 	prober := rig.client
 	logger := logging.NewWithWriter("prober", &bytes.Buffer{})
-	if !probeSessionConnection(t.Context(), prober, session, logger) {
+	if !probeSessionConnection(t.Context(), prober, session, unbound, logger) {
 		t.Fatal("the probe of a session whose socket subscribes its relay subject read stopped, want connected")
 	}
 	client.none(500*time.Millisecond, "the connection probe")
@@ -200,7 +203,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	waitFor(t, "the replica to drop the socket's subscription", func() bool {
 		return rig.client.Connection().NumSubscriptions() == held
 	})
-	if probeSessionConnection(t.Context(), prober, session, logger) {
+	if probeSessionConnection(t.Context(), prober, session, unbound, logger) {
 		t.Fatal("the probe of a session whose socket closed read connected, want stopped")
 	}
 }

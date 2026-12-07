@@ -205,11 +205,49 @@ const (
 // nothing of such a registration is stored. Reason is repository_not_in_project when every
 // refused topic is a GitHub topic, and topic_not_in_project when any is not. Expected names the
 // request fields the refusal is about.
+//
+// A shared listener answers this body to a request an edge listener forwarded with its caller's
+// agent token (AgentTokenHeader) with three reasons of its own: EdgeReasonSessionNotBound,
+// EdgeReasonGitHubNotServed and EdgeReasonSessionsAtBound.
 type EdgeRefusal struct {
 	Error    string   `json:"error"`
 	Reason   string   `json:"reason"`
 	Refused  []string `json:"refused,omitempty"`
 	Expected []string `json:"expected,omitempty"`
+}
+
+// AgentTokenHeader is the request header in which an edge listener forwards its caller's Dispatch
+// agent token to a shared listener, beside its own platform token as the bearer that proves the
+// hop. A shared listener admits an agent token only there, and refuses the header on any request
+// whose bearer is not that proof as it refuses every unknown credential.
+const AgentTokenHeader = "Envoy-Agent-Token"
+
+// The reasons of a shared listener's refusal of an edge-forwarded request (EdgeRefusal.Reason).
+// EdgeReasonSessionNotBound is a request on a session whose record another agent token, or another
+// credential, registered: 403. EdgeReasonGitHubNotServed is a registration naming a GitHub topic,
+// which no session at the edge follows: 403, with every refused topic in Refused, and
+// topic_not_in_project instead where a refused topic is not a GitHub one. EdgeReasonSessionsAtBound
+// is a first registration that would give the token's person more live sessions at the edge than
+// the shared listeners hold for one person: 429 with Retry-After.
+const (
+	EdgeReasonSessionNotBound = "session_not_bound"
+	EdgeReasonGitHubNotServed = "github_not_served"
+	EdgeReasonSessionsAtBound = "edge_sessions_at_bound"
+)
+
+// CodeAgentTokenUnanswered is the code of a shared listener's 503, with Retry-After, for an
+// edge-forwarded request whose agent token Dispatch gave no answer about: the caller tries again
+// once Dispatch answers.
+const CodeAgentTokenUnanswered = "agent_token_unanswered"
+
+// EdgeCheckAnswer is a shared listener's 200 to an edge's check of a session
+// (POST /v1/sessions/<session>/edge-check), which the edge sends when a relay socket opens and at
+// each of its rechecks: Bound says the session's record is bound to the agent token of the request,
+// false for a session no record of which stands yet, which the session's first registration then
+// binds. A session another token or another credential registered is the 403 EdgeRefusal of
+// EdgeReasonSessionNotBound instead.
+type EdgeCheckAnswer struct {
+	Bound bool `json:"bound"`
 }
 
 // MessageBody is the message a send or a publish carries, which the listener builds the envelope

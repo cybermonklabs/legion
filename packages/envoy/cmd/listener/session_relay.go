@@ -300,6 +300,10 @@ type sessionRelays struct {
 	reMarkMu    sync.Mutex
 	reMarking   map[string]bool
 	reMarkAgain map[string]bool
+	// edgeDropsMu guards edgeDrops, the edge-bound sessions whose unserved topics a drop is
+	// removing now (scheduleEdgeTopicDrop), one at a time for each session.
+	edgeDropsMu sync.Mutex
+	edgeDrops   map[string]bool
 
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -730,6 +734,10 @@ type relayFrame struct {
 	// socket withholding it on a replica with no fresh answer), so onReply re-marks the session by
 	// this, and the mark is not lost to a frame that never reached the client.
 	gapMark string
+	// edgeToken is the agent token the frame's subjects were spelled with (deliverySubjectOf,
+	// replySubjectOf), the session's record's at the publish, "" for a session no agent token
+	// registered: a reply moves the frame only where its subject names that token (onReply).
+	edgeToken string
 }
 
 // relayEdgeInFlight is how many of a session's frames an edge listener's relay holds in flight,
@@ -944,7 +952,9 @@ func (m *sessionRelays) loop() {
 // here and the run ended or is returning on its own (relayRun.wake), restarted at the ack floor on
 // a new epoch registered after the run's last restart (relayRun.restartedBefore), and otherwise
 // woken with the mark of that registration or claim (relayNotice.woke), which restarts at once a
-// run waiting out a retry, or a pause on a frame sent before that mark (relayRun.waitPause).
+// run waiting out a retry, or a pause on a frame sent before that mark (relayRun.waitPause). An
+// edge-bound session this listener relays has the topics of a project its record no longer names
+// dropped from its interests and its consumer's filter (scheduleEdgeTopicDrop).
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
@@ -960,6 +970,7 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		m.repositoryGapsMu.Unlock()
 		return
 	}
+	m.scheduleEdgeTopicDrop(sessionID)
 	switch {
 	case run == nil:
 		m.start(sessionID, nil)
@@ -1508,10 +1519,23 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// its say, copied to its role's kept lane when it is a role message (keepWithheldRoleFrame),
 		// for the role's next holder that sees the project, and otherwise acknowledged undelivered.
 		// The admission, and the view's limitation of its person, are read once for the frame, for
-		// this rule and the next (edgeWithholds).
-		admission, admitted := m.admission(sessionID)
-		limit := m.limitation(admission)
-		private := m.privateVerdict(admission, admitted, limit, m.privateForm(msg.Subject))
+		// this rule and the next (edgeWithholds). A session bound to an agent token by its record is
+		// held to that record instead (edgeBoundVerdict), read once for the frame from this
+		// listener's copy of the session bucket, which the bucket's watcher keeps current, and the
+		// frame goes out on the subjects spelled from the same record (publishFrame).
+		entry, _ := m.sessions.Get(sessionID)
+		var private privateFrameVerdict
+		var verdict frameVerdict
+		if entry.Edge().Bound() {
+			private, verdict = m.edgeBoundVerdict(sessionID, entry, msg)
+		} else {
+			admission, admitted := m.admission(sessionID)
+			limit := m.limitation(admission)
+			private = m.privateVerdict(admission, admitted, limit, m.privateForm(msg.Subject))
+			if private != privateFrameHold {
+				verdict = m.edgeWithholds(sessionID, admission, admitted, limit, msg)
+			}
+		}
 		if private == privateFrameHold {
 			m.holdPrivateFrame(sessionID, msg)
 			continue
@@ -1526,7 +1550,6 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// entry that could not be marked has the event given back to the server, as takeOverFrame
 		// gives back a frame whose copy did not store, so a redelivery marks the entry and a move
 		// or a restart before the session's next frame still sends the mark.
-		verdict := m.edgeWithholds(sessionID, admission, admitted, limit, msg)
 		switch verdict.action {
 		case frameHold:
 			// A frame of a session this replica admitted no registration of is left
@@ -1571,7 +1594,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 		}
 		m.endGiveBacks(sessionID, verdict)
-		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
+		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed, entry); err != nil {
 			// A frame too large to relay is passed even when the run is ending, so its message is
 			// acknowledged and not left unsettled.
 			if errors.Is(err, bus.ErrTooLarge) {
@@ -2149,10 +2172,15 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // reply can name it: it is dropped from the frames the relay awaits and marked answered, so the
 // receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
 // acknowledge the message (passTooLarge).
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
-	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
+//
+// entry is the session's record as the relay read it for this frame (relayNATS): the frame's relay
+// and reply subjects are spelled from it alone (deliverySubjectOf, replySubjectOf), so an
+// edge-bound session's frame goes out on the subject of the token its record names, and a session
+// another credential took since goes back to its plain subjects.
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string, entry session.SessionEntry) error {
+	reply := replySubjectOf(m.inbox, run.sessionID, entry)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
-	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed}
+	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed, edgeToken: entry.EdgeToken}
 	m.framesMu.Lock()
 	run.sentSeq++
 	frame.sentSeq = run.sentSeq
@@ -2176,7 +2204,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 		}
 	}
 	err := m.delivery.consumers.Publish(ctx, &nats.Msg{
-		Subject: bus.DeliverSubject(run.sessionID),
+		Subject: deliverySubjectOf(run.sessionID, entry),
 		Reply:   reply,
 		Header:  header,
 		Data:    msg.Data,
@@ -2234,10 +2262,13 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 // release older than them) answers done to a frame without the session relay's headers when the
 // frame has a reply: under the listener's reply inbox that answer would go where a session's grant
 // admits no publish (natsgrant.Session admits replies only under bus.SessionReplies), and the
-// server would refuse it as a permissions violation.
+// server would refuse it as a permissions violation. The subject is spelled from the session's
+// record as this listener's copy of the session bucket holds it (deliverySubjectOf), as a frame of
+// the session's own is, so an edge-bound session's task frame goes out on its token's subject.
 func (m *sessionRelays) publishTaskFrame(ctx context.Context, sessionID string, header nats.Header, data []byte) error {
+	entry, _ := m.sessions.Get(sessionID)
 	return m.delivery.consumers.Publish(ctx, &nats.Msg{
-		Subject: bus.DeliverSubject(sessionID),
+		Subject: deliverySubjectOf(sessionID, entry),
 		Header:  header,
 		Data:    data,
 	})
@@ -2354,15 +2385,27 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 // grant lets it publish to (natsgrant.Session publishes bus.SessionReplies in place of every
 // _INBOX. subject). The first such reply is logged at WARN, then at most one every
 // relayRefusedReplyLogEvery, each line counting the replies held back before it.
+//
+// An edge-bound session's frame is answered on a subject that names the agent token the frame was
+// sent under before the session (replySubjectOf, bus.EdgeSessionReplySubject), the one form its
+// edge connection may publish (bus.EdgeSessionReplies): such a reply moves the frame only where it
+// names that frame's token and session, and a reply of either form on a token of a frame of the
+// other form is a token no frame of its form holds, ignored as one.
 func (m *sessionRelays) onReply(msg *nats.Msg) {
 	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
 	if !ok {
 		return
 	}
-	// A session id holds no dot (bus.SessionConsumerName), so the session is the first token and
-	// the token the rest; a rest with a dot of its own is a token no frame holds.
-	sessionID, token, ok := strings.Cut(rest, ".")
-	if !ok {
+	// Neither a session id (bus.SessionConsumerName) nor a token id (bus.SubjectToken) holds a dot,
+	// so the rest is the session and the frame's token, or the token id, the session and the
+	// frame's token; a rest of any other count of tokens names no frame.
+	var edgeToken, sessionID, token string
+	switch parts := strings.Split(rest, "."); len(parts) {
+	case 2:
+		sessionID, token = parts[0], parts[1]
+	case 3:
+		edgeToken, sessionID, token = parts[0], parts[1], parts[2]
+	default:
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
@@ -2373,11 +2416,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 	m.framesMu.Lock()
 	frame := m.frames[token]
-	if frame == nil {
+	if frame == nil || (frame.edgeToken == "") != (edgeToken == "") {
 		m.framesMu.Unlock()
 		return
 	}
-	if frame.run.sessionID != sessionID {
+	if frame.run.sessionID != sessionID || frame.edgeToken != edgeToken {
 		now := m.clk().Now()
 		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
 		held := m.refusedHeld
@@ -2390,6 +2433,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		if logLine {
 			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
 				slog.String("session_id", frame.run.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.String("token_id", frame.edgeToken), slog.String("reply_token_id", edgeToken),
 				slog.Int("held", held))
 		}
 		return

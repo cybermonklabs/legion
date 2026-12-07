@@ -1,0 +1,508 @@
+package main
+
+// edge_bound.go is a shared listener's hold of a session an edge listener forwards with its
+// caller's Dispatch agent token (dispatch://INFRA-8301), once apiAuth admitted the request on the
+// edge hop (edge_hop.go).
+//
+//   - The hold: the request is held as a limited member's is (withLimitedHold, project_scope.go),
+//     with E the projects Dispatch answered for the token, and two rules of its own: no GitHub
+//     topic is followed (listenerwire.EdgeReasonGitHubNotServed), and the binding.
+//   - The binding: an agent token names a person, not a session, so the session's record is the
+//     one place that says which token's session it is (session.SessionEntry.EdgeToken). The first
+//     edge-forwarded registration of an id acquires it before it changes anything of the session
+//     (bindEdgeRegistration, session.SessionRegistry.BindEdgeWithin), refused where the id's
+//     known-session record names another principal, and every later edge-forwarded request acts
+//     only on a session whose record names its token (edgeSessionNotBound), refused 403
+//     session_not_bound otherwise. The session's relay and reply subjects are spelled from the
+//     record alone (deliverySubjectOf, replySubjectOf), so the NATS auth service's grant, which is
+//     spelled with the token a connection presents (natsgrant.EdgeSession), holds the binding too.
+//   - The recheck: every edge-forwarded request on a bound session, and the edge's check of it
+//     (edgeCheckHandler), writes Dispatch's answer on the record when its projects changed or the
+//     record's answer is edgeRecheckEvery old (recheckEdgeRecord), and the relay sends the session
+//     a frame only while that answer is younger than agenttoken.AnswerLife, of a project it names
+//     (sessionRelays.edgeBoundVerdict), and drops the topics of a project it no longer names
+//     (sessionRelays.dropUnservedTopics).
+//   - The bound: one person holds at most edgeSessionsPerPerson live edge-bound sessions, and a
+//     first registration past it is refused 429 edge_sessions_at_bound.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/agenttoken"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+const (
+	// edgeRecheckEvery is how old the answer an edge-bound session's record holds may grow before
+	// an edge-forwarded request on the session writes its own answer there, though the projects
+	// are unchanged (recheckEdgeRecord): the edge's socket asks Dispatch and forwards its check
+	// every relaySocketCheckDefault, so a live socket keeps the record's answer within this of
+	// now, well inside agenttoken.AnswerLife, past which the relay holds the session's frames.
+	edgeRecheckEvery = 15 * time.Second
+	// edgeRecheckWriteTimeout bounds the recheck's write of the record, a leader read and a write.
+	edgeRecheckWriteTimeout = 2 * time.Second
+	// edgeSessionsPerPerson is how many live edge-bound sessions one person holds on the shared
+	// listeners at most: the sockets one person opens on one edge replica
+	// (relaySocketMaxPerCaller), so the consumers an outside person adds to ENVOY_NOTIFICATIONS
+	// are bounded too.
+	edgeSessionsPerPerson = relaySocketMaxPerCaller
+	// edgeSessionsRetryAfter is the Retry-After, in seconds, of a registration refused at that
+	// bound: a slot frees when one of the person's sessions deregisters or stops registering.
+	edgeSessionsRetryAfter = 60
+	// edgeTokenPrincipalPrefix opens the principal an edge-forwarded agent token acts as
+	// (requestPrincipal), edge-token:<token id>, never the edge's own platform subject.
+	edgeTokenPrincipalPrefix = "edge-token:"
+)
+
+// withAgentHold marks a request an edge forwarded with its caller's agent token, which Dispatch
+// answered as caller (apiAuth, admitForwarded): it is held as withLimitedHold holds a limited
+// member's request, to E, the projects of caller, with view the listener's envoy_private_projects,
+// which gives each project of E its form, and caller the answer every rule of this file reads.
+// logger gets what an answer to it hides.
+func withAgentHold(ctx context.Context, caller agenttoken.Caller, view *privateProjects, logger *logging.Logger) context.Context {
+	return context.WithValue(ctx, edgeHoldKey{}, edgeHold{
+		logger:          logger,
+		limited:         true,
+		projects:        caller.Projects,
+		privateProjects: view,
+		agent:           &caller,
+	})
+}
+
+// agentCallerOf is the answer r's agent token was admitted on (withAgentHold), and whether r is
+// an edge-forwarded request at all.
+func agentCallerOf(r *http.Request) (agenttoken.Caller, bool) {
+	hold, held := r.Context().Value(edgeHoldKey{}).(edgeHold)
+	if !held || hold.agent == nil {
+		return agenttoken.Caller{}, false
+	}
+	return *hold.agent, true
+}
+
+// edgeBindingOf is what a write for caller's own request records of it on its session's record.
+func edgeBindingOf(caller agenttoken.Caller) session.EdgeBinding {
+	return session.EdgeBinding{Token: caller.TokenID, Owner: caller.Owner, CheckedAt: caller.AskedAt.UnixMilli()}
+}
+
+// requestEdgeBinding is the binding a write for r records (edgeBindingOf), the zero binding for a
+// request no edge forwarded, whose write ends any binding the record holds.
+func requestEdgeBinding(r *http.Request) session.EdgeBinding {
+	if caller, ok := agentCallerOf(r); ok {
+		return edgeBindingOf(caller)
+	}
+	return session.EdgeBinding{}
+}
+
+// binding is the binding the hold's registration writes (requestEdgeBinding), the zero binding
+// for a nil hold or one of no agent token.
+func (h *edgeTopicHold) binding() session.EdgeBinding {
+	if h == nil || h.agent == nil {
+		return session.EdgeBinding{}
+	}
+	return edgeBindingOf(*h.agent)
+}
+
+// tokenProjects is the projects and the person of r's verified token, which decide whether r's
+// caller sees a closing or private project (projectAnswer.seenBy): a broker token's list and
+// person, an edge-forwarded agent token's projects as Dispatch answered them and no person, since
+// that answer already holds only the projects the person sees, and none for any other request.
+func tokenProjects(r *http.Request) (projects []string, person string, proven bool) {
+	if caller, ok := agentCallerOf(r); ok {
+		return caller.Projects, "", true
+	}
+	if caller, ok := brokerCaller(r); ok {
+		return caller.Projects, caller.Person, true
+	}
+	return nil, "", false
+}
+
+// agentFollowedTopics is the sentence that says what a session an edge forwarded with an agent
+// token follows (edgeTopicHold.followed).
+func agentFollowedTopics(projects []string) string {
+	return fmt.Sprintf("a session at the edge follows its own agent subject and the topics of %s, and no GitHub topic", strings.Join(projects, ", "))
+}
+
+// deliverySubjectOf is sessionID's relay subject, spelled from entry, its record, and from nothing
+// else: bus.EdgeDeliverSubject with the record's token for an edge-bound session, and
+// bus.DeliverSubject for every other. Every writer of a session's relay subject calls it: the
+// relay's frames (publishFrame), the task frame (publishTaskFrame), the connection probe
+// (probeSessionConnection) and the registration's answer (registerPass).
+func deliverySubjectOf(sessionID string, entry session.SessionEntry) string {
+	if entry.Edge().Bound() {
+		return bus.EdgeDeliverSubject(entry.EdgeToken, sessionID)
+	}
+	return bus.DeliverSubject(sessionID)
+}
+
+// replySubjectOf is the reply subject of one frame or probe sent to sessionID under inbox, spelled
+// from entry, its record, as deliverySubjectOf spells the relay subject: bus.EdgeSessionReplySubject
+// with the record's token for an edge-bound session, whose edge connection may publish only those
+// (bus.EdgeSessionReplies), and bus.SessionReplySubject for every other.
+func replySubjectOf(inbox, sessionID string, entry session.SessionEntry) string {
+	if entry.Edge().Bound() {
+		return bus.EdgeSessionReplySubject(inbox, entry.EdgeToken, sessionID)
+	}
+	return bus.SessionReplySubject(inbox, sessionID)
+}
+
+// notBoundRefusal is the 403 session_not_bound of an edge-forwarded request on sessionID, whose
+// record its token did not register: its error names the session and no token or project.
+func notBoundRefusal(sessionID string) *sessionRefusal {
+	return &sessionRefusal{reason: listenerwire.EdgeReasonSessionNotBound,
+		message: fmt.Sprintf("session %s is not one this agent token registered, so a request with this token may not act as it", sessionID)}
+}
+
+// edgeSessionNotBound is sessionNotBound's rule for an edge-forwarded request of the agent token
+// caller acting as sessionID: nil when the record the bucket stream's leader holds for sessionID
+// is a writer's and bound to caller's token (session.SessionRegistry.StoredByWriter, so a record
+// the server wrote, or one a cache behind still shows, binds nothing), and 403 session_not_bound
+// for a session whose record names another token or none, an in-house session's among them, and
+// for an id with no record. A read that did not answer is the bus-unavailable 503. An empty
+// session is no refusal, as sessionNotBound's: the message routes then refuse a message that
+// names no session at the edge (edgeSenderRefusal). A bound session's record takes the answer the
+// request was admitted on where it is due (recheckEdgeRecord).
+func edgeSessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.SessionRegistry, caller agenttoken.Caller, sessionID string) *sessionRefusal {
+	if sessionID == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), sendSessionReadTimeout)
+	defer cancel()
+	entry, written, err := sessions.StoredByWriter(ctx, sessionID)
+	if err != nil {
+		logger.Warn("listener: an edge-forwarded request acts as a session whose registration could not be read",
+			slog.String("request_session", sessionID), slog.String("path", r.URL.Path), slog.String("error", err.Error()))
+		return &sessionRefusal{unread: fmt.Errorf("read the registration of session %s: %w", sessionID, err)}
+	}
+	if !written || entry.EdgeToken != caller.TokenID {
+		logger.Warn("listener: an edge-forwarded agent token acts as a session it did not register",
+			slog.String("token_id", caller.TokenID), slog.String("request_session", sessionID), slog.String("path", r.URL.Path))
+		return notBoundRefusal(sessionID)
+	}
+	recheckEdgeRecord(r.Context(), logger, sessions, sessionID, entry, caller)
+	return nil
+}
+
+// recheckEdgeRecord writes caller's answer on sessionID's record, entry as the leader holds it,
+// bound to caller's token, when the answer names other projects than the record holds or the
+// record's answer is edgeRecheckEvery older than caller's (session.SessionRegistry.
+// RecheckEdgeWithin): the record is what the relaying replica holds the session's frames to, so a
+// project taken off the token, or the person's loss of access to it, reaches the relay at the
+// next request or edge check, and a live token keeps the record's answer young. A write that
+// failed is logged and decides nothing of the request: the record still binds the session to the
+// token, and the next request or check writes again.
+func recheckEdgeRecord(ctx context.Context, logger *logging.Logger, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, caller agenttoken.Caller) {
+	if slices.Equal(entry.Projects, caller.Projects) && caller.AskedAt.Sub(time.UnixMilli(entry.EdgeCheckedAt)) < edgeRecheckEvery {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, edgeRecheckWriteTimeout)
+	defer cancel()
+	if err := sessions.RecheckEdgeWithin(writeCtx, sessionID, edgeBindingOf(caller), caller.Projects); err != nil {
+		logger.Warn("listener could not write the agent token's answer on its session's record; the next request or edge check writes it",
+			slog.String("session_id", sessionID), slog.String("token_id", caller.TokenID), slog.String("error", err.Error()))
+	}
+}
+
+// errEdgeSessionsAtBound and errEdgeKnownAsAnother are the refusals of a first edge-forwarded
+// registration's own checks (bindEdgeRegistration): the person holds edgeSessionsPerPerson live
+// edge-bound sessions already, or the id's known-session record names another principal.
+var (
+	errEdgeSessionsAtBound = errors.New("the agent token's person holds as many live sessions at the edge as the shared listeners hold for one person")
+	errEdgeKnownAsAnother  = errors.New("the session's known-session record names another principal")
+)
+
+// bindEdgeRegistration is the first step of an edge-forwarded registration of body.SessionID,
+// taken before it changes anything of the session - its known-session record's principal, its
+// role claims, its interest row, its consumer, its entry: it acquires the binding of the session
+// to caller's token (session.SessionRegistry.BindEdgeWithin, at the bucket stream's leader). A
+// record bound to the token already is the session's own registration, a heartbeat among them,
+// and is admitted as it stands. A record of another token, or of none (an in-house session), is
+// refused 403 session_not_bound. An id with no record is a first registration, which BindEdgeWithin
+// admits only after two checks, and binds by a create-if-absent: a person holding
+// edgeSessionsPerPerson live edge-bound sessions already is refused 429 edge_sessions_at_bound
+// with Retry-After, and an id whose known-session record names another principal, recorded, is
+// refused 403 session_not_bound, so a token never takes over the consumer, and the stored
+// messages, of a session another credential registered. Of two first registrations of one id by
+// two tokens, on this listener or any other, the create of exactly one lands and the other reads
+// its record bound to the first token and is refused before it changes anything: the bucket's
+// revision fences them, which no lock of one listener's could.
+//
+// It answers the revision of the record it created, 0 for a record bound already, and false
+// when it wrote the refusal: a read or a write the bus did not answer, the known-session record's
+// read among them, is the bus-unavailable 503. The caller releases a created record its
+// registration then did not write over (session.SessionRegistry.ReleaseEdgeBinding).
+func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, body listenerwire.SubscribeRequest, machineID string, caller agenttoken.Caller, logger *logging.Logger) (uint64, bool) {
+	principal := requestPrincipal(r)
+	entry := sessionEntryFromSubscribe(body, machineID, sessionDeliveryOutcome{}, caller.Projects, "")
+	entry.SetEdge(edgeBindingOf(caller))
+	stored, created, err := d.sessions.BindEdgeWithin(ctx, body.SessionID, entry, func() error {
+		if held := liveEdgeSessionsOf(d.sessions, caller.Owner, body.SessionID); held >= edgeSessionsPerPerson {
+			return fmt.Errorf("%w (%d)", errEdgeSessionsAtBound, held)
+		}
+		record, known, err := d.known.Read(ctx, body.SessionID)
+		switch {
+		case err != nil:
+			return fmt.Errorf("read the known-session record of %s before its first edge registration: %w", body.SessionID, err)
+		case known && record.PrincipalRecorded && record.Principal != principal:
+			return errEdgeKnownAsAnother
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errEdgeSessionsAtBound):
+		logger.Warn("listener refused an edge-forwarded registration at the bound of one person's sessions",
+			slog.String("session_id", body.SessionID), slog.String("owner", caller.Owner), slog.Int("bound", edgeSessionsPerPerson))
+		refusal := refuseEdge(http.StatusTooManyRequests, listenerwire.EdgeReasonSessionsAtBound,
+			fmt.Sprintf("this agent token's person holds %d live sessions at the edge, the most one person holds; end one, or wait for one to stop registering, and register again", edgeSessionsPerPerson))
+		refusal.retryAfter = edgeSessionsRetryAfter
+		refusal.write(w)
+		return 0, false
+	case errors.Is(err, errEdgeKnownAsAnother):
+		logger.Warn("listener refused an edge-forwarded registration of a session another principal registered",
+			slog.String("session_id", body.SessionID), slog.String("token_id", caller.TokenID))
+		notBoundRefusal(body.SessionID).write(w, "session_id")
+		return 0, false
+	case err != nil:
+		logger.Warn("listener could not bind an edge-forwarded registration to its agent token; the registration is refused 503",
+			slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
+		writeBusUnavailable(w, err)
+		return 0, false
+	case created == 0 && stored.EdgeToken != caller.TokenID:
+		logger.Warn("listener refused an edge-forwarded registration of a session its agent token did not register",
+			slog.String("session_id", body.SessionID), slog.String("token_id", caller.TokenID))
+		notBoundRefusal(body.SessionID).write(w, "session_id")
+		return 0, false
+	}
+	return created, true
+}
+
+// releaseEdgeBinding deletes the record bindEdgeRegistration created at revision for sessionID
+// when the registration was then refused before its own entry write landed, on a context the
+// client's cannot cancel and the registration's budget bounds. A release that fails is logged:
+// the record then binds the session to the token until the token's next registration writes over
+// it, or it ages out.
+func (d *listenerDeps) releaseEdgeBinding(ctx context.Context, budgetEnds time.Time, sessionID string, revision uint64, logger *logging.Logger) {
+	releaseCtx, cancel := withoutCancel(ctx, d.clk(), budgetEnds)
+	defer cancel()
+	if err := d.sessions.ReleaseEdgeBinding(releaseCtx, sessionID, revision); err != nil {
+		logger.Warn("listener could not remove the record of a refused first edge registration",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+}
+
+// liveEdgeSessionsOf is how many sessions the sessions cache holds live that are bound to a token
+// of owner (session.SessionEntry.EdgeOwner), sessionID aside, which a first registration is about
+// to add.
+func liveEdgeSessionsOf(sessions *session.SessionRegistry, owner, sessionID string) int {
+	entries, err := sessions.List()
+	if err != nil {
+		return 0
+	}
+	held := 0
+	for _, entry := range entries {
+		if entry.SessionID != sessionID && entry.EdgeOwner == owner && entry.Edge().Bound() {
+			held++
+		}
+	}
+	return held
+}
+
+// edgeCheckPattern is the edge's check of a session its relay socket serves: POST
+// /v1/sessions/<session>/edge-check.
+const edgeCheckPattern = "/v1/sessions/{session}/edge-check"
+
+// edgeCheckHandler answers the edge's check of a session (edgeCheckPattern), which the edge
+// forwards when a relay socket opens and at each of the socket's rechecks, after Dispatch accepted
+// the socket's agent token: served only on an edge-forwarded request, and 404 for every other. A
+// session whose record is bound to the request's token is answered 200 bound, and its record
+// takes the request's answer where it is due (recheckEdgeRecord). An id with no record is
+// answered 200 not bound with nothing written: the client opens its socket before it registers,
+// and the registration's create alone binds the id (bindEdgeRegistration). A record of another
+// token, or of none, is 403 session_not_bound, so the edge closes or refuses the socket. A read
+// that did not answer is the bus-unavailable 503.
+func edgeCheckHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, ok := agentCallerOf(r)
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "not found")
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		sessionID := r.PathValue("session")
+		if _, valid := bus.SessionConsumerName(sessionID); !valid {
+			writeJSONError(w, http.StatusBadRequest, "the session id is no session's", "session")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), sendSessionReadTimeout)
+		defer cancel()
+		entry, written, err := d.sessions.StoredByWriter(ctx, sessionID)
+		switch {
+		case err != nil:
+			writeBusUnavailable(w, fmt.Errorf("read the registration of session %s: %w", sessionID, err))
+			return
+		case !written:
+			writeJSON(w, http.StatusOK, listenerwire.EdgeCheckAnswer{Bound: false})
+			return
+		case entry.EdgeToken != caller.TokenID:
+			logger.Warn("listener: the edge checked a session its agent token did not register",
+				slog.String("token_id", caller.TokenID), slog.String("request_session", sessionID))
+			notBoundRefusal(sessionID).write(w, "session")
+			return
+		}
+		recheckEdgeRecord(r.Context(), logger, d.sessions, sessionID, entry, caller)
+		writeJSON(w, http.StatusOK, listenerwire.EdgeCheckAnswer{Bound: true})
+	}
+}
+
+// edgeAnswerLive reports whether entry, an edge-bound session's record, holds an answer the relay
+// may still act on at now: one asked less than agenttoken.AnswerLife ago.
+func edgeAnswerLive(entry session.SessionEntry, now time.Time) bool {
+	return now.Before(time.UnixMilli(entry.EdgeCheckedAt).Add(agenttoken.AnswerLife))
+}
+
+// agentFrameVerdict is the frame rule for an edge-bound session held to projects, its record's:
+// the limited-member rule (limitedFrameVerdict), but a GitHub frame, which reaches no session at
+// the edge, is withheld.
+func agentFrameVerdict(view *privateProjects, sessionID string, projects []string, subject string, data []byte) frameVerdict {
+	if _, inner, isPrivate := contracts.SplitPrivate(subject); strings.HasPrefix(subject, contracts.GithubTopicPrefix) || (isPrivate && strings.HasPrefix(inner, contracts.GithubTopicPrefix)) {
+		return frameDrops(withheldGitHubNotServed)
+	}
+	return limitedFrameVerdict(view, sessionID, projects, subject, data)
+}
+
+// withheldGitHubNotServed is the reason a GitHub frame is withheld from an edge-bound session
+// under (agentFrameVerdict).
+const withheldGitHubNotServed = "github_not_served"
+
+// unservedTopics is the topics among topics, an edge-bound session's interest row, that its
+// record's projects no longer serve: every GitHub topic, and each other topic the edge's rule
+// refuses under projects (edgeTopicRule), a topic of a project taken off the token among them. A
+// Slack topic is judged by the session's next registration (limitedTopicRule), since only the
+// view of envoy_private_projects tells its channel's project, and a view that cannot tell for a
+// moment must not take the topic away.
+func unservedTopics(sessionID string, projects []string, topics []string) []string {
+	var unserved []string
+	for _, topic := range topics {
+		switch {
+		case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
+			unserved = append(unserved, topic)
+		case strings.HasPrefix(topic, slackTopicPrefix):
+		default:
+			if reason, _, _ := edgeTopicRule(sessionID, projects, topic); reason != "" {
+				unserved = append(unserved, topic)
+			}
+		}
+	}
+	return unserved
+}
+
+// dropUnservedEdgeTopics removes from sessionID's interest row each topic its record, entry,
+// bound to an agent token, no longer serves (unservedTopics): a project taken off the token, or
+// the person's loss of access to one, which a request's or an edge check's answer wrote there
+// (recheckEdgeRecord). refollow then brings the session's known-session record and its
+// consumer's filter to what the row holds, as an unsubscribe's do. It answers the topics it
+// removed, none where the row holds none to remove, and an error for a read or a removal that
+// failed, which the caller tries again at the record's next change.
+func dropUnservedEdgeTopics(ctx context.Context, registry *store.Registry, sessionID string, entry session.SessionEntry, refollow func(ctx context.Context) error) ([]string, error) {
+	topics, _, err := storedTopics(ctx, registry, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	unserved := unservedTopics(sessionID, entry.Projects, topics)
+	if len(unserved) == 0 {
+		return nil, nil
+	}
+	removed, err := registry.Remove(ctx, sessionID, unserved, store.RoleReleaseAuthority{})
+	if err != nil {
+		return nil, err
+	}
+	return removed, refollow(ctx)
+}
+
+// edgeBoundVerdict is the relay's rule for a frame of sessionID, bound to an agent token by its
+// record, entry (sessionRelays.relayNATS): the record, which every edge-forwarded request and edge
+// check of the token writes Dispatch's answer on (recheckEdgeRecord), is the one source the frame
+// is weighed by, so neither this replica's admission nor the view's limitation of a person is read.
+// While the record's answer is agenttoken.AnswerLife old or older (edgeAnswerLive) every frame is
+// held (privateFrameHold: given back unacknowledged with the nak delay its deliveries earn, and
+// weighed again at its redelivery), so a token that is revoked, or whose Dispatch stops answering,
+// is sent nothing more and loses nothing; a frame the frame rule cannot place yet, a Slack frame
+// whose channel the view cannot tell, is held too. Otherwise the frame is the frame rule's of the
+// record's projects (agentFrameVerdict): a frame of a project the record no longer names, a GitHub
+// frame among them, is withheld and acknowledged.
+func (m *sessionRelays) edgeBoundVerdict(sessionID string, entry session.SessionEntry, msg bus.SessionMessage) (privateFrameVerdict, frameVerdict) {
+	if !edgeAnswerLive(entry, m.clk().Now()) {
+		return privateFrameHold, frameVerdict{}
+	}
+	verdict := agentFrameVerdict(m.delivery.privateProjects, sessionID, entry.Projects, msg.Subject, msg.Data)
+	if verdict.action == frameHold {
+		return privateFrameHold, frameVerdict{}
+	}
+	return privateFramePass, verdict
+}
+
+// scheduleEdgeTopicDrop drops, off the relay's loop, the topics of sessionID's interest row that
+// its record, bound to an agent token, no longer serves (dropUnservedEdgeTopics): the relay loop
+// asks at every change of a session it relays (apply), so a project taken off the token reaches
+// the session's interests and its consumer's filter at the record's change, wherever the answer
+// was written. It reads this listener's copies alone to decide whether there is anything to drop,
+// so a record that changed nothing of the session's topics costs no bucket call, and it runs one
+// drop at a time for each session. A drop that fails is logged, and the session's next change
+// tries again; meanwhile the relay withholds each frame of a project the record does not name
+// (edgeBoundVerdict).
+func (m *sessionRelays) scheduleEdgeTopicDrop(sessionID string) {
+	entry, err := m.sessions.Get(sessionID)
+	if err != nil || !entry.Edge().Bound() {
+		return
+	}
+	row, cached := m.registry.Cached(sessionID)
+	if !cached || len(unservedTopics(sessionID, entry.Projects, row.Topics)) == 0 {
+		return
+	}
+	m.edgeDropsMu.Lock()
+	if m.edgeDrops[sessionID] {
+		m.edgeDropsMu.Unlock()
+		return
+	}
+	if m.edgeDrops == nil {
+		m.edgeDrops = map[string]bool{}
+	}
+	m.edgeDrops[sessionID] = true
+	m.edgeDropsMu.Unlock()
+	go func() {
+		defer func() {
+			m.edgeDropsMu.Lock()
+			delete(m.edgeDrops, sessionID)
+			m.edgeDropsMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(m.ctx, listenerSendRequestBudget)
+		defer cancel()
+		removed, err := dropUnservedEdgeTopics(ctx, m.registry, sessionID, entry, func(ctx context.Context) error {
+			recordFollowedTopicsOn(ctx, m.sessions, m.registry, m.cfg.known, sessionID, m.logger)
+			return m.delivery.storedFilterWrite(ctx, m.registry, sessionID, filterAfterUnsubscribe)
+		})
+		if err != nil {
+			m.logger.Warn("session relay could not drop the topics of a project the edge-bound session's record no longer names; its next change tries again",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return
+		}
+		if len(removed) > 0 {
+			m.logger.Info("session relay dropped the topics of a project the edge-bound session's record no longer names",
+				slog.String("session_id", sessionID), slog.Any("topics", removed), slog.Any("projects", entry.Projects))
+		}
+	}()
+}

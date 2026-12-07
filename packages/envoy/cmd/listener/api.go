@@ -1219,7 +1219,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		probed := hasEntry && target.Delivery == session.DeliveryConsumer
 		connected := make(chan bool, 1)
 		if probed {
-			go func() { connected <- probeSessionConnection(ctx, d.client, targetSession, logger) }()
+			go func() { connected <- probeSessionConnection(ctx, d.client, targetSession, target, logger) }()
 		} else {
 			connected <- hasEntry
 		}
@@ -2292,7 +2292,7 @@ func adminInterestsHandler(clk clock.Clock, registry *store.Registry, sessions *
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/interests/")
 
-		if refusal := edgeInterestReadRefusal(r, sessionID); refusal != nil && r.Method == http.MethodGet {
+		if refusal := edgeInterestReadRefusal(r, sessions, sessionID); refusal != nil && r.Method == http.MethodGet {
 			refusal.write(w)
 			return
 		}
@@ -2713,9 +2713,16 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// as the claims keep refreshing the entry. One registration per session id is a non-goal,
 		// and a process that wants a registration of its own registers (POST
 		// /v1/sessions/subscribe). A leader read that did not answer is the bus-unavailable 503, so
-		// a hiccup never wipes a session's projects.
+		// a hiccup never wipes a session's projects. An edge-forwarded claim lands only over the
+		// record bound to its agent token, keeping the binding, and any other credential's ends a
+		// binding the record holds (session.SessionRegistry.PutClearingGap): a record another
+		// credential took since the claim's binding was read refuses it session_not_bound.
 		caller, _ := brokerCaller(r)
-		prior, own, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true, registeringProjects(r), caller.Person)
+		prior, own, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true, registeringProjects(r), caller.Person, requestEdgeBinding(r))
+		if errors.Is(err, session.ErrEdgeNotBound) {
+			notBoundRefusal(body.SessionID).write(w, "session_id")
+			return
+		}
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return
@@ -3563,7 +3570,7 @@ func (d *listenerDeps) registerSession(
 		// out of the row this pass filters on and writes, an earlier build's row's own included.
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, person)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, person, hold.binding())
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -3667,11 +3674,18 @@ func withoutCancel(ctx context.Context, clk clock.Clock, budgetEnds time.Time) (
 // pass whose entry write failed answers false and leaves no registration at all, only the error
 // (sessionEntryWriteError). The gap is the loop's own: it reads the answer this pass gives and
 // sets the gap on the answer of the pass that answers (registerSession).
+//
+// edge is the binding of the registration's agent token, the zero binding for a registration of
+// any other credential (edgeTopicHold.binding): the entry is written with it, so an edge-forwarded
+// registration lands only over the record bound to its token, and any other credential's ends the
+// binding (session.SessionRegistry.PutWithin). The answer's relay subject is spelled from the
+// entry written (deliverySubjectOf).
 func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string, person string,
+	edge session.EdgeBinding,
 ) (registeredSession, bool, *deliveryRefusal, error) {
 	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics, plan.WasStopped)
 	defer unlock()
@@ -3717,12 +3731,16 @@ func (d *listenerDeps) registerPass(
 	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
 	// carried, also one another listener set after this listener's copy last read the entry.
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, person)
+	entry.SetEdge(edge)
 	if err := d.sessions.PutWithin(ctx, body.SessionID, entry); err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass
 		// answers nothing: the error is the registration's, and the caller's switch over it
 		// returns it rather than planning again.
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
+	}
+	if outcome.answer != nil {
+		outcome.answer.Subject = deliverySubjectOf(body.SessionID, entry)
 	}
 	if outcome.relayed() {
 		// The write stands whatever the client does with the answer, so the consumer this
@@ -3816,9 +3834,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, nil, body.SessionID); refusal != nil {
-			refusal.write(w, "session_id")
-			return
+		// An edge-forwarded registration is held to its token's binding below, before anything of
+		// the session changes (bindEdgeRegistration): its first registration has no record yet,
+		// which every other route refuses it.
+		caller, forwarded := agentCallerOf(r)
+		if !forwarded {
+			if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, nil, body.SessionID); refusal != nil {
+				refusal.write(w, "session_id")
+				return
+			}
 		}
 		logger.Info("listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion))
 		// A registration naming a serving port is refused before anything is stored: this
@@ -3837,6 +3861,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		budgetEnds := clk.Now().Add(d.registrationBudgetOr())
 		ctx, cancel := clk.WithDeadline(r.Context(), budgetEnds)
 		defer cancel()
+		// entryWritten is set once the registration's own entry write landed (registerSession):
+		// from then on a record bindEdgeRegistration created is the registration's, and is kept.
+		entryWritten := false
 		// At the edge each topic the registration names is held to the token's projects, and a
 		// GitHub topic to the repositories their issues resolve to, read fresh for it within this
 		// route's budget, before anything is planned or stored; each plan's topics, the stored
@@ -3877,6 +3904,25 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// bucket is not open (handoverRefusal), as the base did before any registration recorded a
 		// principal. The admission keeps that state, so its own write below writes nothing even
 		// where the bucket opened since (session.Admission).
+		//
+		// An edge-forwarded registration acquires its session's binding to its agent token first
+		// of all, before this admission (bindEdgeRegistration): a record of another token, or an
+		// in-house session's, refuses it with nothing of the session changed. A record its first
+		// registration created is removed again where the registration is then refused before
+		// its entry's write lands.
+		if forwarded {
+			created, bound := d.bindEdgeRegistration(ctx, w, r, body, machineID, caller, logger)
+			if !bound {
+				return
+			}
+			if created != 0 {
+				defer func() {
+					if !entryWritten {
+						d.releaseEdgeBinding(ctx, budgetEnds, body.SessionID, created, logger)
+					}
+				}()
+			}
+		}
 		principal := requestPrincipal(r)
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal)
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
@@ -3936,8 +3982,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// below, and nothing else is left out, a topic no stream subject captures included
 		// (uncapturedTopics, below, which names such a topic in a warning once the registration is
 		// stored).
-		caller, _ := brokerCaller(r)
-		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, requested, registeringProjects(r), caller.Person, hold, logger)
+		brokerToken, _ := brokerCaller(r)
+		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, requested, registeringProjects(r), brokerToken.Person, hold, logger)
+		entryWritten = refusal == nil && err == nil
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", refusal.Reason), slog.Int("status", refusal.status))
@@ -3970,6 +4017,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			d.registry.RecordRenewalFailures(body.SessionID, err)
 			var entryErr *sessionEntryWriteError
 			if errors.As(err, &entryErr) {
+				if errors.Is(entryErr.cause, session.ErrEdgeNotBound) {
+					logger.Warn("listener refused an edge-forwarded registration: another credential took the session since its binding was read",
+						slog.String("session_id", body.SessionID))
+					notBoundRefusal(body.SessionID).write(w, "session_id")
+					return
+				}
 				logger.Error("listener session registry put failed", slog.String("session_id", body.SessionID), slog.String("error", entryErr.cause.Error()))
 				writeStoreError(ctx, w, fmt.Errorf("session registry unavailable: %w", entryErr.cause), http.StatusServiceUnavailable)
 				return
@@ -4037,7 +4090,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 		}
 		for _, topic := range registered.dropped {
-			warnings = append(warnings, edgeDroppedWarning(topic, hold.projects))
+			warnings = append(warnings, hold.droppedWarning(topic))
 		}
 		if len(warnings) > 0 {
 			logger.Warn("listener subscribe warned about private, uncaptured or edge-dropped topics of the registration",
@@ -4375,6 +4428,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	}, logger))
 	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
+	v1.HandleFunc(edgeCheckPattern, edgeCheckHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))

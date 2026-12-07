@@ -617,7 +617,17 @@ func (d legionDaemonPrincipals) stops(r *http.Request) []string {
 // An empty session is no refusal: the body names no session, so the request acts as none, and
 // nothing is recorded under another session's name. The two message routes alone allow that, and
 // what they produce is an envelope with no source session.
+//
+// A request an edge forwarded with its caller's agent token (agentCallerOf) acts only as a
+// session whose record is bound to that token, and every other is refused 403 session_not_bound,
+// an in-house session's and an id with no record among them (edgeSessionNotBound): an agent token
+// names a person and no session, so the record is what tells its own sessions from the rest. The
+// registration route alone takes no such answer here: it binds a first registration's id before
+// anything else of it (bindEdgeRegistration).
 func sessionNotBound(r *http.Request, logger *logging.Logger, sessions *session.SessionRegistry, view func() *privateProjects, dispatchPrincipal string, daemonProjects []string, sessionID string) *sessionRefusal {
+	if caller, forwarded := agentCallerOf(r); forwarded {
+		return edgeSessionNotBound(r, logger, sessions, caller, sessionID)
+	}
 	if _, proven := brokerCaller(r); proven {
 		if refusal := brokerSessionNotBound(r, logger, sessionID); refusal != "" {
 			return &sessionRefusal{message: refusal}

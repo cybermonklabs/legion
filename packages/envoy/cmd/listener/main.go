@@ -1351,6 +1351,13 @@ func main() {
 		log.Fatal(err)
 	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
+	// The edge hop's settings are read beside the bearers' own, so a half-configured hop refuses
+	// the start naming the setting it lacks. Its verifier is the hop's own, never the
+	// ENVOY_OIDC_* pair's, so a listener open to its other callers stays open to them.
+	edgeHopConfig, err := resolveEdgeHopSettings(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
 	apiAuthConfig := listenerAPIAuth{
 		token:        apiToken,
 		verifier:     apiVerifier,
@@ -1358,6 +1365,7 @@ func main() {
 		google:       googleCallers,
 		brokers:      brokerTokenAuth,
 		edgeProjects: cfg.EdgeProjects,
+		edgeHop:      newEdgeHop(edgeHopConfig),
 		allowedHosts: cfg.AllowedHosts,
 		logger:       logger,
 	}

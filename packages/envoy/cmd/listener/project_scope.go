@@ -69,6 +69,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -162,15 +163,18 @@ func (e *edgeRefusal) write(w http.ResponseWriter) {
 // edgeHoldKey is the context key that marks a request an edge listener admitted.
 type edgeHoldKey struct{}
 
-// edgeHold is the mark withEdgeHold or withLimitedHold puts on a held request: the logger that
-// gets what the scope's answers hide (edgeScope.confirmUnanswered), apiAuth's own, and for a
-// limited member's session limited set with projects (E) and the
-// listener's view of envoy_private_projects.
+// edgeHold is the mark withEdgeHold, withLimitedHold or withAgentHold puts on a held request: the
+// logger that gets what the scope's answers hide (edgeScope.confirmUnanswered), apiAuth's own, and
+// for a limited member's session limited set with projects (E) and the listener's view of
+// envoy_private_projects. An edge-forwarded agent token's request is held as a limited member's
+// is, with E the projects Dispatch answered for the token, and agent its answer
+// (edge_bound.go).
 type edgeHold struct {
 	logger          *logging.Logger
 	limited         bool
 	projects        []string
 	privateProjects *privateProjects
+	agent           *agenttoken.Caller
 }
 
 // withEdgeHold marks a request an edge listener admitted (apiAuth): every rule here holds it to
@@ -634,9 +638,13 @@ type edgeTopicHold struct {
 	repositories    *edgeRepositories
 	limited         bool
 	privateProjects *privateProjects
-	logger          *logging.Logger
-	clock           clock.Clock
-	budgetEnds      time.Time
+	// agent is the answer of an edge-forwarded agent token's registration (withAgentHold), nil
+	// for every other: such a session follows no GitHub topic (github_not_served), and its
+	// registration writes the binding (binding).
+	agent      *agenttoken.Caller
+	logger     *logging.Logger
+	clock      clock.Clock
+	budgetEnds time.Time
 	// answered is the repositories the registration's fresh read named, once read is set.
 	answered []string
 	read     bool
@@ -658,6 +666,7 @@ func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, sessionID
 		repositories:    repositories,
 		limited:         hold.limited,
 		privateProjects: hold.privateProjects,
+		agent:           hold.agent,
 		logger:          logger,
 		clock:           clk,
 		budgetEnds:      budgetEnds,
@@ -712,6 +721,10 @@ func (h *edgeTopicHold) refused(ctx context.Context, topics []string) ([]string,
 			continue
 		}
 		if h.limited {
+			if h.agent != nil && strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
+				reasons[topic] = listenerwire.EdgeReasonGitHubNotServed
+				continue
+			}
 			reasons[topic] = limitedTopicRule(h.sessionID, h.projects, h.privateProjects, topic)
 			continue
 		}
@@ -734,6 +747,9 @@ func (h *edgeTopicHold) refused(ctx context.Context, topics []string) ([]string,
 	}
 	var refused []string
 	reason := edgeRepositoryNotInProject
+	if h.agent != nil {
+		reason = listenerwire.EdgeReasonGitHubNotServed
+	}
 	for _, topic := range topics {
 		if reasons[topic] == "" || slices.Contains(refused, topic) {
 			continue
@@ -794,9 +810,19 @@ func (h *edgeTopicHold) refusal(ctx context.Context, topics []string) (*edgeRefu
 		return nil, err
 	}
 	refusal := refuseEdge(http.StatusForbidden, reason, fmt.Sprintf("%s not followed here: %s",
-		strings.Join(refused, ", "), edgeFollowedTopics(h.projects)), "topics")
+		strings.Join(refused, ", "), h.followed()), "topics")
 	refusal.body.Refused = refused
 	return refusal, nil
+}
+
+// followed is the sentence that says what the hold's session follows (edgeFollowedTopics), which
+// a refused registration and a dropped stored topic name: an edge-forwarded agent token's session
+// follows no GitHub topic.
+func (h *edgeTopicHold) followed() string {
+	if h.agent != nil {
+		return agentFollowedTopics(h.projects)
+	}
+	return edgeFollowedTopics(h.projects)
 }
 
 // holdPlan is plan without the topics the hold refuses, and those topics: out of the session
@@ -874,10 +900,10 @@ func edgeFollowedTopics(projects []string) string {
 	return fmt.Sprintf("a session at the edge follows its own agent subject, the topics of %s, and the GitHub topics of one repository each that an issue of %s resolves to", list, list)
 }
 
-// edgeDroppedWarning is the warning a registration's answer names a stored topic by, one the hold
+// droppedWarning is the warning a registration's answer names a stored topic by, one the hold
 // dropped from the session's interests (holdPlan).
-func edgeDroppedWarning(topic string, projects []string) string {
-	return fmt.Sprintf("%s was removed from the session's interests: %s", topic, edgeFollowedTopics(projects))
+func (h *edgeTopicHold) droppedWarning(topic string) string {
+	return fmt.Sprintf("%s was removed from the session's interests: %s", topic, h.followed())
 }
 
 // edgeShownTopics is the topics among topics, those of sessionID's interest record, that a read
@@ -1000,14 +1026,24 @@ func edgePublishRefusal(r *http.Request, topic string) *edgeRefusal {
 // left out (contracts.MessageEnvelope writes agent for none), and its source_session is the
 // session the token names. A message under another source (dispatch, human, github and the
 // rest), or with no source session, would reach its reader as an event or a person's message no
-// session sent; the edge refuses it 403 sender_not_session. Every other listener lets a message
-// name no source session, and sessionNotBound alone holds one that names another.
+// session sent; the edge refuses it 403 sender_not_session. An edge-forwarded agent token names
+// a person and no session, so its message names one of the sessions bound to the token, which
+// sessionNotBound holds it to before this rule. Every other listener lets a message name no source
+// session, and sessionNotBound alone holds one that names another.
 func edgeSenderRefusal(r *http.Request, source, sourceSession string) *edgeRefusal {
 	if _, held := heldProjects(r); !held {
 		return nil
 	}
+	ownSource := source == "" || source == "agent"
+	if _, agent := agentCallerOf(r); agent {
+		if ownSource && sourceSession != "" {
+			return nil
+		}
+		return refuseEdge(http.StatusForbidden, edgeSenderNotSession,
+			"a session at the edge sends as itself: source agent, or none, and source_session a session its agent token registered", "source", "source_session")
+	}
 	caller, _ := brokerCaller(r)
-	if (source == "" || source == "agent") && sourceSession != "" && sourceSession == caller.Session {
+	if ownSource && sourceSession != "" && sourceSession == caller.Session {
 		return nil
 	}
 	return refuseEdge(http.StatusForbidden, edgeSenderNotSession,
@@ -1033,12 +1069,17 @@ func edgeRoleRefusal(r *http.Request, role string) *edgeRefusal {
 // edgeInterestReadRefusal is the edge's rule for GET /v1/interests/ and GET
 // /v1/interests/<session_id>, or nil: a session at the edge reads its own interest record and no
 // other, and lists none; the record it reads shows the topics of its token's projects alone
-// (edgeShownTopics).
-func edgeInterestReadRefusal(r *http.Request, sessionID string) *edgeRefusal {
+// (edgeShownTopics). An edge-forwarded agent token's own sessions are those whose record, as the
+// sessions cache holds it, is bound to that token (edge_bound.go).
+func edgeInterestReadRefusal(r *http.Request, sessions *session.SessionRegistry, sessionID string) *edgeRefusal {
 	if _, held := heldProjects(r); !held {
 		return nil
 	}
-	if caller, ok := brokerCaller(r); ok && sessionID != "" && caller.Session == sessionID {
+	if caller, agent := agentCallerOf(r); agent {
+		if entry, err := sessions.Get(sessionID); err == nil && sessionID != "" && entry.EdgeToken == caller.TokenID {
+			return nil
+		}
+	} else if caller, ok := brokerCaller(r); ok && sessionID != "" && caller.Session == sessionID {
 		return nil
 	}
 	return refuseEdge(http.StatusForbidden, edgeSessionNotInProject, "a session at the edge reads its own interests and no other session's")
@@ -1056,9 +1097,13 @@ func edgeLegionWriteRefusal(r *http.Request) *edgeRefusal {
 
 // registeringProjects is the projects the registration r makes records on its session's entry
 // (session.SessionEntry.Projects): its broker token's list, sorted and each once as the broker
-// answers it (the caller's own copy, ciphertoken.Caller.Projects), and [] for a registration that
-// presented no broker token or one listing none.
+// answers it (the caller's own copy, ciphertoken.Caller.Projects), an edge-forwarded agent
+// token's projects as Dispatch answered them (agenttoken.Caller.Projects, sorted, each once), and
+// [] for a registration that presented neither or one listing none.
 func registeringProjects(r *http.Request) []string {
+	if caller, ok := agentCallerOf(r); ok {
+		return caller.Projects
+	}
 	if caller, ok := brokerCaller(r); ok && len(caller.Projects) > 0 {
 		return caller.Projects
 	}

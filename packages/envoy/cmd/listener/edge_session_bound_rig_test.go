@@ -1,0 +1,309 @@
+//go:build natslive
+
+package main
+
+// edge_session_bound_rig_test.go is the rig of the shared listener's hold of an edge-forwarded
+// session (task a-shared of dispatch://INFRA-8301): the in-process hub with the real auth service
+// in front of it (startEdgeAgentHub), a stand-in Dispatch, and shared listeners started from their
+// settings as processes of this build. No edge listener runs: the test is the edge. It forwards a
+// request as the edge does, with the edge's projected platform token as its bearer and the
+// caller's agent token in Envoy-Agent-Token, and it opens the edge's session connection itself,
+// with the edge-session credential the auth service admits (natscred.EdgeSession), which is
+// granted the session's relay subject spelled with the token it presents and nothing else.
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+)
+
+// boundRig is one deployment of shared listeners on one hub, and the edge's hop token.
+type boundRig struct {
+	binary   string
+	dispatch *edgeAgentDispatch
+	hub      *edgeAgentHub
+	hop      edgeAgentHop
+	hopToken string
+	client   *edgeAgentClient
+}
+
+// newBoundRig starts the hub, listing a listener entry for each of shared and the edge-session
+// entry of edgeAgentMachineA, and the stand-in Dispatch; no listener runs yet (startShared).
+func newBoundRig(t *testing.T, shared ...string) *boundRig {
+	t.Helper()
+	r := &boundRig{binary: cmdtest.Build(t, "envoy-listener"), dispatch: newEdgeAgentDispatch(t), hop: newEdgeAgentHop(t), client: newEdgeAgentClient()}
+	r.hub = startEdgeAgentHub(t, r.dispatch, shared, []string{edgeAgentMachineA})
+	r.hopToken = r.hop.token(t, edgeAgentAccount(edgeAgentMachineA))
+	return r
+}
+
+// startShared starts machine's shared listener on natsURL (the hub's, or a proxy of it), with the
+// shared token and the edge hop's settings, and waits for it to serve.
+func (r *boundRig) startShared(t *testing.T, machine, natsURL string) *listenerProcess {
+	t.Helper()
+	process := startEdgeAgentProcess(t, r.binary, "the shared listener "+machine, machine,
+		append([]string{
+			"NATS_URLS=" + natsURL,
+			bus.ServiceTokenFileEnvVar + "=" + r.hub.tokens[machine],
+			"ENVOY_API_TOKEN=" + listenerTestToken,
+		}, r.hop.env(r.dispatch, edgeAgentMachineA)...)...)
+	awaitReadyz(t, process)
+	return process
+}
+
+// forwarded is the header of a request the edge forwards with credential's agent token.
+func (r *boundRig) forwarded(credential edgeAgentCredential) http.Header {
+	return http.Header{"Authorization": {"Bearer " + r.hopToken}, edgeAgentHeader: {credential.token}}
+}
+
+// edge sends method path with body to the listener as the edge forwards credential's request.
+func (r *boundRig) edge(t *testing.T, listener *listenerProcess, credential edgeAgentCredential, method, path, body string) (int, string) {
+	t.Helper()
+	status, _, answer := r.client.call(t, listener.port, method, path, body, r.forwarded(credential))
+	return status, answer
+}
+
+// inHouse sends method path with body to the listener on the shared token.
+func (r *boundRig) inHouse(t *testing.T, listener *listenerProcess, method, path, body string) (int, string) {
+	t.Helper()
+	status, _, answer := r.client.call(t, listener.port, method, path, body, bearer(listenerTestToken))
+	return status, answer
+}
+
+// register registers session through the edge with credential at epoch, following topics.
+func (r *boundRig) register(t *testing.T, listener *listenerProcess, credential edgeAgentCredential, session, epoch string, topics ...string) (int, string) {
+	t.Helper()
+	return r.edge(t, listener, credential, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, epoch, topics...))
+}
+
+// mustRegister is register, failing the test unless it is answered 200.
+func (r *boundRig) mustRegister(t *testing.T, listener *listenerProcess, credential edgeAgentCredential, session, epoch string, topics ...string) string {
+	t.Helper()
+	status, body := r.register(t, listener, credential, session, epoch, topics...)
+	if status != http.StatusOK {
+		t.Fatalf("the edge-forwarded registration of %s with token %s was answered %d %s", session, credential.id, status, body)
+	}
+	return body
+}
+
+// mustRegisterInHouse registers session on the shared token at epoch, following topics.
+func (r *boundRig) mustRegisterInHouse(t *testing.T, listener *listenerProcess, session, epoch string, topics ...string) {
+	t.Helper()
+	if status, body := r.inHouse(t, listener, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, epoch, topics...)); status != http.StatusOK {
+		t.Fatalf("the in-house registration of %s was answered %d %s", session, status, body)
+	}
+}
+
+// check sends the edge's check of session with credential.
+func (r *boundRig) check(t *testing.T, listener *listenerProcess, credential edgeAgentCredential, session string) (int, string) {
+	t.Helper()
+	return r.edge(t, listener, credential, http.MethodPost, "/v1/sessions/"+session+"/edge-check", "")
+}
+
+// requireServed fails the test unless credential's check of session is answered 200 bound: the
+// token's next request on the session is served.
+func (r *boundRig) requireServed(t *testing.T, listener *listenerProcess, credential edgeAgentCredential, session, after string) {
+	t.Helper()
+	status, body := r.check(t, listener, credential, session)
+	if status != http.StatusOK || !strings.Contains(body, `"bound":true`) {
+		t.Errorf("%s: token %s's next request on session %s was answered %d %s, want 200 bound", after, credential.id, session, status, strings.TrimSpace(body))
+	}
+}
+
+// requireNotBound fails the test unless status and body are the 403 session_not_bound.
+func requireNotBound(t *testing.T, status int, body, asked string) {
+	t.Helper()
+	requireEdgeRefusalReason(t, status, body, http.StatusForbidden, "session_not_bound", asked)
+}
+
+// record is sessionID's record as the session bucket holds it, read by the hub's admin, and
+// whether the bucket holds one this build reads as the session's registration.
+func (r *boundRig) record(t *testing.T, sessionID string) (session.SessionEntry, bool) {
+	t.Helper()
+	kv, err := r.hub.js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket as the hub's admin: %v", err)
+	}
+	stored, err := kv.Get(sessionID)
+	if err != nil {
+		return session.SessionEntry{}, false
+	}
+	entry, err := session.DecodeEntry(sessionID, stored.Value())
+	return entry, err == nil
+}
+
+// requireBoundTo fails the test unless session's record names credential's token, its person and
+// an answer's time.
+func (r *boundRig) requireBoundTo(t *testing.T, session string, credential edgeAgentCredential, after string) session.SessionEntry {
+	t.Helper()
+	entry, found := r.record(t, session)
+	if !found || entry.EdgeToken != credential.id || entry.EdgeOwner != credential.owner || entry.EdgeCheckedAt == 0 {
+		t.Errorf("%s: session %s's record (found %v) names token %q, owner %q, checked at %d, want token %s and owner %s",
+			after, session, found, entry.EdgeToken, entry.EdgeOwner, entry.EdgeCheckedAt, credential.id, credential.owner)
+	}
+	return entry
+}
+
+// requireUnbound fails the test unless session's record stands and names no token.
+func (r *boundRig) requireUnbound(t *testing.T, session, after string) {
+	t.Helper()
+	entry, found := r.record(t, session)
+	if !found || entry.EdgeToken != "" || entry.EdgeOwner != "" || entry.EdgeCheckedAt != 0 {
+		t.Errorf("%s: session %s's record (found %v) names token %q, owner %q, checked at %d, want a record naming none",
+			after, session, found, entry.EdgeToken, entry.EdgeOwner, entry.EdgeCheckedAt)
+	}
+}
+
+// boundFrame is one message an edge connection or a tap received: the subject, the event id of
+// the envelope it carries, and whether it is the connection probe.
+type boundFrame struct {
+	subject, eventID string
+	probe            bool
+}
+
+// frameTap takes the messages one connection receives on one subject, answering each frame's
+// receipt received and done, and each probe done, as a session's client does.
+type frameTap struct {
+	mu         sync.Mutex
+	frames     []boundFrame
+	violations []string
+}
+
+func (f *frameTap) take(conn *natsgo.Conn) natsgo.MsgHandler {
+	return func(msg *natsgo.Msg) {
+		frame := boundFrame{subject: msg.Subject, probe: msg.Header.Get(bus.ConnectionProbeHeader) != ""}
+		var item contracts.Envelope
+		if !frame.probe && json.Unmarshal(msg.Data, &item) == nil {
+			frame.eventID = item.EventID
+		}
+		f.mu.Lock()
+		f.frames = append(f.frames, frame)
+		f.mu.Unlock()
+		if msg.Reply == "" {
+			return
+		}
+		if !frame.probe {
+			_ = conn.Publish(msg.Reply, []byte(relayReplyReceived))
+		}
+		_ = conn.Publish(msg.Reply, []byte(relayReplyDone))
+	}
+}
+
+// received is every message the tap took.
+func (f *frameTap) received() []boundFrame {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.frames)
+}
+
+// count is how many frames of eventID the tap took.
+func (f *frameTap) count(eventID string) int {
+	n := 0
+	for _, frame := range f.received() {
+		if frame.eventID == eventID {
+			n++
+		}
+	}
+	return n
+}
+
+// await waits until the tap has taken a frame of each of eventIDs.
+func (f *frameTap) await(t *testing.T, what string, eventIDs ...string) {
+	t.Helper()
+	testwait.Until(t, what, func() ([]string, bool) {
+		var missing []string
+		for _, eventID := range eventIDs {
+			if f.count(eventID) == 0 {
+				missing = append(missing, eventID)
+			}
+		}
+		return missing, len(missing) == 0
+	})
+}
+
+// edgeConn opens the edge's session connection of session for credential, through the auth
+// service with the edge-session credential, and subscribes the session's relay subject spelled
+// with credential's token (bus.EdgeDeliverSubject), the one subject its grant holds. It
+// reconnects as the edge's does, so a user that reaches the end of its life is decided again.
+func (r *boundRig) edgeConn(t *testing.T, credential edgeAgentCredential, session string) *frameTap {
+	t.Helper()
+	tap := &frameTap{}
+	reader := natscred.ServiceFile(r.hub.tokens[edgeAgentMachineA], bus.ServiceTokenFileEnvVar)
+	conn, err := natsgo.Connect(r.hub.url, natscred.EdgeSession(session, credential.token, reader),
+		natsgo.Name("edge session "+session+" of token "+credential.id),
+		natsgo.MaxReconnects(-1), natsgo.ReconnectWait(50*time.Millisecond),
+		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+			tap.mu.Lock()
+			tap.violations = append(tap.violations, err.Error())
+			tap.mu.Unlock()
+		}))
+	if err != nil {
+		t.Fatalf("open the edge connection of session %s with token %s: %v", session, credential.id, err)
+	}
+	t.Cleanup(conn.Close)
+	if _, err := conn.Subscribe(bus.EdgeDeliverSubject(credential.id, session), tap.take(conn)); err != nil {
+		t.Fatalf("subscribe the edge connection of session %s with token %s: %v", session, credential.id, err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the edge connection of session %s with token %s: %v", session, credential.id, err)
+	}
+	return tap
+}
+
+// tapPlain subscribes session's plain relay subject (bus.DeliverSubject) on the hub's admin
+// connection, which an in-house session's client holds, answering each frame as it does.
+func (r *boundRig) tapPlain(t *testing.T, session string) *frameTap {
+	t.Helper()
+	tap := &frameTap{}
+	sub, err := r.hub.admin.Subscribe(bus.DeliverSubject(session), tap.take(r.hub.admin))
+	if err != nil {
+		t.Fatalf("subscribe %s's plain relay subject: %v", session, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := r.hub.admin.Flush(); err != nil {
+		t.Fatalf("flush the admin's subscription: %v", err)
+	}
+	return tap
+}
+
+// requireNone fails the test unless tap took none of eventIDs.
+func requireNone(t *testing.T, tap *frameTap, what string, eventIDs ...string) {
+	t.Helper()
+	for _, eventID := range eventIDs {
+		if n := tap.count(eventID); n > 0 {
+			t.Errorf("%s received event %s %d times, want none", what, eventID, n)
+		}
+	}
+}
+
+// storeComment stores, as Dispatch's outbox publishes it, a comment on issue of project: an
+// envelope from dispatch whose payload is the issue's comment.created event naming its project
+// (issueEvent, comment), the one form of a Dispatch frame the limited-member rule passes to a
+// session held to that project (dispatchFrameWithheld). It returns the envelope.
+func (r *boundRig) storeComment(t *testing.T, project, issue string) contracts.Envelope {
+	t.Helper()
+	subject := contracts.DispatchIssueSubject(project, issue, "comment.created")
+	item := newEnvelope("dispatch", subject, "comment.created")
+	item.Payload = payloadJSON(t, struct {
+		model.Event
+		Quiet bool `json:"quiet"`
+	}{Event: issueEvent(project, "comment.created", comment(project+"-1", "a comment on "+issue))})
+	if _, err := r.hub.js.Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatalf("store a comment on %s: %v", issue, err)
+	}
+	return item
+}

@@ -173,9 +173,10 @@ func (a projectAnswer) seeing(resolved roles.Resolution) roles.Resolution {
 // closing or private project by a session whose token does not see it (projectAnswer.seenBy: the
 // token lists the project and the project's value names its person) is refused 403
 // role_not_in_project, as the edge refuses a claim of another project's role (edgeRoleRefusal),
-// and so is a claim that presented no broker token. Every other claim is answered nothing here.
+// and so is a claim that presented no broker token and no edge-forwarded agent token. Every other
+// claim is answered nothing here.
 func privateRoleRefusal(w http.ResponseWriter, r *http.Request, d *listenerDeps, role string) bool {
-	caller, _ := brokerCaller(r)
+	projects, person, _ := tokenProjects(r)
 	project, _, _ := contracts.CanonicalRole(role)
 	answer := projectAnswer{project: project, state: projectPublic}
 	if project != contracts.NoProject {
@@ -185,7 +186,7 @@ func privateRoleRefusal(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		writeUnconfirmed(w, nil)
 		return true
 	}
-	if answer.state == projectPrivate && !answer.seenBy(caller.Projects, caller.Person) {
+	if answer.state == projectPrivate && !answer.seenBy(projects, person) {
 		refuseEdge(http.StatusForbidden, edgeRoleNotInProject,
 			fmt.Sprintf("role %s is not claimed here: it works for %s, a closing or private project the claiming session does not see", role, project), "role").write(w)
 		return true

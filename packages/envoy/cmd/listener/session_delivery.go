@@ -334,7 +334,9 @@ type sessionDelivery struct {
 // every listener: the session's private consumer filters come from it
 // alone (privateFilterProjects), its relay holds its private frames to it, and at the edge every
 // frame (edgeWithholds). A request that presented no broker token is admitted with no project and
-// no person, so its session holds no private filter and is relayed no private frame. It does
+// no person, so its session holds no private filter and is relayed no private frame, and one an
+// edge forwarded with its caller's agent token with the projects Dispatch answered for the token
+// and no person (tokenProjects). It does
 // nothing for a nil delivery (a listener built without one). A registration and a role-claim
 // refresh each record the admission of their own token so the relay they start here has it before
 // the session's next registration, and both record it before anything of the session is written,
@@ -343,8 +345,8 @@ func (d *sessionDelivery) admit(r *http.Request, sessionID string) {
 	if d == nil {
 		return
 	}
-	caller, _ := brokerCaller(r)
-	d.admissions.admit(sessionID, caller.Projects, caller.Person)
+	projects, person, _ := tokenProjects(r)
+	d.admissions.admit(sessionID, projects, person)
 }
 
 // entrySees reports whether the session whose stored record is entry
@@ -1259,9 +1261,10 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, body listenerwire.Sub
 	// (registerPass): a session lock held by nobody would stop every later call for that
 	// session, this listener's relay restarts among them.
 	return sessionDeliveryOutcome{
+		// The relay subject is spelled from the entry the registration writes, once it is written
+		// (registerPass, deliverySubjectOf).
 		answer: &listenerwire.DeliveryAnswer{
 			Mode:          deliveryModeConsumer,
-			Subject:       bus.DeliverSubject(body.SessionID),
 			StreamID:      streamID,
 			Gap:           &gap,
 			ConsumerStart: start.StartSeq,
@@ -1542,17 +1545,24 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 // whose known-session bucket is not open writes nothing either. A failed write is this WARN and
 // nothing else: the route answers whatever the write did.
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, logger *logging.Logger) {
-	entry, err := d.sessions.Get(sessionID)
+	recordFollowedTopicsOn(ctx, d.sessions, d.registry, d.known, sessionID, logger)
+}
+
+// recordFollowedTopicsOn is recordFollowedTopics over the stores themselves, for a caller that
+// holds no listenerDeps: the relay, which drops the topics of a project an edge-bound session's
+// record no longer names (sessionRelays.scheduleEdgeTopicDrop).
+func recordFollowedTopicsOn(ctx context.Context, sessions *session.SessionRegistry, registry *store.Registry, known *session.KnownSessions, sessionID string, logger *logging.Logger) {
+	entry, err := sessions.Get(sessionID)
 	if err != nil {
 		return
 	}
-	topics, _, err := storedTopics(ctx, d.registry, sessionID)
+	topics, _, err := storedTopics(ctx, registry, sessionID)
 	if err != nil {
 		logger.Warn("known-session record left unchanged: the session's interests could not be read",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return
 	}
-	if err := d.known.RecordWithin(ctx, session.KnownSession{
+	if err := known.RecordWithin(ctx, session.KnownSession{
 		SessionID:    sessionID,
 		Title:        entry.Title,
 		Capabilities: entry.Capabilities,

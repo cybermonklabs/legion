@@ -105,12 +105,17 @@ func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 // requestPrincipal is the principal r's credential acts for, in the one form that names the kind
 // of credential too (ciphertoken.Caller.Principal): a broker token's, which tells a person's own
 // token from a token an operator's entry gave that person for a project, and from a service; for
-// a request with no broker token, the identity token's subject (verifiedPrincipal,
-// ciphertoken.IdentityPrincipal), a projected service account's or a Google account's; and empty
-// for a credential that proves none, the shared token and a request on an open /v1. The
-// registration route records it as the session's principal (session.KnownSession.Principal), and
-// the claim route holds a handover to it (handoverRefusal).
+// a request an edge forwarded with its caller's agent token, edge-token:<token id>, the token's
+// Dispatch id (agenttoken.Caller.TokenID) and never the edge's own platform subject, so each
+// token is a principal of its own; for a request with no broker token, the identity token's
+// subject (verifiedPrincipal, ciphertoken.IdentityPrincipal), a projected service account's or a
+// Google account's; and empty for a credential that proves none, the shared token and a request
+// on an open /v1. The registration route records it as the session's principal
+// (session.KnownSession.Principal), and the claim route holds a handover to it (handoverRefusal).
 func requestPrincipal(r *http.Request) string {
+	if caller, ok := agentCallerOf(r); ok {
+		return edgeTokenPrincipalPrefix + caller.TokenID
+	}
 	if caller, ok := brokerCaller(r); ok {
 		return caller.Principal()
 	}

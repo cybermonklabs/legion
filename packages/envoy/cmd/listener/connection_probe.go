@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // The three words the send route's state gives for a session; GET
@@ -43,16 +44,18 @@ const (
 // for the stamp and the probe together, and 1.5 s for the publish.
 const connectionProbeTimeout = 1 * time.Second
 
-// probeSessionConnection asks whether anything subscribes sessionID's relay subject
-// (bus.DeliverSubject), the subject both plugins subscribe before they register and on which the
-// session's owning listener relays its consumer's messages, and reports whether the session is
-// connected. The request is one core NATS request bounded by connectionProbeTimeout within ctx
-// (bus.Client.RequestCore), carrying bus.ConnectionProbeHeader and no body, on a reply subject of
-// its own that names the session (bus.SessionReplySubject under a new inbox of the client's
-// connection, which an edge listener names under its machine's prefix), so its answer never
-// reaches the relay's reply handler, and a session on its own grant (natsgrant.Session), which
-// publishes bus.SessionReplies, its replies under its own id alone, in place of every _INBOX.
-// subject, answers it.
+// probeSessionConnection asks whether anything subscribes sessionID's relay subject, the subject
+// both plugins subscribe before they register and on which the session's owning listener relays
+// its consumer's messages, and reports whether the session is connected. The relay subject and the
+// reply subject are spelled from entry, the session's record (deliverySubjectOf, replySubjectOf):
+// an edge-bound session's are its agent token's, which its edge connection holds. The request is
+// one core NATS request bounded by connectionProbeTimeout within ctx (bus.Client.RequestCore),
+// carrying bus.ConnectionProbeHeader and no body, on a reply subject of its own that names the
+// session (under a new inbox of the client's connection, which an edge listener names under its
+// machine's prefix), so its answer never reaches the relay's reply handler, and a session on its
+// own grant (natsgrant.Session), which publishes bus.SessionReplies, its replies under its own id
+// alone, in place of every _INBOX. subject, answers it, as an edge connection answers it under
+// bus.EdgeSessionReplies.
 //
 // Only NATS's no-responders status (nats.ErrNoResponders) is stopped: no subscription on this
 // server's cluster holds the subject, which is what a plugin whose connection closed leaves. A
@@ -63,11 +66,11 @@ const connectionProbeTimeout = 1 * time.Second
 // connected too, and logged: a publish this listener's own grant denies (bus.ErrPublishDenied) and
 // a connection that is reconnecting say something about this listener, not about the session, and
 // a listener that cannot ask must not call every session of the deployment stopped.
-func probeSessionConnection(ctx context.Context, client *bus.Client, sessionID string, logger *logging.Logger) bool {
+func probeSessionConnection(ctx context.Context, client *bus.Client, sessionID string, entry session.SessionEntry, logger *logging.Logger) bool {
 	probeCtx, cancel := context.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
-	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
-	_, err := client.RequestCore(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
+	reply := replySubjectOf(client.Connection().NewInbox(), sessionID, entry)
+	_, err := client.RequestCore(probeCtx, deliverySubjectOf(sessionID, entry), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
 	switch {
 	case err == nil, errors.Is(err, context.DeadlineExceeded):
 		return true
