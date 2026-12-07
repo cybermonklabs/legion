@@ -6391,7 +6391,7 @@ test("a thread read held during a row press cannot open the default pane before 
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
@@ -6422,7 +6422,6 @@ test("a thread read held during a row press cannot open the default pane before 
     threads.restore();
     getIssue.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
   }
 });
 
