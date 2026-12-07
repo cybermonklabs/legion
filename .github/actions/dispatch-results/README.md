@@ -12,18 +12,20 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 ## What it does
 
 The action asks GitHub for the job's token, reads the job's check run, its workflow file and the spec files at the check run's `head_sha`, and lists the checks of the job with `packages/envoy/cmd/spec-check`.
+On `pull_request_review`, it reads the workflow file the run entered through too, `large-pr-lanes.yaml`, at the token's `workflow_sha`, and hands it to `spec-check` and `ci-report` as `--caller-workflow`, since that run's check runs are named `approval / <ci.yaml's job> / <called file's job>`.
 Then it installs Bun and the workspace, joins the tailnet, and runs `packages/envoy/cmd/ci-report`, which writes one result for each check through the dispatch command.
 It prints one JSON line for each check, and an error annotation for each write that Dispatch refused or that failed.
+Once it has masked and read the token, it prints one notice that names the run the token names: its `event_name`, `ref`, `base_ref`, `sha`, `workflow_ref`, `job_workflow_ref`, `job_workflow_sha` and `check_run_id`, and never the token.
 
 It writes nothing, and succeeds, in these cases:
 
-- **The event is not `pull_request`, `merge_group` or `schedule`.**
+- **The event is not `pull_request`, `merge_group`, `schedule` or `pull_request_review`.**
   Dispatch takes results of these runs alone.
   The action prints a notice and stops before it reads `config`.
 
 - **The pull request is into another branch than the repository's default branch.**
   Its run tests the pull request's head merged into code the default branch does not hold, and Dispatch takes no result of such a run.
-  The action compares `GITHUB_BASE_REF` with the default branch that the event's payload names (`.repository.default_branch` of the file at `GITHUB_EVENT_PATH`).
+  On `pull_request` and `pull_request_review`, the action compares the base that the event's payload names (`.pull_request.base.ref` of the file at `GITHUB_EVENT_PATH`) with the default branch it names (`.repository.default_branch`), since GitHub sets `GITHUB_BASE_REF` on `pull_request` and `pull_request_target` alone.
   It prints a notice that names both branches, and stops before it asks for the token and before it reads `config`.
 
 - **The runner gives the job no token.**
@@ -52,7 +54,8 @@ A missing or empty field of `config` fails the step with an error that names the
     "tailnet": {
       "pull_request": {"client_id": "<id>", "audience": "<audience>"},
       "merge_group": {"client_id": "<id>", "audience": "<audience>"},
-      "schedule": {"client_id": "<id>", "audience": "<audience>"}
+      "schedule": {"client_id": "<id>", "audience": "<audience>"},
+      "pull_request_review": {"client_id": "<id>", "audience": "<audience>"}
     }
   }
   ```
@@ -60,6 +63,7 @@ A missing or empty field of `config` fails the step with an error that names the
   Each value is private, and the repository is public.
   So the action masks every string value of the object before it prints anything, part by part, since the runner masks only the secret as a whole.
   Then it checks each field that the run's event needs, by name, and an error names the field and never its value.
+  The action picks the entry of `tailnet` by the run's event name, `tailnet.pull_request_review` on a pull request review's run.
   `audience` is the one Dispatch's results route takes: its `DISPATCH_RESULTS_OIDC_AUDIENCE`, else Dispatch's own URL.
 
 - `report`: the job's `go test -json` files, one or more paths or glob patterns, one a line.
@@ -92,6 +96,9 @@ The step runs after the job's `Upload the go test events` step, as the step just
 
 - The called workflow declares `on.workflow_call.secrets.dispatch_results`, with `required: false`.
   The calling job of `.github/workflows/ci.yaml` passes `secrets: { dispatch_results: ${{ secrets.DISPATCH_RESULTS }} }`, never `secrets: inherit`, and grants `id-token: write` beside `checks: write`, which covers the read of the check run.
+
+- A called workflow gets a secret only from its direct caller, so `ci.yaml` declares `on.workflow_call.secrets.DISPATCH_RESULTS`, with `required: false`, and the job of `.github/workflows/large-pr-lanes.yaml` that calls `ci.yaml` at a large pull request's approval, `.github/workflows/large-pr-lanes.yaml#approval`, passes it `secrets: { DISPATCH_RESULTS: ${{ secrets.DISPATCH_RESULTS }} }` and no other secret.
+  The pull request's own `pull_request` run gets that secret already, so its approval run gives the pull request's code nothing new, and a fork's review run gets no secret from GitHub.
 
 - The job checks out this repository and installs the Go that `packages/envoy/go.mod` names before the step, since the action builds `spec-check` and `ci-report`.
   The action installs Bun itself, and only when a check names the job.

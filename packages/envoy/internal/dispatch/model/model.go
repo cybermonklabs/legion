@@ -201,19 +201,21 @@ type Credential struct {
 
 // ActionsRun is the run a CI job's own GitHub Actions OIDC token names, as Dispatch's results
 // verifier read it from the token's verified claims (api's actionsRunOf): each claim of that name
-// as GitHub writes it, every one of them set but BaseRef, SHA and JobWorkflowSHA 40 lowercase hex
-// digits, and ID, Attempt and CheckRun the claims run_id, run_attempt and check_run_id read as
-// positive numbers. WorkflowRef is the token's workflow_ref, the workflow file the run entered
-// through, and JobWorkflowRef its job_workflow_ref, the file the job is written in, each
+// as GitHub writes it, every one of them set but BaseRef, SHA, WorkflowSHA and JobWorkflowSHA 40
+// lowercase hex digits, and ID, Attempt and CheckRun the claims run_id, run_attempt and
+// check_run_id read as positive numbers. WorkflowRef is the token's workflow_ref, the workflow
+// file the run entered through, at the commit WorkflowSHA, and JobWorkflowRef its
+// job_workflow_ref, the file the job is written in, at JobWorkflowSHA, each
 // `<repository>/<path>@<ref>` as GitHub writes them. A reader takes neither as a branch's ref:
 // a pull request's run is on refs/pull/<n>/merge. Whether each names the file the results route
 // takes at the run's own ref is the route's to judge, so the reading refuses no ref. BaseRef is
 // the token's base_ref, which GitHub writes as the name of the pull request's base branch on a
-// pull_request run and empty on every other event; whether it is the repository's default
+// pull_request and a pull_request_target run, and empty on a pull_request_review run (run
+// 47834167184), a merge_group run and a schedule run; whether it is the repository's default
 // branch is the route's to judge too, so the reading takes it as it is, empty included.
 type ActionsRun struct {
-	Repository, WorkflowRef, JobWorkflowRef, JobWorkflowSHA, Ref, BaseRef, SHA, EventName, RunnerEnvironment string
-	ID, Attempt, CheckRun                                                                                    int64
+	Repository, WorkflowRef, WorkflowSHA, JobWorkflowRef, JobWorkflowSHA, Ref, BaseRef, SHA, EventName, RunnerEnvironment string
+	ID, Attempt, CheckRun                                                                                                 int64
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a

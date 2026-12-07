@@ -2,8 +2,9 @@
 // spec for a result a CI job signs with its own GitHub Actions OIDC token. oidctest stands in for
 // GitHub's issuer, specGitHub for GitHub's API, and each token carries the claims GitHub minted for
 // the probe run 47761148249 of cybermonklabs/legion, a pull request's run (a job of its own file,
-// and a job of a file it called), or the claims of a merge queue's and a scheduled run of ci.yaml
-// built from them.
+// and a job of a file it called), or for the probe run 47834167184, a pull request review's run
+// of large-pr-lanes.yaml, or the claims of a merge queue's and a scheduled run of ci.yaml built
+// from them.
 package api
 
 import (
@@ -54,6 +55,30 @@ const (
 	// results of, and actionsCalledWorkflowPath the file its job envoy-go calls.
 	actionsCIWorkflowPath     = ".github/workflows/ci.yaml"
 	actionsCalledWorkflowPath = ".github/workflows/ci-job-envoy-go.yaml"
+	// The probe of a pull request review's run, #7753: its head, the head_sha of its check runs;
+	// the merge commit its run 47834167184 tested, refs/pull/7753/merge, its sha, workflow_sha and
+	// job_workflow_sha; that merge commit's first parent, the head of #7753's base
+	// legion/INFRA-6586-signin, which is no commit of main; and a commit of main.
+	actionsReviewHead       = "0e20692077878cae84db1ebb00b43d5a269f7daa"
+	actionsReviewMerge      = "f78705c95cf078c4d3a57e57b9b884b22b3d27b5"
+	actionsReviewProbeBase  = "24cffaae3d08ff54029c8e26052216c1c2e41aa0"
+	actionsReviewMainCommit = "3704c669ca48d55d9c440d48c657eb5989aa0c0f"
+	// The check runs of that run: the probe's own, of the leg 1 of the file ci.yaml's probe job
+	// calls, called by approval; the same job's check run named as a run of ci.yaml would name it,
+	// with no approval / before it; and the check runs of two files of a pull request's run, a name
+	// two jobs of the one can make and a name of a job name two jobs of the other have.
+	actionsReviewCheckRun     = 146686249952
+	actionsReviewBareCheckRun = 146686249953
+	actionsTwoJobsCheckRun    = 146435699997
+	actionsSharedCheckRun     = 146435699998
+	// actionsReviewWorkflowPath is the workflow file whose pull_request_review runs a GitHub
+	// Actions token writes the results of, and actionsReviewCalledPath the file its leg ran.
+	actionsReviewWorkflowPath = ".github/workflows/large-pr-lanes.yaml"
+	actionsReviewCalledPath   = ".github/workflows/oidc-claims-probe-called.yaml"
+	// The files of a pull request's run whose job names two jobs can make, and whose job name two
+	// jobs have.
+	actionsTwoJobsPath = ".github/workflows/ci-job-two-jobs.yaml"
+	actionsSharedPath  = ".github/workflows/ci-job-shared.yaml"
 )
 
 // The claims GitHub minted for two jobs of the probe run 47761148249 (draft pull request #7706),
@@ -128,17 +153,57 @@ const (
   "workflow_ref": "cybermonklabs/legion/.github/workflows/oidc-claims-probe.yaml@refs/pull/7706/merge",
   "workflow_sha": "186752ec00fa5a3b20b9db1cfeed0499764020d4"
 }`
+	// The claims GitHub minted for the probe's leg of the pull_request_review run 47834167184 of
+	// large-pr-lanes.yaml, at the approval of pull request #7753, check run 146686249952, `approval
+	// / probe / probe (leg 1)`, as the run printed them but for the enterprise's two claims, which
+	// no reader takes. GitHub names no base_ref and no head_ref on this event, and its sha,
+	// workflow_sha and job_workflow_sha are the merge commit's.
+	actionsProbeReviewClaims = `{
+  "actor": "legion-reviewer[bot]",
+  "actor_id": "343353696",
+  "aud": "dispatch-claims-probe",
+  "base_ref": "",
+  "check_run_id": "146686249952",
+  "event_name": "pull_request_review",
+  "exp": 1796652369,
+  "head_ref": "",
+  "iat": 1796652069,
+  "iss": "https://token.actions.githubusercontent.com",
+  "job_workflow_ref": "cybermonklabs/legion/.github/workflows/oidc-claims-probe-called.yaml@refs/pull/7753/merge",
+  "job_workflow_sha": "f78705c95cf078c4d3a57e57b9b884b22b3d27b5",
+  "jti": "2cc3687c-8f29-4103-8c4a-37279786654d",
+  "nbf": 1796651769,
+  "ref": "refs/pull/7753/merge",
+  "ref_protected": "false",
+  "ref_type": "branch",
+  "repository": "cybermonklabs/legion",
+  "repository_id": "1146927990",
+  "repository_owner": "cybermonklabs",
+  "repository_owner_id": "351170127",
+  "repository_visibility": "public",
+  "run_attempt": "1",
+  "run_id": "47834167184",
+  "run_number": "28720",
+  "runner_environment": "github-hosted",
+  "sha": "f78705c95cf078c4d3a57e57b9b884b22b3d27b5",
+  "sub": "repo:cybermonklabs@351170127/legion@1146927990:pull_request",
+  "workflow": "Large PR lanes",
+  "workflow_ref": "cybermonklabs/legion/.github/workflows/large-pr-lanes.yaml@refs/pull/7753/merge",
+  "workflow_sha": "f78705c95cf078c4d3a57e57b9b884b22b3d27b5"
+}`
 )
 
-// The checks of actionsSpecFiles: one of the job go-checks of ci.yaml, and one of the job
-// envoy-go that ci.yaml's job envoy-go calls, `envoy-go / envoy-go`, whose check runs are its legs.
+// The checks of actionsSpecFiles: one of the job go-checks of ci.yaml, one of the job envoy-go
+// that ci.yaml's job envoy-go calls, `envoy-go / envoy-go`, whose check runs are its legs, and one
+// of the job probe that the probe's ci.yaml's job probe calls, `probe / probe`.
 const (
 	actionsGoChecksCheck = "go-checks-probe-passes"
 	actionsEnvoyGoCheck  = "envoy-go-probe-passes"
+	actionsProbeCheck    = "probe-probe-passes"
 )
 
 // actionsSpecFiles is .dispatch/spec at each commit a result is written for: a tree the graph logic
-// takes, with the two checks.
+// takes, with the three checks.
 var actionsSpecFiles = map[string]string{
 	"ci-probes.yaml": `---
 type: requirement
@@ -176,6 +241,21 @@ procedure_text:
   - The program runs the envoy-go probe test on each leg.
 failing_example:
   - An envoy-go probe test that fails on one leg.
+---
+type: check
+id: probe-probe-passes
+serves: the-ci-probes-hold
+subject: code
+procedure: program
+test:
+  runner: go
+  selector: example.com/m/p TestR
+  job: probe / probe
+claim: The review probe test passes on each leg.
+procedure_text:
+  - The program runs the review probe test on each leg.
+failing_example:
+  - A review probe test that fails on one leg.
 `,
 }
 
@@ -213,12 +293,52 @@ jobs:
       - run: go test ./...
 `
 
+// actionsReviewWorkflowFile is large-pr-lanes.yaml at the commit the review's run ran it at, its
+// job approval calling ci.yaml, and actionsReviewCalledFile the file the probe's ci.yaml's job probe calls,
+// whose matrix job probe is named by an expression, so GitHub names the check run of its leg 1,
+// in the review's run, `approval / probe / probe (leg 1)`.
+const (
+	actionsReviewWorkflowFile = `name: Large PR lanes
+on:
+  pull_request_review:
+    types: [submitted]
+jobs:
+  lead:
+    name: ${{ 'lead' }}
+    runs-on: ubuntu-latest
+  approval:
+    needs: lead
+    uses: ./.github/workflows/ci.yaml
+`
+	actionsReviewCalledFile = `name: OIDC claims probe (called)
+on:
+  workflow_call:
+jobs:
+  probe:
+    name: probe (leg ${{ matrix.leg }})
+    strategy:
+      matrix:
+        leg: [1, 2]
+    runs-on: ubuntu-latest
+`
+)
+
+// actionsTwoJobsWorkflow is a called file with a job with no matrix named build (linux) beside the
+// matrix job build, so two jobs can make `build (linux)`; actionsSharedWorkflow one with the
+// matrix job build beside a job with no matrix named build, two jobs of the job name build.
+const (
+	actionsTwoJobsWorkflow = "on:\n  workflow_call:\njobs:\n  build:\n    strategy:\n      matrix:\n        os: [linux, darwin]\n  build-linux:\n    name: build (linux)\n"
+	actionsSharedWorkflow  = "on:\n  workflow_call:\njobs:\n  build:\n    strategy:\n      matrix:\n        os: [linux, darwin]\n  build-alone:\n    name: build\n"
+)
+
 // actionsResultsRig is specResultsRig's Dispatch, its broker's results tokens and project ACME
 // among them, with a GitHub Actions token verifier of a stand-in issuer for actionsAudience and a
 // service-token verifier, as a deployment has both, and project LEGION, whose default repository
 // is the probe's. Its GitHub names main the repository's default branch, the base_ref of the
 // probe's pull request, and holds the check runs, files and workflow files of the probe's run, a
-// merge queue's run and a scheduled run.
+// merge queue's run, a scheduled run and the review probe's run. It names the parents of no
+// commit and compares none: a test of the review's run with no base_ref sets them
+// (reviewTestedOn).
 type actionsResultsRig struct {
 	*specResultsRig
 	issuer  *oidctest.Issuer
@@ -246,20 +366,37 @@ func newActionsResultsRig(t *testing.T) *actionsResultsRig {
 		actionsOwnCheckRun:           {name: "go-checks", headSHA: actionsPullHead},
 		actionsCalledCheckRun:        {name: "envoy-go / envoy-go (leg 3)", headSHA: actionsPullHead},
 		actionsLintCheckRun:          {name: "lint", headSHA: actionsPullHead},
+		actionsTwoJobsCheckRun:       {name: "build / build (linux)", headSHA: actionsPullHead},
+		actionsSharedCheckRun:        {name: "build / build", headSHA: actionsPullHead},
 		actionsQueueCheckRun:         {name: "go-checks", headSHA: actionsQueueCommit},
 		actionsScheduleCheckRun:      {name: "go-checks", headSHA: actionsScheduleCommit},
 		actionsQueueStrayCheckRun:    {name: "go-checks", headSHA: actionsOtherCommit},
 		actionsScheduleStrayCheckRun: {name: "go-checks", headSHA: actionsOtherCommit},
+		actionsReviewCheckRun:        {name: "approval / probe / probe (leg 1)", headSHA: actionsReviewHead},
+		actionsReviewBareCheckRun:    {name: "probe / probe (leg 1)", headSHA: actionsReviewHead},
 	} {
 		github.checkRuns[id] = run
 	}
-	for _, commit := range []string{actionsPullHead, actionsQueueCommit, actionsScheduleCommit, actionsOtherCommit} {
+	for _, commit := range []string{actionsPullHead, actionsQueueCommit, actionsScheduleCommit, actionsOtherCommit, actionsReviewHead} {
 		github.files[commit] = actionsSpecFiles
 	}
 	for _, commit := range []string{actionsMergeCommit, actionsQueueCommit, actionsScheduleCommit} {
 		github.workflows[commit] = map[string]string{actionsCIWorkflowPath: actionsCIWorkflow, actionsCalledWorkflowPath: actionsCalledWorkflow}
 	}
+	github.workflows[actionsMergeCommit][actionsTwoJobsPath] = actionsTwoJobsWorkflow
+	github.workflows[actionsMergeCommit][actionsSharedPath] = actionsSharedWorkflow
+	github.workflows[actionsReviewMerge] = map[string]string{actionsReviewWorkflowPath: actionsReviewWorkflowFile, actionsReviewCalledPath: actionsReviewCalledFile}
+	github.parents, github.compares, github.pulls = map[string][]string{}, map[string]string{}, map[string]string{}
 	return &actionsResultsRig{specResultsRig: rig, issuer: issuer, signing: signing, service: service}
+}
+
+// reviewTestedOn makes the review probe's merge commit one whose first parent is base, and
+// GitHub's compare of main with base read status.
+func reviewTestedOn(base, status string) func(*specGitHub) {
+	return func(g *specGitHub) {
+		g.parents[actionsReviewMerge] = []string{base, actionsReviewHead}
+		g.compares["main..."+base] = status
+	}
 }
 
 // actionsClaims is base, a probe's claims, as GitHub mints them for this rig: the audience
@@ -339,20 +476,26 @@ func actionsPassOf(check, commit string) map[string]any {
 }
 
 // TestActionsTokenWritesTheResultOfItsCheckRun: a GitHub Actions token of a pull_request, a
-// merge_group and a schedule run of ci.yaml each writes one result, at the head_sha of the token's
-// own check run, and the read answers it there. For the pull request's two jobs, with the probe's
-// claims, that is the pull request's head and not the merge commit the run tested, the token's
-// sha, at which the read answers nothing. One of them is a job of the file ci.yaml calls, whose
-// check run `envoy-go / envoy-go (leg 3)` is leg 3 of the matrix job `envoy-go (leg ${{
-// matrix.leg }})` that ci.yaml's envoy-go calls: its job is `envoy-go / envoy-go`, its check's
-// test.job, read from that file at the token's job_workflow_sha. The row names the run, the
-// attempt and the check run of the token, the job's own file, and as recorder the session and the
-// principal a results token of that file writes under, and no person.
+// merge_group and a schedule run of ci.yaml, and of a pull_request_review run of
+// large-pr-lanes.yaml, each writes one result, at the head_sha of the token's own check run, and
+// the read answers it there. For the pull request's two jobs, with the probe's claims, that is the
+// pull request's head and not the merge commit the run tested, the token's sha, at which the read
+// answers nothing. One of them is a job of the file ci.yaml calls, whose check run `envoy-go /
+// envoy-go (leg 3)` is leg 3 of the matrix job `envoy-go (leg ${{ matrix.leg }})` that ci.yaml's
+// envoy-go calls: its job is `envoy-go / envoy-go`, its check's test.job, read from that file at
+// the token's job_workflow_sha. The review's run, with the claims of the probe run 47834167184,
+// writes at its pull request's head too, its check run `approval / probe / probe (leg 1)` the job
+// `probe / probe` after large-pr-lanes.yaml's approval: with the probe's empty base_ref, through
+// its merge commit's first parent, a commit of main in this stand-in, and with a base_ref claim
+// of main, which reads no commit. The row names the run, the attempt and the check run of the
+// token, the job's own file, and as recorder the session and the principal a results token of
+// that file writes under, and no person.
 func TestActionsTokenWritesTheResultOfItsCheckRun(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, base           string
 		changes              []func(map[string]any)
+		github               func(*specGitHub)
 		check, commit        string
 		event, ref, workflow string
 		runID, checkRun      string
@@ -378,9 +521,32 @@ func TestActionsTokenWritesTheResultOfItsCheckRun(t *testing.T) {
 			check: actionsGoChecksCheck, commit: actionsScheduleCommit, event: "schedule", ref: "refs/heads/main", workflow: actionsCIWorkflowPath,
 			runID: "47761148249", checkRun: strconv.Itoa(actionsScheduleCheckRun), job: "go-checks",
 		},
+		{
+			name: "a pull request review's leg with no base_ref, whose merge commit's first parent is a commit of main", base: actionsProbeReviewClaims,
+			github: reviewTestedOn(actionsReviewMainCommit, "behind"),
+			check:  actionsProbeCheck, commit: actionsReviewHead, event: "pull_request_review", ref: "refs/pull/7753/merge", workflow: actionsReviewCalledPath,
+			runID: "47834167184", checkRun: strconv.Itoa(actionsReviewCheckRun), job: "probe / probe", leg: "leg 1",
+		},
+		{
+			name: "a pull request review's leg whose merge commit's first parent is main's head", base: actionsProbeReviewClaims,
+			github: reviewTestedOn(actionsReviewMainCommit, "identical"),
+			check:  actionsProbeCheck, commit: actionsReviewHead, event: "pull_request_review", ref: "refs/pull/7753/merge", workflow: actionsReviewCalledPath,
+			runID: "47834167184", checkRun: strconv.Itoa(actionsReviewCheckRun), job: "probe / probe", leg: "leg 1",
+		},
+		{
+			name: "a pull request review's leg with a base_ref claim of the default branch", base: actionsProbeReviewClaims,
+			changes: []func(map[string]any){func(claims map[string]any) { claims["base_ref"] = "main" }},
+			check:   actionsProbeCheck, commit: actionsReviewHead, event: "pull_request_review", ref: "refs/pull/7753/merge", workflow: actionsReviewCalledPath,
+			runID: "47834167184", checkRun: strconv.Itoa(actionsReviewCheckRun), job: "probe / probe", leg: "leg 1",
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newActionsResultsRig(t)
+			if row.github != nil {
+				rig.github.mu.Lock()
+				row.github(rig.github)
+				rig.github.mu.Unlock()
+			}
 			result := stored201(t, rig.postBearer(t, actionsProject, rig.actionsToken(t, row.base, row.changes...), actionsPassOf(row.check, row.commit)))
 			statement := result.Attestation
 			if len(statement.Subject) != 1 || statement.Subject[0].Name != "git+https://github.com/"+actionsRepository || statement.Subject[0].Digest["gitCommit"] != row.commit {
@@ -388,9 +554,10 @@ func TestActionsTokenWritesTheResultOfItsCheckRun(t *testing.T) {
 			}
 			workflow := actionsRepository + "/" + row.workflow
 			predicate := statement.Predicate
+			selectors := map[string]string{actionsGoChecksCheck: "example.com/m/p TestP", actionsEnvoyGoCheck: "example.com/m/p TestE", actionsProbeCheck: "example.com/m/p TestR"}
 			want := model.SpecCheckPredicate{
 				Project: actionsProject, Check: row.check, ProcedureDigest: predicate.ProcedureDigest,
-				Test:    model.SpecCheckTest{Runner: "go", Selector: map[string]string{actionsGoChecksCheck: "example.com/m/p TestP", actionsEnvoyGoCheck: "example.com/m/p TestE"}[row.check], Job: row.job},
+				Test:    model.SpecCheckTest{Runner: "go", Selector: selectors[row.check], Job: row.job},
 				Verdict: "pass", Observed: "ok  \texample.com/m/p\t0.01s", Job: row.job, Leg: row.leg,
 				Run: model.SpecCheckRun{
 					Repository: actionsRepository, WorkflowRef: workflow + "@" + row.ref, Ref: row.ref, EventName: row.event,
@@ -408,12 +575,35 @@ func TestActionsTokenWritesTheResultOfItsCheckRun(t *testing.T) {
 			if read := rig.readAt(t, row.commit); len(read) != 1 || read[0].ID != result.ID {
 				t.Fatalf("the read at %s answered %+v, want the one row the write answered", row.commit, read)
 			}
-			if row.event == "pull_request" {
-				if read := rig.readAt(t, actionsMergeCommit); len(read) != 0 {
-					t.Fatalf("the read at the merge commit %s, the token's sha, answered %+v, want none", actionsMergeCommit, read)
+			merge := map[string]string{"pull_request": actionsMergeCommit, "pull_request_review": actionsReviewMerge}[row.event]
+			if merge != "" {
+				if read := rig.readAt(t, merge); len(read) != 0 {
+					t.Fatalf("the read at the merge commit %s, the token's sha, answered %+v, want none", merge, read)
 				}
 			}
 		})
+	}
+}
+
+// TestActionsTokenReadsTheDefaultBranchOnceAWindow: the route keeps the default branch it read for
+// a window (specresults.Reads.DefaultBranch), so two results of a pull request's run written in
+// one window read the repository of GitHub once.
+func TestActionsTokenReadsTheDefaultBranchOnceAWindow(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	window := func() time.Time { return time.Now().Truncate(5 * time.Minute) }
+	first := window()
+	stored201(t, rig.postBearer(t, actionsProject, rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath)), actionsPassOf(actionsGoChecksCheck, actionsPullHead)))
+	stored201(t, rig.postBearer(t, actionsProject, rig.actionsToken(t, actionsProbeCalledClaims, workflowRefs(actionsCalledWorkflowPath)), actionsPassOf(actionsEnvoyGoCheck, actionsPullHead)))
+	want := 1
+	if !window().Equal(first) {
+		// The two writes fell on either side of a window's end.
+		want = 2
+	}
+	rig.github.mu.Lock()
+	defer rig.github.mu.Unlock()
+	if rig.github.repositoryReads != want {
+		t.Fatalf("two results read the repository %d times, want %d", rig.github.repositoryReads, want)
 	}
 }
 
@@ -423,21 +613,31 @@ func TestActionsTokenWritesTheResultOfItsCheckRun(t *testing.T) {
 // otherwise. A token of another issuer is no GitHub Actions token: it is sent to the service-token
 // verifier, as every JWT-shaped bearer was, which refuses its issuer. The other refusals of the
 // verifier are a token minted for another audience and one whose exp has passed. Then the route's
-// own, in its order: a run of another event than the three, push and workflow_dispatch; a
-// workflow_ref that is not ci.yaml, a run that entered through another file that calls ci.yaml,
-// and a job_workflow_ref at another ref than the run's; a run of another repository than the
-// project's default; a pull request into another branch than the repository's default branch, and
-// a pull request whose repository GitHub refuses Dispatch for good or does not answer for, so its
-// default branch is not read; a result for another commit than the head_sha of the token's check
-// run, the merge commit the pull request's run tested; a merge queue's and a scheduled run's check
-// run whose head_sha is not the token's sha; a check run whose name maps to no job of the file the
-// job ran, refused with JobOf's reason; and a check whose test.job is not the job JobOf gives.
+// own, in its order: a run of another event than the four, push and workflow_dispatch; a
+// workflow_ref that is not ci.yaml, a pull_request run of large-pr-lanes.yaml, a
+// pull_request_review run of another workflow than large-pr-lanes.yaml, and a job_workflow_ref at
+// another ref than the run's; a run of another repository than the project's default; a pull
+// request into another branch than the repository's default branch, a pull_request token with an
+// empty base_ref, a pull_request_review token whose base_ref is another branch, and a pull request
+// whose repository GitHub refuses Dispatch for good or does not answer for, so its default branch
+// is not read; a pull_request_review token with no base_ref whose merge commit's first parent is
+// no commit of the default branch, the probe's own, refused too where the pull request's base
+// reads the default branch at the write, which the route never reads, one whose merge commit has
+// no parent, and one whose merge commit or compare GitHub refuses or does not answer; a result for
+// another commit than the head_sha of the token's check run, the merge commit the pull request's
+// run tested; a merge queue's and a scheduled run's check run whose head_sha is not the token's
+// sha; a check run whose name maps to no job of the file the job ran, refused with JobOf's
+// reason, a pull_request_review check run whose name does not start with large-pr-lanes.yaml's
+// approval, a name two jobs of the file can make and a name whose job name two jobs of the file
+// have; and a check whose test.job is not the job JobOf gives.
 func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 	t.Parallel()
 	pullRequest := workflowRefs(actionsCIWorkflowPath)
 	set := func(claim string, value any) func(map[string]any) {
 		return func(claims map[string]any) { claims[claim] = value }
 	}
+	testedBase := "the base its run tested on, " + actionsReviewProbeBase + ", the first parent of the merge commit " + actionsReviewMerge + " of " + actionsRepository +
+		", which this token's pull_request_review run tested, is no commit of \"main\""
 	for _, row := range []struct {
 		name, base    string
 		changes       []func(map[string]any)
@@ -469,11 +669,26 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 		{name: "a job of a file at another ref than the run's", base: actionsProbeOwnClaims,
 			changes: []func(map[string]any){pullRequest, set("job_workflow_ref", actionsRepository+"/"+actionsCIWorkflowPath+"@refs/heads/main")},
 			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "WORKFLOW_NOT_CI"},
+		{name: "a pull_request run of large-pr-lanes.yaml", base: actionsProbeOwnClaims,
+			changes: []func(map[string]any){pullRequest, set("workflow_ref", actionsRepository+"/"+actionsReviewWorkflowPath+"@refs/pull/7706/merge")},
+			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "WORKFLOW_NOT_CI"},
+		{name: "a pull_request_review run of another workflow than large-pr-lanes.yaml", base: actionsProbeReviewClaims,
+			changes: []func(map[string]any){set("workflow_ref", actionsRepository+"/"+actionsCIWorkflowPath+"@refs/pull/7753/merge")},
+			github:  reviewTestedOn(actionsReviewMainCommit, "behind"),
+			check:   actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "WORKFLOW_NOT_LARGE_PR_LANES",
+			says: "this token's pull_request_review run entered through " + actionsRepository + "/" + actionsCIWorkflowPath + "@refs/pull/7753/merge"},
 		{name: "a run of another repository", base: actionsProbeOwnClaims, changes: []func(map[string]any){set("repository", "cybermonklabs/legion-fork"), pullRequest},
 			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_NOT_THE_PROJECTS"},
 		{name: "a pull request into another branch than the default branch", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest, set("base_ref", "feature")},
 			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "PULL_REQUEST_BASE_NOT_DEFAULT",
 			says: `this token's pull request is into the branch "feature", and the default branch of ` + actionsRepository + ` is "main"`},
+		{name: "a pull_request token with an empty base_ref", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest, set("base_ref", "")},
+			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "PULL_REQUEST_BASE_NOT_DEFAULT",
+			says: `this token's pull request is into the branch "", and the default branch of ` + actionsRepository + ` is "main"`},
+		{name: "a pull_request_review token whose base_ref is another branch than the default branch", base: actionsProbeReviewClaims, changes: []func(map[string]any){set("base_ref", "feature")},
+			github: reviewTestedOn(actionsReviewMainCommit, "behind"),
+			check:  actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "PULL_REQUEST_BASE_NOT_DEFAULT",
+			says: `this token's pull request is into the branch "feature"`},
 		{name: "a pull request whose repository GitHub does not show", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
 			github: func(g *specGitHub) { g.repositoryStatus = http.StatusNotFound },
 			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "DEFAULT_BRANCH_NOT_SHOWN",
@@ -482,6 +697,33 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			github: func(g *specGitHub) { g.repositoryStatus = http.StatusBadGateway },
 			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusServiceUnavailable, code: "DEFAULT_BRANCH_UNREADABLE",
 			says: "GitHub did not answer the read of the repository " + actionsRepository},
+		{name: "a pull_request_review token with no base_ref whose merge commit's first parent is no commit of the default branch", base: actionsProbeReviewClaims,
+			github: reviewTestedOn(actionsReviewProbeBase, "diverged"),
+			check:  actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "TESTED_BASE_NOT_DEFAULT", says: testedBase},
+		{name: "a pull_request_review token with no base_ref whose tested base is no commit of the default branch, where the pull request's base reads the default branch now", base: actionsProbeReviewClaims,
+			github: func(g *specGitHub) { reviewTestedOn(actionsReviewProbeBase, "ahead")(g); g.pulls["7753"] = "main" },
+			check:  actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "TESTED_BASE_NOT_DEFAULT", says: testedBase},
+		{name: "a pull_request_review token with no base_ref whose merge commit has no parent", base: actionsProbeReviewClaims,
+			github: func(g *specGitHub) { g.parents[actionsReviewMerge] = []string{} },
+			check:  actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "TESTED_BASE_NOT_DEFAULT", says: "has no parent"},
+		{name: "a pull_request_review token with no base_ref whose merge commit GitHub does not show", base: actionsProbeReviewClaims,
+			check: actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "TESTED_BASE_NOT_SHOWN",
+			says: "GitHub refuses Dispatch the read of the merge commit " + actionsReviewMerge},
+		{name: "a pull_request_review token with no base_ref whose merge commit GitHub does not answer for", base: actionsProbeReviewClaims,
+			github: func(g *specGitHub) { g.commitStatus = http.StatusBadGateway },
+			check:  actionsProbeCheck, commit: actionsReviewHead, status: http.StatusServiceUnavailable, code: "TESTED_BASE_UNREADABLE",
+			says: "GitHub did not answer the read of the merge commit " + actionsReviewMerge},
+		{name: "a pull_request_review token with no base_ref whose compare GitHub does not show", base: actionsProbeReviewClaims,
+			github: func(g *specGitHub) { g.parents[actionsReviewMerge] = []string{actionsReviewMainCommit} },
+			check:  actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "TESTED_BASE_NOT_SHOWN",
+			says: "GitHub refuses Dispatch the read of the compare of " + actionsReviewMainCommit},
+		{name: "a pull_request_review token with no base_ref whose compare GitHub does not answer for", base: actionsProbeReviewClaims,
+			github: func(g *specGitHub) {
+				reviewTestedOn(actionsReviewMainCommit, "behind")(g)
+				g.compareStatus = http.StatusBadGateway
+			},
+			check: actionsProbeCheck, commit: actionsReviewHead, status: http.StatusServiceUnavailable, code: "TESTED_BASE_UNREADABLE",
+			says: "GitHub did not answer the read of the compare of " + actionsReviewMainCommit},
 		{name: "a result for the merge commit the pull request's run tested", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
 			check: actionsGoChecksCheck, commit: actionsMergeCommit, status: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
 		{name: "a merge queue's check run of another commit than the token's", base: actionsProbeOwnClaims,
@@ -493,7 +735,20 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 		{name: "a check run whose name is no job's", base: actionsProbeOwnClaims,
 			changes: []func(map[string]any){pullRequest, set("check_run_id", strconv.Itoa(actionsLintCheckRun))},
 			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusConflict, code: "CHECK_RUN_NO_JOB",
-			says: `no job with no matrix in the workflow file is named "lint", and no matrix job of it makes a leg of that name`},
+			says: `no job of the workflow file can make a check run named "lint"`},
+		{name: "a pull_request_review check run whose name does not start with large-pr-lanes.yaml's approval", base: actionsProbeReviewClaims,
+			changes: []func(map[string]any){set("check_run_id", strconv.Itoa(actionsReviewBareCheckRun))},
+			github:  reviewTestedOn(actionsReviewMainCommit, "behind"),
+			check:   actionsProbeCheck, commit: actionsReviewHead, status: http.StatusConflict, code: "CHECK_RUN_NO_JOB",
+			says: `"probe / probe (leg 1)" does not start with "approval"`},
+		{name: "a check run whose name two jobs of the file can make", base: actionsProbeOwnClaims,
+			changes: []func(map[string]any){workflowRefs(actionsTwoJobsPath), set("check_run_id", strconv.Itoa(actionsTwoJobsCheckRun))},
+			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusConflict, code: "CHECK_RUN_TWO_JOBS",
+			says: `"build (linux)" can be made by 2 jobs of the workflow file`},
+		{name: "a check run whose job name two jobs of the file have", base: actionsProbeOwnClaims,
+			changes: []func(map[string]any){workflowRefs(actionsSharedPath), set("check_run_id", strconv.Itoa(actionsSharedCheckRun))},
+			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusConflict, code: "CHECK_RUN_JOB_NAME_SHARED",
+			says: `which is the job name of 2 jobs of the workflow file`},
 		{name: "a check of another job than the check run's", base: actionsProbeCalledClaims, changes: []func(map[string]any){workflowRefs(actionsCalledWorkflowPath)},
 			check: actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusConflict, code: "CHECK_NOT_THIS_JOBS", says: `the job "envoy-go / envoy-go"`},
 	} {
@@ -514,6 +769,12 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			refusal := rig.refusedWith(t, rig.postBearer(t, actionsProject, token, actionsPassOf(row.check, row.commit)), row.status, row.code)
 			if !strings.Contains(refusal.Error, row.says) {
 				t.Fatalf("the refusal %q does not say %q", refusal.Error, row.says)
+			}
+			// The pull request's base read now is no evidence of the base its run tested on.
+			rig.github.mu.Lock()
+			defer rig.github.mu.Unlock()
+			if rig.github.pullReads != 0 {
+				t.Fatalf("the route read a pull request of GitHub %d times, want none", rig.github.pullReads)
 			}
 		})
 	}

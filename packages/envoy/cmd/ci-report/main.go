@@ -7,13 +7,16 @@
 // Usage:
 //
 //	ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-//	ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+//	ci-report --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>] (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
 //
 // The job is --job, or the job of the job's check run, named --check-run-name, which
 // checkrunjob.JobOf maps with the jobs of --workflow, the workflow file that the job ran, read from
-// the file system at that path and not through git as the spec files are (R5). A name that maps to
-// no job makes no call and prints no line, with a line on standard error that says why, and exits
-// 0.
+// the file system at that path and not through git as the spec files are (R5). With
+// --caller-workflow, the workflow file the run entered through, a caller of ci.yaml
+// (large-pr-lanes.yaml on a pull_request_review run), read the same way, checkrunjob.JobOfCalled
+// maps it: the name with the name of that file's job that calls ci.yaml removed from its start,
+// then as JobOf maps it. A name that maps to no job makes no call and prints no line, with a line
+// on standard error that says why, and exits 0.
 //
 // The commit is --commit, 40 lowercase hex characters, which the checkout must hold, else the one
 // `git rev-parse HEAD` names in its working directory, the checkout; it is never read from
@@ -151,14 +154,15 @@ import (
 )
 
 const usage = `usage: ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-       ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]`
+       ci-report --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>] (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]`
 
 // help is what -h prints after the usage, from a blank line on.
 const help = `
 
 ci-report writes one result to Dispatch, with <argv> result --project, for each check of the
 spec files in <dir> whose job is <job>, or the job of the check run <name> by the jobs of the
-workflow file <file> that the job ran, and whose test ran in the go test -json reports <file>,
+workflow file <file> that the job ran, after the name of the caller workflow file's job that
+calls ci.yaml where --caller-workflow names that file, and whose test ran in the go test -json reports <file>,
 one --report for each file, read each on its own and joined in the order given (a test that
 ran in two of them ran twice, and gets no result), or whose outcome the outcomes file <file>
 lists, one line <check id>=<step outcome> each: success gives pass, failure gives fail, and
@@ -206,6 +210,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	job := flags.String("job", "", "the job whose checks to report")
 	checkRun := flags.String("check-run-name", "", "the name of the job's check run, whose job's checks to report, in place of --job")
 	workflowFlag := flags.String("workflow", "", "the workflow file that the job ran, with --check-run-name")
+	callerFlag := flags.String("caller-workflow", "", "the workflow file the run entered through, whose job that calls ci.yaml starts the check run's name, with --check-run-name")
 	var reports reportFiles
 	flags.Var(&reports, "report", "a go test -json file of the job, given once for each file")
 	outcomesFlag := flags.String("outcomes-file", "", "a file of one line <check id>=<step outcome> for each check, in place of --report")
@@ -215,7 +220,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parse(flags, args, stderr, "dir", "project"); !ok {
 		return code
 	}
-	if !oneJob(stderr, *job, *checkRun, *workflowFlag) || !oneSource(stderr, reports, *outcomesFlag) {
+	if !oneJob(stderr, *job, *checkRun, *workflowFlag, *callerFlag) || !oneSource(stderr, reports, *outcomesFlag) {
 		return 2
 	}
 	fromOutcomes := *outcomesFlag != ""
@@ -262,17 +267,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *checkRun != "" {
-		workflow, err := filepath.Abs(*workflowFlag)
-		if err != nil {
-			say(stderr, "%s: cannot be read: %s", *workflowFlag, err)
+		content, workflow, ok := readWorkflow(stderr, *workflowFlag)
+		if !ok {
 			return 2
 		}
-		content, err := os.ReadFile(workflow)
-		if err != nil {
-			say(stderr, "%s: cannot be read: %s", workflow, err)
-			return 2
+		jobs := checkrunjob.ReadJobs(content)
+		*job, err = checkrunjob.JobOf(*checkRun, jobs)
+		if *callerFlag != "" {
+			callerContent, _, ok := readWorkflow(stderr, *callerFlag)
+			if !ok {
+				return 2
+			}
+			*job, err = checkrunjob.JobOfCalled(*checkRun, checkrunjob.ReadCaller(callerContent), jobs)
 		}
-		*job, err = checkrunjob.JobOf(*checkRun, checkrunjob.ReadJobs(content))
 		if err != nil {
 			say(stderr, "%s: the check run %q is a run of no job of this file: %s; so no check of %s at %s is its job's, and no result is written", workflow, *checkRun, err, dir, commit)
 			return 0
@@ -348,17 +355,36 @@ func parse(flags *flag.FlagSet, args []string, stderr io.Writer, required ...str
 	return 2, false
 }
 
+// readWorkflow is the content of the workflow file named by flag, and its absolute path, or false
+// after the line that says it cannot be read.
+func readWorkflow(stderr io.Writer, flag string) ([]byte, string, bool) {
+	path, err := filepath.Abs(flag)
+	if err != nil {
+		say(stderr, "%s: cannot be read: %s", flag, err)
+		return nil, "", false
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		say(stderr, "%s: cannot be read: %s", path, err)
+		return nil, "", false
+	}
+	return content, path, true
+}
+
 // oneJob reports whether the flags name the job one way: --job, or --check-run-name with
-// --workflow. Where they do not, it writes the line that says why and the usage, as parse does for
-// a required flag left out; a run that names neither way reads as one with no --job.
-func oneJob(stderr io.Writer, job, checkRun, workflow string) bool {
+// --workflow, and --caller-workflow only beside them. Where they do not, it writes the line that
+// says why and the usage, as parse does for a required flag left out; a run that names neither
+// way reads as one with no --job.
+func oneJob(stderr io.Writer, job, checkRun, workflow, callerWorkflow string) bool {
 	switch {
-	case job != "" && (checkRun != "" || workflow != ""):
+	case job != "" && (checkRun != "" || workflow != "" || callerWorkflow != ""):
 		say(stderr, "takes --job, or --check-run-name with --workflow, and not both")
-	case job == "" && checkRun == "" && workflow == "":
+	case job == "" && checkRun == "" && workflow == "" && callerWorkflow == "":
 		say(stderr, "--job is required")
 	case checkRun == "" && workflow != "":
 		say(stderr, "--check-run-name is required with --workflow")
+	case checkRun == "" && callerWorkflow != "":
+		say(stderr, "--check-run-name is required with --caller-workflow")
 	case checkRun != "" && workflow == "":
 		say(stderr, "--workflow is required with --check-run-name")
 	default:
