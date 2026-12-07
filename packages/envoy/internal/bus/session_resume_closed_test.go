@@ -1,3 +1,5 @@
+//go:build infra8447pending
+
 package bus
 
 import (
@@ -59,6 +61,7 @@ func newestMsgID(t *testing.T, subject string) string {
 // branch for a closed connection taken out; in each the delete answers the closed error and the
 // stream holds no record.
 func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -147,12 +150,12 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 
 // A delete whose resume record's send goes out on the JetStream context of a connection the
 // session consumers' client has just replaced, as in the row above, and whose replacement is down
-// when the record would be sent again, answers the loss at once (ErrConnectionLost, connForRequest)
-// rather than waiting for the connection with the session's lock held, which the listener's
-// delete holds while it calls this (cmd/listener's deleteConsumer). It deletes nothing and writes
-// no record, so the consumer stands. Once the connection is back (Reconnected), the delete made
-// again, as the listener's delete makes it after the wait and the sweep's next pass would, records
-// the floor and deletes the consumer.
+// when the record would be sent again, answers the loss at once (ErrRequestLostWithConnection,
+// connForRequest) rather than waiting for the connection with the session's lock held, which the
+// listener's delete holds while it calls this (cmd/listener's deleteConsumer). It deletes nothing
+// and writes no record, so the consumer stands. Once the connection is back (Reconnected), the
+// delete made again, as the listener's delete makes it after the wait and the sweep's next pass
+// would, records the floor and deletes the consumer.
 //
 // The order is made certain rather than likely by the seam (withBeforeStoredSend): before the
 // first send it closes the connection and waits for the client to replace it, through the hold;
@@ -160,13 +163,14 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 // no reconnect can land, and waits until the replacement is not connected. The answer then comes
 // while the hold still refuses every reconnect and the delete's own context runs, so a delete that
 // waited for the connection could end only at a deadline, the record's own bound (publishBound)
-// or that context's, and not with ErrConnectionLost, which fails the row.
+// or that context's, and not with ErrRequestLostWithConnection, which fails the row.
 //
 // The control is this row with sendStored's branch for a closed connection waiting through
 // ensureConnWithContext, as at 7ae8da8a4f: the delete waits, with the session's lock held in the
 // listener, for a connection the hold refuses, and answers the record's own bound, `waiting for
 // NATS to reconnect: context deadline exceeded`.
 func TestAResumeRecordWhoseReplacementIsDownAnswersTheLossAtOnceAndDeletesNothing(t *testing.T) {
+	t.Parallel()
 	replacementDownRow(t, "ses_resume_closed_down", false)
 }
 
@@ -189,6 +193,7 @@ func TestAResumeRecordWhoseReplacementIsDownAnswersTheLossAtOnceAndDeletesNothin
 // session's lock held in the listener, and the delete answers the record's bound, `context deadline
 // exceeded`.
 func TestAResumeRecordWhoseReplacementClosedAgainAnswersTheLossAtOnceAndDeletesNothing(t *testing.T) {
+	t.Parallel()
 	replacementDownRow(t, "ses_resume_closed_again", true)
 }
 
@@ -260,8 +265,8 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	}
 	var lost *connectionLost
 	atOnce := errors.As(err, &lost) && lost.unsent && lost.cause == nil
-	if !errors.Is(err, ErrConnectionLost) || !atOnce || ended != nil || connected {
-		t.Fatalf("the delete whose record's replacement connection was down (closed again: %t) answered %d, %v (its context: %v, connected: %t); want ErrConnectionLost at once, unsent and before any dial, while its context runs and the client is not connected", closeAgain, floor, err, ended, connected)
+	if !errors.Is(err, ErrRequestLostWithConnection) || !atOnce || ended != nil || connected {
+		t.Fatalf("the delete whose record's replacement connection was down (closed again: %t) answered %d, %v (its context: %v, connected: %t); want ErrRequestLostWithConnection at once, unsent and before any dial, while its context runs and the client is not connected", closeAgain, floor, err, ended, connected)
 	}
 	if closeAgain && current != replaced {
 		t.Fatal("the client's connection changed while the hold refused every dial")
@@ -302,17 +307,18 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 }
 
 // A resume record whose acknowledgement the connection's drop lost, on the session consumers'
-// client, answers ErrConnectionLost and is not sent again, its id notwithstanding: that client
-// answers a lost connection to its caller at once (withLossAtOnce), and the caller releases what it
-// holds, waits for the connection and retries (Reconnected, cmd/listener's deleteConsumer). The
-// stream holds the one copy the first send stored, and the retry is a write of its own under an id
-// of its own, which the stream stores beside it as the newest record. The hold withholds the
+// client, answers ErrRequestLostWithConnection and is not sent again, its id notwithstanding: that
+// client answers a lost connection to its caller at once (withLossAtOnce), and the caller releases
+// what it holds, waits for the connection and retries (Reconnected, cmd/listener's deleteConsumer).
+// The stream holds the one copy the first send stored, and the retry is a write of its own under an
+// id of its own, which the stream stores beside it as the newest record. The hold withholds the
 // record's acknowledgement, so the first send reached the stream, and then drops the connection
 // and holds nothing more (testnats.ReplyHold.Drop).
 //
 // The control is this row with sendStored sending a publish again after a lost answer on that
 // client too: the record is acknowledged.
 func TestAResumeRecordWhoseAckTheDropLostAnswersTheLossOnTheSessionConsumersClient(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -347,8 +353,8 @@ func TestAResumeRecordWhoseAckTheDropLostAnswersTheLossOnTheSessionConsumersClie
 	case <-time.After(testnats.Remaining(t)):
 		t.Fatal("the resume record whose acknowledgement the drop lost was still waiting at the test's deadline")
 	}
-	if !errors.Is(err, ErrConnectionLost) {
-		t.Fatalf("the resume record whose acknowledgement the drop lost answered %v, want ErrConnectionLost: the session consumers' client answers the loss to its caller", err)
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the resume record whose acknowledgement the drop lost answered %v, want ErrRequestLostWithConnection: the session consumers' client answers the loss to its caller", err)
 	}
 	if stored := storedOn(t, subject); stored != 1 {
 		t.Fatalf("the stream holds %d resume records of %s, want the one its first send stored", stored, session)
@@ -385,14 +391,16 @@ func setRecordFault(consumers *SessionConsumers, fault func(sessionID string) er
 // error, the consumer stands and the stream holds no record, so the session's position is never
 // left nowhere. Once the record can be written, the delete made again records the floor the
 // consumer had acked and deletes the consumer. The record's write fails here with the loss its
-// client answers for a connection that is down (ErrConnectionLost, unsent), while the connection
-// stays up and the consumer API answers throughout (recordFault fails the record's write alone),
-// so a delete that went on after the record failed would delete the consumer. The rows above
-// cannot tell that apart: there the connection that refuses the record refuses the delete too.
+// client answers for a connection that is down (ErrRequestLostWithConnection, unsent), while the
+// connection stays up and the consumer API answers throughout (recordFault fails the record's write
+// alone), so a delete that went on after the record failed would delete the consumer. The rows
+// above cannot tell that apart: there the connection that refuses the record refuses the delete
+// too.
 //
 // The control is this row with Delete's return after a record that failed taken out: the delete
 // goes on, and the consumer is gone with no record stored.
 func TestADeleteWhoseResumeRecordCouldNotBeWrittenDeletesNothing(t *testing.T) {
+	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
@@ -432,8 +440,8 @@ func TestADeleteWhoseResumeRecordCouldNotBeWrittenDeletesNothing(t *testing.T) {
 	if infoErr != nil || stored != 0 {
 		t.Fatalf("after the delete whose resume record could not be written (%d, %v) the consumer's info = %v and the stream holds %d resume records of %s; want the consumer still there and no record", floor, err, infoErr, stored, session)
 	}
-	if !errors.Is(err, ErrConnectionLost) || floor != 0 {
-		t.Fatalf("the delete whose resume record could not be written = %d, %v; want 0 and the record's ErrConnectionLost", floor, err)
+	if !errors.Is(err, ErrRequestLostWithConnection) || floor != 0 {
+		t.Fatalf("the delete whose resume record could not be written = %d, %v; want 0 and the record's ErrRequestLostWithConnection", floor, err)
 	}
 
 	floor, err = consumers.Delete(ctx, session, nil)

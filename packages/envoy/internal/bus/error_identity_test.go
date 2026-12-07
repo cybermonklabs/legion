@@ -13,26 +13,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// closedNotLost reports whether err is nats.ErrConnectionClosed and not ErrConnectionLost.
+// closedNotLost reports whether err is nats.ErrConnectionClosed and not ErrRequestLostWithConnection.
 func closedNotLost(err error) bool {
-	return errors.Is(err, nats.ErrConnectionClosed) && !errors.Is(err, ErrConnectionLost)
+	return errors.Is(err, nats.ErrConnectionClosed) && !errors.Is(err, ErrRequestLostWithConnection)
 }
 
 // A request a client's stop cut off, and one made on a client already stopped, answer
 // nats.ErrConnectionClosed, which their callers read as lasting: cistore's write retry gives up on
-// it at once (kvErrorLasts), and sendStored takes its closed branch. ErrConnectionLost is a running
-// client's, whose caller waits for a reconnect, which a stopped client never makes; a running
-// client's loss still answers it (TestARequestWhoseReplyTheDropLostFailsAtTheDrop).
+// it at once (kvErrorLasts), and sendStored takes its closed branch. ErrRequestLostWithConnection is
+// a running client's, whose caller waits for a reconnect, which a stopped client never makes; a
+// running client's loss still answers it (TestARequestWhoseReplyTheDropLostFailsAtTheDrop).
 //
-// The control is the same row at 2b8a5d7cbb: every request answered ErrConnectionLost, so a CI
-// record write on a stopped client spent its whole budget retrying.
+// The control is the same row at 2b8a5d7cbb: every request answered ErrRequestLostWithConnection,
+// so a CI record write on a stopped client spent its whole budget retrying.
 func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
+	t.Parallel()
 	client, hold := heldClient(t)
 	kv := lostReplyBucket(t, client)
 	held := hold.Hold("$JS.API.DIRECT.GET.KV_envoy_lost_reply")
 	answered := make(chan error, 1)
 	go func() {
-		_, err := kv.Get(t.Context(), "key")
+		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 		answered <- err
 	}()
 	select {
@@ -44,16 +45,16 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 	select {
 	case err := <-answered:
 		if !closedNotLost(err) {
-			t.Fatalf("the read the client's stop cut off answered %v, want nats.ErrConnectionClosed and not ErrConnectionLost", err)
+			t.Fatalf("the read the client's stop cut off answered %v, want nats.ErrConnectionClosed and not ErrRequestLostWithConnection", err)
 		}
 	case <-time.After(testnats.Remaining(t)):
 		t.Fatal("the read the client's stop cut off was still waiting at the test's deadline")
 	}
-	if _, err := kv.Get(t.Context(), "key"); !closedNotLost(err) {
-		t.Fatalf("a KV read on the stopped client answered %v, want nats.ErrConnectionClosed and not ErrConnectionLost", err)
+	if _, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") }); !closedNotLost(err) {
+		t.Fatalf("a KV read on the stopped client answered %v, want nats.ErrConnectionClosed and not ErrRequestLostWithConnection", err)
 	}
 	if _, err := client.JS().StreamInfo(Stream); !closedNotLost(err) {
-		t.Fatalf("a JetStream call on the stopped client answered %v, want nats.ErrConnectionClosed and not ErrConnectionLost", err)
+		t.Fatalf("a JetStream call on the stopped client answered %v, want nats.ErrConnectionClosed and not ErrRequestLostWithConnection", err)
 	}
 }
 
@@ -61,19 +62,19 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 // again on the new connection only when a second send answers its caller what the first would have
 // and the stream stores it once (sendStored). A publish under a Nats-Msg-Id whose caller reads the
 // duplicate verdict (PublishStoredAck) and a cursor write under an expected last sequence
-// (PublishCursorAt) answer ErrConnectionLost and are not sent again, so the stream holds the one
-// copy the first send stored; their callers read the state again (the cursor,
+// (PublishCursorAt) answer ErrRequestLostWithConnection and are not sent again, so the stream holds
+// the one copy the first send stored; their callers read the state again (the cursor,
 // roleKeepLaneCursor.confirm) or answer the loss. A publish under a Nats-Msg-Id whose caller reads
 // no verdict (PublishStoredAs, a raw write under one and no precondition, as the session resume
 // record is written, and PublishWithin of an envelope under a key its caller chose, whose id is its
 // event id: envelopeMsgID) is sent again and acknowledged, the stream still holding one copy. A
 // write with no message id - a raw write with none and no precondition, a PublishStoredAs given
-// none, and an envelope with no event id under a key its caller chose - answers ErrConnectionLost
-// and is not sent again, since a second send would be a second copy. Each is sent again within the
-// publish's own bound, publishBound (5 s, publishJetStreamOn and publishStoredRaw cap the row's
-// longer context to it). The hold drops the connection and lets it reconnect
-// (testnats.ReplyHold.Drop), so a write sent again would be: a cut would end the publish's bound
-// first.
+// none, and an envelope with no event id under a key its caller chose - answers
+// ErrRequestLostWithConnection and is not sent again, since a second send would be a second copy.
+// Each is sent again within the publish's own bound, publishBound (5 s, publishJetStreamOn and
+// publishStoredRaw cap the row's longer context to it). The hold drops the connection and lets it
+// reconnect (testnats.ReplyHold.Drop), so a write sent again would be: a cut would end the
+// publish's bound first.
 //
 // The controls: the same rows at 7a49d38c1c, which sent every such write again: the message-id
 // write whose caller reads the verdict answered the stream's acknowledgement as a duplicate of its
@@ -81,14 +82,15 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 // because the first had landed; the no-id rows with sendStored sending a write with no id again,
 // each of which stores a second copy; and the event-id row with envelopeMsgID giving it none, and
 // the raw row under a message id with publishStoredRaw passing sendStored none, each of which
-// sendStored then sends once, so it answers ErrConnectionLost and the stream holds the one copy
-// its first send stored.
+// sendStored then sends once, so it answers ErrRequestLostWithConnection and the stream holds the
+// one copy its first send stored.
 func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAlike(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, subject string
 		send          func(context.Context, *Client, string) error
-		// lost says the write is sent once and answers ErrConnectionLost; otherwise it is sent
-		// again and acknowledged.
+		// lost says the write is sent once and answers ErrRequestLostWithConnection; otherwise it
+		// is sent again and acknowledged.
 		lost   bool
 		stored uint64
 	}{
@@ -109,11 +111,11 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			return err
 		}, true, 1},
 		{"a raw write under a message id and no precondition", SessionResumeSubject("ses_lost_raw_id"), func(ctx context.Context, c *Client, subject string) error {
-			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), "lost-raw-id", nil)
+			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), nats.MsgId("lost-raw-id"))
 			return err
 		}, false, 1},
 		{"a raw write with no message id and no precondition", SessionResumeSubject("ses_lost_raw"), func(ctx context.Context, c *Client, subject string) error {
-			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), "", nil)
+			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), nil)
 			return err
 		}, true, 1},
 		{"a publish given no message id whose caller reads no verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_no_id"), func(ctx context.Context, c *Client, subject string) error {
@@ -150,8 +152,8 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 				t.Fatal("the write whose acknowledgement the drop lost was still waiting at the test's deadline")
 			}
 			switch {
-			case row.lost && !errors.Is(err, ErrConnectionLost):
-				t.Fatalf("the write answered %v %s after the drop, want ErrConnectionLost: it is sent once, so a nil answer is a second send", err, time.Since(dropped))
+			case row.lost && !errors.Is(err, ErrRequestLostWithConnection):
+				t.Fatalf("the write answered %v %s after the drop, want ErrRequestLostWithConnection: it is sent once, so a nil answer is a second send", err, time.Since(dropped))
 			case !row.lost && err != nil:
 				t.Fatalf("the write answered %v %s after the drop, want it sent again and acknowledged", err, time.Since(dropped))
 			}

@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// heldListener is a listener's /v1 routes and session consumers on a server of their own, with
-// every NATS connection of the listener through a hold (testnats.ReplyHold), the server's own URL
-// for the stand-ins and reads a test makes beside it, and the listener's own client, whose
+// heldReplyListener is a listener's /v1 routes and session consumers on a server of their own,
+// with every NATS connection of the listener through a hold (testnats.ReplyHold), the server's own
+// URL for the stand-ins and reads a test makes beside it, and the listener's own client, whose
 // connection the registry's and the session store's reads go through.
-func heldListener(t *testing.T) (*sessionConsumerRig, *testnats.ReplyHold, string, *bus.Client) {
+func heldReplyListener(t *testing.T) (*sessionConsumerRig, *testnats.ReplyHold, string, *bus.Client) {
 	t.Helper()
 	url := testnats.URL(t)
 	hold := testnats.StartReplyHold(t, url)
@@ -53,13 +53,14 @@ func heldListener(t *testing.T) (*sessionConsumerRig, *testnats.ReplyHold, strin
 // and the disconnect callback both taken out, the row still passes at the next probe, about 2 s
 // after the drop. The bus rows in internal/bus/lost_reply_test.go, whose bare client makes no other
 // request, decide the drop's own report; this row decides the listener's side: the restart's read
-// is bound, answers relayLost and gives the lock up.
+// is bound, answers relayReconnected and gives the lock up.
 //
 // The control is the same row at main a97cd59397 (and 44a1f1fb97): the restart holds the lock
 // until its read's deadline, sessionConsumerCallTimeout (5 s), fires, and logs that read as one
 // it could not make.
 func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts(t *testing.T) {
-	rig, hold, url, client := heldListener(t)
+	t.Parallel()
+	rig, hold, url, client := heldReplyListener(t)
 	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -135,10 +136,11 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 		t.Fatalf("store a message for the session: %v", err)
 	}
 	frame := standIn.collect(t, 1, testnats.Remaining(t))[0]
+	collected := time.Now()
 	if frame.item.EventID != item.EventID {
 		t.Fatalf("the relay delivered %s, want the message stored after the drop, %s", frame.item.EventID, item.EventID)
 	}
-	t.Logf("the relay delivered the message stored after the drop %s after the drop", frame.arrived.Sub(dropped))
+	t.Logf("the relay delivered the message stored after the drop by %s after the drop", collected.Sub(dropped))
 }
 
 // A registration confirms its session's consumer once it has written the session's entry
@@ -151,7 +153,8 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 // its budget, sessionConsumerCallTimeout (5 s), fails, and repairs nothing, so the registration
 // answers with the session holding no consumer.
 func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnection(t *testing.T) {
-	rig, hold, url, _ := heldListener(t)
+	t.Parallel()
+	rig, hold, url, _ := heldReplyListener(t)
 	const sessionID = "ses_lost_confirm"
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
@@ -234,6 +237,7 @@ const refusalWindow = 4 * time.Second
 // in every run measured, at 5-minute loads of 500 to 950 on a 288-CPU box, so the bound stands ten
 // times over the slowest. Every other wait of the row is bounded by the test's deadline alone.
 func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t *testing.T) {
+	// Not parallel: the first registration must answer 200 within 2.5 s of the admit.
 	url := testnats.URL(t)
 	proxy := testnats.StartProxy(t, url)
 	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))

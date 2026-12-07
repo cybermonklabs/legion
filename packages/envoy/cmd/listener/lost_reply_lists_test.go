@@ -13,12 +13,13 @@ import (
 
 // The two callers of the session consumer list hold nothing while they list, the sweep's pass and
 // the relays' list at gaining the durable binding. The session consumers' client answers a request
-// whose connection is down with bus.ErrConnectionLost at once, so each makes its list again once
-// the connection is back, inside the list's own budget (bus.Reconnected). The rows below drop the
-// connection while a list waits for its reply (testnats.ReplyHold); the list it makes again on the
-// new connection is the one the caller then uses. Every wait of the rows is bounded by the test's
-// deadline alone (testnats.Remaining); the list's own budget, sessionConsumerCallTimeout (5 s),
-// bounds the code's wait for the reconnect, which nats.go makes at its next attempt, one second on.
+// whose connection is down with bus.ErrRequestLostWithConnection at once, so each makes its list
+// again once the connection is back, inside the list's own budget (bus.Reconnected). The rows below
+// drop the connection while a list waits for its reply (testnats.ReplyHold); the list it makes again
+// on the new connection is the one the caller then uses. Every wait of the rows is bounded by the
+// test's deadline alone (testnats.Remaining); the list's own budget, sessionConsumerCallTimeout
+// (5 s), bounds the code's wait for the reconnect, which nats.go makes at its next attempt, one
+// second on.
 //
 // The control of both rows is bd213550c0, whose callers did not list again: the sweep's pass
 // logged the list as one it could not make and deleted nothing, and the relays' list came back
@@ -48,6 +49,7 @@ func awaitHeldList(t *testing.T, held *testnats.HeldReplies) {
 // and deletes the consumer of a session that ended without deregistering, as a pass whose list
 // answered does (TestTheSweepDeletesTheConsumerOfASessionThatEndedWithoutDeregistering).
 func TestASweepWhoseListTheDropCutOffListsAgainOnTheNewConnection(t *testing.T) {
+	t.Parallel()
 	url := testnats.URL(t)
 	hold := testnats.StartReplyHold(t, url)
 	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1))
@@ -94,7 +96,8 @@ func TestASweepWhoseListTheDropCutOffListsAgainOnTheNewConnection(t *testing.T) 
 // and pulls it, rather than restarting it at the ack floor (RestartAtFloor), which deletes the
 // consumer and creates it again. The row sees that through the consumer's creation time.
 func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing.T) {
-	rig, hold, url, client := heldListener(t)
+	t.Parallel()
+	rig, hold, url, client := heldReplyListener(t)
 	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -123,7 +126,7 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 	go func() {
 		listed := relays.listConsumers()
 		if info := listed[sessionID]; info != nil {
-			listedRun = &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan struct{}, 1), listed: info, listedAt: listedAt}
+			listedRun = &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1), listed: info, listedAt: listedAt}
 		}
 		answered <- len(listed)
 	}()
@@ -140,8 +143,8 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 
 	// The restart reads the session's interest row through the listener's own client, which
 	// reconnects on its own one-second wait, apart from the session consumers' client the list
-	// went through. The relay loop would wait for it (relayLost); this row makes one restart, so
-	// it waits for that client first, up to the test's deadline.
+	// went through. The relay loop would wait for it (relayReconnected); this row makes one restart,
+	// so it waits for that client first, up to the test's deadline.
 	for !client.Connected() && testnats.Remaining(t) > 0 {
 		time.Sleep(10 * time.Millisecond)
 	}

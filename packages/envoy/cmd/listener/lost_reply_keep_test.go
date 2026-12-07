@@ -17,12 +17,12 @@ import (
 
 // A keep whose acknowledgement the connection's drop lost, the copy itself stored, answers that
 // copy as kept (storeKeptRoleCopy): the bus sends the keep's publish once and answers
-// bus.ErrConnectionLost (PublishStoredAck), the keep publishes again under the same id once the
-// connection is back, and the stream's duplicate answer names the copy the first send stored,
-// which the keep reads back as its own (heldKeptRoleCopy). So the stream holds one copy, and the
-// keep reports it kept, as the publish route's 202 and the role lane's count then say. The hold
-// drops the connection and lets it reconnect (testnats.ReplyHold.Drop), so a publish sent again
-// would be. The keep runs under the test's own deadline, not the 2 s roleKeepPublishWindow
+// bus.ErrRequestLostWithConnection (PublishStoredAck), the keep publishes again under the same id
+// once the connection is back, and the stream's duplicate answer names the copy the first send
+// stored, which the keep reads back as its own (heldKeptRoleCopy). So the stream holds one copy,
+// and the keep reports it kept, as the publish route's 202 and the role lane's count then say. The
+// hold drops the connection and lets it reconnect (testnats.ReplyHold.Drop), so a publish sent
+// again would be. The keep runs under the test's own deadline, not the 2 s roleKeepPublishWindow
 // keepRoleMessage gives it, so the order of events decides the row, not how soon the box
 // reconnects.
 //
@@ -30,6 +30,7 @@ import (
 // the stream held the copy, so the publish route answered 404 and the sender's fallback ran for a
 // message the role's next holder is handed.
 func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
+	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1))
 	if err != nil {
@@ -67,8 +68,8 @@ func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
 		t.Fatal("the keep whose acknowledgement the drop lost was still waiting at the test's deadline")
 	}
 	if got.err != nil {
-		t.Fatalf("the keep answered %v %s after the drop (ErrConnectionLost: %t), want the stored copy answered as kept",
-			got.err, time.Since(dropped), errors.Is(got.err, bus.ErrConnectionLost))
+		t.Fatalf("the keep answered %v %s after the drop (ErrRequestLostWithConnection: %t), want the stored copy answered as kept",
+			got.err, time.Since(dropped), errors.Is(got.err, bus.ErrRequestLostWithConnection))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t))
 	defer cancel()

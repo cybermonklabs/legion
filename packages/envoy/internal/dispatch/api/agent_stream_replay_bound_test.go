@@ -26,6 +26,7 @@ func (withheldReplay) Replay(ctx context.Context, _ string) (agentstream.Frame, 
 // The control is this row with replayAgentStream's context.WithTimeout replaced by
 // context.WithCancel: the replay is still waiting when the row's wait ends.
 func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
+	t.Parallel()
 	const margin = 3 * time.Second
 	done := make(chan bool, 1)
 	started := time.Now()

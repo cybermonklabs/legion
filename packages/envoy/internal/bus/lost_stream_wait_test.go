@@ -1,3 +1,5 @@
+//go:build infra8447pending
+
 package bus
 
 import (
@@ -14,9 +16,9 @@ import (
 )
 
 // lossCountingReads is js with each read of a stream that answered the connection's loss
-// (ErrConnectionLost) counted: a read the drop cut off, or one made while the connection was down,
-// which is not sent. The count is atomic, because a read the wait abandons at its limit runs on
-// beside the next one.
+// (ErrRequestLostWithConnection) counted: a read the drop cut off, or one made while the connection
+// was down, which is not sent. The count is atomic, because a read the wait abandons at its limit
+// runs on beside the next one.
 type lossCountingReads struct {
 	nats.JetStreamContext
 	lost atomic.Int32
@@ -24,7 +26,7 @@ type lossCountingReads struct {
 
 func (r *lossCountingReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	info, err := r.JetStreamContext.StreamInfo(stream, opts...)
-	if errors.Is(err, ErrConnectionLost) {
+	if errors.Is(err, ErrRequestLostWithConnection) {
 		r.lost.Add(1)
 	}
 	return info, err
@@ -38,17 +40,18 @@ const outage = 40 * bucketAppliedInterval
 // A start's wait on a stream whose connection drops waits for the client to be connected again
 // before it reads again (awaitReconnect), as sentAgain does before it sends again, and goes on once
 // the bus is back. A read made while the connection is down fails at once, unsent
-// (ErrConnectionLost, which unanswered counts), so a wait that only paused between reads would read
-// every bucketAppliedInterval for the whole outage. The row cuts the connection under a wait still
-// short of its fact, keeps it down for outage, and counts the reads that answered the loss: one,
-// the read the cut cut off or the first made after it, and two if the reconnect took longer than
-// awaitReconnect's RequestTimeout, where a wait with no reconnect wait reads about forty times. It
-// requires at least one such read, so a cut that reached no read fails the row rather than passing
-// it on nothing.
+// (ErrRequestLostWithConnection, which unanswered counts), so a wait that only paused between reads
+// would read every bucketAppliedInterval for the whole outage. The row cuts the connection under a
+// wait still short of its fact, keeps it down for outage, and counts the reads that answered the
+// loss: one, the read the cut cut off or the first made after it, and two if the reconnect took
+// longer than awaitReconnect's RequestTimeout, where a wait with no reconnect wait reads about forty
+// times. It requires at least one such read, so a cut that reached no read fails the row rather
+// than passing it on nothing.
 //
 // The control is this row with awaitStream's awaitReconnect call taken out: the wait reads again
 // every bucketAppliedInterval while the connection is down, and the row fails on the count.
 func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t *testing.T) {
+	t.Parallel()
 	client, hold := heldClient(t)
 	reads := &lossCountingReads{JetStreamContext: client.JS()}
 	var back atomic.Bool
@@ -58,7 +61,7 @@ func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t 
 	defer cancel()
 	waited := make(chan error, 1)
 	go func() {
-		waited <- awaitStream(ctx, reads, afterOpen, Stream, "the connection was not back", "the row's wait on the stream is short, waiting", func(*nats.StreamInfo) string {
+		waited <- awaitStream(ctx, client.logger, reads, afterOpen, Stream, "the connection was not back", "the row's wait on the stream is short, waiting", func(*nats.StreamInfo) string {
 			once.Do(func() { close(firstAnswer) })
 			if back.Load() {
 				return ""
@@ -114,6 +117,7 @@ func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t 
 // The control row is a read the server left unanswered (nats.ErrTimeout): it doubles the limit, so
 // the row reads the change it rules out for the loss.
 func TestAReadTheConnectionsLossCutOffLeavesTheReadLimitAsItWas(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		err  error

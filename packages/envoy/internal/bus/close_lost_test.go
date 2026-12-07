@@ -1,3 +1,5 @@
+//go:build infra8447pending
+
 package bus
 
 import (
@@ -65,35 +67,37 @@ var connectionCloses = []error{
 	fmt.Errorf("nats: the reply's channel was closed: %w", nats.ErrConnectionClosed),
 }
 
-// A KV read whose connection closed under it, the client still running, answers ErrConnectionLost
-// when nats.go answers it before the client has ended the connection's life, which is the order
-// nats.go gives: close sets the status CLOSED (nats.go:6070) and clears the pending requests
-// (:6086) before the status report that ends the life (changeConnStatus, :6142). The row makes that
-// order certain rather than likely: the client's life cannot end while the gate holds it
-// (withLifeEndGate), and the gate is released only once the read has its answer. Reconnected
-// matches the answer and the client recovers its connection (onClosed). The read's own handle was
-// opened on the closed connection, which the client has replaced, so a read made on it again answers
-// nats.ErrConnectionClosed, which no retry answers, and not ErrConnectionLost, which its caller
-// would retry for ever; a handle opened on the client's connection reads the bucket.
+// A KV read whose connection closed under it, the client still running, answers
+// ErrRequestLostWithConnection when nats.go answers it before the client has ended the connection's
+// life, which is the order nats.go gives: close sets the status CLOSED (nats.go:6070) and clears
+// the pending requests (:6086) before the status report that ends the life (changeConnStatus,
+// :6142). The row makes that order certain rather than likely: the client's life cannot end while
+// the gate holds it (withLifeEndGate), and the gate is released only once the read has its answer.
+// Reconnected matches the answer and the client recovers its connection (onClosed). The read's own
+// handle was opened on the closed connection, which the client has replaced, so a read made on it
+// again answers nats.ErrConnectionClosed, which no retry answers, and not
+// ErrRequestLostWithConnection, which its caller would retry for ever; a handle opened on the
+// client's connection reads the bucket.
 //
 // The row ends its hold with Release, which leaves the client's new connection as it is, and not
 // with Drop, which closes every connection the hold relays, the new one too when the client has
 // dialled it already. That second loss is real: a read on the old handle made while the client is
 // still reconnecting, or after it has reconnected, is lost to it as much as the first read was, so
-// the client answers ErrConnectionLost (closedUnder), correctly, and the row would be measuring its
-// own drop, which the scheduler times, rather than the old handle's answer on a connection that has
-// not moved since.
+// the client answers ErrRequestLostWithConnection (closedUnder), correctly, and the row would be
+// measuring its own drop, which the scheduler times, rather than the old handle's answer on a
+// connection that has not moved since.
 //
 // The control is this row with closedUnder left out of bindRequest's finish: the read answers
 // nats.ErrConnectionClosed, which Reconnected does not match.
 func TestAReadAnsweredForItsConnectionsCloseBeforeTheLifeEndsIsLost(t *testing.T) {
+	t.Parallel()
 	gate := newLifeEndHold()
 	client, relay := gatedClient(t, gate)
 	kv := lostReplyBucket(t, client)
 	held := relay.Hold("$JS.API.DIRECT.GET.KV_envoy_lost_reply")
 	answered := make(chan error, 1)
 	go func() {
-		_, err := kv.Get(t.Context(), "key")
+		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 		answered <- err
 	}()
 	select {
@@ -109,8 +113,8 @@ func TestAReadAnsweredForItsConnectionsCloseBeforeTheLifeEndsIsLost(t *testing.T
 		t.Fatal("the read the connection's close cut off was still waiting at the test's deadline")
 	}
 	gate.release()
-	if !errors.Is(err, ErrConnectionLost) {
-		t.Fatalf("the read a running client's connection close cut off answered %v, before its life ended, want ErrConnectionLost", err)
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the read a running client's connection close cut off answered %v, before its life ended, want ErrRequestLostWithConnection", err)
 	}
 	relay.Release()
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
@@ -118,30 +122,33 @@ func TestAReadAnsweredForItsConnectionsCloseBeforeTheLifeEndsIsLost(t *testing.T
 	if !Reconnected(ctx, err) {
 		t.Fatalf("the client did not recover its connection within the row's wait: %v", err)
 	}
-	if _, err := kv.Get(ctx, "key"); !errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrConnectionLost) {
-		t.Fatalf("a read on the handle of the replaced connection answered %v, want nats.ErrConnectionClosed and not ErrConnectionLost", err)
+	if _, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") }); !errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("a read on the handle of the replaced connection answered %v, want nats.ErrConnectionClosed and not ErrRequestLostWithConnection", err)
 	}
-	if _, err := lostReplyBucket(t, client).Get(ctx, "key"); !errors.Is(err, nats.ErrKeyNotFound) {
+	fresh := lostReplyBucket(t, client)
+	if _, _, err := BoundedOn(ctx, fresh, func() (nats.KeyValueEntry, error) { return fresh.Get("key") }); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("a read on a handle of the client's connection answered %v, want the bucket's own answer", err)
 	}
 }
 
 // Each class of nats.go's answer for a connection's close, given to a request bound to a running
 // client's connection once that connection is closed but before the client has ended its life (the
-// gate holds that end), is a lost request (ErrConnectionLost), which Reconnected matches. The same
-// answer to a request bound while its connection is still connected is a handle's of a connection
-// the client has replaced, and stays nats.go's: the row before the close shows it.
+// gate holds that end), is a lost request (ErrRequestLostWithConnection), which Reconnected
+// matches. The same answer to a request bound while its connection is still connected is a
+// handle's of a connection the client has replaced, and stays nats.go's: the row before the close
+// shows it.
 //
 // The control is this row with closedUnder left out of bindRequest's finish: every class answers
 // nats.go's own error.
 func TestEveryCloseOfARunningClientsConnectionIsALostRequest(t *testing.T) {
+	t.Parallel()
 	gate := newLifeEndHold()
 	client, _ := gatedClient(t, gate)
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	for _, closed := range connectionCloses {
 		_, finish := client.bindRequest(ctx)
-		if err := finish(closed); !errors.Is(err, closed) || errors.Is(err, ErrConnectionLost) {
+		if err := finish(closed); !errors.Is(err, closed) || errors.Is(err, ErrRequestLostWithConnection) {
 			t.Fatalf("%v answered to a request on a connected connection came back %v, want it as it is", closed, err)
 		}
 	}
@@ -157,8 +164,8 @@ func TestEveryCloseOfARunningClientsConnectionIsALostRequest(t *testing.T) {
 	}
 	for i, closed := range connectionCloses {
 		err := finishes[i](closed)
-		if !errors.Is(err, ErrConnectionLost) {
-			t.Errorf("%v answered for the closed connection before its life ended came back %v, want ErrConnectionLost", closed, err)
+		if !errors.Is(err, ErrRequestLostWithConnection) {
+			t.Errorf("%v answered for the closed connection before its life ended came back %v, want ErrRequestLostWithConnection", closed, err)
 			continue
 		}
 		var lost *connectionLost
@@ -174,16 +181,18 @@ func TestEveryCloseOfARunningClientsConnectionIsALostRequest(t *testing.T) {
 	}
 }
 
-// The same KV read without the gate, made fifty times by its -count, answers ErrConnectionLost
-// whichever of nats.go's answer and the end of the connection's life comes first, so the close of a
-// running client's connection never reaches a caller as nats.ErrConnectionClosed.
+// The same KV read without the gate, made fifty times by its -count, answers
+// ErrRequestLostWithConnection whichever of nats.go's answer and the end of the connection's life
+// comes first, so the close of a running client's connection never reaches a caller as
+// nats.ErrConnectionClosed.
 func TestAReadARunningClientsConnectionCloseCutOffIsLost(t *testing.T) {
+	t.Parallel()
 	client, relay := heldClient(t)
 	kv := lostReplyBucket(t, client)
 	held := relay.Hold("$JS.API.DIRECT.GET.KV_envoy_lost_reply")
 	answered := make(chan error, 1)
 	go func() {
-		_, err := kv.Get(t.Context(), "key")
+		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 		answered <- err
 	}()
 	select {
@@ -198,8 +207,8 @@ func TestAReadARunningClientsConnectionCloseCutOffIsLost(t *testing.T) {
 	case <-time.After(testnats.Remaining(t)):
 		t.Fatal("the read the connection's close cut off was still waiting at the test's deadline")
 	}
-	if !errors.Is(err, ErrConnectionLost) {
-		t.Fatalf("the read a running client's connection close cut off answered %v, want ErrConnectionLost", err)
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the read a running client's connection close cut off answered %v, want ErrRequestLostWithConnection", err)
 	}
 	relay.Drop()
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))

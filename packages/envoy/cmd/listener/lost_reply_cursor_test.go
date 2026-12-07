@@ -14,16 +14,17 @@ import (
 
 // A kept-lane walk's last cursor write, whose acknowledgement the connection's drop lost while the
 // write itself was stored, is read back as landed (roleKeepLaneCursor.confirm): the write is sent
-// once and answers bus.ErrConnectionLost (bus's sendStored), and confirm reads the cursor and finds
-// its own write. So the walk reports the copy it forwarded or sent the dead letter of, with its
-// count, its dedupe record and its line, and goes on from the sequence the write was stored at.
-// The hold drops the connection and lets it reconnect (testnats.ReplyHold.Drop), so a write sent
-// again would be.
+// once and answers bus.ErrRequestLostWithConnection (bus's sendStored), and confirm reads the
+// cursor and finds its own write. So the walk reports the copy it forwarded or sent the dead letter
+// of, with its count, its dedupe record and its line, and goes on from the sequence the write was
+// stored at. The hold drops the connection and lets it reconnect (testnats.ReplyHold.Drop), so a
+// write sent again would be.
 //
 // The control is the same row at 7a49d38c1c, whose publish sent the write again on the new
 // connection: the stream refused the second send because the first had landed, the write came back
 // wrapping bus.ErrCursorMoved, and confirm reported it not landed without reading the cursor.
 func TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded(t *testing.T) {
+	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1))
 	if err != nil {
@@ -40,8 +41,8 @@ func TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded(t *testing.T)
 
 	held := hold.Hold(lane.subject)
 	type answer struct {
-		confirmed cursorWrite
-		err       error
+		landed bool
+		err    error
 	}
 	answered := make(chan answer, 1)
 	go func() {
@@ -63,9 +64,9 @@ func TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded(t *testing.T)
 	case <-time.After(testnats.Remaining(t)):
 		t.Fatal("the cursor write whose acknowledgement the drop lost was still waiting at the test's deadline")
 	}
-	if got.confirmed != cursorWriteLanded || got.err != nil {
-		t.Fatalf("confirm answered %d with %v %s after the drop (ErrCursorMoved: %t), want the write read back as landed with no error",
-			got.confirmed, got.err, time.Since(dropped), errors.Is(got.err, bus.ErrCursorMoved))
+	if !got.landed || got.err != nil {
+		t.Fatalf("confirm answered landed %t with %v %s after the drop (ErrCursorMoved: %t), want the write read back as landed with no error",
+			got.landed, got.err, time.Since(dropped), errors.Is(got.err, bus.ErrCursorMoved))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t))
 	defer cancel()

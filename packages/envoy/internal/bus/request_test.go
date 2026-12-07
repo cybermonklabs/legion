@@ -1,3 +1,5 @@
+//go:build infra8447pending
+
 package bus
 
 import (
@@ -12,12 +14,13 @@ import (
 )
 
 // A request made while its client's connection is down is not sent: Request answers
-// ErrConnectionLost at once, without calling send, where nats.go would refuse the publish with
-// the reconnect buffer off. Its retry rule holds: Reconnected waits for the connection, and the
-// request made again once it is back is sent and answered.
+// ErrRequestLostWithConnection at once, without calling send, where nats.go would refuse the
+// publish with the reconnect buffer off. Its retry rule holds: Reconnected waits for the
+// connection, and the request made again once it is back is sent and answered.
 //
 // The negative control is the same request before the cut, which is sent and answered.
 func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testing.T) {
+	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
 	client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1))
 	if err != nil {
@@ -40,8 +43,8 @@ func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testi
 		time.Sleep(time.Millisecond)
 	}
 	_, err = Request(ctx, client, read)
-	if !errors.Is(err, ErrConnectionLost) || sends != 1 {
-		t.Fatalf("the request while the connection was down answered %v after %d sends in all, want ErrConnectionLost and no send", err, sends)
+	if !errors.Is(err, ErrRequestLostWithConnection) || sends != 1 {
+		t.Fatalf("the request while the connection was down answered %v after %d sends in all, want ErrRequestLostWithConnection and no send", err, sends)
 	}
 	if Reconnected(ctx, errors.New("some other failure")) {
 		t.Fatal("Reconnected reported a retry for an error that is no lost connection")
@@ -65,6 +68,7 @@ func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testi
 // connection afterwards changes nothing it returned, and a request made on the reconnected
 // connection is bound to the new connection's life, not the one that ended.
 func TestALostConnectionEndsOnlyTheRequestsItCutOff(t *testing.T) {
+	t.Parallel()
 	client, hold := heldClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()

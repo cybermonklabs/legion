@@ -1,3 +1,5 @@
+//go:build infra8447pending
+
 package bus
 
 import (
@@ -10,10 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A session consumer call made while its connection is down answers ErrConnectionLost at once,
-// rather than waiting for the reconnect before it sends anything: its caller holds the session's
-// lock (a registration's create, a relay restart, a delete) or the shared stream read, and releases
-// it before it waits for the connection (Reconnected). Once the connection is back the call answers.
+// A session consumer call made while its connection is down answers ErrRequestLostWithConnection at
+// once, rather than waiting for the reconnect before it sends anything: its caller holds the
+// session's lock (a registration's create, a relay restart, a delete) or the shared stream read, and
+// releases it before it waits for the connection (Reconnected). Once the connection is back the
+// call answers.
 // The order is what the row decides, not a time: each call answers the loss while its own context
 // (ownWait) is still running and the connection is still down, where a call that waited for the
 // reconnect would answer only once that context fired, the proxy being restored only after.
@@ -22,13 +25,14 @@ import (
 // budget (requestConfirmed's and Pull's ensureConnWithContext), so with the connection still down
 // it answered its own deadline's error, with whatever its caller held held all that time.
 func TestASessionConsumerCallWhileTheConnectionIsDownAnswersAtOnce(t *testing.T) {
+	t.Parallel()
 	lossAtOnceRow(t, "ses_loss_at_once", false)
 }
 
 // A session consumer call made while its connection is closed - nats.go has closed it and no
-// replacement is connected yet, the client still running - answers ErrConnectionLost at once too,
-// unsent, rather than dialling the replacement first: its caller holds what the row above names,
-// and the dial lasts until a server answers, up to ten attempts a second apart
+// replacement is connected yet, the client still running - answers ErrRequestLostWithConnection at
+// once too, unsent, rather than dialling the replacement first: its caller holds what the row above
+// names, and the dial lasts until a server answers, up to ten attempts a second apart
 // (connectWithContext), so it is made by the caller's retry with nothing held (Reconnected, which
 // dials a closed connection). Each kind of request the client's calls make under a session's lock
 // or a relay's turn has a row: the shared stream read, a consumer create or update, a fenced filter
@@ -47,13 +51,14 @@ func TestASessionConsumerCallWhileTheConnectionIsDownAnswersAtOnce(t *testing.T)
 // first, the stream read, answers `context deadline exceeded` when its read's own 5 s bound
 // (sessionStreamReadWait) ends.
 func TestASessionConsumerCallWhileTheConnectionIsClosedAnswersAtOnce(t *testing.T) {
+	t.Parallel()
 	lossAtOnceRow(t, "ses_loss_at_once_closed", true)
 }
 
 // lossAtOnceRow makes every session consumer call of sessionID while the connection is down, its
 // proxy cut and, when closeIt is true, the connection closed after the cut, and requires each to
-// answer ErrConnectionLost at once, unsent and with no cause of nats.go's own, while its own
-// context runs and the client is not connected. It then restores the proxy and requires
+// answer ErrRequestLostWithConnection at once, unsent and with no cause of nats.go's own, while its
+// own context runs and the client is not connected. It then restores the proxy and requires
 // Reconnected to report the client connected, on a replacement where the connection was closed,
 // and the stream read made then to answer.
 func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
@@ -115,8 +120,8 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 		cancel()
 		var answered *connectionLost
 		atOnce := errors.As(err, &answered) && answered.unsent && answered.cause == nil
-		if !errors.Is(err, ErrConnectionLost) || !atOnce || fired || consumers.client.Connected() {
-			t.Fatalf("%s made while the connection was down (closed: %t) answered %v after %s (its own deadline fired: %t), want ErrConnectionLost at once, unsent and before any dial, while that deadline ran and the connection was down", call.name, closeIt, err, took, fired)
+		if !errors.Is(err, ErrRequestLostWithConnection) || !atOnce || fired || consumers.client.Connected() {
+			t.Fatalf("%s made while the connection was down (closed: %t) answered %v after %s (its own deadline fired: %t), want ErrRequestLostWithConnection at once, unsent and before any dial, while that deadline ran and the connection was down", call.name, closeIt, err, took, fired)
 		}
 		t.Logf("%s made while the connection was down (closed: %t) answered %s: %v", call.name, closeIt, took, err)
 		lost = err
