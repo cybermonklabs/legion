@@ -45,13 +45,17 @@ type textNeedle struct {
 // importers' qualified names with an import name where the directory's last element changes,
 // rewrites the relative TypeScript and JavaScript specifiers of the files reads selects and of the
 // moved files (specPass), and rewrites the map's non_go_targets outside those specifiers. A path
-// the move would put where the tree already holds different bytes is refused; the same bytes are
-// the move already made. A moved file whose new path a directory needs, or lies under a file, is
-// refused before the specifier pass, whose moved skeleton cannot hold it (occupied-destination).
-// A tree on which a moved path lands at or under a source is refused (moved-under-source), as are
-// a specifier whose targets the move cannot tell (ambiguous-specifier) and a file the pass's read
-// step refuses (unscanned-module). The specifier pass runs in the bridge tsbridge.Acquire gives
-// ctx, which needs Bun on PATH where the pass has a file.
+// the move would put where the tree already holds other content is refused (occupied-destination)
+// at one of three moments: a moved path that a directory needs, or that lies under a file, before
+// any file is read; a path on which entries whose content the move does not change land with
+// another mode or other bytes, before the specifier pass, whose moved skeleton holds only one of
+// them; and a path on which entries land with another mode or other bytes once the move rewrote
+// them, after the pass. Entries that land on one path with one mode and the same bytes are the
+// move already made. A tree on which a moved path lands at or under a source is refused
+// (moved-under-source), as are a specifier whose targets the move cannot tell
+// (ambiguous-specifier) and a file the pass's read step refuses (unscanned-module). The specifier
+// pass runs in the bridge tsbridge.Acquire gives ctx, which needs Bun on PATH where the pass has a
+// file.
 func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {
@@ -85,12 +89,10 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	if err := refuseMovedUnderSource(m, moved); err != nil {
 		return "", err
 	}
-	// A moved file whose new path a directory needs, or whose new path lies under a file, clashes
-	// whatever content the move gives, and the moved skeleton the specifier pass resolves in
-	// cannot hold it: the tree is refused before the pass, with the paths that clash on its own
-	// blobs.
-	if _, same, nested := placements(entries, moved, func(e gitx.Entry) string { return e.OID }); len(nested) > 0 {
-		return "", occupiedDestination(m, append(nested, same...))
+	// A moved path that a directory needs, or that lies under a file, clashes whatever content
+	// the move gives, and the moved skeleton the specifier pass resolves in cannot hold it.
+	if nested := nestedPaths(entries, moved); len(nested) > 0 {
+		return "", occupiedDestination(m, nested)
 	}
 	for i := range pairs {
 		if p := &pairs[i]; !p.file {
@@ -164,6 +166,15 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	pass := newSpecPass(m, entries, moved)
 	for _, f := range pass.files {
 		changing[f.Path] = true
+	}
+	// Entries whose content the move does not change that land on one path with another mode or
+	// other bytes clash whatever the pass gives, and the moved skeleton the pass resolves in holds
+	// only one of them: the tree is refused before the pass, on their own blobs. A path on which
+	// a file whose content the move may change lands is judged on the bytes the move gives it,
+	// after the pass.
+	unchanged := slices.DeleteFunc(slices.Clone(entries), func(e gitx.Entry) bool { return changing[e.Path] })
+	if _, same := placements(unchanged, moved, func(e gitx.Entry) string { return e.OID }); len(same) > 0 {
+		return "", occupiedDestination(m, same)
 	}
 	var oids []string
 	read := map[string]bool{}
@@ -239,16 +250,16 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		newOID[p] = hashed[i]
 	}
 
-	// The tree the move gives, path by path, refusing a destination the tree already holds with
-	// other bytes.
-	final, same, nested := placements(entries, moved, func(e gitx.Entry) string {
+	// The tree the move gives, path by path, refusing a path on which entries land with another
+	// mode or other bytes once the move rewrote them.
+	final, same := placements(entries, moved, func(e gitx.Entry) string {
 		if n, ok := newOID[e.Path]; ok {
 			return n
 		}
 		return e.OID
 	})
-	if clashes := append(same, nested...); len(clashes) > 0 {
-		return "", occupiedDestination(m, clashes)
+	if len(same) > 0 {
+		return "", occupiedDestination(m, same)
 	}
 	var edits []gitx.Edit
 	for _, e := range entries {
@@ -275,9 +286,8 @@ type placed struct{ from, mode, oid string }
 // placements is the tree the move gives, path by path, where blob gives each entry's blob: each
 // new path holds the first entry in the tree's order that lands there. same are the new paths a
 // later entry lands on with another mode or other bytes; one with the same mode and bytes is the
-// move already made. nested are the new paths of moved entries that a directory of that tree
-// needs, and each file such a new path lies under. Only same reads the blobs.
-func placements(entries []gitx.Entry, moved map[string]string, blob func(gitx.Entry) string) (final map[string]placed, same, nested []string) {
+// move already made.
+func placements(entries []gitx.Entry, moved map[string]string, blob func(gitx.Entry) string) (final map[string]placed, same []string) {
 	final = make(map[string]placed, len(entries))
 	for _, e := range entries {
 		to, oid := newPath(moved, e.Path), blob(e)
@@ -289,26 +299,34 @@ func placements(entries []gitx.Entry, moved map[string]string, blob func(gitx.En
 		}
 		final[to] = placed{from: e.Path, mode: e.Mode, oid: oid}
 	}
+	return final, same
+}
+
+// nestedPaths are the new paths of moved entries that a directory of the tree the move gives
+// needs, and each file of that tree such a new path lies under. They clash on their paths alone,
+// whatever content the move gives.
+func nestedPaths(entries []gitx.Entry, moved map[string]string) []string {
+	files := make(map[string]bool, len(entries))
 	dirs := map[string]bool{}
-	for to := range final {
+	for _, e := range entries {
+		to := newPath(moved, e.Path)
+		files[to] = true
 		for dir := path.Dir(to); dir != "." && !dirs[dir]; dir = path.Dir(dir) {
 			dirs[dir] = true
 		}
 	}
-	for to, p := range final {
-		if _, isMoved := moved[p.from]; !isMoved {
-			continue
-		}
+	var nested []string
+	for _, to := range moved {
 		if dirs[to] {
 			nested = append(nested, to)
 		}
 		for dir := path.Dir(to); dir != "."; dir = path.Dir(dir) {
-			if _, file := final[dir]; file {
+			if files[dir] {
 				nested = append(nested, dir)
 			}
 		}
 	}
-	return final, same, nested
+	return nested
 }
 
 // occupiedDestination is the occupied-destination refusal of a tree on which map m puts a path at

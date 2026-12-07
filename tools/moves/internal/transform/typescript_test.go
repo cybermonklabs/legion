@@ -1497,10 +1497,16 @@ func tsReadStep() []tsRow {
 
 // A moved file whose new path lies under a file, or that a directory needs, is refused as
 // occupied-destination before the specifier pass, whose moved tree would hold no file there, so
-// no importer of it is refused as ambiguous-specifier; the refusal lists, with it, each path two
-// files land on with other bytes.
+// no importer of it is refused as ambiguous-specifier; that refusal names no path two files land
+// on, whose bytes the pass may still make the same. Files the move does not rewrite that land on
+// one path with other bytes are refused before the pass too, whose moved tree keeps the file
+// already there. A path on which a file the pass rewrites lands is judged on the bytes the pass
+// gives: other bytes are refused, and the same bytes are the move already made.
 func tsOccupied() []tsRow {
 	importer := tsLines(`import { a } from "./a";`)
+	// src/d.ts names itself, so its move to src/e.ts rewrites it to name src/e.ts; done is the
+	// text that move gives it.
+	self, done := tsLines(`import "./d";`), tsLines(`import "./e";`)
 	return []tsRow{
 		{
 			name:    "occupied/under_a_file",
@@ -1515,13 +1521,40 @@ func tsOccupied() []tsRow {
 			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/x", names: [][]string{{"src/x"}}},
 		},
 		{
-			name: "occupied/under_a_file_and_other_bytes",
+			name: "occupied/under_a_file_beside_the_move_already_made",
 			files: map[string]string{
 				"src/a.ts": tsModule("a.ts"), "src/x": "a file\n", "src/b.ts": importer,
-				"src/d.ts": "export const d = 1;\n", "src/e.ts": "export const e = 2;\n",
+				"src/d.ts": self, "src/e.ts": done,
 			},
 			m:       tsSrcMap("src/a.ts", "src/x/a.ts", "src/d.ts", "src/e.ts"),
-			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/e.ts", names: [][]string{{"src/e.ts"}, {"src/x"}}, holds: []string{"(2 such paths: "}},
+			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/x", names: [][]string{{"src/x"}}, lacks: []string{refuse.Path("src/e.ts")}},
+		},
+		{
+			name: "occupied/the_move_already_made",
+			files: map[string]string{
+				"src/a.ts": tsModule("a.ts"), "src/b.ts": importer,
+				"src/d.ts": self, "src/e.ts": done,
+			},
+			m:    tsSrcMap("src/a.ts", "src/x/a.ts", "src/d.ts", "src/e.ts"),
+			want: map[string]string{"src/b.ts": tsLines(`import { a } from "./x/a";`), "src/e.ts": done},
+		},
+		{
+			name:    "occupied/other_bytes_after_the_rewrite",
+			files:   map[string]string{"src/d.ts": self, "src/e.ts": tsLines(`export const e = 2;`)},
+			m:       tsSrcMap("src/d.ts", "src/e.ts"),
+			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/e.ts", names: [][]string{{"src/e.ts"}}},
+		},
+		// The moved src/a/package.json lands on src/b/package.json, which names another main
+		// file: the moved tree would resolve ./b through the file already there.
+		{
+			name: "occupied/package_json",
+			files: map[string]string{
+				"src/a/package.json": tsLines(`{"main": "x.js"}`), "src/a/x.js": tsLines(`module.exports = 1;`),
+				"src/b/package.json": tsLines(`{"main": "y.js"}`), "src/b/y.js": tsLines(`module.exports = 2;`),
+				"src/main.ts": tsLines(`import a from "./a";`),
+			},
+			m:       tsSrcMap("src/a", "src/b"),
+			refusal: &tsRefusal{kind: "occupied-destination", subject: "src/b/package.json", names: [][]string{{"src/b/package.json"}}},
 		},
 	}
 }
