@@ -301,17 +301,18 @@ func copiedPulls(s Stream) map[string]map[int]bool {
 // content_proven and selection_determined, and how many are ambiguous or unrecoverable, each of
 // those named with its reason; and each counted run whose proof is a controlled input, a test's
 // built input rather than an observed run, named. The counts describe the recorded evidence, never
-// the generated runs, whose own workload revisions stay apart.
+// the generated runs, whose own workload revisions stay apart. Its fields are declared in the byte
+// order of their JSON names, as a stream report writes them.
 type RevisionCounts struct {
-	Mode                string
-	Repository          string
-	Scope               string
-	Exact               int
-	ContentProven       int
-	SelectionDetermined int
-	Unproven            int
-	UnprovenRuns        []string
-	Controlled          []string
+	ContentProven       int      `json:"content_proven"`
+	Controlled          []string `json:"controlled"`
+	Exact               int      `json:"exact"`
+	Mode                string   `json:"mode"`
+	Repository          string   `json:"repository"`
+	Scope               string   `json:"scope"`
+	SelectionDetermined int      `json:"selection_determined"`
+	Unproven            int      `json:"unproven"`
+	UnprovenRuns        []string `json:"unproven_runs"`
 }
 
 // RevisionCountsOf is the recorded-run counts of stream s, one for each project repository with a

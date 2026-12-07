@@ -182,6 +182,30 @@ func (f inputFiles) dir(dir string) ([]string, bool) {
 	return slices.Compact(files), len(files) > 0
 }
 
+// JobFiles is every file the job key of the workflow at path reads at revision of repository, as
+// the capacity input's source files give them (jobContent: the workflow and each local workflow it
+// is called through, each file of each local action its steps use and each script a `run:` step
+// invokes), each invocation no literal path names, and why the job's own definition cannot be read
+// there ("" where it can): the files task cr-compare's candidate mode holds at a recorded revision
+// and at the final head.
+func (in Inputs) JobFiles(repository, revision, path, key string) ([]string, []string, string) {
+	r := in.Repositories[repository]
+	if r == nil {
+		return nil, nil, "the capacity input holds no record of " + repository
+	}
+	return jobContent(inputFiles{r: r, revision: revision}, path, key)
+}
+
+// BlobOf is the blob the capacity input holds of path at revision of repository (blobAt): a source
+// file read there, else the revision's workflow listing; "" where it holds neither.
+func (in Inputs) BlobOf(repository, revision, path string) string {
+	r := in.Repositories[repository]
+	if r == nil {
+		return ""
+	}
+	return blobAt(r, in.Selection[repository], revision, path)
+}
+
 // cloneFiles reads one revision's files from a clone, adding each file it reads to the
 // repository's sources once (selection.ReadSource).
 type cloneFiles struct {

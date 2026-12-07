@@ -82,19 +82,25 @@ type requestRun struct {
 }
 
 // capacityRequests is what a run's request inputs read: the replay templates bound to the capacity
-// input, the digest of the request input written, the project repositories whose job instances
-// take traces, the background and limit manifests, the cancellation policy, the installation the
-// bindings name as the dedicated shared reader's, and the run it accounts.
+// input, the recorded observations bound the same way (nil where none were given), the digest of the
+// request input written, the project repositories whose job instances take traces, the background
+// and limit manifests with their digests, the cancellation policy, the installation the bindings name
+// as the dedicated shared reader's, the run it accounts, and the reader report it wrote (nil for
+// none) where one is asked for.
 type capacityRequests struct {
 	templates          capacity.TraceSet
+	recorded           *capacity.TraceSet
 	requestInputDigest string
 	keep               map[string]bool
 	background         capacity.BackgroundManifest
+	backgroundDigest   string
 	limits             capacity.LimitManifest
+	limitsDigest       string
 	cancellation       capacity.CancellationPolicy
 	reader             string
 	run                requestRun
 	readerReport       string
+	readerReportDoc    *capacity.ReaderReport
 }
 
 // read reads each request input strictly, binds each trace set to in under workload, holds the
@@ -114,35 +120,33 @@ func (r capacityRequestFlags) read(run requestRun, workload string, in capacity.
 	if err != nil {
 		return nil, err
 	}
-	var recorded *capacity.TraceSet
-	recordedReference := ""
+	var recordedReference string
 	if r.recorded != "" {
 		set, err := readTraceSet(in, r.recorded, r.recordedBindings, workload)
 		if err != nil {
 			return nil, err
 		}
-		recorded = &set
+		out.recorded = &set
 		if recordedReference, err = fileDigest(r.recordedReference); err != nil {
 			return nil, err
 		}
 	}
-	var backgroundDigest string
-	if out.background, backgroundDigest, err = capacity.ReadBackgroundManifest(r.background); err != nil {
+	if out.background, out.backgroundDigest, err = capacity.ReadBackgroundManifest(r.background); err != nil {
 		return nil, err
 	}
-	if out.limits, _, err = capacity.ReadLimitManifest(r.limits); err != nil {
+	if out.limits, out.limitsDigest, err = capacity.ReadLimitManifest(r.limits); err != nil {
 		return nil, err
 	}
 	switch {
-	case cancellation.BackgroundDigest != nil && *cancellation.BackgroundDigest != backgroundDigest:
-		return nil, fmt.Errorf("the cancellation policy read the background manifest %s, not this one (%s)", *cancellation.BackgroundDigest, backgroundDigest)
+	case cancellation.BackgroundDigest != nil && *cancellation.BackgroundDigest != out.backgroundDigest:
+		return nil, fmt.Errorf("the cancellation policy read the background manifest %s, not this one (%s)", *cancellation.BackgroundDigest, out.backgroundDigest)
 	case cancellation.TraceManifestDigest != nil && *cancellation.TraceManifestDigest != out.templates.ManifestDigest:
 		return nil, fmt.Errorf("the cancellation policy read the trace manifest %s, not this one (%s)", *cancellation.TraceManifestDigest, out.templates.ManifestDigest)
 	}
 	if identity := out.templates.Bindings.ReaderIdentity; identity.DedicatedSharedReader {
 		out.reader = identity.InstallationID
 	}
-	sidecar, err := capacity.BuildRequestInput(run.mode, workload, out.templates, templateReference, recorded, recordedReference)
+	sidecar, err := capacity.BuildRequestInput(run.mode, workload, out.templates, templateReference, out.recorded, recordedReference)
 	if err != nil {
 		return nil, err
 	}
@@ -180,9 +184,15 @@ func (c *capacityRequests) accounting(contributions []capacity.TraceContribution
 // printHeader writes the request input's digest, the traces' workload head and the reader report:
 // at target load the reader App's windows are accounted and checked before any run, and the
 // report is written where one is asked for; a recorded-load run plays no window and writes none.
-func (c *capacityRequests) printHeader(stdout io.Writer, workload string) error {
+// A run given no request inputs prints its api_projection: full and incomplete, naming the inputs
+// it lacks (missing), for a capacity-purpose run; not requested for a performance purpose's.
+func (c *capacityRequests) printHeader(stdout io.Writer, workload string, missing []string) error {
 	if c == nil {
-		fmt.Fprintf(stdout, "api projection: not requested\n")
+		if len(missing) == 0 {
+			fmt.Fprintf(stdout, "api projection: not requested\n")
+		} else {
+			fmt.Fprintf(stdout, "api projection: full, incomplete without %s\n", strings.Join(missing, ", "))
+		}
 		return nil
 	}
 	head := "null"
@@ -209,26 +219,72 @@ func (c *capacityRequests) printHeader(stdout io.Writer, workload string) error 
 	if err != nil {
 		return err
 	}
+	c.readerReportDoc = report
 	fmt.Fprintf(stdout, "reader report: %s\n", digest)
 	return nil
 }
 
-// printRun places each project job instance of report on the run's clock from its trace
-// (capacity.TraceSet.Place) and writes the count of placed requests, of those not generated after an
-// effective stop, of instances whose contribution is incomplete, and the first of their reasons;
-// then the run's API accounting (printAccounting), which every gap of the run's own play, the
-// inputs' gaps given among them, leaves incomplete.
-func (c *capacityRequests) printRun(stdout io.Writer, report *sim.CapacityReport, gaps []string) error {
+// placedRun is one run's traced requests on its clock, each project job instance's contribution
+// (capacity.TraceSet.Place), and the run's API accounting of them (capacity.Account).
+type placedRun struct {
+	contributions []capacity.TraceContribution
+	accounting    capacity.Accounting
+}
+
+// place places each project job instance of report on the run's clock from its trace and accounts
+// the run's API use, which every gap of the run's own play, the inputs' gaps given among them,
+// leaves incomplete; a run given no request inputs places nothing.
+func (c *capacityRequests) place(report *sim.CapacityReport, gaps []string) (placedRun, error) {
 	if c == nil {
-		return nil
+		return placedRun{}, nil
 	}
 	contributions, err := c.templates.Place(c.run.mode, jobs.TracedInstances(report, c.keep))
 	if err != nil {
-		return err
+		return placedRun{}, err
+	}
+	accounting, err := c.accounting(contributions, jobs.Cancels(report), append(slices.Clone(gaps), report.Incomplete...), jobs.PopulationOf(report, c.run.arrivals))
+	if err != nil {
+		return placedRun{}, err
+	}
+	return placedRun{contributions: contributions, accounting: accounting}, nil
+}
+
+// at is the request inputs of the same templates for run, another load's.
+func (c *capacityRequests) at(run requestRun) *capacityRequests {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.run, out.readerReport, out.readerReportDoc = run, "", nil
+	return &out
+}
+
+// historical is the request inputs of the simulated historical baseline of a candidate run: the
+// recorded observations as its replay templates, as the historical modes read them, under the
+// historical workload's cancellation policy, for run; nil where no recorded observations were
+// given, so the baseline places no traced request.
+func (c *capacityRequests) historical(run requestRun, cancellation capacity.CancellationPolicy) *capacityRequests {
+	if c == nil || c.recorded == nil {
+		return nil
+	}
+	out := *c
+	out.templates, out.cancellation, out.run, out.readerReport, out.readerReportDoc, out.reader = *c.recorded, cancellation, run, "", nil, ""
+	if identity := c.recorded.Bindings.ReaderIdentity; identity.DedicatedSharedReader {
+		out.reader = identity.InstallationID
+	}
+	return &out
+}
+
+// printRun writes the count of a run's placed requests, of those not generated after an
+// effective stop, of instances whose contribution is incomplete, and the first of their reasons;
+// then the run's API accounting (printAccounting).
+func (c *capacityRequests) printRun(stdout io.Writer, p placedRun) {
+	if c == nil {
+		return
 	}
 	placed, after, incomplete := 0, 0, 0
 	var reasons []string
-	for _, contribution := range contributions {
+	for _, contribution := range p.contributions {
 		placed, after = placed+len(contribution.Requests), after+contribution.AfterStop
 		if contribution.Status != capacity.ContributionComplete {
 			incomplete++
@@ -236,14 +292,9 @@ func (c *capacityRequests) printRun(stdout io.Writer, report *sim.CapacityReport
 		}
 	}
 	fmt.Fprintf(stdout, "  traced requests: %d placed, %d after an effective stop not generated, %d of %d instances incomplete\n", placed, after, incomplete,
-		len(contributions))
+		len(p.contributions))
 	printReasons(stdout, "  ", "trace gap", reasons)
-	accounting, err := c.accounting(contributions, jobs.Cancels(report), append(slices.Clone(gaps), report.Incomplete...), jobs.PopulationOf(report, c.run.arrivals))
-	if err != nil {
-		return err
-	}
-	printAccounting(stdout, accounting)
-	return nil
+	printAccounting(stdout, p.accounting)
 }
 
 // printReasons writes the first shownReasons of reasons, each after indent and label, and the

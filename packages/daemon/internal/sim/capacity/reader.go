@@ -132,6 +132,16 @@ type ReaderPeak struct {
 	UnitsOrBound  int64      `json:"units_or_bound"`
 }
 
+// Document is the peak as API-contract v18 writes one (ReaderPeak): the reader report's, and each
+// budget's peaks in a stream's report (task cr-compare).
+func (p Peak) Document() ReaderPeak {
+	d := ReaderPeak{UnitsOrBound: p.Ceil()}
+	if p.Total().Sign() > 0 {
+		d.IntervalStart, d.IntervalEnd = new(p.Start), new(p.End)
+	}
+	return d
+}
+
 // BuildReaderReport is the reader report of an accounting a: nil where a holds no reader window
 // (a recorded-load run, which plays none). Each window's bound is placed as given.
 func BuildReaderReport(a Accounting) *ReaderReport {
@@ -158,10 +168,7 @@ func BuildReaderReport(a Accounting) *ReaderReport {
 			continue
 		}
 		res := ReaderResource{MissingContributions: []string{}, PrimaryHourlyLimit: b.Limits.PrimaryHourly, RateResource: b.Budget.Resource, Verdict: b.Verdict,
-			RollingPeak: ReaderPeak{UnitsOrBound: b.RollingPeak.Ceil()}}
-		if b.RollingPeak.Total().Sign() > 0 {
-			res.RollingPeak.IntervalStart, res.RollingPeak.IntervalEnd = new(b.RollingPeak.Start), new(b.RollingPeak.End)
-		}
+			RollingPeak: b.RollingPeak.Document()}
 		if limit := b.Limits.PrimaryHourly; limit != nil {
 			res.Ratio = new(b.RollingPeak.Ratio(*limit))
 		}
@@ -174,8 +181,8 @@ func BuildReaderReport(a Accounting) *ReaderReport {
 }
 
 // WriteReaderReport writes the reader report to path as one JSON object in canonical key order
-// (writeDocument), through window.WriteFile's atomic replacement, and answers its SHA-256.
+// (WriteDocument), through window.WriteFile's atomic replacement, and answers its SHA-256.
 func WriteReaderReport(path string, r ReaderReport) (string, error) {
-	digest, _, err := writeDocument("reader report", path, r)
+	digest, _, err := WriteDocument("reader report", path, r)
 	return digest, err
 }

@@ -1323,7 +1323,7 @@ func WriteCancellationPolicy(path string, p CancellationPolicy) (string, int64, 
 	if err := p.validate(); err != nil {
 		return "", 0, err
 	}
-	return writeDocument("cancellation policy", path, p)
+	return WriteDocument("cancellation policy", path, p)
 }
 
 // ReadCancellationPolicy reads the cancellation policy path holds, strictly (readDocument), and

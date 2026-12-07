@@ -1072,7 +1072,57 @@ A traced request charged to the reader installation then counts only through a r
 `--reader-report` writes the windows' report: the placed reads of each prefix, the last completion, and each reader resource's busiest hour against its limit with its verdict.
 A recorded-load run plays no reader window and writes no reader report.
 
-Without the request inputs it prints `api projection: not requested`, and no API count, peak or verdict.
+`capacity run` is the capacity purpose's run, so its API evidence is never relabelled as not requested.
+Without the request inputs it prints `api projection: full, incomplete without` and the flags it lacks, and makes no API count, peak or verdict; its reports' API group is `incomplete`, naming them.
+Only a performance purpose's run given none is `not_requested`, and its report holds no API group, budget or modeled caller.
+
+### The comparison reports
+
+`--report <file>` and `--events-dir <dir>` are given together, and compare each run with the raw record (`internal/sim/capacity/compare`):
+
+```sh
+"$TMPDIR/legion-sim" capacity run ... --report w1.summary.json --events-dir w1.events
+```
+
+Each run's stream has its own `run_identity`: the SHA-256 of the canonical JSON of what changes the stream, each input file's SHA-256, the mode, the multiplicity, the workload, the seed, the scenario, the rules, the run purpose and the spans.
+Identical inputs give one identity, and two streams of one identity are refused.
+Each stream's report is `<run_identity>.report.json` in the events directory, one JSON object in canonical key order:
+
+- its `run_identity`, `seed`, `scenario`, `mode` and `api_projection`;
+
+- each group of rows with its verdict: `scheduling`, `intrinsic work` in the two simulated modes, and `api`;
+
+- `revisions`, the recorded-run counts of the evidence its mode evaluated or used, and, in simulated historical mode, the `job_report` in seconds;
+
+- each budget's peaks with and without its modeled callers, and `modeled_callers`: for each `arrival_driven` caller whose target-load count rests on API-contract v18's model, its id, budget, unit, that contract's envelope sentence word for word as `statement`, and `measured` false;
+
+- in candidate mode, `baseline`: the mode, the workload and the SHA-256 of the runner and the cancellation policy the baseline played, the bytes `capacity policies --workload historical` of the same binary writes;
+
+- its `verdict`.
+
+A row compares one class: its recorded and replayed values, their difference with its sign and unit, and its verdict, `pass`, `fail`, `incomplete` or `reported`, a difference the mode's rule names without failing it, with the reason.
+Recorded-schedule mode fails any difference from the raw runs, jobs and request instants.
+Simulated historical mode holds a queue-independent class to its recorded count, fails the busiest hour of run starts or of a budget's use below the record, and reports a difference above it.
+
+Candidate mode plays the historical baseline beside each stream: the simulated historical mode of the same window, inputs, seed and scenario at the recorded load, under the historical workload.
+At target load it also plays the candidate's own stream at the recorded load.
+Each difference of the candidate's recorded-load stream from the baseline, in the runs of a (workflow, event) class, the job instances of a name or the requests of a job, must be explained by one kind:
+
+- (a) a change of the final implementation, shown by an independent comparison: for a selection difference, GitHub's recorded jobs of each recorded delivery against the head's selection of the same delivery (`capacity select` under the head), each delivery counted as often as the baseline played it; for an API difference, the head's trace of the job against the recorded observation of the same job, over the job instances both streams ran.
+  The comparison must give exactly the streams' difference, and the row names each file whose blob differs between the recorded run's exact workflow revision and the head, as `git diff <recorded>..<head> -- <file>`: the workflow, the local actions its steps use, and the scripts a `run:` step invokes.
+  A changed file with no difference in the comparison, a comparison that gives another size, and a difference with no changed file explain nothing;
+
+- (b) the selected load: at target load, each count against the candidate's own stream at the recorded load, reported per class in rows of their own;
+
+- (c) a discrepancy the baseline's own comparison already reported for the same class and sign.
+
+A difference of no kind fails, and missing evidence for kind (a) leaves it `incomplete`, never explained.
+A causal label alone explains nothing.
+Whatever kind a difference is, three faults fail: a recorded run the evaluator, under its recorded revision, does not select GitHub's recorded jobs for (a faulty trigger evaluation); a start while all of its runner pool's slots are held (a scheduling fault); and a budget's busiest rolling hour that the stream's own requests and background events do not give (an accounting fault).
+
+The summary at `--report` names each stream's report with its verdict and the counts and first of its failing and uncompared rows, copies the reader report (`--reader-report`) field for field, and carries `evidence`: `acceptance` where the run read a bindings file and every one names the dedicated shared reader App, one App and one installation, else `diagnostic`, with each bindings file's reader identity and reads.
+Its verdict is `fail` where any stream fails or, at target load, the reader report fails; else `incomplete` where any stream is incomplete or has no report, a target-load run with reader windows wrote no reader report, a reader resource is incomplete, or the evidence is `diagnostic`; else `pass`, which needs every emitted stream to pass.
+No stream's result is dropped or stands for another's, and no seed or scenario is chosen.
 
 ## Read a window's own measures
 

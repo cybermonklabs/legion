@@ -1,0 +1,69 @@
+{
+  "capacity_input_digest": "1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+  "census_repository": "cybermonklabs/legion",
+  "cohort_end": "2026-12-06T10:36:00Z",
+  "cohort_from": "2026-12-06T09:58:20Z",
+  "discovery_reasons": [],
+  "discovery_status": "complete",
+  "producer_revision": "hand-written",
+  "required_check_course": {
+    "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "source": "window",
+    "status": "collected"
+  },
+  "rows": [
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [],
+        "code_owners": [],
+        "code_scanning": null,
+        "queue_entries": [],
+        "required_approvals": null,
+        "required_checks": []
+      },
+      "head": "6862686268626862686268626862686268626862",
+      "number": 6862,
+      "ready_at": "2026-12-06T10:01:00Z",
+      "reason": null,
+      "repository": "cybermonklabs/legion",
+      "status": "ready"
+    },
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [],
+        "code_owners": [],
+        "code_scanning": null,
+        "queue_entries": [],
+        "required_approvals": null,
+        "required_checks": []
+      },
+      "head": "7166716671667166716671667166716671667166",
+      "number": 7166,
+      "ready_at": "2026-12-06T10:03:00Z",
+      "reason": null,
+      "repository": "cybermonklabs/legion",
+      "status": "ready"
+    },
+    {
+      "base_at_readiness": "main",
+      "evidence": {
+        "approvals": [],
+        "code_owners": [],
+        "code_scanning": null,
+        "queue_entries": [],
+        "required_approvals": null,
+        "required_checks": []
+      },
+      "head": "7477747774777477747774777477747774777477",
+      "number": 7477,
+      "ready_at": "2026-12-06T10:09:00Z",
+      "reason": null,
+      "repository": "cybermonklabs/legion",
+      "status": "ready"
+    }
+  ],
+  "schema_version": 1,
+  "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+}

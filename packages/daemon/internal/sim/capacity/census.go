@@ -169,7 +169,7 @@ func WriteCensus(path string, c Census) (string, int64, error) {
 	if err := c.validate(); err != nil {
 		return "", 0, err
 	}
-	return writeDocument("census reading", path, c)
+	return WriteDocument("census reading", path, c)
 }
 
 // ReadCensus reads a census reading strictly and answers it with its digest: an unknown or a

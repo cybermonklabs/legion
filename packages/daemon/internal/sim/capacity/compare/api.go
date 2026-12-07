@@ -24,6 +24,13 @@ const hour = int64(time.Hour)
 // exported offset, I + d, the stream's own accounting or the replay's totals.
 func API(in Inputs, s Stream) (Group, error) {
 	g := Group{Name: GroupAPI}
+	if len(in.MissingInputs) > 0 {
+		g.Rows = append(g.Rows, Row{Class: "api use of the capacity run", Verdict: VerdictIncomplete,
+			Reason: fmt.Sprintf("the capacity run was given none of its request inputs (%s), so no budget's use is compared; a capacity run's api_projection is full, "+
+				"and its missing evidence is never relabelled not_requested", strings.Join(in.MissingInputs, ", "))})
+		g.settle()
+		return g, nil
+	}
 	templates, err := Resolve(in.Templates.Reference, in.Capacity)
 	if err != nil {
 		return Group{}, fmt.Errorf("the trace reference (--trace-reference): %w", err)

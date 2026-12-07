@@ -311,7 +311,7 @@ func WriteRunnerPolicy(path string, p RunnerPolicy) (string, int64, error) {
 	if err := p.validate(); err != nil {
 		return "", 0, err
 	}
-	return writeDocument("runner policy", path, p)
+	return WriteDocument("runner policy", path, p)
 }
 
 // ReadRunnerPolicy reads the runner policy path holds, strictly (readDocument), and answers it with

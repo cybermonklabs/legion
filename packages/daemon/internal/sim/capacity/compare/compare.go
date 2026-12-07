@@ -37,11 +37,12 @@ const (
 	VerdictReported   = "reported"
 )
 
-// The units of a row's values: integer epoch nanoseconds of an instant, a count of runs or of
-// requests, and a budget's units (requests, or points for graphql).
+// The units of a row's values: integer epoch nanoseconds of an instant, a count of runs, of job
+// instances or of requests, and a budget's units (requests, or points for graphql).
 const (
 	UnitNanoseconds = "ns"
 	UnitRuns        = "runs"
+	UnitJobs        = "jobs"
 	UnitRequests    = "requests"
 	UnitUnits       = "units"
 )
@@ -100,14 +101,21 @@ func Pair(m capacity.TraceManifest, b capacity.TraceBindings, r Reference) (Obse
 // against its proven workflow recorded-schedule mode holds, the recorded observations
 // (`--recorded-observations`, its bindings and `--recorded-reference`; nil where none were given),
 // the replay templates (`--traces`, its bindings and `--trace-reference`), and the background and
-// limit manifests.
+// limit manifests; the request inputs a capacity-purpose run was not given, whose api_projection
+// is full all the same, so its API group is incomplete, naming each; whether the run is of a
+// performance purpose given no request inputs, its api_projection not_requested, which leaves the
+// report with no API group and no API claim; and, in candidate mode, the baseline and the final
+// head's selection its differences are explained by (nil where none was given).
 type Inputs struct {
-	Capacity   capacity.Inputs
-	Selection  selection.Document
-	Recorded   *Observations
-	Templates  Observations
-	Background capacity.BackgroundManifest
-	Limits     capacity.LimitManifest
+	Capacity        capacity.Inputs
+	Selection       selection.Document
+	Recorded        *Observations
+	Templates       Observations
+	Background      capacity.BackgroundManifest
+	Limits          capacity.LimitManifest
+	MissingInputs   []string
+	APINotRequested bool
+	Candidate       *Candidate
 }
 
 // Report is the comparison of one stream: its mode, each group of rows, the mode's verdict (fail
@@ -125,23 +133,26 @@ type Report struct {
 // Group is one group of a report's rows, with its verdict: fail where any row fails, else
 // incomplete where any row could not be compared, else pass.
 type Group struct {
-	Name    string
-	Rows    []Row
-	Verdict string
+	Name    string `json:"name"`
+	Rows    []Row  `json:"rows"`
+	Verdict string `json:"verdict"`
 }
 
 // Row is one compared value: its class, its unit, the recorded value and the replayed value (each
 // nil where there is none), their difference (replayed less recorded) with its sign (+, - or 0),
-// the row's verdict, and why, which names each failing or uncompared value.
+// the row's verdict, and why, which names each failing or uncompared value. A candidate-mode
+// difference row also names the one kind of difference it is (ExplainedByImplementation,
+// ExplainedByLoad or ExplainedByHistorical; "" for none), and its recorded value is the baseline's.
 type Row struct {
-	Class      string
-	Unit       string
-	Recorded   *int64
-	Replayed   *int64
-	Difference *int64
-	Sign       string
-	Verdict    string
-	Reason     string
+	Class      string `json:"class"`
+	Difference *int64 `json:"difference"`
+	Kind       string `json:"kind"`
+	Reason     string `json:"reason"`
+	Recorded   *int64 `json:"recorded"`
+	Replayed   *int64 `json:"replayed"`
+	Sign       string `json:"sign"`
+	Unit       string `json:"unit"`
+	Verdict    string `json:"verdict"`
 }
 
 // Group is the report's group of name, and whether it holds one.
@@ -195,11 +206,14 @@ func (g *Group) settle() {
 }
 
 // Compare is the comparison of stream s with the raw record in: its scheduling, in recorded-schedule
-// mode (RecordedScheduling) and in simulated historical mode (HistoricalScheduling, beside its job
-// report, JobReportOf); its intrinsic work in both simulated modes (Intrinsic); in every mode its
-// API use (API); and the recorded-run counts of the evidence its mode evaluated or used
-// (RevisionCountsOf). It refuses a stream of no known mode and a raw reference line whose inventory
-// origin is not the collected start of its job.
+// mode (RecordedScheduling), in simulated historical mode (HistoricalScheduling, beside its job
+// report, JobReportOf) and in candidate mode (CandidateScheduling, its differences from the
+// baseline explained); its intrinsic work in both simulated modes (Intrinsic); in every mode its
+// API use (API), with candidate mode's explained differences and accounting check (CandidateAPI)
+// where the run was given its request inputs, incomplete where a capacity run was not, and absent
+// for a performance purpose's run given none (not_requested); and the recorded-run counts of the
+// evidence its mode evaluated or used (RevisionCountsOf). It refuses a stream of no known mode and
+// a raw reference line whose inventory origin is not the collected start of its job.
 func Compare(in Inputs, s Stream) (Report, error) {
 	if s.Mode != modeRecordedSchedule && s.Mode != modeSimulatedHistorical && s.Mode != modeCandidate {
 		return Report{}, fmt.Errorf("the stream's mode %q is none of %s, %s and %s", s.Mode, modeRecordedSchedule, modeSimulatedHistorical, modeCandidate)
@@ -212,15 +226,23 @@ func Compare(in Inputs, s Stream) (Report, error) {
 		jobs := JobReportOf(in, s)
 		report.Groups = append(report.Groups, HistoricalScheduling(in, s))
 		report.Jobs = &jobs
+	default:
+		report.Groups = append(report.Groups, CandidateScheduling(in, s))
 	}
 	if s.Mode != modeRecordedSchedule {
 		report.Groups = append(report.Groups, Intrinsic(in, s))
 	}
-	api, err := API(in, s)
-	if err != nil {
-		return Report{}, err
+	if !in.APINotRequested {
+		api, err := API(in, s)
+		if err != nil {
+			return Report{}, err
+		}
+		if s.Mode == modeCandidate && len(in.MissingInputs) == 0 {
+			api.Rows = append(api.Rows, CandidateAPI(in, s)...)
+			api.settle()
+		}
+		report.Groups = append(report.Groups, api)
 	}
-	report.Groups = append(report.Groups, api)
 	verdicts := make([]string, len(report.Groups))
 	for i, g := range report.Groups {
 		verdicts[i] = g.Verdict

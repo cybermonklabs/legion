@@ -23,16 +23,15 @@ import (
 // json.MarshalIndent writes each object's members sorted and one value has one spelling, and
 // a document's digest is the SHA-256 of its bytes.
 
-// writeDocument writes v as two-space indented JSON and a newline to path, through
-// window.WriteFile's atomic replacement, and answers the bytes' lower-case hex SHA-256 and their
-// length.
-func writeDocument(what, path string, v any) (string, int64, error) {
-	data, err := json.MarshalIndent(v, "", "  ")
+// WriteDocument writes v as two-space indented JSON and a newline to path (encodeDocument),
+// through window.WriteFile's atomic replacement, and answers the bytes' lower-case hex SHA-256 and
+// their length: the writer of every document of this package's, and of another package that
+// writes one to the same rules (task cr-compare's stream and summary reports).
+func WriteDocument(what, path string, v any) (string, int64, error) {
+	data, err := encodeDocument(v)
 	if err != nil {
 		return "", 0, fmt.Errorf("%s: encode %s: %w", what, path, err)
 	}
-	data = append(data, '\n')
-	sum := sha256.Sum256(data)
 	err = window.WriteFile(what, path, func(file io.Writer) error {
 		if _, err := file.Write(data); err != nil {
 			return fmt.Errorf("%s: write %s: %w", what, path, err)
@@ -42,7 +41,29 @@ func writeDocument(what, path string, v any) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	return hex.EncodeToString(sum[:]), int64(len(data)), nil
+	return digestOf(data), int64(len(data)), nil
+}
+
+// encodeDocument is the bytes WriteDocument writes of v: two-space indented JSON and a newline,
+// each member in its struct's declared order, so a struct that declares its fields in the byte
+// order of their JSON names gives one spelling of one value.
+func encodeDocument(v any) ([]byte, error) {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+// DocumentDigest is the lower-case hex SHA-256 of the bytes WriteDocument would write of v: the
+// digest a document is named by where it is built in memory and written nowhere, as the policies
+// of a candidate run's baseline are (task cr-compare).
+func DocumentDigest(v any) (string, error) {
+	data, err := encodeDocument(v)
+	if err != nil {
+		return "", err
+	}
+	return digestOf(data), nil
 }
 
 // readDocument decodes the one JSON object path holds into v, a pointer to a document struct,

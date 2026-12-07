@@ -230,6 +230,20 @@ func (in Inputs) CollectedJob(repository string, id int64) (raw.Job, bool) {
 	return jobOfRepository(r, id)
 }
 
+// TracedRun is the run of repository with id that a trace manifest names, as the capacity input
+// collected it (tracedRun): the run whose head commit a trace's job executed at.
+func (in Inputs) TracedRun(repository string, id int64) (raw.Run, bool) {
+	r := in.Repositories[repository]
+	if r == nil {
+		return raw.Run{}, false
+	}
+	run, _, _ := tracedRun(r, id)
+	if run == nil {
+		return raw.Run{}, false
+	}
+	return *run, true
+}
+
 func startOf(job raw.Job) string {
 	if job.Started == nil {
 		return "null"

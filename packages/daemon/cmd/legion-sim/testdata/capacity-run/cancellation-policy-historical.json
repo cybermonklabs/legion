@@ -1,0 +1,2517 @@
+{
+  "acts": [
+    {
+      "act": "github_concurrency",
+      "actor": "GitHub Actions' concurrency groups",
+      "api_calls": {
+        "bound": null,
+        "source": "GitHub cancels the run itself: no call of an installation's",
+        "status": "none"
+      },
+      "effective_stop_source": "the target job's recorded completed_at, for a job that ran (a runner named, steps listed) and concluded cancelled; a job cancelled while queued gives none",
+      "observations": [],
+      "release": "effective_end",
+      "request_time_source": "the newer run's created_at",
+      "timing": "unknown",
+      "trigger": "a newer run is created in a run's or job's concurrency group: GitHub cancels the group's pending run, and its run in progress where cancel-in-progress is true"
+    }
+  ],
+  "attempts": [],
+  "background_digest": null,
+  "canceller_caller": null,
+  "capacity_input_digest": "1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+  "incomplete": [
+    {
+      "reason": "the record gives it no observation, so its timing is unknown and a run it would cancel makes a result incomplete",
+      "repository": "",
+      "subject": "act github_concurrency timing"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636006541 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636006541 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636032894 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636032894 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636033273 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636033273 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636063479 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636063479 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636071026 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636071026 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636165577 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636165577 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636426104 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636426104 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636569490 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636569490 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636607478 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636607478 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636714600 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636714600 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636733384 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636733384 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636794113 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47636794113 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47637287703 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47637287703 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47637452822 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47637452822 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47637453185 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47637453185 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47637644240 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47637644240 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47637644470 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47637644470 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638256818 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638256818 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638256976 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638256976 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638388681 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638388681 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638442888 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638442888 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638467127 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638467127 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638470230 cancel"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638472499 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638472499 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638474782 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638474782 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638475113 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638475113 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638680256 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638680256 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638746383 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638746383 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638748641 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638748641 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638886427 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638886427 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638887044 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638887044 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47638997602 cancel"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639003108 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639003108 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639003174 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639003174 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639003475 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639003475 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639098554 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639098554 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639103966 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639103966 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639265515 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639265515 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639296441 cancel"
+    },
+    {
+      "reason": "a pull_request run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639296441 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639296712 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639296712 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639304049 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639304049 workflow revision"
+    },
+    {
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639305066 cancel"
+    },
+    {
+      "reason": "a pull_request_target run's workflow revision is no head commit, and the input holds no proof of it",
+      "repository": "cybermonklabs/legion",
+      "subject": "run 47639305066 workflow revision"
+    }
+  ],
+  "producer_revision": "fixture",
+  "record_end": "2026-12-06T10:37:00Z",
+  "record_from": "2026-12-06T09:58:00Z",
+  "revisions": [
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "079305e0e956d203223b78af0c1926a72d7f027d",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "0813873775b5666b5ef58ff8a523096dd1ae072b",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "0be913b5259758a8b1eb45d7b06aa6cbe1e0e12f",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "15c113a7552e1cf4e4a1d46a8fd49b345aed8e1c",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "199566d624de637aacf1734f96d78edb2be2a774",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "19e31b8bba112cf92dfbcfe9871b39b4d22613d0",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "1b728b600df8c6cb8f5bf0cc391d59542400c2e7",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "1e538e8d47725094e7c73dedc0c76756cd054e11",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "213d0c339d6b936cf04434e3537654369fa8be38",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "28411086e65232bcc5063246c16732b715ee8d8f",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "2b4f7b9e6e3b057bf79c025662131979d8922762",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "30b0c0679159faf159bb88e1e6ecf1a4d544b0b9",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "31d8fe03e62e9de07d9c718698cc358b8621cc8c",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "35e0394cb1a24b79c75c84c408619cc8e96c269b",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "37d82698da0a6fef25996ffcf5bc54d6e40c36e8",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "399149e2196bec69cbab8bdb4667bfac931a7b01",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "3bea67bd478013075abeae24971965d56db5213e",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "404f0321fc187efa08e587fc338268897cf1244c",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "4128e253ffc8d8966a7b8bfb125d6b539cb980d1",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "4176c21943083297960a44568794cfa825430707",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "457c9985532cbe72ebf8e0e0803a19cedbe4a259",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [
+        {
+          "act": "github_concurrency",
+          "evidence": "the input holds .github/workflows/dispatch-browser-nightly.yaml at this revision, which declares a concurrency group"
+        }
+      ],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "4b9c7464ff5aa604f3d77795db8158da3f7325b8",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "4e48e28ddaf356d73ce682f1f89ac35e126c4f71",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "5910dc5025fe5dc7b7c25c60f05075a1adc15740",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "5f248dfd13752607b2ef60b1266c728f0d025a42",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "60795fbc25f9f4a19576490b2a41283348e2e717",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "60b00c71bec38d6623458130b2cf7d27dc786c06",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "648635950de8e10a2cb3f08a157ccbcdc4c4b994",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "6a2b5a536d56d15e4f043c56c7aeb79d4b19110e",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "6da56cdc4b558399813024fcf7ddfa9757ea261b",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "76a2563a39e38798ce73315da3fd674ddefcc038",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "88ba06f7bba71760ada9ad16bcb4134309789b85",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "905caaa3ec383d50de33c1df5d5abb616f4b1024",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "929899cc283b6e92e8791ab96bfe1116e62dc015",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "96a25bac51136e3909057f9e412d3f9586faedf2",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "97cf4868d1a0b1802fd9a217311fccd7e200ce27",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "9adc1b2a22a07217cf36f28cf247798d934f5a51",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "9c3bb5c67e30b336d88fd6f4145e48d9a1ef2ffd",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "a613061fc6fda7d25237dedf97225c8e4890f1d0",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "a722c7d0ca2d69b4c7ba97c0cf091fa7650ea29f",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "aa98d10e175ee5c4768c4b8b2cfd6976cfb2469f",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "ac6fc04086ab6174f414df9a4f86cd66bfdbbbd2",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "af95afa8037149693d46bf86b5f25a01accafd07",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "b113bc332bd8f184e0ff91748f118c60ac50ced3",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "b1b802e20c520307880774a991195e4427e8c0de",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "b253e7bb5d1148eb0f0493a11ca13fb260445a74",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "babc11b1cb3fe7e6f33c73702824f78bbc406ef1",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "c3ceca81c926bda4298f1a319c83940f0f43577c",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "c7bab3230fcda81654a364a71c8eff2bc5d20e00",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "cc339f9062b52414b27bdf01a8e49f1e98ba5b1a",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "cf20eeed24807810206e42ec93151ccce2156510",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "d6da022c6d2751263d71e02d3aa54a349c8de55d",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "db98c0c7639e8e3403a5d58da779d49ae9e6666f",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "dce41e5a873ac34f40de817eba39788546a6984d",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "e1f1c720d825eca67e676e846427f2bcb1f893d6",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "e46dcf5c721846e320443b925260e7d4e23ffa22",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "ec0c5eb27f8e19fa10557d091037f0b76ad8d2d3",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "ef69fed2581156da8ccc3c9ab6fd430637afa369",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "f2fe08a18c1ac239271264ab241dd05a01af608b",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "f3f171713e79072402cefadd8d40e4d6c9a23740",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "fdae5ee27618a1b4e2c9435d389efb0147d0da6a",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "fdb28e86caaec000adb9291282342090d0f139fd",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    },
+    {
+      "acts": [],
+      "listing_digest": null,
+      "repository": "cybermonklabs/legion",
+      "revision": "ff7f93d63040d3b09df492d1c20a24304e038cd3",
+      "unknown": [
+        {
+          "act": "dequeued_act",
+          "reason": "the input holds no .github/workflows/dequeued.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-dequeued"
+        },
+        {
+          "act": "github_concurrency",
+          "reason": "the input holds no workflow at this revision that declares a concurrency group, nor a run here such a group cancelled"
+        },
+        {
+          "act": "removal_act",
+          "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
+        },
+        {
+          "act": "started_act",
+          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
+        }
+      ]
+    }
+  ],
+  "schema_version": 1,
+  "status": "incomplete",
+  "targets": [
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636006541,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636032894,
+      "workflow": ".github/workflows/pr-title.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636033273,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636063479,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636071026,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636165577,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636426104,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636569490,
+      "workflow": ".github/workflows/dispatch-unit-repeat.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636607478,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636714600,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636733384,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47636794113,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47637287703,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47637452822,
+      "workflow": ".github/workflows/codeql.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47637453185,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47637644240,
+      "workflow": ".github/workflows/codeql.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47637644470,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638256818,
+      "workflow": ".github/workflows/codeql.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638256976,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638388681,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638442888,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638467127,
+      "workflow": ".github/workflows/dispatch-unit-repeat.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638470230,
+      "workflow": ".github/workflows/ci-results-push.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638472499,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638474782,
+      "workflow": ".github/workflows/codeql.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638475113,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638680256,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638746383,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638748641,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638886427,
+      "workflow": ".github/workflows/pr-title.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638887044,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47638997602,
+      "workflow": ".github/workflows/ci-results-push.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47639003108,
+      "workflow": ".github/workflows/large-pr-label.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47639003174,
+      "workflow": ".github/workflows/codeql.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47639003475,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47639098554,
+      "workflow": ".github/workflows/ci.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47639103966,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47639265515,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47639296441,
+      "workflow": ".github/workflows/pr-title.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47639296712,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47639304049,
+      "workflow": ".github/workflows/private-names.yaml"
+    },
+    {
+      "join": "unjoined",
+      "joins": [],
+      "no_observation": [],
+      "observations": 0,
+      "reason": "no act's direct evidence names the run: no accepted removal, no unrefused decision of a started or dequeued act in a step that succeeded, and no concurrency diagnostic with a newer run of its group; its cancel diagnostics were not collected",
+      "repository": "cybermonklabs/legion",
+      "run_attempt": 1,
+      "run_id": 47639305066,
+      "workflow": ".github/workflows/private-names.yaml"
+    }
+  ],
+  "trace_bindings_digest": null,
+  "trace_manifest_digest": null,
+  "workload": "historical",
+  "workload_revisions": [
+    "079305e0e956d203223b78af0c1926a72d7f027d",
+    "0813873775b5666b5ef58ff8a523096dd1ae072b",
+    "0be913b5259758a8b1eb45d7b06aa6cbe1e0e12f",
+    "15c113a7552e1cf4e4a1d46a8fd49b345aed8e1c",
+    "199566d624de637aacf1734f96d78edb2be2a774",
+    "19e31b8bba112cf92dfbcfe9871b39b4d22613d0",
+    "1b728b600df8c6cb8f5bf0cc391d59542400c2e7",
+    "1e538e8d47725094e7c73dedc0c76756cd054e11",
+    "213d0c339d6b936cf04434e3537654369fa8be38",
+    "28411086e65232bcc5063246c16732b715ee8d8f",
+    "2b4f7b9e6e3b057bf79c025662131979d8922762",
+    "30b0c0679159faf159bb88e1e6ecf1a4d544b0b9",
+    "31d8fe03e62e9de07d9c718698cc358b8621cc8c",
+    "35e0394cb1a24b79c75c84c408619cc8e96c269b",
+    "37d82698da0a6fef25996ffcf5bc54d6e40c36e8",
+    "399149e2196bec69cbab8bdb4667bfac931a7b01",
+    "3bea67bd478013075abeae24971965d56db5213e",
+    "404f0321fc187efa08e587fc338268897cf1244c",
+    "4128e253ffc8d8966a7b8bfb125d6b539cb980d1",
+    "4176c21943083297960a44568794cfa825430707",
+    "457c9985532cbe72ebf8e0e0803a19cedbe4a259",
+    "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+    "4b9c7464ff5aa604f3d77795db8158da3f7325b8",
+    "4e48e28ddaf356d73ce682f1f89ac35e126c4f71",
+    "5910dc5025fe5dc7b7c25c60f05075a1adc15740",
+    "5f248dfd13752607b2ef60b1266c728f0d025a42",
+    "60795fbc25f9f4a19576490b2a41283348e2e717",
+    "60b00c71bec38d6623458130b2cf7d27dc786c06",
+    "648635950de8e10a2cb3f08a157ccbcdc4c4b994",
+    "6a2b5a536d56d15e4f043c56c7aeb79d4b19110e",
+    "6da56cdc4b558399813024fcf7ddfa9757ea261b",
+    "76a2563a39e38798ce73315da3fd674ddefcc038",
+    "88ba06f7bba71760ada9ad16bcb4134309789b85",
+    "905caaa3ec383d50de33c1df5d5abb616f4b1024",
+    "929899cc283b6e92e8791ab96bfe1116e62dc015",
+    "96a25bac51136e3909057f9e412d3f9586faedf2",
+    "97cf4868d1a0b1802fd9a217311fccd7e200ce27",
+    "9adc1b2a22a07217cf36f28cf247798d934f5a51",
+    "9c3bb5c67e30b336d88fd6f4145e48d9a1ef2ffd",
+    "a613061fc6fda7d25237dedf97225c8e4890f1d0",
+    "a722c7d0ca2d69b4c7ba97c0cf091fa7650ea29f",
+    "aa98d10e175ee5c4768c4b8b2cfd6976cfb2469f",
+    "ac6fc04086ab6174f414df9a4f86cd66bfdbbbd2",
+    "af95afa8037149693d46bf86b5f25a01accafd07",
+    "b113bc332bd8f184e0ff91748f118c60ac50ced3",
+    "b1b802e20c520307880774a991195e4427e8c0de",
+    "b253e7bb5d1148eb0f0493a11ca13fb260445a74",
+    "babc11b1cb3fe7e6f33c73702824f78bbc406ef1",
+    "c3ceca81c926bda4298f1a319c83940f0f43577c",
+    "c7bab3230fcda81654a364a71c8eff2bc5d20e00",
+    "cc339f9062b52414b27bdf01a8e49f1e98ba5b1a",
+    "cf20eeed24807810206e42ec93151ccce2156510",
+    "d6da022c6d2751263d71e02d3aa54a349c8de55d",
+    "db98c0c7639e8e3403a5d58da779d49ae9e6666f",
+    "dce41e5a873ac34f40de817eba39788546a6984d",
+    "e1f1c720d825eca67e676e846427f2bcb1f893d6",
+    "e46dcf5c721846e320443b925260e7d4e23ffa22",
+    "ec0c5eb27f8e19fa10557d091037f0b76ad8d2d3",
+    "ef69fed2581156da8ccc3c9ab6fd430637afa369",
+    "f2fe08a18c1ac239271264ab241dd05a01af608b",
+    "f3f171713e79072402cefadd8d40e4d6c9a23740",
+    "fdae5ee27618a1b4e2c9435d389efb0147d0da6a",
+    "fdb28e86caaec000adb9291282342090d0f139fd",
+    "ff7f93d63040d3b09df492d1c20a24304e038cd3"
+  ]
+}

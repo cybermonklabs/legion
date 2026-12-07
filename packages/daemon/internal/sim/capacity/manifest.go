@@ -290,7 +290,7 @@ func WriteManifest(path string, m Manifest) (string, int64, error) {
 	if err := m.validate(); err != nil {
 		return "", 0, err
 	}
-	return writeDocument("arrival manifest", path, m)
+	return WriteDocument("arrival manifest", path, m)
 }
 
 // ReadManifest reads an arrival manifest strictly and answers it with its digest: an unknown or

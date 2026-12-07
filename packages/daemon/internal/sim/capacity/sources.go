@@ -1329,7 +1329,7 @@ func WriteEventSources(path string, s EventSources) (string, int64, error) {
 	if err := s.validate(); err != nil {
 		return "", 0, err
 	}
-	return writeDocument("event-source manifest", path, s)
+	return WriteDocument("event-source manifest", path, s)
 }
 
 // ReadEventSources reads the event-source manifest path holds, strictly (readDocument), and answers

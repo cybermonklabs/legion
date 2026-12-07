@@ -1,0 +1,165 @@
+{
+  "format": 3,
+  "project": "ACME",
+  "from": "2026-12-06T09:58:20Z",
+  "to": "2026-12-06T10:36:00Z",
+  "before": "20s",
+  "after": "1m0s",
+  "parts": [
+    {
+      "from": "2026-12-06T09:58:00Z",
+      "to": "2026-12-06T10:37:00Z",
+      "release": "legion-v20.42.5",
+      "commit": "0000000000000000000000000000000000000000",
+      "rule": "legion-v20.42.5"
+    }
+  ],
+  "caps": [
+    {
+      "at": "2026-12-06T09:58:00Z",
+      "cap": 2
+    }
+  ],
+  "tickInterval": "1m0s",
+  "issues": {
+    "ACME-1": {
+      "key": "ACME-1",
+      "project": "ACME",
+      "repo": "cybermonklabs/legion",
+      "priority": [
+        {
+          "at": "2026-12-06T09:59:00Z",
+          "priority": "P1"
+        }
+      ],
+      "rank": [
+        {
+          "at": "2026-12-06T09:59:00Z",
+          "rank": "a"
+        }
+      ],
+      "status": [
+        {
+          "at": "2026-12-06T09:59:00Z",
+          "status": "in_progress"
+        }
+      ],
+      "labels": [
+        {
+          "at": "2026-12-06T09:59:00Z",
+          "labels": [
+            "legion"
+          ]
+        }
+      ],
+      "timeline": {
+        "segments": [
+          {
+            "phase": "testing",
+            "start": "2026-12-06T10:00:00Z",
+            "end": "2026-12-06T10:20:00Z",
+            "endedBy": "move"
+          }
+        ],
+        "moves": [
+          {
+            "at": "2026-12-06T10:20:00Z",
+            "from": "testing",
+            "to": "done",
+            "trigger": "merged"
+          }
+        ]
+      }
+    }
+  },
+  "repositories": {
+    "cybermonklabs/legion": {
+      "baseBranch": "main",
+      "queueSettings": [
+        {
+          "branch": "main",
+          "params": {
+            "mergeMethod": "SQUASH",
+            "maxEntriesToBuild": 5,
+            "minEntriesToMerge": 1,
+            "maxEntriesToMerge": 5,
+            "minEntriesToMergeWaitMinutes": 5,
+            "groupingStrategy": "ALLGREEN",
+            "checkResponseTimeoutMinutes": 60
+          },
+          "source": "taken",
+          "readAt": "2026-12-06T19:03:14Z"
+        },
+        {
+          "branch": "main",
+          "from": "2026-12-06T10:10:00Z",
+          "params": {
+            "mergeMethod": "SQUASH",
+            "maxEntriesToBuild": 8,
+            "minEntriesToMerge": 1,
+            "maxEntriesToMerge": 5,
+            "minEntriesToMergeWaitMinutes": 5,
+            "groupingStrategy": "ALLGREEN",
+            "checkResponseTimeoutMinutes": 60
+          },
+          "source": "history"
+        }
+      ],
+      "pullRequests": [
+        {
+          "number": 6862,
+          "base": "main",
+          "queueStays": [
+            {
+              "entered": "2026-12-06T10:12:00Z",
+              "exited": "2026-12-06T10:30:00Z"
+            }
+          ],
+          "heads": [
+            {
+              "sha": "6862686268626862686268626862686268626862",
+              "at": "2026-12-06T09:00:00Z",
+              "pathSet": -1
+            }
+          ]
+        },
+        {
+          "number": 7166,
+          "base": "main",
+          "queueStays": [
+            {
+              "entered": "2026-12-06T10:05:00Z",
+              "exited": "2026-12-06T10:08:00Z",
+              "merged": true
+            }
+          ],
+          "heads": [
+            {
+              "sha": "7166716671667166716671667166716671667166",
+              "at": "2026-12-06T09:00:00Z",
+              "pathSet": -1
+            }
+          ]
+        },
+        {
+          "number": 7477,
+          "base": "main",
+          "queueStays": [
+            {
+              "entered": "2026-12-06T09:50:00Z",
+              "exited": "2026-12-06T10:20:00Z",
+              "merged": true
+            }
+          ],
+          "heads": [
+            {
+              "sha": "7477747774777477747774777477747774777477",
+              "at": "2026-12-06T09:00:00Z",
+              "pathSet": -1
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

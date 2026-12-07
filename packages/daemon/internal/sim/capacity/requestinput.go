@@ -177,5 +177,5 @@ func WriteRequestInput(path string, in RequestInput) (string, int64, error) {
 	if err := in.validate(); err != nil {
 		return "", 0, err
 	}
-	return writeDocument("request input", path, in)
+	return WriteDocument("request input", path, in)
 }

@@ -2824,6 +2824,28 @@ func TestTheModeVerdictIsIncompleteWhenAGroupCannotCompare(t *testing.T) {
 	in := fixtureInput()
 	inputs := inputsOf(t, in, fixtureExport(t), fixtureExport(t), background(t), fixtureLimits(t))
 	requireMode(t, compared(t, inputs, historicalStream(t, in)), compare.VerdictPass)
+	// A capacity-purpose run given no request inputs: its api_projection is full all the same, and
+	// its API group is incomplete, naming each input it lacks, never pass and never not_requested.
+	missing := inputs
+	missing.MissingInputs = []string{"--traces", "--trace-bindings", "--recorded-observations"}
+	r := compared(t, missing, historicalStream(t, in))
+	requireRow(t, rowOf(t, r, compare.GroupAPI, "api use of the capacity run"), compare.VerdictIncomplete, nil, nil, "--traces, --trace-bindings, --recorded-observations",
+		"never relabelled not_requested")
+	requireMode(t, r, compare.VerdictIncomplete)
+	if report := compare.StreamReportOf(compare.Emitted{RunIdentity: "a", Seed: 1, Scenario: "fitted"}, missing, historicalStream(t, in), r); report.APIProjection !=
+		compare.APIProjectionFull {
+		t.Errorf("the capacity run's api_projection is %s", report.APIProjection)
+	}
+	// A performance-purpose run given none is not_requested: its report has no API group, budget or
+	// modeled caller, so it makes no API count, peak, zero or pass claim.
+	performance := inputs
+	performance.APINotRequested = true
+	stream := historicalStream(t, in)
+	r = compared(t, performance, stream)
+	report := compare.StreamReportOf(compare.Emitted{RunIdentity: "b", Seed: 1, Scenario: "fitted"}, performance, stream, r)
+	if _, held := r.Group(compare.GroupAPI); held || report.APIProjection != compare.APIProjectionNotRequested || len(report.Budgets) != 0 || len(report.ModeledCallers) != 0 {
+		t.Errorf("the performance run's report is %s with %d budgets and the API group %t", report.APIProjection, len(report.Budgets), held)
+	}
 	group := func(version, digest string, checks ...sim.RequiredCheckState) sim.CapacityEvent {
 		return sim.CapacityEvent{Kind: sim.EventGroupCreated, At: utc("2026-11-25T10:00:00Z"), Repo: repo, Copy: "copy-9",
 			Group: &sim.GroupRecord{Group: "copy-9/s1/g1", Stay: "copy-9/s1", Members: []string{"copy-9"}, ChecksVersion: version, ChecksDigest: digest, Checks: checks}}
@@ -3014,5 +3036,724 @@ func TestARemovedHistoricalTriggerFailsBothHistoricalModes(t *testing.T) {
 	requireRow(t, groupRow(t, g, merge), compare.VerdictFail, new(int64(1)), new(int64(0)), "below the record's 1")
 	if g.Verdict != compare.VerdictFail {
 		t.Fatalf("the group is %s", g.Verdict)
+	}
+}
+
+// The candidate-mode fixtures. candidateHead is the final workload commit of the candidate-mode
+// tests, whose files each test gives the capacity input.
+var candidateHead = strings.Repeat("f", 40)
+
+// sourceFile is acme/widgets' file at path at revision, its content and its blob.
+func sourceFile(revision, path, content string) raw.SourceFile {
+	return raw.SourceFile{Repository: repo, Revision: revision, Path: path, BlobSHA: raw.BlobSHA([]byte(content)), Content: &content}
+}
+
+// headSelection is the final head's selection document of in (task cr-select, `capacity select
+// --workload <candidateHead>`).
+func headSelection(t *testing.T, in capacity.Inputs) selection.Document {
+	t.Helper()
+	doc, err := selection.SelectRecorded(in.Repositories, in.Selection, selection.SelectionInput{}, candidateHead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// streamRun is a run of acme/widgets' stream, identity id of copyID and group ("" for none), of
+// workflow on event, following the recorded run source (0 for none), created at at.
+func streamRun(id, copyID, group, workflow, event string, source int64, at string) compare.StreamRun {
+	return compare.StreamRun{Repository: repo, Run: id, Attempt: id + "|1", Number: 1, Copy: copyID, Group: group, Workflow: workflow, Event: event, At: utc(at),
+		SourceRun: source}
+}
+
+// streamJob is the job instance of run named name.
+func streamJob(run compare.StreamRun, name string) compare.StreamJob {
+	return compare.StreamJob{Repository: repo, Instance: run.Attempt + "|" + name, Copy: run.Copy, Attempt: run.Attempt, Workflow: run.Workflow, Key: name, Name: name}
+}
+
+// sweepInput is nightlyInput(nightly) with each source file's blob, the job `sweep` recorded in
+// each of the scheduled runs 8001 and 8002 (and in 8001 each job of extra beside it), and at
+// candidateHead nightly.yaml as head gives it.
+func sweepInput(head string, extra ...string) capacity.Inputs {
+	in := nightlyInput(nightly)
+	r := in.Repositories[repo]
+	for i, f := range r.Sources {
+		r.Sources[i].BlobSHA = raw.BlobSHA([]byte(*f.Content))
+	}
+	r.Sources = append(r.Sources, sourceFile(candidateHead, nightlyWorkflow, head))
+	success, runner := "success", "runner-1"
+	for i, run := range []int64{8001, 8002} {
+		names := []string{"sweep"}
+		if i == 0 {
+			names = append(names, extra...)
+		}
+		for k, name := range names {
+			at := r.Runs[slices.IndexFunc(r.Runs, func(x raw.Run) bool { return x.ID == run })].Created
+			end := at.Add(time.Minute)
+			r.Jobs[run] = append(r.Jobs[run], raw.Job{ID: run*10 + int64(k), Name: name, RunID: run, Attempt: 1, Created: &at, Started: &at, Completed: &end,
+				Status: "completed", Conclusion: &success, RunnerName: &runner, Labels: []string{"ubuntu-24.04"},
+				Steps: []raw.Step{{Number: 1, Name: "Run " + name, Status: "completed", Conclusion: &success, Started: &at, Completed: &end}}})
+		}
+	}
+	return in
+}
+
+// sweepStreams are the scheduled runs' streams: the baseline's, which plays both recorded
+// schedule runs of nightly.yaml with their job `sweep` at their recorded times, and the candidate's,
+// which plays none.
+func sweepStreams() (compare.Stream, compare.Stream) {
+	baseline := compare.Stream{Mode: string(sim.ModeSimulatedHistorical), From: spanFrom, End: spanEnd}
+	for _, source := range []struct {
+		run int64
+		at  string
+	}{{8001, "2026-11-24T03:00:07Z"}, {8002, "2026-11-25T03:00:05Z"}} {
+		run := streamRun(fmt.Sprintf("source:%d#1|%s", source.run, nightlyWorkflow), "", "", nightlyWorkflow, "schedule", source.run, source.at)
+		baseline.Runs, baseline.Jobs = append(baseline.Runs, run), append(baseline.Jobs, streamJob(run, "sweep"))
+	}
+	return baseline, compare.Stream{Mode: string(sim.ModeCandidate), From: spanFrom, End: spanEnd}
+}
+
+// candidateInputs is what candidate mode reads of in beside a stream: the historical selection
+// document, the final head's, the baseline, and no request inputs.
+func candidateInputs(t *testing.T, in capacity.Inputs, c compare.Candidate) compare.Inputs {
+	t.Helper()
+	c.Head, c.Selection = candidateHead, headSelection(t, in)
+	return compare.Inputs{Capacity: in, Selection: selectionOf(t, in), APINotRequested: true, Candidate: &c}
+}
+
+// The classes of the scheduled runs' rows.
+const (
+	sweepRuns = "runs of acme/widgets .github/workflows/nightly.yaml on schedule (queue-independent)"
+	sweepJobs = `jobs named "sweep" of ` + sweepRuns
+)
+
+func TestACandidateDifferenceNamesItsWorkflowChange(t *testing.T) {
+	t.Parallel()
+	// The head removes nightly.yaml's schedule trigger: the baseline plays the record's two
+	// scheduled runs, 8001 and 8002, and the candidate none.
+	in := sweepInput(withoutSchedule)
+	baseline, candidate := sweepStreams()
+	r := compared(t, candidateInputs(t, in, compare.Candidate{Baseline: baseline}), candidate)
+	recorded, head := raw.BlobSHA([]byte(nightly)), raw.BlobSHA([]byte(withoutSchedule))
+	// Two fewer runs, and two fewer `sweep` jobs, each kind (a): the file and both selections of
+	// each delivery, the record's run with its recorded jobs and the head's no run.
+	for class, unit := range map[string]string{sweepRuns: compare.UnitRuns, sweepJobs: compare.UnitJobs} {
+		row := rowOf(t, r, compare.GroupScheduling, class)
+		requireRow(t, row, compare.VerdictReported, new(int64(2)), new(int64(0)), "kind (a), a change of the final implementation",
+			fmt.Sprintf("%s is blob %s at the recorded revision %s and %s at the head %s", nightlyWorkflow, recorded, nightlyRevision, head, candidateHead),
+			fmt.Sprintf("git diff %s..%s -- %s", nightlyRevision, candidateHead, nightlyWorkflow),
+			"the record has run 8001 with the jobs [sweep], and the head's selection no run of it",
+			"the record has run 8002 with the jobs [sweep], and the head's selection no run of it",
+			"give -2 "+unit)
+		if row.Kind != compare.ExplainedByImplementation || *row.Difference != -2 || row.Sign != "-" || row.Unit != unit {
+			t.Errorf("row %s is of kind %q, %d (%s) %s", class, row.Kind, *row.Difference, row.Sign, row.Unit)
+		}
+	}
+	requireMode(t, r, compare.VerdictPass)
+
+	// The same fewer runs with no change at the head explain nothing: the head's selection of each
+	// delivery is the record's, and the difference fails.
+	unchanged := compared(t, candidateInputs(t, sweepInput(nightly), compare.Candidate{Baseline: baseline}), candidate)
+	requireRow(t, rowOf(t, unchanged, compare.GroupScheduling, sweepRuns), compare.VerdictFail, new(int64(2)), new(int64(0)), "no kind explains it",
+		"the independent comparison shows no difference of its own")
+	requireMode(t, unchanged, compare.VerdictFail)
+}
+
+func TestAFaultyTriggerEvaluationFails(t *testing.T) {
+	t.Parallel()
+	// GitHub recorded `sweep` and `audit` in run 8001, and nightly.yaml at its recorded revision
+	// selects `sweep` alone: the evaluator's selection of the event under the recorded revision is
+	// not the recorded jobs. The head's removed trigger, a changed file, would label the fewer runs
+	// kind (a); the faulty evaluation fails them whatever the label.
+	in := sweepInput(withoutSchedule, "audit")
+	if doc := selectionOf(t, in); !slices.ContainsFunc(doc.Events, func(e selection.EventSelection) bool {
+		return slices.ContainsFunc(e.Runs, func(r selection.RunSelection) bool {
+			return r.Run == 8001 && r.Reproduced == selection.ReproducedDiffers
+		})
+	}) {
+		t.Fatal("the evaluator reproduces run 8001's recorded jobs")
+	}
+	baseline, candidate := sweepStreams()
+	r := compared(t, candidateInputs(t, in, compare.Candidate{Baseline: baseline}), candidate)
+	for _, class := range []string{sweepRuns, sweepJobs} {
+		row := rowOf(t, r, compare.GroupScheduling, class)
+		requireRow(t, row, compare.VerdictFail, new(int64(2)), new(int64(0)), "a faulty trigger evaluation",
+			fmt.Sprintf("under its recorded revision %s the evaluator selects [sweep] of recorded run 8001", nightlyRevision), "GitHub recorded [audit sweep]",
+			"whatever its label")
+		if row.Kind != "" {
+			t.Errorf("row %s is of kind %q", class, row.Kind)
+		}
+	}
+	requireMode(t, r, compare.VerdictFail)
+}
+
+// copyRuns is a stream of mode with the pull_request run of ci.yaml of each of copies, each with
+// its job `build`, each following the recorded run source.
+func copyRuns(mode sim.CapacityMode, source int64, copies ...string) compare.Stream {
+	s := compare.Stream{Mode: string(mode), From: spanFrom, End: spanEnd}
+	for _, copyID := range copies {
+		run := streamRun(fmt.Sprintf("pr_event:%s/7001|%s", copyID, ciWorkflow), copyID, "", ciWorkflow, "pull_request", source, "2026-11-23T09:59:30Z")
+		s.Runs, s.Jobs = append(s.Runs, run), append(s.Jobs, streamJob(run, "build"))
+	}
+	return s
+}
+
+func TestALoadDifferenceIsReportedApart(t *testing.T) {
+	t.Parallel()
+	in := fixtureInput()
+	in.Repositories[repo].Sources = append(in.Repositories[repo].Sources, sourceFile(candidateHead, ciWorkflow, "on: [pull_request]\njobs:\n  build:\n"+
+		"    runs-on: ubuntu-24.04\n    steps:\n      - run: echo build\n"))
+	// The candidate at the target load plays copy-1 and copy-2 of pull request 5; at the recorded
+	// load, copy-1 alone, as the baseline does.
+	baseline := copyRuns(sim.ModeSimulatedHistorical, 7001, "copy-1")
+	recordedLoad := copyRuns(sim.ModeCandidate, 0, "copy-1")
+	target := copyRuns(sim.ModeCandidate, 0, "copy-1", "copy-2")
+	r := compared(t, candidateInputs(t, in, compare.Candidate{Baseline: baseline, Target: true, RecordedLoad: &recordedLoad}), target)
+	class := "runs of acme/widgets .github/workflows/ci.yaml on pull_request (a copy's event)"
+	// Against the baseline, the candidate's stream at the recorded load has no difference.
+	if row := rowOf(t, r, compare.GroupScheduling, class); row.Verdict != compare.VerdictPass || row.Kind != "" || *row.Recorded != 1 || *row.Replayed != 1 {
+		t.Errorf("the difference from the baseline is %+v", row)
+	}
+	// The second copy's run and job are the selected load's, kind (b), each in a row of its own.
+	for what, unit := range map[string]string{class: compare.UnitRuns, `jobs named "build" of ` + class: compare.UnitJobs} {
+		row := rowOf(t, r, compare.GroupScheduling, "at the target load against the recorded load: "+what)
+		requireRow(t, row, compare.VerdictReported, new(int64(1)), new(int64(2)), "kind (b), the selected load", "+1 "+unit)
+		if row.Kind != compare.ExplainedByLoad {
+			t.Errorf("row %s is of kind %q", row.Class, row.Kind)
+		}
+	}
+	requireMode(t, r, compare.VerdictPass)
+	// Without the stream at the recorded load the target-load stream's differences from the
+	// baseline are not compared, which leaves the mode incomplete.
+	r = compared(t, candidateInputs(t, in, compare.Candidate{Baseline: baseline, Target: true}), target)
+	requireRow(t, rowOf(t, r, compare.GroupScheduling, "differences from the simulated historical baseline"), compare.VerdictIncomplete, nil, nil,
+		"no stream of the candidate at the recorded load was given")
+	requireMode(t, r, compare.VerdictIncomplete)
+}
+
+func TestAHistoricalDiscrepancyIsReportedApart(t *testing.T) {
+	t.Parallel()
+	in := fixtureInput()
+	// The baseline plays run 7001's pull request event and copy-1's two groups, the first following
+	// run 7002, its source's one recorded merge group, the second beyond it: simulated historical
+	// mode reports its merge_group runs 1 above the record's.
+	group := func(n int, source int64, at string) compare.StreamRun {
+		id := fmt.Sprintf("copy-1/s1/g%d", n)
+		return streamRun(id+"|"+ciWorkflow, "copy-1", id, ciWorkflow, "merge_group", source, at)
+	}
+	pull := streamRun("source:7001#1|"+ciWorkflow, "", "", ciWorkflow, "pull_request", 7001, "2026-11-23T09:59:30Z")
+	baseline := compare.Stream{Mode: string(sim.ModeSimulatedHistorical), From: spanFrom, End: spanEnd,
+		Runs: []compare.StreamRun{pull, group(1, 7002, "2026-11-24T09:29:30Z"), group(2, 0, "2026-11-24T11:00:00Z")}}
+	historical := compared(t, compare.Inputs{Capacity: in, Selection: selectionOf(t, in), APINotRequested: true}, baseline)
+	class := "runs of acme/widgets .github/workflows/ci.yaml on merge_group (queue-created)"
+	requireRow(t, rowOf(t, historical, compare.GroupScheduling, class), compare.VerdictReported, new(int64(1)), new(int64(2)), "reported, not held to the record")
+	// The candidate's queue builds a third group: 1 merge_group run above the baseline, the same
+	// class and sign simulated historical mode reported, kind (c), in a row of its own.
+	pull.SourceRun = 0
+	candidate := compare.Stream{Mode: string(sim.ModeCandidate), From: spanFrom, End: spanEnd,
+		Runs: []compare.StreamRun{pull, group(1, 0, "2026-11-24T09:29:30Z"), group(2, 0, "2026-11-24T11:00:00Z"), group(3, 0, "2026-11-24T12:30:00Z")}}
+	r := compared(t, candidateInputs(t, in, compare.Candidate{Baseline: baseline, BaselineReport: historical}), candidate)
+	row := rowOf(t, r, compare.GroupScheduling, class)
+	requireRow(t, row, compare.VerdictReported, new(int64(2)), new(int64(3)), "kind (c), a discrepancy simulated historical mode already reported of the same class and sign",
+		class+", +1 runs against the record")
+	if row.Kind != compare.ExplainedByHistorical {
+		t.Errorf("row %s is of kind %q", class, row.Kind)
+	}
+	if row := rowOf(t, r, compare.GroupScheduling, "runs of acme/widgets .github/workflows/ci.yaml on pull_request (queue-independent)"); row.Verdict != compare.VerdictPass {
+		t.Errorf("the pull request event's runs are %+v", row)
+	}
+	requireMode(t, r, compare.VerdictPass)
+	// A difference of the other sign is no discrepancy simulated historical mode reported, and,
+	// with no evidence of its own, it is not explained.
+	candidate.Runs = candidate.Runs[:2]
+	r = compared(t, candidateInputs(t, in, compare.Candidate{Baseline: baseline, BaselineReport: historical}), candidate)
+	if row := rowOf(t, r, compare.GroupScheduling, class); row.Verdict == compare.VerdictReported || row.Verdict == compare.VerdictPass || row.Kind != "" {
+		t.Errorf("the merge_group run below the baseline is %+v", row)
+	}
+}
+
+// The API fixtures of candidate mode: job `build` of ci.yaml runs .github/scripts/build.sh, at
+// run 7001's head a… (its trace's execution revision) and at candidateHead.
+const (
+	buildScript = ".github/scripts/build.sh"
+	buildYAML   = "on: [pull_request, merge_group]\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: " + buildScript + "\n"
+)
+
+// scriptInput is the fixture input with ci.yaml and build.sh at run 7001's head and at
+// candidateHead, build.sh being recorded at the first and head at the second.
+func scriptInput(recorded, head string) capacity.Inputs {
+	in := fixtureInput()
+	r := in.Repositories[repo]
+	execution := strings.Repeat("a", 40)
+	r.Sources = append(r.Sources, sourceFile(execution, ciWorkflow, buildYAML), sourceFile(execution, buildScript, recorded),
+		sourceFile(candidateHead, ciWorkflow, buildYAML), sourceFile(candidateHead, buildScript, head))
+	return in
+}
+
+// The two versions of build.sh: the recorded one lists the pull request's files and reads two of
+// them; the head's lists them alone.
+const (
+	listAndRead = "gh api repos/acme/widgets/pulls/5/files\ngh api repos/acme/widgets/contents/a\ngh api repos/acme/widgets/contents/b\n"
+	listOnly    = "gh api repos/acme/widgets/pulls/5/files\n"
+)
+
+// headTrace is the candidate's own export of job `build`: the fixture's job 71001 trace renamed
+// candidate-7101-build, with the requests of seqs alone and job 72001's trace left out.
+func headTrace(t *testing.T, seqs ...int64) *export {
+	t.Helper()
+	e := fixtureExport(t)
+	e.dropTrace(traceB)
+	for _, seq := range []int64{1, 2, 3} {
+		if !slices.Contains(seqs, seq) {
+			e.dropRequest(t, traceA, seq)
+			e.dropLines(func(l map[string]any) bool { return l["trace_id"] == traceA && seqOf(l) == strconv.FormatInt(seq, 10) })
+		}
+	}
+	e.job(t, traceA)["trace_id"], e.binding(t, traceA)["trace_id"] = "candidate-7101-build", "candidate-7101-build"
+	for _, l := range e.linesOf(traceA) {
+		l["trace_id"] = "candidate-7101-build"
+	}
+	return e
+}
+
+// recordedTrace is the recorded observations of job `build`: the fixture's export with job 72001's
+// trace left out, so trace-7001-build, with its three requests, is the job's one observation.
+func recordedTrace(t *testing.T) *export {
+	t.Helper()
+	e := fixtureExport(t)
+	e.dropTrace(traceB)
+	return e
+}
+
+// buildStream is a stream of mode of copy-1's pull request event's ci.yaml run and its job
+// `build`, ready at 2026-11-25T12:00:00Z, which plays each request of seqs of trace (of m) one
+// second after another from 12:00:01, with the product's accounting of them.
+func buildStream(t *testing.T, mode sim.CapacityMode, m capacity.TraceManifest, trace string, seqs ...int64) compare.Stream {
+	t.Helper()
+	const id = "pr_event:copy-1/7001|" + ciWorkflow
+	at := utc("2026-11-25T12:00:00Z")
+	report := &sim.CapacityReport{Mode: mode, Events: []sim.CapacityEvent{runOf(repo, "copy-1", id, "", ciWorkflow, "pull_request", 0, at),
+		{Kind: sim.EventJobReady, At: at, Repo: repo, Copy: "copy-1", Job: &sim.JobRecord{Instance: id + "|1|build", Attempt: id + "|1", Workflow: ciWorkflow, Key: "build",
+			Name: "build", ReadyAt: at}}}}
+	var placed []capacity.PlacedRequest
+	for i, seq := range seqs {
+		placed = append(placed, capacity.PlacedRequest{TraceID: trace, RequestSeq: seq, At: at.Add(time.Duration(i+1) * time.Second), Request: requestOf(t, m, trace, seq)})
+	}
+	contributions := []capacity.TraceContribution{{Instance: id + "|1|build", Repository: repo, Status: capacity.ContributionComplete, Requests: placed}}
+	return compare.StreamOf(report, spanFrom, spanEnd, contributions, account(t, mode, contributions, background(t), fixtureLimits(t), nil, capacity.CancellationPolicy{}))
+}
+
+// scriptReport is the comparison of the candidate's stream of job `build`, which plays the head
+// trace's requests of played, against the baseline, which plays the recorded observation's three:
+// in's files, the head's trace of seqs and the recorded observations (nil for none).
+func scriptReport(t *testing.T, in capacity.Inputs, head *export, recorded *export, played []int64, change func(*compare.Stream)) compare.Report {
+	t.Helper()
+	templates := head.observations(t)
+	baseline := buildStream(t, sim.ModeSimulatedHistorical, recordedTrace(t).observations(t).Manifest, traceA, 1, 2, 3)
+	candidate := buildStream(t, sim.ModeCandidate, templates.Manifest, "candidate-7101-build", played...)
+	if change != nil {
+		change(&candidate)
+	}
+	inputs := compare.Inputs{Capacity: in, Selection: selectionOf(t, in), Templates: templates, Background: background(t), Limits: fixtureLimits(t),
+		Candidate: &compare.Candidate{Head: candidateHead, Selection: headSelection(t, in), Baseline: baseline}}
+	if recorded != nil {
+		o := recorded.observations(t)
+		inputs.Recorded = &o
+	}
+	return compared(t, inputs, candidate)
+}
+
+// buildRequests is the class of the API rows of job `build`.
+const buildRequests = "api requests of job build of acme/widgets .github/workflows/ci.yaml"
+
+func TestAScriptOnlyAPIReductionIsExplained(t *testing.T) {
+	t.Parallel()
+	// build.sh changed between run 7001's head a… and the head, ci.yaml did not: the head's trace
+	// of `build` makes 1 request, its recorded observation 3, and the candidate plays 1 against the
+	// baseline's 3.
+	r := scriptReport(t, scriptInput(listAndRead, listOnly), headTrace(t, 1), recordedTrace(t), []int64{1}, nil)
+	execution := strings.Repeat("a", 40)
+	row := rowOf(t, r, compare.GroupAPI, buildRequests)
+	requireRow(t, row, compare.VerdictReported, new(int64(3)), new(int64(1)), "kind (a), a change of the final implementation",
+		fmt.Sprintf("%s is blob %s at the recorded revision %s and %s at the head %s", buildScript, raw.BlobSHA([]byte(listAndRead)), execution, raw.BlobSHA([]byte(listOnly)),
+			candidateHead),
+		"over the 1 job instances both streams ran, the head's trace of job build of .github/workflows/ci.yaml against the recorded observation of the same job gives -2 requests: "+
+			"candidate-7101-build (1 requests) against trace-7001-build (3 requests)")
+	if row.Kind != compare.ExplainedByImplementation || strings.Contains(row.Reason, ciWorkflow+" is blob") {
+		t.Errorf("row %s is of kind %q, naming the workflow file as changed: %s", row.Class, row.Kind, row.Reason)
+	}
+	requireMode(t, r, compare.VerdictPass)
+	// The traces explain the size of a difference, not its direction alone: the head's trace of
+	// `build` makes 2 requests, 1 fewer than the recorded observation's 3, and the candidate's
+	// instance plays none of them, 3 fewer than the baseline's. The traces account for -1 of the
+	// streams' -3, and the rest is unexplained, which fails.
+	r = scriptReport(t, scriptInput(listAndRead, listOnly), headTrace(t, 1, 2), recordedTrace(t), nil, nil)
+	requireRow(t, rowOf(t, r, compare.GroupAPI, buildRequests), compare.VerdictFail, new(int64(3)), new(int64(0)), "no kind explains it",
+		"the independent comparison shows -1, and the streams differ by -3", "candidate-7101-build (2 requests) against trace-7001-build (3 requests)")
+	requireMode(t, r, compare.VerdictFail)
+}
+
+func TestCandidateScriptDifferenceUsesRecordedJobObservations(t *testing.T) {
+	t.Parallel()
+	in := scriptInput(listAndRead, listOnly)
+	// Kind (a) reads the final head's trace of the job and its matched historical job's
+	// recorded-observation row: with it the reduction is explained.
+	r := scriptReport(t, in, headTrace(t, 1), recordedTrace(t), []int64{1}, nil)
+	requireRow(t, rowOf(t, r, compare.GroupAPI, buildRequests), compare.VerdictReported, new(int64(3)), new(int64(1)), "trace-7001-build (3 requests)")
+	requireMode(t, r, compare.VerdictPass)
+	// Without recorded observations, or with recorded observations that hold no trace of the job,
+	// the reduction cannot pass as explained.
+	noJob := recordedTrace(t)
+	noJob.dropTrace(traceA)
+	for name, recorded := range map[string]*export{"no recorded observations": nil, "no recorded observation of the job": noJob} {
+		r := scriptReport(t, in, headTrace(t, 1), recorded, []int64{1}, nil)
+		row := rowOf(t, r, compare.GroupAPI, buildRequests)
+		requireRow(t, row, compare.VerdictIncomplete, new(int64(3)), new(int64(1)), "the recorded observations hold no trace")
+		if row.Kind != "" || r.Verdict == compare.VerdictPass {
+			t.Errorf("%s: the row is of kind %q and the mode %s", name, row.Kind, r.Verdict)
+		}
+	}
+}
+
+func TestAnUnexplainedReductionFails(t *testing.T) {
+	t.Parallel()
+	// Fewer requests, the head's trace making fewer than the recorded observation, with no file of
+	// the job differing between the two revisions.
+	r := scriptReport(t, scriptInput(listAndRead, listAndRead), headTrace(t, 1), recordedTrace(t), []int64{1}, nil)
+	requireRow(t, rowOf(t, r, compare.GroupAPI, buildRequests), compare.VerdictFail, new(int64(3)), new(int64(1)), "no kind explains it",
+		"no file it read differs between its recorded revision and the head")
+	requireMode(t, r, compare.VerdictFail)
+	// Fewer requests with build.sh changed, and the head's trace making as many as the recorded
+	// observation: a changed file with no difference in the comparison explains nothing.
+	r = scriptReport(t, scriptInput(listAndRead, listOnly), headTrace(t, 1, 2, 3), recordedTrace(t), []int64{1}, nil)
+	requireRow(t, rowOf(t, r, compare.GroupAPI, buildRequests), compare.VerdictFail, new(int64(3)), new(int64(1)), "no kind explains it",
+		"the independent comparison shows 0, and the streams differ by -2", buildScript+" is blob")
+	requireMode(t, r, compare.VerdictFail)
+}
+
+func TestALabelledAccountingFaultFails(t *testing.T) {
+	t.Parallel()
+	// The script-only reduction, kind (a), with the core budget's busiest hour reported as 2, where
+	// the stream's own one request gives 1.
+	r := scriptReport(t, scriptInput(listAndRead, listOnly), headTrace(t, 1), recordedTrace(t), []int64{1}, func(s *compare.Stream) {
+		i := slices.IndexFunc(s.Budgets, func(b compare.StreamBudget) bool { return b.Budget == coreBudget })
+		if i < 0 || s.Budgets[i].RollingPeak.Units != 1 {
+			t.Fatalf("the candidate's core budget is %+v", s.Budgets)
+		}
+		s.Budgets[i].RollingPeak.Units = 2
+	})
+	if row := rowOf(t, r, compare.GroupAPI, buildRequests); row.Kind != compare.ExplainedByImplementation {
+		t.Fatalf("the reduction is %+v", row)
+	}
+	requireRow(t, rowOf(t, r, compare.GroupAPI, budgetRow(coreBudget, "busiest 60 minutes, as the stream's accounting reports it against its own requests and background events")),
+		compare.VerdictFail, new(int64(1)), new(int64(2)), "an accounting fault, whatever kind explains its difference")
+	requireMode(t, r, compare.VerdictFail)
+}
+
+func TestALabelledSchedulingFaultFails(t *testing.T) {
+	t.Parallel()
+	in := fixtureInput()
+	// Each copy's pull_request run of ci.yaml runs `lint` in pool standard, of 360 slots, from
+	// 12:00:00 on 2026-11-25 for job 71002's recorded 110 s. At the recorded load copy-1 alone, as the
+	// baseline does; at the target load 361 copies, all at once.
+	start, end := utc("2026-11-25T12:00:00Z"), utc("2026-11-25T12:01:50Z")
+	copies := func(mode sim.CapacityMode, n int) compare.Stream {
+		s := compare.Stream{Mode: string(mode), From: spanFrom, End: spanEnd}
+		for k := range n {
+			copyID := fmt.Sprintf("copy-%03d", k+1)
+			run := streamRun(fmt.Sprintf("pr_event:%s/7001|%s", copyID, ciWorkflow), copyID, "", ciWorkflow, "pull_request", 0, "2026-11-25T11:59:00Z")
+			job := streamJob(run, "lint")
+			job.Pool, job.Source, job.Ready, job.Started, job.Ended, job.Outcome = "standard", &sim.JobSource{RunID: 7001, RunAttempt: 1, JobID: 71002}, &start, &start, &end, "success"
+			s.Runs, s.Jobs = append(s.Runs, run), append(s.Jobs, job)
+		}
+		return s
+	}
+	baseline, recordedLoad := copies(sim.ModeSimulatedHistorical, 1), copies(sim.ModeCandidate, 1)
+	for i := range baseline.Runs {
+		baseline.Runs[i].SourceRun = 7001
+	}
+	pools := map[string]int{"standard": 360}
+	r := compared(t, candidateInputs(t, in, compare.Candidate{Baseline: baseline, Target: true, RecordedLoad: &recordedLoad, Pools: pools}),
+		copies(sim.ModeCandidate, 361))
+	// Its 360 more runs carry the selected load's label, kind (b); the 361st start while all 360
+	// slots are held fails all the same.
+	load := rowOf(t, r, compare.GroupScheduling, "at the target load against the recorded load: runs of acme/widgets .github/workflows/ci.yaml on pull_request (a copy's event)")
+	if load.Kind != compare.ExplainedByLoad || *load.Difference != 360 {
+		t.Fatalf("the target load's runs are %+v", load)
+	}
+	requireRow(t, rowOf(t, r, compare.GroupScheduling, "slots of pool standard held at once"), compare.VerdictFail, new(int64(360)), new(int64(361)),
+		"started at 2026-11-25T12:00:00Z while all 360 of the pool's slots were held: a scheduling fault, whatever kind explains its difference")
+	requireMode(t, r, compare.VerdictFail)
+	// At 360 copies the pool holds every start, and the stream passes.
+	r = compared(t, candidateInputs(t, in, compare.Candidate{Baseline: baseline, Target: true, RecordedLoad: &recordedLoad, Pools: pools}), copies(sim.ModeCandidate, 360))
+	requireRow(t, rowOf(t, r, compare.GroupScheduling, "slots of pool standard held at once"), compare.VerdictPass, new(int64(360)), new(int64(360)))
+	requireMode(t, r, compare.VerdictPass)
+}
+
+// fixtureReport is the recorded-schedule comparison of the fixture week, which passes, and of the
+// same stream with job 71001's second read dropped, which fails, with the inputs they read.
+func fixtureReports(t *testing.T) (compare.Inputs, compare.Stream, compare.Report, compare.Report) {
+	t.Helper()
+	in, limits, bg := fixtureInput(), fixtureLimits(t), background(t)
+	inputs := inputsOf(t, in, fixtureExport(t), fixtureExport(t), bg, limits)
+	stream := recordedStream(t, in, fixtureExport(t), bg, limits)
+	pass := compared(t, inputs, stream)
+	requireMode(t, pass, compare.VerdictPass)
+	dropped := stream
+	dropped.Requests = slices.DeleteFunc(slices.Clone(stream.Requests), func(q compare.StreamRequest) bool { return q.TraceID == traceA && q.RequestSeq == 2 })
+	fail := compared(t, inputs, dropped)
+	requireMode(t, fail, compare.VerdictFail)
+	return inputs, stream, pass, fail
+}
+
+// identityOf is the run_identity of the fixture's stream of seed and scenario.
+func identityOf(t *testing.T, seed uint64, scenario string) string {
+	t.Helper()
+	id, err := capacity.RunIdentity(capacity.RunInputs{AdmissionRule: "main", ArrivalManifestDigest: strings.Repeat("1", 64), ArrivalMultiplicity: "one",
+		CancellationPolicyDigest: strings.Repeat("2", 64), CapacityInputDigest: strings.Repeat("3", 64), CohortEnd: spanEnd, CohortFrom: spanFrom,
+		EventSourceManifestDigest: strings.Repeat("4", 64), MergeRule: "github-queue", Mode: string(sim.ModeRecordedSchedule), PriorityRule: "rank",
+		RecordedWindowDigest: strings.Repeat("5", 64), RunnerPolicyDigest: strings.Repeat("6", 64), Scenario: scenario, Seed: strconv.FormatUint(seed, 10),
+		SelectionInputDigest: strings.Repeat("7", 64), SimulationEnd: spanEnd, SimulationFrom: spanFrom, WorkloadRevision: selection.WorkloadHistorical})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// captures is the capture of the fixture's bindings file beside the replay templates and beside
+// the recorded observations, each with its reader identity changed by change (nil for none).
+func captures(t *testing.T, change func(map[string]any)) []compare.Capture {
+	t.Helper()
+	e := fixtureExport(t)
+	if change != nil {
+		change(e.bindings["reader_identity"].(map[string]any))
+	}
+	b := e.observations(t).Bindings
+	return []compare.Capture{compare.CaptureOf(compare.CaptureTraces, b), compare.CaptureOf(compare.CaptureRecordedObservations, b)}
+}
+
+func TestEveryEmittedStreamMustPass(t *testing.T) {
+	t.Parallel()
+	inputs, stream, pass, fail := fixtureReports(t)
+	scenarios := []string{string(sim.CopyScenarioFitted), string(sim.CopyScenarioAllConflict), string(sim.CopyScenarioNoConflict)}
+	// run writes the report of each of three seeds and three scenarios into a directory of its own,
+	// the stream of seed 2 under all_conflict failing where failing holds and given no report where
+	// missing does, and the summary of them.
+	run := func(t *testing.T, failing, missing bool) (string, compare.Summary, []string) {
+		dir := t.TempDir()
+		var entries []compare.SummaryStream
+		var ids []string
+		for seed := uint64(1); seed <= 3; seed++ {
+			for _, scenario := range scenarios {
+				e := compare.Emitted{RunIdentity: identityOf(t, seed, scenario), Seed: seed, Scenario: scenario}
+				ids = append(ids, e.RunIdentity)
+				report, odd := pass, seed == 2 && scenario == string(sim.CopyScenarioAllConflict)
+				switch {
+				case odd && missing:
+					entries = append(entries, compare.Unreported(e))
+					continue
+				case odd && failing:
+					report = fail
+				}
+				file, err := compare.WriteStreamReport(dir, compare.StreamReportOf(e, inputs, stream, report))
+				if err != nil {
+					t.Fatal(err)
+				}
+				entries = append(entries, compare.StreamReportOf(e, inputs, stream, report).Entry(file))
+			}
+		}
+		s, err := compare.Summarize(compare.SummaryInputs{Mode: string(sim.ModeRecordedSchedule), Streams: entries, Captures: captures(t, nil)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := compare.WriteSummary(filepath.Join(dir, "summary.json"), s); err != nil {
+			t.Fatal(err)
+		}
+		return dir, s, ids
+	}
+	// Nine streams, each with its own run_identity, nine reports in the events directory, each its
+	// own stream's, and a summary that passes.
+	dir, s, ids := run(t, false, false)
+	if len(slices.Compact(slices.Sorted(slices.Values(ids)))) != 9 || len(s.Streams) != 9 || s.Verdict != compare.VerdictPass || s.Evidence != compare.EvidenceAcceptance {
+		t.Fatalf("the summary of nine passing streams is %+v", s)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.report.json"))
+	if err != nil || len(files) != 9 {
+		t.Fatalf("the events directory holds %q (%v)", files, err)
+	}
+	for i, e := range s.Streams {
+		var back compare.StreamReport
+		if err := json.Unmarshal(testFile(t, filepath.Join(dir, *e.Report)), &back); err != nil {
+			t.Fatal(err)
+		}
+		seed, scenario := strconv.Itoa(i/3+1), scenarios[i%3]
+		if e.RunIdentity != ids[i] || *e.Report != ids[i]+".report.json" || back.RunIdentity != ids[i] || back.Seed != seed || back.Scenario != scenario ||
+			e.Seed != seed || e.Scenario != scenario || back.Verdict != compare.VerdictPass || back.SchemaVersion != compare.ReportVersion {
+			t.Errorf("stream %d of the summary is %+v, and its report names %s, seed %s, scenario %s, verdict %s", i, e, back.RunIdentity, back.Seed, back.Scenario, back.Verdict)
+		}
+	}
+	// One failing row in one stream fails the summary, naming that stream's run_identity, and no
+	// other stream's result stands for it.
+	_, s, ids = run(t, true, false)
+	odd := ids[4]
+	if s.Verdict != compare.VerdictFail || len(s.Reasons) != 1 || !strings.Contains(s.Reasons[0], "stream "+odd+" (seed 2, scenario all_conflict) fails") ||
+		!strings.Contains(s.Reasons[0], "api: "+replayed("request", 2, traceA)) || *s.Streams[4].Verdict != compare.VerdictFail {
+		t.Fatalf("the summary with one failing stream is %s: %q", s.Verdict, s.Reasons)
+	}
+	// A stream with no report makes the summary incomplete.
+	_, s, _ = run(t, false, true)
+	if s.Verdict != compare.VerdictIncomplete || len(s.Streams) != 9 || s.Streams[4].Verdict != nil || s.Streams[4].Report != nil ||
+		!strings.Contains(strings.Join(s.Reasons, "\n"), "stream "+odd+" (seed 2, scenario all_conflict) has no report") {
+		t.Fatalf("the summary with a stream of no report is %s: %q", s.Verdict, s.Reasons)
+	}
+	// Two streams of one run_identity are refused: one seed's result never replaces another's.
+	e := compare.StreamReportOf(compare.Emitted{RunIdentity: odd, Seed: 2, Scenario: "all_conflict"}, inputs, stream, pass).Entry("x.report.json")
+	if _, err := compare.Summarize(compare.SummaryInputs{Mode: string(sim.ModeRecordedSchedule), Streams: []compare.SummaryStream{e, e}, Captures: captures(t, nil)}); err == nil {
+		t.Fatal("a summary of two streams of one run_identity is not refused")
+	}
+}
+
+// testFile is the bytes of path.
+func testFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestADiagnosticCaptureCannotPass(t *testing.T) {
+	t.Parallel()
+	inputs, stream, pass, _ := fixtureReports(t)
+	entry := compare.StreamReportOf(compare.Emitted{RunIdentity: identityOf(t, 1, "fitted"), Seed: 1, Scenario: "fitted"}, inputs, stream, pass).Entry("a.report.json")
+	summary := func(c []compare.Capture) compare.Summary {
+		s, err := compare.Summarize(compare.SummaryInputs{Mode: string(sim.ModeRecordedSchedule), Streams: []compare.SummaryStream{entry}, Captures: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	// The bindings files name another reader than the dedicated shared reader App: the summary's
+	// evidence is diagnostic, with that identity and its reads, and it is not pass, though every
+	// row of the stream passes.
+	diagnostic := captures(t, func(identity map[string]any) {
+		identity["app"], identity["dedicated_shared_reader"], identity["installation_id"] = "acme-diagnostic-reader", false, "100000009"
+	})
+	s := summary(diagnostic)
+	if len(entry.Failing) != 0 || len(entry.Incomplete) != 0 || s.Evidence != compare.EvidenceDiagnostic || s.Verdict == compare.VerdictPass ||
+		!strings.Contains(strings.Join(s.Reasons, "\n"), "the traces bindings file names the reader identity acme-diagnostic-reader (installation 100000009)") {
+		t.Fatalf("the diagnostic summary is %s with evidence %s: %q", s.Verdict, s.Evidence, s.Reasons)
+	}
+	for _, c := range s.Captures {
+		if c.ReaderIdentity != (capacity.ReaderIdentity{App: "acme-diagnostic-reader", InstallationID: "100000009"}) || fmt.Sprint(c.ReaderReads["archive_reads"]) != "2" {
+			t.Errorf("the %s capture is %+v", c.Input, c)
+		}
+	}
+	// The same inputs with the shared App's identity: acceptance, and pass.
+	s = summary(captures(t, nil))
+	if s.Evidence != compare.EvidenceAcceptance || s.Verdict != compare.VerdictPass || len(s.Reasons) != 0 {
+		t.Fatalf("the acceptance summary is %s with evidence %s: %q", s.Verdict, s.Evidence, s.Reasons)
+	}
+}
+
+// readerLimits is the limit manifest of the reader App's installation 100000001, its core primary
+// limit 12,000 an hour.
+func readerLimits(t *testing.T) capacity.LimitManifest {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "limits.json")
+	data := `{"budgets":[{"budget_owner_id":"100000001","budget_owner_kind":"app_installation","content_hour_limit":500,"content_minute_limit":80,"evidence_ref":null,` +
+		`"primary_hourly_limit":12000,"rate_resource":"core","reset_observations":[]}],"producer_revision":"acme-limit-producer-1","schema_version":1,` +
+		`"source_digest":"sha256:` + strings.Repeat("3", 64) + `"}`
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := capacity.ReadLimitManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// readerReport is the reader report of a target-load run over the fixture week whose reader App
+// reads value in its reading window over [08:00, 09:00) of 2026-11-24 and 1,000 in its result
+// window over the same hour.
+func readerReport(t *testing.T, value int64) *capacity.ReaderReport {
+	t.Helper()
+	window := func(prefix string, value int64) callerSpec {
+		return callerSpec{id: prefix + "2026-11-24T08:00:00Z", relation: capacity.RelationBounded, owner: [2]string{"app_installation", "100000001"},
+			bound: fmt.Sprintf(`{"interval":{"end":"2026-11-24T09:00:00Z","start":"2026-11-24T08:00:00Z"},"justification":"the reading's schedule","value":%d}`, value)}
+	}
+	a, err := capacity.Account(capacity.AccountingInputs{Mode: string(sim.ModeCandidate), Target: true, From: spanFrom, End: spanEnd, CohortFrom: spanFrom, CohortEnd: spanEnd,
+		Background: background(t, window(capacity.ReaderReadingPrefix, value), window(capacity.ReaderResultsPrefix, 1000)), Limits: readerLimits(t),
+		ReaderInstallation: "100000001"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := capacity.BuildReaderReport(a)
+	if r == nil {
+		t.Fatal("the target-load run has no reader report")
+	}
+	return r
+}
+
+func TestTheSummaryCopiesTheReaderReport(t *testing.T) {
+	t.Parallel()
+	inputs, stream, pass, _ := fixtureReports(t)
+	entry := compare.StreamReportOf(compare.Emitted{RunIdentity: identityOf(t, 1, "fitted"), Seed: 1, Scenario: "fitted"}, inputs, stream, pass).Entry("a.report.json")
+	summary := func(windows bool, r *capacity.ReaderReport) compare.Summary {
+		s, err := compare.Summarize(compare.SummaryInputs{Mode: string(sim.ModeCandidate), Streams: []compare.SummaryStream{entry}, ReaderWindows: windows, ReaderReport: r,
+			Captures: captures(t, nil)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	// At the target load the summary carries the reader report field for field: the reads of each
+	// prefix, the last completion, and the reader resource's busiest hour, 7,000 of 12,000 (58.3%),
+	// with its verdict, here pass.
+	report := readerReport(t, 6000)
+	if report.Resources[0].RollingPeak.UnitsOrBound != 7000 || *report.Resources[0].Ratio != "58.3%" || report.Resources[0].Verdict != compare.VerdictPass ||
+		!report.LastCompletion.Equal(utc("2026-11-24T09:00:00Z")) || len(report.Reads) != 2 || report.Reads[0].PlacedReads != 6000 {
+		t.Fatalf("the reader report is %+v", report)
+	}
+	s := summary(true, report)
+	path := filepath.Join(t.TempDir(), "summary.json")
+	if _, err := compare.WriteSummary(path, s); err != nil {
+		t.Fatal(err)
+	}
+	readerPath := filepath.Join(t.TempDir(), "reader-report.json")
+	if _, err := capacity.WriteReaderReport(readerPath, *report); err != nil {
+		t.Fatal(err)
+	}
+	var written struct {
+		ReaderReport json.RawMessage `json:"reader_report"`
+	}
+	if err := json.Unmarshal(testFile(t, path), &written); err != nil {
+		t.Fatal(err)
+	}
+	var copied, own any
+	decodeExact(t, written.ReaderReport, &copied)
+	decodeExact(t, testFile(t, readerPath), &own)
+	if !reflect.DeepEqual(copied, own) || !reflect.DeepEqual(*s.ReaderReport, *report) || s.Verdict != compare.VerdictPass {
+		t.Fatalf("the summary is %s and carries the reader report %s, not the run's", s.Verdict, written.ReaderReport)
+	}
+	// A run at the recorded load writes no reader report, and the summary carries none.
+	s = summary(false, nil)
+	if s.ReaderReport != nil || s.Verdict != compare.VerdictPass {
+		t.Fatalf("the recorded-load summary is %s with the reader report %+v", s.Verdict, s.ReaderReport)
+	}
+	// A target-load run with reader windows and no reader report is incomplete, naming it.
+	s = summary(true, nil)
+	if s.Verdict != compare.VerdictIncomplete || !strings.Contains(strings.Join(s.Reasons, "\n"), "wrote no reader report (--reader-report)") {
+		t.Fatalf("the summary with no reader report is %s: %q", s.Verdict, s.Reasons)
+	}
+	// The reading window raised to 9,000: 10,000 of 12,000 in the busiest hour, 83.3%, which fails
+	// the 80% criterion, and the summary fails.
+	failing := readerReport(t, 9000)
+	s = summary(true, failing)
+	if failing.Resources[0].RollingPeak.UnitsOrBound != 10000 || *failing.Resources[0].Ratio != "83.3%" || s.Verdict != compare.VerdictFail ||
+		!strings.Contains(strings.Join(s.Reasons, "\n"), "the reader report's busiest hour of core fails: 10000 of 83.3%") {
+		t.Fatalf("the summary with a failing reader report is %s: %q (%+v)", s.Verdict, s.Reasons, failing.Resources)
 	}
 }

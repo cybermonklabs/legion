@@ -14,8 +14,9 @@ import (
 // each copy that arrived, each group the queue created, each workflow run it created, each job
 // instance it ran, each traced request and response it played at its instant (`simulation_from`
 // plus the event's `sim_at_ns`), each background caller's activity it played, each budget's
-// combined use as the run's own accounting gives it, and each competitor's contribution its
-// boundary snapshot names over a part of the span the competitor's record leaves uncovered.
+// combined use as the run's own accounting gives it, the mode-report entry of each caller whose
+// target-load contribution rests on a model, and each competitor's contribution its boundary
+// snapshot names over a part of the span the competitor's record leaves uncovered.
 type Stream struct {
 	Mode          string
 	From, End     time.Time
@@ -26,6 +27,7 @@ type Stream struct {
 	Requests      []StreamRequest
 	Background    []StreamActivity
 	Budgets       []StreamBudget
+	Modeled       []capacity.ModeEntry
 	Contributions []sim.Contribution
 }
 
@@ -69,11 +71,11 @@ type StreamRun struct {
 
 // StreamJob is one job instance the stream ran: its repository and identity, the copy and the
 // workflow attempt it is of ("" for a competing repository's recorded job, which plays no attempt of
-// the run's own, Recorded), its workflow, job key, check name and matrix leg, its recorded source
-// job (nil where it names none), the moments it became ready (job_ready), took a runner
-// (job_started) and reached its effective end (job_ended), each nil where the stream gives none,
-// the outcome and cancel class its end gives, and each change of its state-dependent wait
-// (job_wait_changed).
+// the run's own, Recorded), its workflow, job key, check name and matrix leg, the runner pool it ran
+// in ("" where it names none), its recorded source job (nil where it names none), the moments it
+// became ready (job_ready), took a runner (job_started) and reached its effective end (job_ended),
+// each nil where the stream gives none, the outcome and cancel class its end gives, and each change
+// of its state-dependent wait (job_wait_changed).
 type StreamJob struct {
 	Repository  string
 	Instance    string
@@ -84,6 +86,7 @@ type StreamJob struct {
 	Key         string
 	Name        string
 	Matrix      []sim.MatrixValue
+	Pool        string
 	Source      *sim.JobSource
 	Ready       *time.Time
 	Started     *time.Time
@@ -130,20 +133,26 @@ type StreamActivity struct {
 
 // StreamBudget is one budget's combined use as the run's own accounting gives it: its busiest
 // rolling 60 minutes, its reset-window peaks in the order of their resets (the busiest rolling hour
-// where no reset was observed, ResetPhaseKnown false), and each bounded contribution it holds.
+// where no reset was observed, ResetPhaseKnown false), each bounded contribution it holds, and the
+// callers whose target-load count rests on a model, with the busiest hour and the reset windows
+// again without them (nil where it has none).
 type StreamBudget struct {
-	Budget           capacity.BudgetKey
-	RollingPeak      capacity.Peak
-	ResetWindowPeaks []capacity.Peak
-	ResetPhaseKnown  bool
-	Bounded          []capacity.BoundedContribution
+	Budget                         capacity.BudgetKey
+	RollingPeak                    capacity.Peak
+	ResetWindowPeaks               []capacity.Peak
+	ResetPhaseKnown                bool
+	Bounded                        []capacity.BoundedContribution
+	ModeledCallers                 []string
+	RollingPeakWithoutModeled      *capacity.Peak
+	ResetWindowPeaksWithoutModeled []capacity.Peak
 }
 
 // StreamOf is the stream of one capacity run over [from, end) as the comparison reads it: report's
-// copies, groups, workflow runs, job instances with their waits and boundary contributions, each
-// request and response of contributions (the run's trace placement, capacity.TraceSet.Place) at its
-// placed instant, each background caller's events the accounting played
-// (capacity.Accounting.Played), and each budget's combined use the accounting gives.
+// copies, groups, workflow runs, job instances with their pools, waits and boundary contributions,
+// each request and response of contributions (the run's trace placement, capacity.TraceSet.Place)
+// at its placed instant, each background caller's events the accounting played
+// (capacity.Accounting.Played), each budget's combined use the accounting gives, with and without
+// its modeled callers, and the accounting's mode-report entries.
 func StreamOf(report *sim.CapacityReport, from, end time.Time, contributions []capacity.TraceContribution, accounting capacity.Accounting) Stream {
 	s := Stream{Mode: string(report.Mode), From: from, End: end}
 	jobs := map[[2]string]int{}
@@ -180,7 +189,7 @@ func StreamOf(report *sim.CapacityReport, from, end time.Time, contributions []c
 				j.Source = ev.Job.Source
 			}
 			j.Copy, j.Attempt, j.Recorded = cmp.Or(j.Copy, ev.Copy), cmp.Or(j.Attempt, ev.Job.Attempt), j.Recorded || ev.Provenance == sim.ProvenanceRecorded
-			j.Workflow, j.Key, j.Name = cmp.Or(j.Workflow, ev.Job.Workflow), cmp.Or(j.Key, ev.Job.Key), cmp.Or(j.Name, ev.Job.Name)
+			j.Workflow, j.Key, j.Name, j.Pool = cmp.Or(j.Workflow, ev.Job.Workflow), cmp.Or(j.Key, ev.Job.Key), cmp.Or(j.Name, ev.Job.Name), cmp.Or(j.Pool, ev.Job.Pool)
 			if j.Matrix == nil {
 				j.Matrix = ev.Job.Matrix
 			}
@@ -211,7 +220,9 @@ func StreamOf(report *sim.CapacityReport, from, end time.Time, contributions []c
 	}
 	for _, b := range accounting.Budgets {
 		s.Budgets = append(s.Budgets, StreamBudget{Budget: b.Budget, RollingPeak: b.RollingPeak, ResetWindowPeaks: b.ResetWindowPeaks,
-			ResetPhaseKnown: b.ResetPhaseKnown, Bounded: b.Bounded})
+			ResetPhaseKnown: b.ResetPhaseKnown, Bounded: b.Bounded, ModeledCallers: b.ModeledCallers, RollingPeakWithoutModeled: b.RollingPeakWithoutModeled,
+			ResetWindowPeaksWithoutModeled: b.ResetWindowPeaksWithoutModeled})
 	}
+	s.Modeled = accounting.Modeled
 	return s
 }
