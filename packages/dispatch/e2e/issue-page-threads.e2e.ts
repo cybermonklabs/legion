@@ -2140,36 +2140,66 @@ function isStatesRead(sent: ApiRequest): boolean {
 }
 
 /**
- * The states reads of a cold load, as R6 of the spec lets a page send them (the keyboard row of
- * `issue-page-v.e2e.ts` reads them the same way), each set of ids once, in the order first sent:
- * each names only sessions of `drawn`, those the page draws a value the registry answers for,
- * and no role; each set holds the one before it; the last holds every one of `drawn`; and the
- * load reads no full agents list.
+ * What every states read of a window is held to, as R6 of the spec lets a page send them, the
+ * cold load's and each opening's alike: the window reads no full agents list, and each states
+ * read names only sessions of `drawn`, those the page draws a value the registry answers for.
+ * `at` names a states read at the head of its failure.
  */
-function expectStatesReads(gets: readonly ApiRequest[], drawn: readonly string[], what: string) {
-  const urls = gets.map((sent) => new URL(sent.path, "http://dispatch"));
+function expectDrawnStatesReads(
+  gets: readonly ApiRequest[],
+  drawn: readonly string[],
+  what: string,
+  at: (url: URL) => string
+) {
   expect(
-    urls.filter((url) => url.pathname === "/api/v1/agents").map((url) => url.search),
+    gets
+      .map((sent) => new URL(sent.path, "http://dispatch"))
+      .filter((url) => url.pathname === "/api/v1/agents")
+      .map((url) => url.search),
     `${what} reads the full agents list`
   ).toEqual([]);
+  for (const sent of gets.filter(isStatesRead)) {
+    const url = new URL(sent.path, "http://dispatch");
+    expect(
+      url.searchParams.getAll("id").filter((id) => !drawn.includes(id)),
+      `${at(url)} names a session the page does not draw`
+    ).toEqual([]);
+  }
+}
+
+/**
+ * The states reads of a cold load, as R6 of the spec lets a page send them (the keyboard row of
+ * `issue-page-v.e2e.ts` reads them the same way), each set of ids once, in the order first sent:
+ * past what every window is held to (`expectDrawnStatesReads`), each names no role; each set
+ * holds the one before it; and the last holds every one of `drawn`.
+ */
+function expectStatesReads(gets: readonly ApiRequest[], drawn: readonly string[], what: string) {
+  const urls = gets.filter(isStatesRead).map((sent) => new URL(sent.path, "http://dispatch"));
+  const same = (set: readonly string[], ids: readonly string[]) =>
+    set.length === ids.length && set.every((id) => ids.includes(id));
   const sets: string[][] = [];
-  for (const url of urls.filter((one) => one.pathname === "/api/v1/agents/states")) {
-    expect(url.searchParams.getAll("role"), `${what}: a states read names a role`).toEqual([]);
+  for (const url of urls) {
     const ids = url.searchParams.getAll("id");
-    const same = (set: readonly string[]) =>
-      set.length === ids.length && set.every((id) => ids.includes(id));
-    if (!sets.some(same)) sets.push(ids);
+    if (!sets.some((set) => same(set, ids))) sets.push(ids);
+  }
+  const named = (index: number, ids: readonly string[]) =>
+    `${what}: states read ${index + 1} (${ids.join(", ")})`;
+  // A read is named by its set of ids, at the place that set was first sent in.
+  expectDrawnStatesReads(gets, drawn, what, (url) => {
+    const ids = url.searchParams.getAll("id");
+    return named(
+      sets.findIndex((set) => same(set, ids)),
+      ids
+    );
+  });
+  for (const url of urls) {
+    expect(url.searchParams.getAll("role"), `${what}: a states read names a role`).toEqual([]);
   }
   expect(sets.length, `${what} reads no states of the sessions it draws`).toBeGreaterThan(0);
   sets.forEach((ids, index) => {
-    const at = `${what}: states read ${index + 1} (${ids.join(", ")})`;
-    expect(
-      ids.filter((id) => !drawn.includes(id)),
-      `${at} names a session the page does not draw`
-    ).toEqual([]);
     expect(
       (sets[index - 1] ?? []).filter((id) => !ids.includes(id)),
-      `${at} leaves out an id of the read before it`
+      `${named(index, ids)} leaves out an id of the read before it`
     ).toEqual([]);
   });
   expect(
@@ -2180,10 +2210,10 @@ function expectStatesReads(gets: readonly ApiRequest[], drawn: readonly string[]
 
 /**
  * The states reads of a window in which a row opens, as R6 of the spec lets a page send them. The
- * list stays drawn, so each read names every session of `drawn` and no other session, and no role
- * but `roles`, those the opened record draws a value the registry answers for; the window reads no
- * full agents list. A read that leaves out a session the list still draws is a read of a smaller
- * set that the page then reads whole again.
+ * list stays drawn, so past what every window is held to (`expectDrawnStatesReads`), each read
+ * names every session of `drawn`, and no role but `roles`, those the opened record draws a value
+ * the registry answers for. A read that leaves out a session the list still draws is a read of a
+ * smaller set that the page then reads whole again.
  */
 function expectOpeningStatesReads(
   gets: readonly ApiRequest[],
@@ -2191,25 +2221,18 @@ function expectOpeningStatesReads(
   roles: readonly string[],
   what: string
 ) {
-  const urls = gets.map((sent) => new URL(sent.path, "http://dispatch"));
-  expect(
-    urls.filter((url) => url.pathname === "/api/v1/agents").map((url) => url.search),
-    `${what} reads the full agents list`
-  ).toEqual([]);
-  for (const url of urls.filter((one) => one.pathname === "/api/v1/agents/states")) {
-    const at = `${what}: a states read (${url.search})`;
+  const at = (url: URL) => `${what}: a states read (${url.search})`;
+  expectDrawnStatesReads(gets, drawn, what, at);
+  for (const sent of gets.filter(isStatesRead)) {
+    const url = new URL(sent.path, "http://dispatch");
     const ids = url.searchParams.getAll("id");
     expect(
-      ids.filter((id) => !drawn.includes(id)),
-      `${at} names a session the page does not draw`
-    ).toEqual([]);
-    expect(
       drawn.filter((id) => !ids.includes(id)),
-      `${at} leaves out a session the list still draws`
+      `${at(url)} leaves out a session the list still draws`
     ).toEqual([]);
     expect(
       url.searchParams.getAll("role").filter((role) => !roles.includes(role)),
-      `${at} names a role the page does not draw`
+      `${at(url)} names a role the page does not draw`
     ).toEqual([]);
   }
 }
