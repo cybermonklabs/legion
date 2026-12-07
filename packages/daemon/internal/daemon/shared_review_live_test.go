@@ -91,7 +91,7 @@ func TestSharedReviewerInKindLive(t *testing.T) {
 	roots.launchInPod(pod, claim.RoleImplementer, 1, "", "")
 	writeSharedReviewLiveFile(t, env["LEGION_E2E_POD"], where)
 
-	commits := strings.Fields(awaitSharedReviewLiveFile(ctx, t, env["LEGION_E2E_COMMITS"], "the base and the recorded head the script commits as the implementer"))
+	commits := strings.Fields(awaitLiveFile(ctx, t, env["LEGION_E2E_COMMITS"], sharedReviewLiveWait, "the base and the recorded head the script commits as the implementer"))
 	if len(commits) != 2 || !reviewround.IsHead(commits[0]) || !reviewround.IsHead(commits[1]) {
 		t.Fatalf("%s holds %q, want `<base> <head>`, two full commit IDs", env["LEGION_E2E_COMMITS"], commits)
 	}
@@ -99,13 +99,13 @@ func TestSharedReviewerInKindLive(t *testing.T) {
 	roots.launchInPod(pod, claim.RoleReviewer, 1, head, base)
 	writeSharedReviewLiveFile(t, env["LEGION_E2E_RESULT"], where+" "+base+" "+head)
 
-	moved := awaitSharedReviewLiveFile(ctx, t, env["LEGION_E2E_MOVED"], "the moved head the script commits once its reads at "+head+" are done")
+	moved := awaitLiveFile(ctx, t, env["LEGION_E2E_MOVED"], sharedReviewLiveWait, "the moved head the script commits once its reads at "+head+" are done")
 	if !reviewround.IsHead(moved) || moved == head {
 		t.Fatalf("%s holds %q, want a full commit ID other than %s", env["LEGION_E2E_MOVED"], moved, head)
 	}
 	roots.launchInPod(pod, claim.RoleReviewer, 2, moved, base)
 	writeSharedReviewLiveFile(t, env["LEGION_E2E_RELAUNCHED"], where+" "+base+" "+moved)
-	awaitSharedReviewLiveFile(ctx, t, env["LEGION_E2E_DONE"], "the end of its reads as the reviewer at "+moved)
+	awaitLiveFile(ctx, t, env["LEGION_E2E_DONE"], sharedReviewLiveWait, "the end of its reads as the reviewer at "+moved)
 }
 
 // launchInPod launches generation of role for the issue whose root made pod, through the runtime's
@@ -152,30 +152,5 @@ func writeSharedReviewLiveFile(t *testing.T, path, line string) {
 	}
 	if err := os.Rename(path+".part", path); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// awaitSharedReviewLiveFile answers the trimmed content of the file at path once it holds any,
-// within sharedReviewLiveWait. The script writes the file whole and renames it into place, so a
-// read never sees part of it; what names what the file is to hold.
-func awaitSharedReviewLiveFile(ctx context.Context, t *testing.T, path, what string) string {
-	t.Helper()
-	deadline := time.Now().Add(sharedReviewLiveWait)
-	for {
-		content, err := os.ReadFile(path)
-		if err == nil && strings.TrimSpace(string(content)) != "" {
-			return strings.TrimSpace(string(content))
-		}
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s holds nothing after %s: the script wrote no %s", path, sharedReviewLiveWait, what)
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("waiting for %s, %s: %v", path, what, ctx.Err())
-		case <-time.After(time.Second):
-		}
 	}
 }

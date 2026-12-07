@@ -15,9 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The removal of an issue's workspace at its linger's expiry removes the reviewer's own clone of
-// the issue with it, so no reviewed issue leaves a whole checkout on the daemon's host; and a
-// removal whose issue has no review clone removes nothing else.
+// The removal of an issue's workspace at its linger's expiry removes the retired review clone an
+// earlier build kept for the issue's reviewer with it, so no reviewed issue leaves a whole
+// checkout on the daemon's host; and a removal whose issue has no review clone removes nothing
+// else.
 func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

@@ -1820,6 +1820,7 @@ The fixture is `review-proof.txt`: `same-before`, `base`, `same-after` at the ba
 |`cluster`, `agent-sandbox`, `gvisor`, `images`|as `shared-clone-kind.sh`'s, through the lib|
 |`pod-driver`, `pod-contracts`, `pod-commits`, `pod-strace`|the driver launched the architect and the implementer in one gVisor pod; the image's `legion version --contracts` names `review-shared-workspace` and its `legion review-read --help` answers; the implementer committed the base and the recorded head in its checkout; the pinned strace is in the reviewer's `/tmp`|
 |`<arm>-launch`|the reviewer's agent was told the recorded head and base (`refs-1`), the workspace and the reader's Git (`launch-1`), and works in a directory outside the workspace and the shared clone|
+|`pod-first-reads`|the script makes the pod arm's edits and reads at the recorded head, as the implementer and as the reviewer, and keeps each as the observation the checks after it judge, with the same functions as the tmux arm's|
 |`<arm>-implementer-before`|after the review started, the implementer's checkout is at the recorded head and holds its edit `working-copy-edit`|
 |`<arm>-recorded-file`|`legion review-read file review-proof.txt` prints the recorded head's bytes|
 |`<arm>-baseline-diff`|`legion review-read diff` prints the full pull request diff from the base, three lines of context, and says on stderr why it is the full one|
@@ -1831,6 +1832,7 @@ The fixture is `review-proof.txt`: `same-before`, `base`, `same-after` at the ba
 |`<arm>-missing-commit`|with `LEGION_REVIEW_HEAD` set to a commit the store lacks, `legion review-read file` exits non-zero, naming it, and prints no byte|
 |`<arm>-implementer-after`|the implementer's checkout is still at the recorded head with its edit|
 |`<arm>-moved-launch`|a commit onto the recorded head, made with Git's plumbing so no checkout moves, and the reviewer started again at it, told the moved head over the same base|
+|`pod-moved-reads`|the script makes the pod arm's second edit and its reads at the moved head and keeps each as the observation the checks after it judge, with the same functions as the tmux arm's|
 |`<arm>-moved-file`, `<arm>-moved-diff`, `<arm>-moved-local`|after a second edit of the implementer's checkout, the reads print the moved head's file and diff, and the checkout keeps the recorded head and holds `second-local-edit`|
 |`<arm>-no-clone`|the state directory holds no `reviews/` (an issue pod's role-init makes it empty, to cover it) and one Git object store, the shared clone's|
 |`pod-driver-end`|the script tells the driver its reads in the pod are done; the driver, whose worker stream served every one of them, exits 0 and prints its own `--- PASS` line ([`lib/go-tests-passed.sh`](#libgo-tests-passedsh))|

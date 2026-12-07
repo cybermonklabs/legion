@@ -647,9 +647,13 @@ func roleHomesVolumes() []corev1.Volume {
 	return []corev1.Volume{{Name: roleHomesVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 }
 
-// agentEnv supplies the issue workspace every role is told, and, only to the reviewer, the pinned
-// commits. The reviewer's role-init starts its shim outside that workspace (internal/launcher's
-// roleWorkspace).
+// agentEnv tells each agent its tree, issue and workspace (the issue workspace, which every role
+// is told and every role but the reviewer starts in: the reviewer's role-init starts its shim in a
+// directory of its own, internal/launcher's roleWorkspace), the issue key it stamps into its
+// commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
+// stamps none), and, to a reviewer the daemon gives a recorded head, that head and the pull
+// request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv); then where its gh reads
+// its credentials, and uv's directories on the issue's volume.
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	var trailer, review []corev1.EnvVar
 	if l.spec.IssueTrailer != "" {

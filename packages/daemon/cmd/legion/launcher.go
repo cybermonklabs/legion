@@ -188,14 +188,8 @@ const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <d
 // in its own user, mount and IPC namespaces in a microVM pod. Empty filesystems cover the
 // roles directory, which holds the launch tokens, and the volume's reviews directory. Each jj
 // runs in the role's nested user namespace, where those mounts are locked. A program named by
-// workspace configuration cannot read the covered paths. The command writes one JSON object
-// to stdout (launcher.WorkspaceRead).
-//
-// --microvm selects the microVM namespace and /proc checks. With --all-heads it reads every
-// head on a disk held by a project's pause rather than only the heads a role's shim reads.
-// The answer identifies which read it made. Run by hand in the container, it refuses before
-// reading anything: it must be the init of its own PID namespace or, with --microvm, run in
-// the one-uid namespace the launcher makes. The command takes no positional arguments.
+// workspace configuration cannot read the covered paths. Its own lines pass the URL rule; stdout
+// carries its answer to the launcher as written, one JSON object (launcher.WorkspaceRead).
 func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	stderr = redact.Writer(stderr)
 	cmd := &cobra.Command{

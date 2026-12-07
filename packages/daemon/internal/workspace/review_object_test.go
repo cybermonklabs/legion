@@ -518,11 +518,10 @@ func TestReviewFetchFillsTheSharedStoreWithoutChangingRefsOrCheckout(t *testing.
 }
 
 // A reviewer whose issue's pull request merged, and whose branch was then deleted, is launched on
-// the pull request's last head, which the daemon records and the shared clone does not hold
-// (INFRA-8037, which the retired reviewer clone met). The fill fetches each launch commit by its
-// full ID, never by a branch, so a head no branch of origin names any more still reaches the shared
-// store, from the pull request's own ref that GitHub keeps. A head origin does not hold at all is
-// refused, naming it.
+// the pull request's last head, which the daemon records and the shared clone does not hold. The
+// fill fetches each launch commit by its full ID, never by a branch, so a head no branch of origin
+// names any more still reaches the shared store, from the pull request's own ref that GitHub
+// keeps. A head origin does not hold at all is refused, naming it.
 func TestReviewPreparationFetchesTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

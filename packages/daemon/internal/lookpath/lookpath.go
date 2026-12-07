@@ -2,7 +2,8 @@
 // start with: a pod's or a daemon child's, not this binary's own. It is exec.LookPath's search
 // alone, without exec.LookPath's refusal to run what it found (the daemon never execs the result
 // itself in the same step that resolved it) and without its own-process PATH default, since every
-// caller here already has the PATH it means to search. It also lists every executable of a name
+// caller here already has the PATH it means to search. It also finds the first compiled
+// executable of a name on a PATH's absolute entries (CompiledOn), lists every executable of a name
 // on a PATH outside one directory, a wrapper's own (Others), reads what kind of program a file is
 // (Kind), and resolves the executable an agent's entry runs after its exec, through the installed
 // OMP wrapper to omp.real (ResolveSessionAgent).

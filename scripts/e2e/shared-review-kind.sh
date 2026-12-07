@@ -432,7 +432,7 @@ judge_moved_reads() {
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the gVisor release it installs and the binaries it builds are amd64; this host is $(uname -m)"
-for tool in docker go git kubectl curl jq zstd tar sha256sum sha512sum tmux strace dpkg-deb cmp od; do
+for tool in docker go git kubectl curl jq zstd tar sha256sum sha512sum tmux strace dpkg-deb cmp; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 if [ -n "${LEGION_E2E_KIND:-}" ]; then
@@ -709,72 +709,31 @@ install_strace
 note "the pinned strace is in the reviewer's $pod_strace, each file at its sha256"
 pass
 
-begin pod-implementer-before
+# The edits and reads at the first head, each kept as the observation judge_first_reads then
+# judges, as it judges the tmux arm's.
+begin pod-first-reads
 edit_as_implementer "$edit_first"
 keep_implementer implementer-before
-judge_bytes "$pod_evidence" implementer-before "$arm_head"$'\n'"$edit_first"
-pass
-
-begin pod-recorded-file
 review_read recorded-file recorded-file.err file "$proof_file"
-judge_bytes "$pod_evidence" recorded-file "$content_recorded"
-pass
-
-begin pod-baseline-diff
 review_read baseline-diff baseline-choice diff
-judge_bytes "$pod_evidence" baseline-diff "$(expected_diff "$content_recorded")"$'\n'
-judge_holds "$pod_evidence" baseline-choice "full pull request diff from the merge base $arm_base: no previous head was given"
-pass
-
-begin pod-ordinary-diff
 clone=$arm_clone
 in_pod git config --file "$clone/.git/config" diff.context 0 || fail "set diff.context=0 in $clone/.git/config"
 note "set diff.context=0 in the shared clone's $clone/.git/config"
 as_role reviewer "$workspace" git diff "$arm_base" "$arm_head" -- "$proof_file" >"$pod_evidence/ordinary-diff" ||
   fail "ordinary git diff, as the reviewer in $workspace"
-judge_display "$pod_evidence"
-pass
-
-begin pod-ordinary-trace
 pod_traced ordinary "$workspace" git diff "$arm_base" "$arm_head" -- "$proof_file" >/dev/null
-judge_control_trace "$pod_evidence"
-pass
-
-begin pod-helper-trace
 pod_traced helper - /bin/true
-judge_helper_trace "$pod_evidence"
-pass
-
-begin pod-file-trace
 pod_traced file - "$arm_legion" review-read file "$proof_file" >"$pod_evidence/setting-file"
-judge_reader_trace "$pod_evidence" file
-judge_bytes "$pod_evidence" setting-file "$content_recorded"
-pass
-
-begin pod-diff-trace
 pod_traced diff - "$arm_legion" review-read diff >"$pod_evidence/setting-diff"
-judge_reader_trace "$pod_evidence" diff
-judge_bytes "$pod_evidence" setting-diff "$(expected_diff "$content_recorded")"$'\n'
-pass
-
-begin pod-full-diff-without-prior
 review_read full-diff-without-prior full-diff-choice diff "$absent_previous"
-judge_bytes "$pod_evidence" full-diff-without-prior "$(expected_diff "$content_recorded")"$'\n'
-judge_holds "$pod_evidence" full-diff-choice "full pull request diff from the merge base $arm_base: the previous head $absent_previous is not in the workspace's object store"
-pass
-
-begin pod-missing-commit
 missing_status=0
 as_role reviewer - env "LEGION_REVIEW_HEAD=$missing_head" "$arm_legion" review-read file "$proof_file" \
   >"$pod_evidence/missing-out" 2>"$pod_evidence/missing-error" || missing_status=$?
 printf 'exit %s\n' "$missing_status" >>"$pod_evidence/missing-error"
-judge_missing "$pod_evidence"
+keep_implementer implementer-after
 pass
 
-begin pod-implementer-after
-keep_implementer implementer-after
-judge_bytes "$pod_evidence" implementer-after "$arm_head"$'\n'"$edit_first"
-pass
+judge_first_reads pod "$pod_evidence"
 
 begin pod-moved-launch
 # The pull request moves: a commit onto the recorded head, made as the implementer with Git's
@@ -800,21 +759,16 @@ judge_moved_launch "$pod_evidence"
 [ "$arm_moved" = "$moved" ] || fail "the reviewer's agent was told $arm_moved, want the moved head $moved"
 pass
 
-begin pod-moved-file
+# The edit and the reads at the moved head, each kept as the observation judge_moved_reads then
+# judges, as it judges the tmux arm's.
+begin pod-moved-reads
 edit_as_implementer "$edit_second"
 review_read moved-file moved-file.err file "$proof_file"
-judge_bytes "$pod_evidence" moved-file "$content_moved"
-pass
-
-begin pod-moved-diff
 review_read moved-diff moved-diff.err diff
-judge_bytes "$pod_evidence" moved-diff "$(expected_diff "$content_moved")"$'\n'
+keep_implementer moved-local
 pass
 
-begin pod-moved-local
-keep_implementer moved-local
-judge_bytes "$pod_evidence" moved-local "$arm_head"$'\n'"$edit_second"
-pass
+judge_moved_reads pod "$pod_evidence"
 
 begin pod-no-clone
 # As the roles container sees the issue's volume, under no role's cover of reviews/.

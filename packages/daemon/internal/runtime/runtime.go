@@ -994,12 +994,17 @@ func (k Known) Validate() error {
 // `commit_issue_trailer_repos` (which internal/daemon's specs reads); "" for a repository the
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`,
-// Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the recorded pull request
-// endpoints a reviewer receives for this launch. Both runtimes supply them to the verified
-// reader in the existing issue workspace without moving its checkout. They are empty for other
-// roles. When the recorded head moves, the reviewer starts again on its session at the new
-// head (supervise's ReviewHeadMoved). Model is the
-// model the harness runs, the `model` the settings give a role of the deployment
+// Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the commits a reviewer's launch
+// is given: the head of the issue's pull request the daemon records and the pull request's base
+// tip read from the forge (internal/daemon's specs reads them, reviewCommits); "" for every other
+// role and for a launch with no repository. The Sandbox runtime tells a pod's reviewer them as
+// workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its role-init fills any of them the
+// shared object store lacks before its shim starts (internal/launcher's prepareReviewObjects).
+// The tmux runtime ignores them: the daemon fills them itself and puts the variables in Env before
+// the launch (internal/daemon's reviewerEnvironment). Neither moves the issue workspace's
+// checkout. They are the commits of this launch alone: a reviewer whose record's head has moved
+// since is started again, on its session, at the new head (supervise's ReviewHeadMoved). Model
+// is the model the harness runs, the `model` the settings give a role of the deployment
 // (`roles.<name>.model`); "" is the profile's own: Oh My Pi's `@default` role (OhMyPiModel), and
 // no model named to Claude Code. MergedHeads are the final heads of the issue's merged pull
 // requests that the issue's record names at the launch (internal/daemon's specs reads them from

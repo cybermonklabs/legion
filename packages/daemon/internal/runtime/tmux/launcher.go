@@ -3,7 +3,6 @@ package tmux
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -83,7 +82,7 @@ func (l ompLauncher) checkReviewerResume(ctx context.Context, spec runtime.Spawn
 	if spec.Role != claim.RoleReviewer || spec.ResumeSessionFile == "" {
 		return nil
 	}
-	names := slices.Sorted(maps.Keys(env))
+	names := sortedKeys(env)
 	environ := make([]string, 0, len(names))
 	for _, name := range names {
 		environ = append(environ, name+"="+env[name])

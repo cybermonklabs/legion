@@ -2246,7 +2246,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					carry(pod, workerOf(t, r, spec))
 				}
 				// No golden case stamps commits or starts a reviewer. Include both fixtures so
-				// the test covers the issue key, recorded review head, and default branch.
+				// the test covers the issue key and the reviewer's recorded head and base.
 				stamping := workerSpec(t)
 				stamping.Env, stamping.Secrets = nil, nil
 				stamping.IssueTrailer = stamping.Issue

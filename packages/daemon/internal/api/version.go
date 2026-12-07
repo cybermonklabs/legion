@@ -8,8 +8,6 @@ package api
 // `pod_update_rounds_per_minute`, except when a reviewer waits on that pod. A project's pause
 // can still hold the opening. A pod recorded above this daemon's own contract, after a pin
 // moved back, gets no floor kind. The rule for raising the floor is below.
-//
-// The floor is the number of the reviewer-own-clone entry.
 func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record

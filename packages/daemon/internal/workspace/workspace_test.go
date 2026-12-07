@@ -162,11 +162,10 @@ func (r *recordingRunner) Timeout() time.Duration { return r.timeout }
 func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, error) {
 	r.mu.Lock()
 	r.commands = append(r.commands, Command{
-		Argv:        append([]string(nil), command.Argv...),
-		Env:         append([]string(nil), command.Env...),
-		Dir:         command.Dir,
-		Timeout:     command.Timeout,
-		stdoutLimit: command.stdoutLimit,
+		Argv:    append([]string(nil), command.Argv...),
+		Env:     append([]string(nil), command.Env...),
+		Dir:     command.Dir,
+		Timeout: command.Timeout,
 	})
 	r.mu.Unlock()
 

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -919,7 +918,7 @@ func (s *supervision) reviewerImageWaitHolds(ctx context.Context, issue string, 
 		s.log.Warn("supervise: cannot read the decision to keep the old reviewer pod; no review round opens", "issue", issue, "pod", pod, "error", err)
 		return true
 	}
-	return decline.Stands(reviewerImageIdleView(group, pod), now)
+	return decline.Stands(declineView(issue, pod, group), now)
 }
 
 // reviewerImageWaits is whether the image round has a live reviewer to serve. The remembered
@@ -941,7 +940,7 @@ func (s *supervision) reviewerImageWaits(ctx context.Context, issue string, grou
 			continue
 		}
 		task := waiting
-		if pending := c.Pending; pending != nil && pending.Phase == phase.Reviewing && !pending.NewsOnly &&
+		if pending := c.Pending; supervise.HoldsWork(pending) && pending.Phase == phase.Reviewing &&
 			(pending.ConfirmedAt.IsZero() || c.State == supervise.StateWorking) {
 			task = *pending
 		} else if task.Phase != phase.Reviewing || task.Generation != 0 {
@@ -975,20 +974,6 @@ func (s *supervision) reviewerImageTaskHolds(ctx context.Context, c supervise.Cl
 		return false
 	}
 	return holds
-}
-
-// reviewerImageIdleView is the part of the idle view an image-only round needs to decide whether
-// its last workspace check stands. The pod and every current claim are read from this sweep, so
-// IdleDecline.Stands keeps an unknown pod identity until a different pod is known, and applies its
-// own start and live-turn rules without a second copy here.
-func reviewerImageIdleView(group []supervise.Claim, pod string) pods.IdleView {
-	view := pods.IdleView{PodUID: pod, Claims: make([]pods.IdleClaim, 0, len(group))}
-	for _, c := range group {
-		view.Claims = append(view.Claims, pods.IdleClaim{
-			State: c.State, LastStartRow: c.LastStartRow, LastTurnStart: c.LastTurnStart,
-		})
-	}
-	return view
 }
 
 // roundOpensLine is the line the sweep writes where it opens a round, naming each of the round's

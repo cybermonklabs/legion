@@ -514,12 +514,12 @@ func sharedReviewTraceRan(trace, path string) bool {
 // lacks that a trace of a read must show. It runs only the programs allowed (the legion the PATH
 // resolves, the legion that one runs, and the reader's Git), and runs that Git. It reads the shared
 // object store under clone's .git/objects, and names nothing else inside the shared clone or the
-// implementer's checkout workspace: no configuration, attributes, index, ref or file of either.
-// The workspace, the clone and its .git themselves it may only stat. A relative path a process of
+// implementer's checkout: no configuration, attributes, index, ref or file of either. The
+// checkout, the clone and its .git themselves it may only stat. A relative path a process of
 // the read names resolves against a directory the trace or the launch shows: the reader's own
 // working directory, outside both, and each directory it changes to, an absolute path held to the
 // same rule.
-func sharedReviewTraceFaults(trace string, allowed []string, git, clone, workspace string) []string {
+func sharedReviewTraceFaults(trace string, allowed []string, git, clone, checkout string) []string {
 	var faults []string
 	ranGit := false
 	execs := sharedReviewExec.FindAllStringSubmatch(trace, -1)
@@ -552,10 +552,10 @@ func sharedReviewTraceFaults(trace string, allowed []string, git, clone, workspa
 			var fault bool
 			switch {
 			case path == objects || strings.HasPrefix(path, objects+"/"):
-			case path == workspace || path == clone || path == filepath.Join(clone, ".git"):
+			case path == checkout || path == clone || path == filepath.Join(clone, ".git"):
 				fault = fd || !slices.Contains(sharedReviewStats, call)
 			default:
-				fault = strings.HasPrefix(path, workspace+"/") || strings.HasPrefix(path, clone+"/")
+				fault = strings.HasPrefix(path, checkout+"/") || strings.HasPrefix(path, clone+"/")
 			}
 			if fault {
 				faults = append(faults, "names "+path+" in "+call)

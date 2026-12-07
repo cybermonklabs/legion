@@ -1010,10 +1010,10 @@ func TestProbeImageJudgesEachStepByTheDeadlineAsItReturns(t *testing.T) {
 // deadline cuts has no verdict, like every other check: the deadline stops the read's process
 // group, so its failure may be the deadline's own doing, and an unread mark would be refused for
 // good by a daemon that needs it. The probe exits 75 naming the read, prints no OK line, and warns
-// of no unread mark. A help read is cut once it waits; the next help read is kept from starting
-// once the context has ended. In each row the deadline passes once the read it cuts has logged that
-// it waits (probeImageCutOnceLogged). A read that fails before the deadline is still unread on the
-// OK line, exit 0 (TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags).
+// of no unread mark. A read is cut once it waits; the help read that follows a cut version read is
+// kept from starting once the context has ended. In each row the deadline passes once the read it
+// cuts has logged that it waits (probeImageCutOnceLogged). A read that fails before the deadline
+// is still unread on the OK line, exit 0 (TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags).
 func TestProbeImageJudgesTheOmpMarksReadsByTheDeadline(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
@@ -1471,7 +1471,7 @@ func TestProbeImageMakesEveryCheckButTheThreeLaunchProbesInTheBootRun(t *testing
 			t.Setenv("LEGION_TEST_VERSION_FAIL", "1")
 			return img.flags()
 		}, unset: exits(0, "omp-version=unread"), same: true},
-		{name: "the help reads", setup: func(t *testing.T, img image) []string {
+		{name: "the help read", setup: func(t *testing.T, img image) []string {
 			t.Setenv("LEGION_TEST_HELP_FAIL", "1")
 			return img.flags()
 		}, unset: exits(0, "omp-session-id=unread", "omp-resume-in-cwd=unread"), same: true},

@@ -172,15 +172,13 @@ func TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace(t *testing.T)
 
 // A reviewer can be the first role the daemon starts in a new issue pod, on a volume where no
 // role's shim has yet made the scratch the runtime tells every role to write in
-// (podsafety.EnsureScratch), and its role-init prepares the launch commits before the shim starts
-// (INFRA-7985, which the retired reviewer clone met: its provisioning made a jj home under
-// TMPDIR). The preparation makes its own Git directory under the role's own /tmp, never under
-// TMPDIR, so it needs no scratch made first. The row runs roleWorkspace for a reviewer told a
-// recorded head and a TMPDIR on the volume, as the runtime tells it (sandbox.roleEnvironment's
-// scratch), that nothing has made, with the probe first on PATH as git: the preparation reaches
-// its first git, which runs in the role's own namespace, and makes no TMPDIR on the way. The
-// helper first reads that the TMPDIR is not there, so the row cannot pass on a directory something
-// else made.
+// (podsafety.EnsureScratch), and its role-init prepares the launch commits before the shim starts.
+// The preparation makes its own Git directory under the role's own /tmp, never under TMPDIR, so it
+// needs no scratch made first. The row runs roleWorkspace for a reviewer told a recorded head and
+// a TMPDIR on the volume, as the runtime tells it (sandbox.roleEnvironment's scratch), that nothing
+// has made, with the probe first on PATH as git: the preparation reaches its first git, which runs
+// in the role's own namespace, and makes no TMPDIR on the way. The helper first reads that the
+// TMPDIR is not there, so the row cannot pass on a directory something else made.
 func TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch(t *testing.T) {
 	plan, recorded, output := runReviewRunner(t, func(state string, plan *reviewRunnerPlan) {
 		plan.TempDir = filepath.Join(state, "scratch", "tmp")

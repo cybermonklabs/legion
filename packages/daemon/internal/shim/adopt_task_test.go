@@ -138,16 +138,16 @@ const (
 // remote and the issue's working copy, a workspace of it, with the task branches the daemon made
 // on the remote when each task started.
 type taskPod struct {
-	state, remote, home, clone, issue string
-	user, email                       string
-	heads                             map[string]string
+	remote, home, clone, issue string
+	user, email                string
+	heads                      map[string]string
 }
 
 func newTaskPod(t *testing.T) *taskPod {
 	t.Helper()
 	root := t.TempDir()
 	state := filepath.Join(root, "state")
-	pod := &taskPod{state: state, remote: filepath.Join(root, "remote"), home: filepath.Join(root, "home"), user: "tester", email: "tester@example.test", heads: map[string]string{}}
+	pod := &taskPod{remote: filepath.Join(root, "remote"), home: filepath.Join(root, "home"), user: "tester", email: "tester@example.test", heads: map[string]string{}}
 	remote, seed := pod.remote, filepath.Join(root, "seed")
 	located, err := workspace.Location(state, ghrepo.MustParse("acme/widgets"), "INFRA-1")
 	if err != nil {
@@ -214,19 +214,12 @@ func newTaskPod(t *testing.T) *taskPod {
 // warm-up, and answers the daemon's end of its stream.
 func (pod *taskPod) shim(t *testing.T, warm func(context.Context, procgroup.Starter, string, time.Time)) *peer {
 	t.Helper()
-	return pod.shimAt(t, pod.issue, warm)
-}
-
-// shimAt runs a shim whose LEGION_WORKSPACE is dir, with warm as its CodeGraph warm-up, and
-// answers the daemon's end of its stream.
-func (pod *taskPod) shimAt(t *testing.T, dir string, warm func(context.Context, procgroup.Starter, string, time.Time)) *peer {
-	t.Helper()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
 	cfg := config(t, path, child)
 	cfg.Env = append(fixtureenv.Isolated(pod.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+dir)
+		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+pod.issue)
 	cfg.WarmCodegraph = warm
 	run(t, cfg, newClock())
 	p := daemon.accept(t)

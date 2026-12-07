@@ -186,8 +186,9 @@ func roleSetupStarter(cmd *exec.Cmd) (func(), error) {
 }
 
 // coverReviews puts an empty filesystem of the role's own over root, the volume's reviews
-// directory, making root first where no reviewer has yet. A link there is refused rather than
-// followed: the cover would land on what it names and leave root itself uncovered.
+// directory, where an earlier build kept the reviewer's own clone, making root first where no such
+// clone was ever made. A link there is refused rather than followed: the cover would land on what
+// it names and leave root itself uncovered.
 func coverReviews(root string) error {
 	if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 		return fmt.Errorf("cover %s: it is a link", root)

@@ -545,13 +545,14 @@ func (d Delivery) message(c Claim) (string, sentences) {
 		if !relaunch && !d.RoundNamed {
 			text += reviewround.Sentences("", 0)
 		}
-		switch recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."; {
-		case !reviewround.IsHead(c.ReviewLaunchHead):
-		case relaunch:
-			text += recorded
-		default:
-			body, footer, _ := reviewround.Split(text)
-			text = body + recorded + footer
+		if reviewround.IsHead(c.ReviewLaunchHead) {
+			recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
+			if relaunch {
+				text += recorded
+			} else {
+				body, footer, _ := reviewround.Split(text)
+				text = body + recorded + footer
+			}
 		}
 	}
 	again := !relaunch && c.sentAgain(d)

@@ -31,7 +31,7 @@ const (
 )
 
 // reviewStagePlan is the stage's input: this test binary, the directory it mounts its layout on,
-// and the PATH whose git and jj role-init and the agents run.
+// and the PATH whose git role-init and the agents run.
 type reviewStagePlan struct{ Self, Mount, Path string }
 
 // A reviewer is told the issue workspace (LEGION_WORKSPACE), as every role of the pod is, and its
@@ -52,17 +52,15 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The git and jj themselves, never a wrapper of this machine's in front of them: role-init
-	// takes the first compiled one on PATH, and a shim that runs another tool from its own home
-	// finds none under the role's.
+	// The git itself, never a wrapper of this machine's in front of it: role-init takes the first
+	// compiled one on PATH, and a shim that runs another tool from its own home finds none under
+	// the role's.
 	path := []string{"/usr/bin", "/bin"}
-	for _, tool := range []string{"jj", "git"} {
-		found, _ := lookpath.Others(os.Getenv("PATH"), tool, "")
-		for _, candidate := range found {
-			if _, compiled, err := lookpath.Kind(candidate.Path); err == nil && compiled && !strings.Contains(candidate.Path, "/shims/") {
-				path = append([]string{filepath.Dir(candidate.Path)}, path...)
-				break
-			}
+	found, _ := lookpath.Others(os.Getenv("PATH"), "git", "")
+	for _, candidate := range found {
+		if _, compiled, err := lookpath.Kind(candidate.Path); err == nil && compiled && !strings.Contains(candidate.Path, "/shims/") {
+			path = append([]string{filepath.Dir(candidate.Path)}, path...)
+			break
 		}
 	}
 	plan, err := json.Marshal(reviewStagePlan{Self: self, Mount: stageMountPoint(t), Path: strings.Join(path, ":")})
@@ -195,8 +193,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	}
 	env := append(os.Environ(), "PATH="+plan.Path, "HOME="+filepath.Join(plan.Mount, "stage-home"), "TMPDIR=/tmp",
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file",
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.test", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.test",
-		"JJ_USER=t", "JJ_EMAIL=t@example.test", "JJ_CONFIG="+filepath.Join(plan.Mount, "no-jj-config.toml"))
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.test", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.test")
 	gitPath, found := lookpath.On(plan.Path, "git")
 	if !found {
 		return fmt.Errorf("no git on %s", plan.Path)
@@ -311,7 +308,6 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if _, err := git(located.Clone, "update-ref", "refs/remotes/origin/"+workspace.Bookmark("ACME-1"), first); err != nil {
 		return err
 	}
-	fmt.Printf("stage second=%s\n", second)
 	if err := generation("reviewer", "agent-reviewer2", located.Dir, second); err != nil {
 		return err
 	}
@@ -320,7 +316,6 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("stage third=%s\n", third)
 	if err := generation("reviewer", "agent-reviewer3", located.Dir, third); err != nil {
 		return err
 	}
@@ -356,9 +351,6 @@ func TestReviewAgentHelper(t *testing.T) {
 	fmt.Printf("%s workspace=%s\n", label, told)
 	fmt.Printf("%s project-config=%s\n", label, nearestProjectConfig(cwd))
 	if head := os.Getenv(workspace.ReviewHeadEnv); head != "" {
-		// This stand-in runs after role-init but does not run the real shim's
-		// directory setup. Use the role's temporary directory for this read.
-		t.Setenv("TMPDIR", "/tmp")
 		data, err := workspace.ReadReviewFile(t.Context(), procgroup.NoReaper, os.Getenv(workspace.ReviewGitExecEnv), told, head, "notes.txt")
 		if err != nil {
 			t.Fatal(err)

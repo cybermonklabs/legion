@@ -31,9 +31,9 @@ func scriptedPodContracts(pod sandbox.PodContract, live bool) func(string) (sand
 	return func(string) (sandbox.PodContract, bool) { return pod, live }
 }
 
-// beforeReviewerClone is the contract a pod a daemon just before the reviewer's own clone made
-// records: one below the number this build gives that entry (api.NumberedEntries, slug
-// reviewer-own-clone), which is the floor this release ships (version.go's DaemonAPIFloor).
+// beforeReviewerClone is the contract a pod made by a daemon just before the reviewer-own-clone
+// entry records: one below the number this build gives that entry (api.NumberedEntries), which is
+// the floor this release ships (version.go's DaemonAPIFloor).
 func beforeReviewerClone(t *testing.T) sandbox.PodContract {
 	t.Helper()
 	for _, entry := range api.NumberedEntries() {
@@ -63,16 +63,16 @@ func setPodUpdatePhase(t *testing.T, rig *podUpdateRig, at phase.Phase) {
 	}
 }
 
-// A reviewer starts only in an issue pod at or above the contract floor this release ships, which
-// is the entry of the reviewer's own clone: a pod made just before that entry runs a role-init that
-// makes no such clone. Here the reviewer's pod records that contract, and the floor rule the
-// daemon ships (sandboxContracts) reads it below the floor: the Sandbox runtime refuses the
-// reviewer's relaunch for want of the pod's round (runtime.AwaitingPodRound, which the runtime
-// answers by that same rule), the floor's drift breaks the pod, and the project's two limits on
-// openings hold every round back (none may be open, none opened this minute). The sweep opens the
-// pod's round at once all the same, since a reviewer waits on it, writes the one line that says so
-// with the issue, the pod, the contract it records and the floor, replaces the pod through the
-// refused claim, and the reviewer's next try starts in the pod that replaced it.
+// A reviewer starts only in an issue pod at or above the contract floor this release ships, the
+// reviewer-own-clone entry (version.go's DaemonAPIFloor). Here the reviewer's pod records the
+// contract just below that entry (beforeReviewerClone), and the floor rule the daemon ships
+// (sandboxContracts) reads it below the floor: the Sandbox runtime refuses the reviewer's relaunch
+// for want of the pod's round (runtime.AwaitingPodRound, which the runtime answers by that same
+// rule), the floor's drift breaks the pod, and the project's two limits on openings hold every
+// round back (none may be open, none opened this minute). The sweep opens the pod's round at once
+// all the same, since a reviewer waits on it, writes the one line that says so with the issue, the
+// pod, the contract it records and the floor, replaces the pod through the refused claim, and the
+// reviewer's next try starts in the pod that replaced it.
 //
 // An implementer that waits on the same pod under the same limits is held back by them: only a
 // reviewer's wait opens a round outside the pacing.

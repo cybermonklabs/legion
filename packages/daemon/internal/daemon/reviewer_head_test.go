@@ -22,8 +22,9 @@ import (
 )
 
 // pullRequestHead is the head of an issue's pull request as a test's record holds it: the daemon
-// reads it at each reviewer launch (specs.reviewHead) and at each send to a reviewer
-// (supervise.Deps.ReviewHead), as workflowRuntime.reviewHead serves both in production.
+// reads it at each reviewer launch (specs.reviewCommits) and at each send to a reviewer
+// (supervise.Deps.ReviewHead), as workflowRuntime.reviewCommits and workflowRuntime.reviewHead
+// serve them in production from one record (recordedReviewPR).
 type pullRequestHead struct {
 	mu   sync.Mutex
 	head string
@@ -156,7 +157,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 }
 
 // headSpecs builds every launch as outboxSpecs does, giving a reviewer the head its record holds
-// at that build, as the daemon's own spec builder does (specs.reviewHead).
+// at that build, as the daemon's own spec builder does (specs.reviewCommits).
 type headSpecs struct{ recorded *pullRequestHead }
 
 func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {

@@ -3444,7 +3444,7 @@ func (p MergeForwardMessage) tells() claim.Role {
 // only the commit its launch gave it, so it reads with `legion review-read diff`, from the old
 // head and over the whole pull request, which shows the merge's resolution against the base.
 func (p MergeForwardMessage) readMerge() string {
-	if p.Role == claim.RoleReviewer || p.Step == MergeForwardReview {
+	if p.Role == claim.RoleReviewer {
 		return fmt.Sprintf("run `legion review-read diff %s` after the relaunch at %s, and read the full pull request with `legion review-read diff` to check the merge resolution.", p.Head, p.Landed)
 	}
 	return fmt.Sprintf("for a merge of the base, `git show --remerge-diff %s` shows how the merge resolved the conflict,"+
