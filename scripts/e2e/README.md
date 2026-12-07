@@ -29,6 +29,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)
 
+### [Real Claude browser checks](docs/dispatch-live-stop.md#real-claude-browser-checks)
+
 ## [envoy-session-states.sh](docs/envoy-session-states.md)
 
 ## [clean-session-stop-tmux.sh](docs/clean-session-stop-tmux.md)
@@ -154,6 +156,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
+
+## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)
+
+### [Negative controls](docs/claude-bridge-stop.md#negative-controls)
 
 ## [with-managed-settings.sh](docs/with-managed-settings.md)
 
