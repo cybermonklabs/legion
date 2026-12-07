@@ -34,7 +34,7 @@
 // The reads. The plan document's versions after the third send-back and who wrote each; the Envoy
 // messages each role sent another role of the issue, by its topic or its session, read from the
 // sender's own transcript (messagesFrom); the reviews of the pull request; and the rounds the daemon
-// counted.
+// counted, beside the moves back to implementing it logged (sentBack).
 package daemon
 
 import (
@@ -60,6 +60,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // roundsOwn is the number of the issue's own pull request.
@@ -732,27 +733,40 @@ func (rw *roundsWorld) planned() {
 }
 
 // round waits for review round n to send the work back: the daemon counts n rounds, none a
-// conflict round, and the issue stands in implementing again.
+// conflict round, and has logged n moves of the issue from reviewing back to implementing on a
+// request for changes (sentBack). The move is read from the daemon's log, not from the issue's
+// phase: the stand-in's implementer completes within two seconds of its task, so the issue can
+// enter implementing and leave it between two reads of the phase, and after the second round it
+// then waits in reviewing on the third review, which onReview holds until the next step.
 func (rw *roundsWorld) round(n int) {
-	var counted, conflicts int
-	var at phase.Phase
+	var counted, conflicts, moves int
 	if !testwait.Holds(10*time.Minute, 2*time.Second, func() bool {
 		row := rolePhaseRow(rw.t, rw.st.Pool(), rw.key, claim.RoleImplementer)
 		counted, conflicts = row.Rounds-row.ConflictRounds, row.ConflictRounds
-		issue, ok := rw.d.state().Issues[rw.key]
-		at = issue.Phase
-		return ok && counted >= n && issue.Phase == phase.Implementing
+		moves = len(rw.sentBack())
+		return counted >= n && moves >= n
 	}) {
-		rw.fails(fmt.Sprintf("round-%d", n), "the daemon counts %d rounds (%d conflict rounds) and %s stands in %s, ten minutes into round %d",
-			counted, conflicts, rw.key, at, n)
+		rw.fails(fmt.Sprintf("round-%d", n), "the daemon counts %d rounds (%d conflict rounds) and logged %d moves of %s from reviewing back to implementing, "+
+			"and %s stands in %s, ten minutes into round %d", counted, conflicts, moves, rw.key, rw.key, rw.d.state().Issues[rw.key].Phase, n)
 	}
-	rw.note("round %d at %s sent the work back: the daemon counts %d rounds, %d conflict rounds", n, rw.heads[n], counted, conflicts)
+	rw.note("round %d at %s sent the work back: the daemon counts %d rounds, %d conflict rounds, and logged %d moves from reviewing back to implementing",
+		n, rw.heads[n], counted, conflicts, moves)
+}
+
+// sentBack is each move of the issue from reviewing back to implementing on a request for changes
+// that the daemon logged (phaseChangedLine), oldest first.
+func (rw *roundsWorld) sentBack() []loggedRecord {
+	return rw.logs(func(record loggedRecord) bool {
+		return record.Message == phaseChangedLine && record.Attrs["issue"] == rw.key &&
+			record.Attrs["from"] == string(phase.Reviewing) && record.Attrs["to"] == string(phase.Implementing) &&
+			record.Attrs["trigger"] == string(workflow.TriggerReviewRejected)
+	})
 }
 
 // thirdRound waits for the reviewer's third request for changes, which onReview holds, and for the
 // reviewer's turn to end; hands the roles under check to the run's model (forward); tells the
-// daemon; and waits for the daemon's move: the third counted round, the issue in implementing, and
-// the cap's message on the issue.
+// daemon; and waits for the daemon's move (round): the third counted round and the issue's third
+// logged move back to implementing.
 func (rw *roundsWorld) thirdRound() {
 	var held *roundsReview
 	if !testwait.Holds(10*time.Minute, 2*time.Second, func() bool {
