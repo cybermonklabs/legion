@@ -102,9 +102,10 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 			"context":            f.Context,
 			"session_store":      "postgres",
 			"session_dsn_secret": "SESSION_DSN",
-			"resources":          map[string]any{"issue": kindSmallResources, "controller": kindSmallResources},
-			"pod":                pod,
-			"idle_release":       map[string]int{"idle_minutes": upgradeIdleMinutes, "backstop_minutes": upgradeBackstopMinutes},
+			// controller: operator launches no controller pod, so the file sizes the issue pods alone.
+			"resources":    map[string]any{"issue": kindSmallResources},
+			"pod":          pod,
+			"idle_release": map[string]int{"idle_minutes": upgradeIdleMinutes, "backstop_minutes": upgradeBackstopMinutes},
 		}},
 	}
 	body, err := yaml.Marshal(file)
