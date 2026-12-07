@@ -9,12 +9,12 @@
  * bullet list item and in a quote, and of the text `x\`, a hard break and inline HTML or the text
  * `y`, at the top level. With `<i>a</i>` (a complete tag, type 7) or `y` the tree is what the
  * headless engine reads the text, its break and `<i>a</i>` or `y` on the next line as; with
- * `<!-- c -->` (type 2), `<div>` (type 6) and, at the top level, `<meta>`, `<META>` and
- * `<meta name="a">` (type 7 to the headless engine, type 6 to the Go reader, whose goldmark lists
- * `meta` among its block-level names) it is the tree with `<i>a</i>` with its first HTML
- * node's value replaced and the nodes after it removed. Each writer must write exactly the
- * markdown of its row, the two the same bytes, and the headless engine must read that back as the
- * tree. A bullet list writes back with remark's `*`.
+ * `<!-- c -->` (type 2), `<div>` (type 6) and the `meta` tags `<meta>` and, at the top level,
+ * `<META>` and `<meta name="a">` (type 7 to the headless engine, type 6 to the Go reader, whose
+ * goldmark lists `meta` among its block-level names) it is the tree with `<i>a</i>` with its
+ * first HTML node's value replaced and the nodes after it removed. Each writer must write exactly
+ * the markdown of its row, the two the same bytes, and the headless engine must read that back as
+ * the tree. A bullet list writes back with remark's `*`.
  */
 
 import { expect, test } from "bun:test";
@@ -76,9 +76,11 @@ const rows: readonly (readonly [after: string, where: keyof typeof containers, w
     ["<i>a</i>", "in a bullet list item", "* x\\\n  <i>a</i>\n"],
     ["<!-- c -->", "in a bullet list item", "* x\\\n      <!-- c -->\n"],
     ["<div>", "in a bullet list item", "* x\\\n      <div>\n"],
+    ["<meta>", "in a bullet list item", "* x\\\n      <meta>\n"],
     ["<i>a</i>", "in a quote", "> x\\\n> <i>a</i>\n"],
     ["<!-- c -->", "in a quote", "> x\\\n>     <!-- c -->\n"],
     ["<div>", "in a quote", "> x\\\n>     <div>\n"],
+    ["<meta>", "in a quote", "> x\\\n>     <meta>\n"],
     ["<i>a</i>", "after a backslash at the top level", "x\\\\  \n<i>a</i>\n"],
     ["<!-- c -->", "after a backslash at the top level", "x\\\\  \n    <!-- c -->\n"],
     ["<div>", "after a backslash at the top level", "x\\\\  \n    <div>\n"],
@@ -90,8 +92,14 @@ const rows: readonly (readonly [after: string, where: keyof typeof containers, w
     ["<style/>", "at the top level", "x\\\n    <style/>\n"],
     ["<textarea/>", "at the top level", "x\\\n    <textarea/>\n"],
     ["<SCRIPT/>", "at the top level", "x\\\n    <SCRIPT/>\n"],
+    ["<script/>", "in a bullet list item", "* x\\\n      <script/>\n"],
     ["<pre/>", "in a bullet list item", "* x\\\n      <pre/>\n"],
+    ["<style/>", "in a bullet list item", "* x\\\n      <style/>\n"],
+    ["<textarea/>", "in a bullet list item", "* x\\\n      <textarea/>\n"],
     ["<script/>", "in a quote", "> x\\\n>     <script/>\n"],
+    ["<pre/>", "in a quote", "> x\\\n>     <pre/>\n"],
+    ["<style/>", "in a quote", "> x\\\n>     <style/>\n"],
+    ["<textarea/>", "in a quote", "> x\\\n>     <textarea/>\n"],
   ];
 
 for (const [after, where, written] of rows) {

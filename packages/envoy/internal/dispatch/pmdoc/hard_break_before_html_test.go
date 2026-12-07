@@ -8,8 +8,8 @@ import "testing"
 // browser editor's engine both read it back as that tree, the break kept. Each tree is the reading
 // of the text, a hard break and the complete tag `<i>a</i>`, at the top level, in a bullet list
 // item and in a quote, and that reading with its paragraph's first html node holding a comment or
-// a `<div>` instead and no node after it, or at the top level a `meta` tag (`<meta>`, `<META>`,
-// `<meta name="a">`). A complete tag of an inline name opens a block of HTML of kind 7, which
+// a `<div>` instead and no node after it, or a `meta` tag (`<meta>` and, at the top level, `<META>`
+// and `<meta name="a">`). A complete tag of an inline name opens a block of HTML of kind 7, which
 // interrupts no paragraph, so both writers write it at the start of the line after the break. A
 // comment or a `<div>` there opens a block of HTML of kind 2 or 6, which does interrupt one, and
 // so does a `meta` tag to Go's reader, which keeps goldmark's block parser, whose list of
@@ -35,9 +35,11 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		{"a complete tag in a bullet list item", "- x\\\n  <i>a</i>\n", "", "- x\\\n  <i>a</i>\n", "* x\\\n  <i>a</i>\n"},
 		{"a comment in a bullet list item", "- x\\\n  <i>a</i>\n", "<!-- c -->", "- x\\\n      <!-- c -->\n", "* x\\\n      <!-- c -->\n"},
 		{"a block-level tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<div>", "- x\\\n      <div>\n", "* x\\\n      <div>\n"},
+		{"a meta tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<meta>", "- x\\\n      <meta>\n", "* x\\\n      <meta>\n"},
 		{"a complete tag in a quote", "> x\\\n> <i>a</i>\n", "", "> x\\\n> <i>a</i>\n", "> x\\\n> <i>a</i>\n"},
 		{"a comment in a quote", "> x\\\n> <i>a</i>\n", "<!-- c -->", "> x\\\n>     <!-- c -->\n", "> x\\\n>     <!-- c -->\n"},
 		{"a block-level tag in a quote", "> x\\\n> <i>a</i>\n", "<div>", "> x\\\n>     <div>\n", "> x\\\n>     <div>\n"},
+		{"a meta tag in a quote", "> x\\\n> <i>a</i>\n", "<meta>", "> x\\\n>     <meta>\n", "> x\\\n>     <meta>\n"},
 		{"a complete tag after a backslash at the top level", "x\\  \n<i>a</i>\n", "", "x\\\\  \n<i>a</i>\n", "x\\\\  \n<i>a</i>\n"},
 		{"a comment after a backslash at the top level", "x\\  \n<i>a</i>\n", "<!-- c -->", "x\\\\  \n    <!-- c -->\n", "x\\\\  \n    <!-- c -->\n"},
 		{"a block-level tag after a backslash at the top level", "x\\  \n<i>a</i>\n", "<div>", "x\\\\  \n    <div>\n", "x\\\\  \n    <div>\n"},
@@ -51,8 +53,14 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		{"a self-closing style tag at the top level", "x\\\n<i>a</i>\n", "<style/>", "x\\\n    <style/>\n", "x\\\n    <style/>\n"},
 		{"a self-closing textarea tag at the top level", "x\\\n<i>a</i>\n", "<textarea/>", "x\\\n    <textarea/>\n", "x\\\n    <textarea/>\n"},
 		{"an upper-case self-closing script tag at the top level", "x\\\n<i>a</i>\n", "<SCRIPT/>", "x\\\n    <SCRIPT/>\n", "x\\\n    <SCRIPT/>\n"},
+		{"a self-closing script tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<script/>", "- x\\\n      <script/>\n", "* x\\\n      <script/>\n"},
 		{"a self-closing pre tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<pre/>", "- x\\\n      <pre/>\n", "* x\\\n      <pre/>\n"},
+		{"a self-closing style tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<style/>", "- x\\\n      <style/>\n", "* x\\\n      <style/>\n"},
+		{"a self-closing textarea tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<textarea/>", "- x\\\n      <textarea/>\n", "* x\\\n      <textarea/>\n"},
 		{"a self-closing script tag in a quote", "> x\\\n> <i>a</i>\n", "<script/>", "> x\\\n>     <script/>\n", "> x\\\n>     <script/>\n"},
+		{"a self-closing pre tag in a quote", "> x\\\n> <i>a</i>\n", "<pre/>", "> x\\\n>     <pre/>\n", "> x\\\n>     <pre/>\n"},
+		{"a self-closing style tag in a quote", "> x\\\n> <i>a</i>\n", "<style/>", "> x\\\n>     <style/>\n", "> x\\\n>     <style/>\n"},
+		{"a self-closing textarea tag in a quote", "> x\\\n> <i>a</i>\n", "<textarea/>", "> x\\\n>     <textarea/>\n", "> x\\\n>     <textarea/>\n"},
 	}
 	trees := make([]*Node, len(rows))
 	docs := make([]string, len(rows))
