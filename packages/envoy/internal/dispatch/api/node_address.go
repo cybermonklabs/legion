@@ -150,10 +150,14 @@ func blockIndexOwed(document, block string, version int) error {
 // block then resolves through the node refs.OwedBlockNode builds where the store holds it (Stated:
 // a decision or a reading that is not gone), whose last change is the owed version's. No answer of
 // the routes that read a block through nodeOf serializes that change; the references read, whose
-// answer does, settles it from the block index's row of the block (refs.KeepUnchangedVersion). Any
-// other block is 409 BLOCK_INDEX_OWED (blockIndexOwed), naming the document and the owed version,
-// whether or not an earlier version's row stands for it: that row says nothing of the owed version,
-// and no write lands on a block the owed version may not hold.
+// answer does, settles it from the block index's row of the block (refs.KeepUnchangedVersion).
+// Where the owed version's write ran no typed-node pass (the residual refs' writeStatedBlock
+// names), such a node may be a decision's or a reading's that version no longer holds: the node
+// routes still resolve it and write on it, as they did before that write, and the references read,
+// which reads its text at that version, refuses it as it refuses a block with no node
+// (blockWithText). Any other block is 409 BLOCK_INDEX_OWED (blockIndexOwed), naming the document
+// and the owed version, whether or not an earlier version's row stands for it: that row says
+// nothing of the owed version, and no write lands on a block the owed version may not hold.
 func owedBlock(ctx context.Context, q refs.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
 	block, owed, err := refs.OwedBlockNode(ctx, q, who, address)
 	if err != nil || !owed {

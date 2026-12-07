@@ -8,18 +8,20 @@ body: |-
   references read answers such a block's text from the owed version's stored markdown, and its
   last change as the reconciliation will record it, but for a block whose text only another
   renderer version's respelling moved, which answers the owed version until the reconciliation
-  runs. Every other block of the document, an earlier version's row standing for it or not, answers
+  runs; a process parses each owed version once, on its first such read, and keeps the 32 it read
+  last. Every other block of the document, an earlier version's row standing for it or not, answers
   `409 BLOCK_INDEX_OWED` with `Retry-After: 30`, naming the document and the owed version. The
   routes are `POST /api/v1/issues/{key}/nodes/{id}/state`, `/settle`, `/findings` and `/pointers`
   (the node and its `to` and `from`), `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`),
   `POST /api/v1/issues/{key}/risks` (`lens`, `prevented_by`), the pre-mortem conversion's checks
   (`POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` and
   `envoy-dispatch premortem-convert`), `GET /api/v1/lenses?on=` and an unpinned
-  `GET /api/v1/references` or `GET /api/v2/references` read. A document whose newest version the
-  block index already recorded, as `rebuild-refs` leaves every document, owes nothing and answers
-  as before. A caller who may not see the document still gets what the route answers for a block
-  nobody holds: its `404 NOT_FOUND`, or the conversion's `400 ARTIFACT_INPUT`. A route that holds
-  the block to its issue answers that `404` for a document of another issue too.
+  `GET /api/v1/references` or `GET /api/v2/references` read. `rebuild-refs` marks every document
+  owed a re-index: a document whose newest version the block index already recorded owes nothing
+  here and answers as before, while one whose newest version it has not recorded stays owed. A
+  caller who may not see the document still gets what the route answers for a block nobody holds:
+  its `404 NOT_FOUND`, or the conversion's `400 ARTIFACT_INPUT`. A route that holds the block to
+  its issue answers that `404` for a document of another issue too.
 time: 2026-12-07T12:00:00Z
 custom:
     Issue: pr7745

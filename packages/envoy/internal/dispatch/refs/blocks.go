@@ -247,23 +247,6 @@ func versionBlockTexts(markdown string) map[string]struct{} {
 	return texts
 }
 
-// VersionBlockText is the text of the first block of id blockID in a version's stored markdown,
-// as the renderer cuts it for the block index (versionBlockOffsets), and false where the version
-// holds no such block or does not read back: the text a pass indexing that version from its
-// stored markdown records of the block.
-func VersionBlockText(markdown, blockID string) (string, bool) {
-	rendered, offsets, read := versionBlockOffsets(markdown)
-	if !read {
-		return "", false
-	}
-	for _, offset := range offsets {
-		if offset.ID == blockID {
-			return rendered[offset.From:offset.To], true
-		}
-	}
-	return "", false
-}
-
 // versionBlockOffsets is a version's stored markdown as the renderer cuts it for the block index:
 // the markdown read back (pmdoc.ParseRendering) and rendered with its block offsets, which index
 // that rendering; false for a version that does not read back.
@@ -1945,21 +1928,29 @@ func BlockTargets(
 // block of document artifact (SQL expressions of the outer row): F, the lowest version
 // document_block_texts records a text of the block in, as alias.version, and F's authors and
 // time as alias.authors and alias.created_at. alias.known is whether Dispatch knows the block was
-// made in F: F is 1, or a block-aware build indexed version F-1, which did not hold it. A block
-// first seen when its document was first indexed, or after a version no block-aware build
-// indexed, may be older than F. A block with no recorded text leaves every column null.
+// made in F (madeThereSQL). A block first seen when its document was first indexed, or after a
+// version no block-aware build indexed, may be older than F. A block with no recorded text leaves
+// every column null.
 func blockFirstVersion(alias, artifact, block string) string {
 	return `left join lateral (
-		select t.version,
-		       t.version = 1 or exists (
-		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
-		       ) as known,
+		select t.version, ` + madeThereSQL("t.artifact_id", "t.version") + ` as known,
 		       v.authors, v.created_at
 		from document_block_texts t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
 		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
 		order by t.version limit 1
 	) ` + alias + ` on true`
+}
+
+// madeThereSQL is whether Dispatch knows that a block version first holds was made there, over
+// the SQL artifact and version of the document that holds it: version is 1, or a block-aware build
+// indexed the version before it, which did not hold the block. It is the one rule of the first
+// version of a block that blockFirstVersion records and of a block the owed version of a document
+// whose block index is owed first holds (OwedBlockNode).
+func madeThereSQL(artifact, version string) string {
+	return `(` + version + ` = 1 or exists (
+		select 1 from document_indexed_versions i where i.artifact_id = ` + artifact + ` and i.version = ` + version + ` - 1
+	))`
 }
 
 // blockFirstColumns selects blockFirstVersion's columns, aliased alias, in blockFirst.targets'
@@ -2103,7 +2094,7 @@ func OwedBlockNode(ctx context.Context, q Queryer, who model.Actor, nodeID strin
 	err = q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
 		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`,
-		       owed.number, owed.created_at, owed.authors, owed.known,
+		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
 		       `+blockFirstColumns("first")+`,
 		       coalesce(stated.held, false), `+StoredColumnsOf("stated")+`
 		from artifacts a
@@ -2166,30 +2157,28 @@ func OwedDocuments(ctx context.Context, q Queryer, documents []string) ([]string
 // owedVersionJoin is the lateral join, aliased alias, over the version of the document of the
 // artifacts row document that its block index owes: its newest version holding markdown, the one
 // the block-index reconciliation indexes (docs' indexOwedDocument), with its number, created_at and
-// authors, and known, whether Dispatch knows a block that version first holds was made there, as
-// blockFirstVersion decides it. A document with no version holding markdown joins no row and owes
-// nothing.
+// authors. A document with no version holding markdown joins no row and owes nothing.
 func owedVersionJoin(alias, document string) string {
 	return `cross join lateral (
-		select v.number, v.created_at, v.authors,
-		       v.number = 1 or exists (
-		         select 1 from document_indexed_versions i where i.artifact_id = v.artifact_id and i.version = v.number - 1
-		       ) as known
+		select v.number, v.created_at, v.authors
 		from artifact_versions v
 		where v.artifact_id = ` + document + `.id and v.markdown is not null
 		order by v.number desc limit 1
 	) ` + alias
 }
 
-// blockIndexOwedSQL is the one rule of a document whose block index is owed, which OwedBlockNode
-// and OwedDocuments both read: the predicate that the document of the artifacts row document owes
-// its block index at version, the SQL of its newest version holding markdown (owedVersionJoin). No
-// document_block_versions row of it holds a version, as a write of more than 2,000 blocks leaves it
-// (docs' deferBlockIndexBlocks) until the block-index reconciliation indexes that version, and the
-// index holds no record of that version (document_indexed_versions). A document whose newest
-// version the index recorded owes nothing here although its row holds no version, as rebuild-refs
-// leaves every document (RebuildAll) and docs' oweDocumentIndex one it owes a re-index:
-// document_blocks holds that version's rows, which answer its blocks as they did before the mark.
+// blockIndexOwedSQL is the rule by which the routes that name a block of a document read its
+// block index as owed, which OwedBlockNode and OwedDocuments both read: the predicate that the
+// document of the artifacts row document owes its block index at version, the SQL of its newest
+// version holding markdown (owedVersionJoin). No document_block_versions row of it holds a
+// version, as a write of more than 2,000 blocks leaves it (docs' deferBlockIndexBlocks) until the
+// block-index reconciliation indexes that version, and the index holds no record of that version
+// (document_indexed_versions). A document whose newest version the index recorded owes nothing
+// here although its row holds no version, as rebuild-refs leaves every document (RebuildAll) and
+// docs' oweDocumentIndex one it owes a re-index: document_blocks holds that version's rows, which
+// answer its blocks as they did before the mark. The Decisions reads keep the test of the row
+// alone (decisionread's read of the decisions and api's decisionEntriesRead), which reads such a
+// document as owed as well.
 func blockIndexOwedSQL(document, version string) string {
 	return `not exists (select 1 from document_block_versions b where b.artifact_id = ` + document + `.id and b.version is not null)
 		and not exists (select 1 from document_indexed_versions i where i.artifact_id = ` + document + `.id and i.version = ` + version + `)`

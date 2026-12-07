@@ -791,12 +791,12 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // who may not see answers, pinned or not, what an address nobody holds answers (refs/visibility.go).
 //
 // An unpinned block of a document whose block index is owed is documentBlockNode's (blockWithText):
-// the node of a decision or a reading the store holds, with its whole text as the owed version
-// holds it and the last change the reconciliation will record for it, or 409 BLOCK_INDEX_OWED; a
-// block who may not see answers as a block no current version holds. A pinned one is read as
-// pinnedBlockNode reads any, from the record the index holds of the version it pins: a pin at the
-// owed version itself, which the index has not recorded yet, is its 404 of a version with no
-// record of its blocks until the reconciliation indexes it.
+// the node of a decision or a reading the store holds and the owed version holds, with its whole
+// text as that version holds it and the last change the reconciliation will record for it, or 409
+// BLOCK_INDEX_OWED; a block who may not see answers as a block no current version holds. A pinned
+// one is read as pinnedBlockNode reads any, from the record the index holds of the version it pins:
+// a pin at the owed version itself, which the index has not recorded yet, is its 404 of a version
+// with no record of its blocks until the reconciliation indexes it.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -826,7 +826,11 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 // block. Where the document's block index stands that text is the index's (refs.CurrentBlockText);
 // where it is owed it is the owed version's (owedBlockText), and the block takes the last change
 // the block-index reconciliation will record for it (refs.KeepUnchangedVersion), so a read answers
-// the same before that reconciliation and after it.
+// the same before that reconciliation and after it. A block whose node the store holds but which
+// the owed version does not hold - a decision or a reading an earlier version's typed-node pass
+// left standing, where the owed version's write ran none (refs' writeStatedBlock) - is 409
+// BLOCK_INDEX_OWED (blockIndexOwed), as any other block of that version the store holds no node
+// of is, where its node alone would answer it with no text.
 func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
 	pool := s.deps.Store.Pool
 	node, found, owed, err := documentBlockNode(ctx, pool, who, "", address)
@@ -837,41 +841,35 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 		node.Text, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
 		return node, true, err
 	}
-	if node.Text, err = s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID); err != nil {
+	text, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
+	if err != nil {
 		return model.GraphNode{}, false, err
 	}
+	if !held {
+		return model.GraphNode{}, false, blockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
+	}
+	node.Text = text
 	err = refs.KeepUnchangedVersion(ctx, pool, &node)
 	return node, true, err
 }
 
 // owedBlockText is the whole text of block blockID of the document artifactID at version, the
-// version its block index owes, as the block-index reconciliation will record it: the block's
-// text in that version's stored markdown (artifact_versions.markdown). The document the server
-// serves (docs.Service.TextWithBlocks), whose rendering the reconciliation indexes, is read for it
-// only where its markdown is the version's byte for byte, as docs' indexOwedDocument holds it: the
-// live document may hold edits no version holds yet. Otherwise the stored markdown is cut as the
-// block index cuts a version's stored markdown (refs.VersionBlockText). A block the version does
-// not hold has none.
-func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, error) {
-	var stored string
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`,
-		artifactID, version).Scan(&stored); err != nil {
-		return "", fmt.Errorf("read the markdown of version %d of %s: %w", version, artifactID, err)
-	}
-	markdown, blocks, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
-	if err != nil {
-		return "", err
-	}
-	if markdown != stored {
-		text, _ := refs.VersionBlockText(stored, blockID)
-		return text, nil
-	}
-	for _, block := range blocks {
-		if block.ID == blockID {
-			return sliceMarkdown(markdown, block.From, block.To), nil
-		}
-	}
-	return "", nil
+// version its block index owes, and held false where that version does not hold the block: the
+// block's text in the version's stored markdown (artifact_versions.markdown), cut as the block
+// index cuts a version's stored markdown. The server parses each version once for its process and
+// holds the versions it read last (refs.VersionTexts), so the first read of each owed version
+// pays the parse and a later one reads nothing.
+//
+// The block-index reconciliation (docs' indexOwedDocument) indexes that version from the document
+// the server serves (docs.Service.TextWithBlocks): it skips the document while a settlement is
+// pending and the served document differs from the version, indexes the version's stored markdown
+// where the served document does not read or is empty, and otherwise indexes the served document,
+// differing from the version or not. This read answers the stored version alone: edits the served
+// document holds that no version holds yet answer nothing here, and where the served document
+// differs from the version with no settlement pending, the reconciliation records the served
+// document's text and this read the version's until it runs.
+func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
+	return s.owedVersionTexts.BlockText(ctx, s.deps.Store.Pool, artifactID, version, blockID)
 }
 
 // pinnedBlockNode is block nodeID of document read at the version ref pins (ref.Pin is not 0), as
