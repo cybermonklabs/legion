@@ -235,7 +235,7 @@ func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string
 }
 
 // ReadNode answers one node row, the projection of its tuples, and whether the store holds it.
-// Its attributes are decoded strictly into A (scanNode).
+// Its attributes are decoded into A, strictly unless options hold AllowUnknownAttributes (scanNode).
 func ReadNode[A Attributes](ctx context.Context, q store.Queryer, kind, id string, options ...AttributeReadOption) (Node, bool, error) {
 	return readNode(ctx, q, kind, id, pickShapeOf[A], slices.Contains(options, AllowUnknownAttributes))
 }
