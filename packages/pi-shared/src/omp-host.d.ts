@@ -200,6 +200,53 @@ declare module "@oh-my-pi/pi-coding-agent/session/session-context" {
   ): { readonly messages: readonly unknown[] };
 }
 
+/**
+ * The host's parser of an internal URL (`internal-urls/parse.ts`), whose result a scheme's
+ * handler reads. The host declares `InternalUrl` in `internal-urls/types.ts`; it is a type alone,
+ * opaque here, declared beside its one reader.
+ */
+declare module "@oh-my-pi/pi-coding-agent/internal-urls/parse" {
+  export interface InternalUrl {
+    readonly href: string;
+  }
+  export function parseInternalUrl(input: string): InternalUrl;
+}
+
+/**
+ * The host's process-wide router of internal URL schemes (`internal-urls/router.ts`). Only what
+ * AskGate asks of it is declared: a scheme's own handler, and that handler's `locate`, with the
+ * resolve context's fields an extension's context gives.
+ */
+declare module "@oh-my-pi/pi-coding-agent/internal-urls/router" {
+  import type { InternalUrl } from "@oh-my-pi/pi-coding-agent/internal-urls/parse";
+  export class InternalUrlRouter {
+    /** The process-global router, its built-in handlers registered. */
+    static instance(): InternalUrlRouter;
+    /** The handler registered for `scheme`, in any case. */
+    getHandler(scheme: string):
+      | {
+          /** The file behind `url`, or null where none backs it (`ProtocolHandler.locate`). */
+          locate?(
+            url: InternalUrl,
+            context?: {
+              readonly cwd?: string;
+              readonly sessionFile?: string;
+              readonly sessionId?: string;
+              /** The calling session's `local://` root mapping (`LocalProtocolOptions` in
+               * `internal-urls/local-protocol.ts`). */
+              readonly localProtocolOptions?: {
+                readonly getArtifactsDir?: () => string | null;
+                readonly getSessionId?: () => string | null;
+              };
+              readonly signal?: AbortSignal;
+            },
+            options?: { readonly directory?: boolean; readonly create?: boolean }
+          ): Promise<string | null>;
+        }
+      | undefined;
+  }
+}
+
 /** The host's model client: one-shot completions, as an extension calls a model of its own. */
 declare module "@oh-my-pi/pi-ai" {
   export type Api = string;

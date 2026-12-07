@@ -83,7 +83,23 @@
 //     call earlier in the same message can change it: Oh My Pi runs every `tool_call` hook of a
 //     message before any call of it runs), and an upload sends the bytes the CLI read for that
 //     check. An `--image` file is no part of that: the model reads its path and not its bytes.
-//     It reads a regular file alone: a missing file, a directory, a device, a FIFO and
+//     Oh My Pi's bash tool gives an external command the host path behind each word that is an
+//     internal URL of a file-backed scheme (`local://q.md`, `--x=local://q.md`; `host_arg` in
+//     its `crates/pi-shell/src/host/urls.rs`), so the CLI receives that path and not the URL. For
+//     `local://` and the caller's own `artifact://` the gate asks that scheme's own handler in the
+//     host for the same path once per call (`locateBackingPath`, `urlArgument`), with the part of
+//     the session an extension's context gives, and its dry run, its reads and its marker all use
+//     the words the CLI receives; a URL no file backs does not exist. Every other file-backed
+//     scheme needs more of the session than an extension gets (`UNRESOLVED_SCHEMES`), as do
+//     those two without the context's `local://` mapping; an `artifact://` outside the caller's
+//     artifacts directory is no file of the caller's; and a path with an empty, `.` or `..`
+//     segment the shell would normalise first, which the gate does not repeat (`plainUrlPath`). A
+//     file operand of these is refused as `unreadable`, with the path `realpath` prints for the
+//     URL to send instead. A file operand the bash tool gives as written (a scheme the session
+//     does not serve, `https://`) names no file of the session and is refused too, and so is
+//     one whose lookup the host refuses, since the bash tool then starts no command; such a
+//     refused lookup on any other word mints no marker, for the same reason.
+//     The gate reads a regular file alone: a missing file, a directory, a device, a FIFO and
 //     `/dev/stdin` are refused as `unreadable` before any read, with the advice to send the
 //     call again in a later message when an earlier call of the same message writes the file.
 //     The arguments are cut at 64 KiB as one JSON block, so the document gets less than 64 KiB of
@@ -663,6 +679,12 @@ interface Deps {
   /** Runs a `dispatch` command's --dry-run script under bash; `spawnDryRun` in the entry. */
   dryRun: (script: string, opts: DryRunOptions) => Promise<DryRunResult>;
   /**
+   * The host path behind one `local://` or `artifact://` URL (`RESOLVED_SCHEMES`), located with
+   * `context`, the caller's part of the bash tool's resolve context; undefined when no file backs
+   * it. `askgate.ts` binds `locateBackingPath` over the host's own URL router.
+   */
+  backingPath: BackingPath;
+  /**
    * This process's AskGate marker store (`@legion/envoy-client/askgate-marker`): the directory
    * the session's record names, where the gate mints a marker for each literal call it lets run,
    * and where the CLI consumes the marker.
@@ -724,10 +746,83 @@ export type GateCtx = {
   models: { resolve(spec: string): GateModel | undefined };
   /** The session's primary model. */
   model?: GateModel;
-  sessionManager: { getSessionId(): string; getEntries(): readonly unknown[] };
+  sessionManager: {
+    getSessionId(): string;
+    getEntries(): readonly unknown[];
+    /** The session's file; null or absent for a session that has none. */
+    getSessionFile?(): string | null | undefined;
+  };
   /** The session's working directory, against which a `bash` call's `cwd` resolves. */
   cwd: string;
+  /**
+   * The calling session's `local://` root mapping, the one its bash tool maps `local://` and its
+   * own `artifact://` by; absent where the host gives an extension none.
+   */
+  localProtocolOptions?: LocalProtocolOptions;
 };
+/** The host's `LocalProtocolOptions` (`internal-urls/local-protocol.ts`): where a session's
+ * artifacts live, `local/` under them, and its id. */
+export type LocalProtocolOptions = {
+  getArtifactsDir?: () => string | null;
+  getSessionId?: () => string | null;
+};
+/**
+ * The part of the bash tool's resolve context an extension's context gives (`createContext` in the
+ * host's `extensibility/extensions/runner.ts`), which the gate builds from the calling session's
+ * `ctx` for each lookup (`Deps.backingPath`).
+ */
+export type UrlContext = {
+  cwd: string;
+  localProtocolOptions: LocalProtocolOptions;
+  sessionFile?: string;
+  sessionId: string;
+};
+/** The lookup of one URL's host path with the caller's context (`Deps.backingPath`). */
+export type BackingPath = (
+  url: string,
+  context: UrlContext,
+  signal: AbortSignal
+) => Promise<string | undefined>;
+/**
+ * What the gate asks of one scheme's handler in the host's URL router (`ProtocolHandler` in
+ * `internal-urls/types.ts`): the file it locates for a parsed URL, null where none backs it.
+ */
+export type UrlHandler = {
+  locate?(
+    url: unknown,
+    context: UrlContext & { signal: AbortSignal },
+    options: { directory: true; create: false }
+  ): Promise<string | null>;
+};
+/**
+ * The gate's `Deps.backingPath` over the host's URL router (`InternalUrlRouter`, whose
+ * `getHandler` takes a scheme in any case) and its `parseInternalUrl`: the path the scheme's own
+ * handler locates for the URL, asked as the bash tool's shell filesystem asks it for a URL
+ * argument (`#locate` in the host's `internal-urls/url-filesystem.ts`, with `{ directory: true }`
+ * and no `create`), and undefined where the handler finds no file. The handler gets the URL as
+ * written: the gate asks for none whose path holds an empty, `.` or `..` segment, which the
+ * shell would first normalise (`plainUrlPath`), and the shell peels no read selector, so
+ * `local://x.md:1-2` is the file of that name. The handler is asked directly, not through the
+ * router's own `locate`, which peels a read selector (`local://x.md:1-2` would be `x.md`), nor
+ * through the shell filesystem, which follows a link whose literal target is a URL into that
+ * URL's scheme (`skill://`, `vault://`), which needs more of the session than an extension gets
+ * and can run a provider such as Obsidian's.
+ */
+export function locateBackingPath(
+  router: { getHandler(scheme: string): UrlHandler | undefined },
+  parseInternalUrl: (input: string) => unknown
+): BackingPath {
+  return async (url, context, signal) => {
+    const handler = router.getHandler(url.slice(0, url.indexOf("://")));
+    if (handler?.locate === undefined) return undefined;
+    const located = await handler.locate(
+      parseInternalUrl(url),
+      { ...context, signal },
+      { directory: true, create: false }
+    );
+    return located ?? undefined;
+  };
+}
 /** One AgentMessage of that context, read by `role` (user, assistant, toolResult, custom, compactionSummary, …). */
 export type Message = { role: string } & Record<string, unknown>;
 
@@ -1441,10 +1536,25 @@ export interface ScopedCommand {
   tool: string;
   label: string;
   command: string;
+  /**
+   * The words after the program as the CLI receives them where the bash tool gives each as
+   * written: the subcommand, then its flags without an override. `fileInputs` is `fileOperands`
+   * of these.
+   */
+  argv: readonly string[];
   dryRunScript: string;
+  /**
+   * `dryRunScript` with each word after the program that `given` maps (its value as written to the
+   * value the bash tool gives the command, `GivenWords`) put in its place (`givenWord`). Every
+   * other word keeps its own text, so with nothing mapped this is `dryRunScript`, byte for byte.
+   */
+  dryRunScriptFor(given: ReadonlyMap<string, string>): string;
   rebuttal?: Rebuttal;
   readsFile: boolean;
-  /** Each file the CLI will read (`fileOperands`, the list its own check reads), in argv order. */
+  /**
+   * Each file operand as written (`fileOperands`, the list the CLI's own check reads), in argv
+   * order. The CLI reads each where the bash tool gives it (`GivenWords`).
+   */
   fileInputs: readonly FileOperand[];
   /** A `--field-file -` needs the call's quoted here-document. */
   stdinFileFlag?: string;
@@ -1611,11 +1721,16 @@ export function scopedCommand(command: unknown): ScopedCommand | undefined {
     from = stop;
   }
   after += text.slice(from);
+  // The words after the program, each as the bash tool gives it to the CLI (`givenWord`).
+  const dryRunScriptFor = (given: ReadonlyMap<string, string>) =>
+    `${before}${[...program.map((word) => word.raw), ...[name, ...kept].map((word) => givenWord(word, given)), "--dry-run"].join(" ")}${after}`;
   return {
     tool: `dispatch_${name.value.replaceAll("-", "_")}`,
     label: `dispatch ${name.value}`,
     command: `${text.slice(0, at)}${commandHead}${text.slice(end)}`,
-    dryRunScript: `${before}${[...program.map((word) => word.raw), name.raw, ...kept.map((word) => word.raw), "--dry-run"].join(" ")}${after}`,
+    argv: [name, ...kept].map((word) => word.value),
+    dryRunScript: dryRunScriptFor(new Map()),
+    dryRunScriptFor,
     ...(rebuttal === undefined ? {} : { rebuttal }),
     readsFile: files.inputs.length > 0,
     fileInputs: files.inputs,
@@ -1633,15 +1748,144 @@ export function scopedCommand(command: unknown): ScopedCommand | undefined {
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /**
- * The argument vector the Dispatch CLI receives from a `bash` command in the literal grammar: the
- * words after the program, with their quotes removed, as `Bun.argv.slice(2)` holds them. A marker
- * is keyed by it. Undefined for any other command.
+ * The argument vector a `bash` command in the literal grammar writes for the Dispatch CLI: the
+ * words after the program, with their quotes removed. The CLI receives it as `Bun.argv.slice(2)`
+ * once Oh My Pi's bash tool has put the host path in place of each internal URL it maps
+ * (`GivenWords`), and a marker is keyed by the words it receives. Undefined for any other command.
  */
 export function commandArgv(command: unknown): string[] | undefined {
   if (typeof command !== "string") return undefined;
   const found = dispatchCommandHead(command);
   if (found === undefined) return undefined;
   return found.words.slice(cliProgramLength(found.words)).map((word) => word.value);
+}
+
+/**
+ * Whether `word` is spelled as an Oh My Pi internal URL, the test Oh My Pi's bash tool makes of a
+ * word before it asks the host for the path behind it (`url_root_len` in its
+ * `crates/pi-vfs/src/path.rs`): an ASCII letter, then ASCII letters, digits, `+`, `-` or `.`, two
+ * characters in all at least, and `://` right after them (`local://q.md`, `https://h/x`; not
+ * `a://x`, `1x://y` or `--x=local://y`).
+ */
+export function isUrlPath(word: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9+.-]+:\/\//.test(word);
+}
+
+/** A character Rust's `char::is_whitespace` takes, which `names_nothing` reads with, at the start. */
+const RUST_WHITESPACE = /^[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+
+/**
+ * Whether a URL (`isUrlPath`) names nothing below its scheme, so the bash tool gives it as
+ * written (`names_nothing` in Oh My Pi's `crates/pi-shell/src/host/urls.rs`): a bare root
+ * (`local://`, `local:///`) or a root followed by whitespace (`skill:// some words`).
+ */
+function namesNothing(url: string): boolean {
+  const rest = url.slice(url.indexOf("://") + 3).replace(/^\/+/, "");
+  return rest.replace(/\/+$/, "") === "" || RUST_WHITESPACE.test(rest);
+}
+
+/**
+ * The internal URL Oh My Pi's bash tool asks the host to map in one word of an external command,
+ * and the text it keeps before it (`host_arg` in its `crates/pi-shell/src/host/urls.rs`);
+ * undefined for a word it gives as written whatever the host serves. A word that is a URL
+ * (`isUrlPath`) is one whole, unless it names nothing (`namesNothing`). Any other word with `=` is
+ * split at the first one, and its value is the URL when it is one that names something and the
+ * name holds no `://` (`--x=local://a.md`, `x=local://a.md`; not `--x=a=local://y`). So
+ * `https://h/cb?next=local://x` is one URL, whose own scheme decides. The host gives the path
+ * behind the URL, or none for a scheme that backs no file, which leaves the word as written too.
+ */
+export function urlArgument(word: string): { prefix: string; url: string } | undefined {
+  if (!word.includes("://")) return undefined;
+  if (isUrlPath(word)) return namesNothing(word) ? undefined : { prefix: "", url: word };
+  const eq = word.indexOf("=");
+  if (eq === -1) return undefined;
+  const name = word.slice(0, eq);
+  const value = word.slice(eq + 1);
+  if (name.includes("://") || !isUrlPath(value) || namesNothing(value)) return undefined;
+  return { prefix: `${name}=`, url: value };
+}
+
+/**
+ * The schemes whose host path the gate asks for. The bash tool resolves a URL with its whole
+ * session, and an extension's context gives only the directory, the `local://` mapping, the
+ * session file and id (`UrlContext`): with those the host resolves `local://` and the caller's own
+ * `artifact://` as the bash tool does, and no other scheme.
+ */
+const RESOLVED_SCHEMES = ["local", "artifact"];
+/**
+ * The other schemes the host backs with a file, which the bash tool maps and the gate cannot
+ * (`skill://` and `agent://` need the session's own registry, `memory://` and `vault://` its
+ * settings, `attachment://` the session object). The gate asks nothing for them, so it never runs
+ * a provider such as Obsidian's, and a file operand of one is refused with the path `realpath`
+ * prints for it.
+ */
+const UNRESOLVED_SCHEMES = ["skill", "agent", "memory", "vault", "attachment"];
+
+/**
+ * The words the CLI receives from one call's `commandArgv`, as Oh My Pi's bash tool gives them:
+ * `words` maps each written word the bash tool replaces (`urlArgument`) to the word it gives, with
+ * the host path behind its URL, and every other word reaches the CLI as written. `failed` maps each
+ * word whose lookup the host refused to the host's message, in argv order: with any there, the
+ * bash tool starts no command. `missing` holds each word whose `local://` or `artifact://` URL no
+ * file backs (a missing file, or a link the scheme's handler does not follow). `unresolved` maps
+ * each word the bash tool replaces and the gate cannot (`UNRESOLVED_SCHEMES`, a `local://` or
+ * `artifact://` whose path the shell would normalise first (`plainUrlPath`), or of a session
+ * whose context gives no `local://` mapping, an `artifact://` outside the caller's own artifacts
+ * directory) to its URL's scheme. The gate keeps each word of those three as written.
+ */
+type GivenWords = {
+  words: ReadonlyMap<string, string>;
+  failed: ReadonlyMap<string, string>;
+  missing: ReadonlySet<string>;
+  unresolved: ReadonlyMap<string, string>;
+};
+
+/**
+ * Whether a URL's path after `scheme://` holds no empty, `.` or `..` segment
+ * (`local://dir/../notes.md`, `local://./notes.md`, `local://dir//notes.md`, `local://dir/` and
+ * `local:///x` all do). The shell's filesystem normalises such a path before it asks the handler
+ * (`parseUrlPath` and `formatUrlPath` in the host's `internal-urls/url-filesystem.ts`), and the
+ * gate does not repeat that: it asks the handler only for a path the shell hands on as written.
+ */
+function plainUrlPath(url: string): boolean {
+  return url
+    .slice(url.indexOf("://") + 3)
+    .split("/")
+    .every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+/**
+ * Whether `file` lies inside `directory`: under the directory as written, both resolved, or under
+ * its realpath, so that a symbolic link on the directory's own path refuses nothing.
+ */
+function inside(file: string, directory: string): boolean {
+  const target = path.resolve(file);
+  const under = (root: string) => {
+    const relative = path.relative(root, target);
+    return (
+      relative !== "" &&
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    );
+  };
+  if (under(path.resolve(directory))) return true;
+  try {
+    return under(fs.realpathSync(directory));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One word of the dry run as the bash tool gives it to the CLI: its own text where `given` maps
+ * its value to no other, else the value the bash tool gives, single-quoted (a `'` in it as
+ * `'\''`), so that bash hands it on as it stands.
+ */
+function givenWord(word: Word, given: ReadonlyMap<string, string>): string {
+  const value = given.get(word.value);
+  if (value === undefined || value === word.value) return word.raw;
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /** What puts a `bash` call that runs a gated write outside the literal grammar, as the note on its
@@ -3250,7 +3494,8 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
      * the argv names with the digest of the bytes the gate read, and the physical directory the
      * command runs in (`directory`, read once, when a read first needs it, and undefined when it
      * cannot be told); or why there are none; or `unscoped`: an upload whose resolved name and
-     * path make no markdown document.
+     * path make no markdown document. The dry run and the reads take the words the CLI receives
+     * (`given`), not the words as written.
      */
     type DryRun =
       | {
@@ -3268,7 +3513,8 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       input: Input,
       ctx: GateCtx,
       stop: Stop,
-      readsEnd: number
+      readsEnd: number,
+      given: GivenWords
     ): Promise<DryRun> => {
       // The bash tool's own resolution: `~` is home, a bare `/` is the session's directory, and a
       // relative path resolves against it.
@@ -3385,112 +3631,128 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         };
 
       // Each file the argv names, read here in place, as the CLI will open it: the model reviews
-      // these bytes, and the marker binds their digests, which the CLI checks before it posts.
+      // these bytes, and the marker binds their digests, which the CLI checks before it posts. The
+      // operands are the ones the CLI receives (`GivenWords`), so an internal URL is read at the
+      // host path the bash tool gives the command. `scoped.fileInputs` holds the same operands as
+      // written, index by index, since the bash tool renames no flag: a refusal names the operand
+      // as written, and the path the bash tool gives where that differs.
       // `base` is the directory a relative operand resolves against, as the CLI resolves it; the
       // CLI's predicate reads an upload's path against it too, below.
+      const inputs = fileOperands(scoped.argv.map((word) => given.words.get(word) ?? word));
+      const refuseFile = (
+        index: number,
+        reason: string,
+        inMessage = false
+      ): { unreadable: UnreadableCommand } => {
+        const { flag, operand } = scoped.fileInputs[index];
+        const gives = inputs[index].operand;
+        return {
+          unreadable: {
+            tool: scoped.tool,
+            label: scoped.label,
+            file: {
+              flag,
+              path: operand,
+              reason:
+                gives === operand
+                  ? reason
+                  : `${reason} (the bash tool gives the command ${JSON.stringify(gives)})`,
+              ...(inMessage ? { inMessage: true as const } : {}),
+            },
+          },
+        };
+      };
+      // The word that holds each operand is the operand, or its flag, `=` and the operand. A lookup
+      // of it the host refused: the bash tool starts no command that names it. A URL no file
+      // backs (`missing`): it does not exist, which a call earlier in the message can change. A
+      // URL the bash tool maps and the gate cannot (`unresolved`): the gate reads nothing for it,
+      // and the agent can name the file by the path `realpath` prints for the URL in a bash call.
+      for (const [index, { flag, operand }] of scoped.fileInputs.entries()) {
+        const message = given.failed.get(operand) ?? given.failed.get(`${flag}=${operand}`);
+        if (message !== undefined)
+          return refuseFile(
+            index,
+            `the bash tool cannot resolve for an external command (${message}), so it would not start the command`
+          );
+        if (given.missing.has(operand) || given.missing.has(`${flag}=${operand}`))
+          return refuseFile(index, "does not exist", true);
+        const scheme = given.unresolved.get(operand) ?? given.unresolved.get(`${flag}=${operand}`);
+        if (scheme !== undefined)
+          return refuseFile(
+            index,
+            `is an Oh My Pi \`${scheme}://\` URL, whose file AskGate cannot find as the bash tool does. Send the call again with the file's path, which \`realpath ${operand}\` prints in a bash call`
+          );
+      }
+      // A URL the bash tool gives the command as written: a scheme that backs no file, or a root
+      // that names nothing. The CLI would read it as a relative path, no file of the session.
+      const urlAt = inputs.findIndex((file) => isUrlPath(file.operand));
+      if (urlAt !== -1)
+        return refuseFile(
+          urlAt,
+          "is an Oh My Pi internal URL that the bash tool gives the command as written, so the command would read no file of this session"
+        );
       const files: FileDigest[] = [];
       let uploadText: string | undefined;
       let base = cwd;
-      if (scoped.fileInputs.length > 0) {
-        const relativeFile = scoped.fileInputs.find((file) => !path.isAbsolute(file.operand));
-        if (relativeFile !== undefined) {
+      if (inputs.length > 0) {
+        const relativeAt = inputs.findIndex((file) => !path.isAbsolute(file.operand));
+        if (relativeAt !== -1) {
           try {
             // A child shell's process.cwd() is physical even when the tool's cwd used a symlink.
             base = fs.realpathSync(cwd);
           } catch (error) {
-            return {
-              unreadable: {
-                tool: scoped.tool,
-                label: scoped.label,
-                file: {
-                  flag: relativeFile.flag,
-                  path: relativeFile.operand,
-                  reason: `could not resolve the tool directory: ${messageOf(error)}`,
-                },
-              },
-            };
+            return refuseFile(
+              relativeAt,
+              `could not resolve the tool directory: ${messageOf(error)}`
+            );
           }
         }
         // A leading `cd /` in a call that names no directory runs in the session's own directory
         // (`cdToSessionDirectory`), which `base` already is; any other `cd` is the probe's, which
         // `commandDirectory` reads again without running it twice.
-        const firstRelative = probes ? relativeFile : undefined;
-        if (firstRelative !== undefined) {
+        if (probes && relativeAt !== -1) {
           const reached = await reach();
           if ("cause" in reached) return reached;
           if (!("stdout" in reached))
-            return {
-              unreadable: {
-                tool: scoped.tool,
-                label: scoped.label,
-                file: {
-                  flag: firstRelative.flag,
-                  path: firstRelative.operand,
-                  reason: `could not determine the command directory: ${reached.failure}`,
-                },
-              },
-            };
+            return refuseFile(
+              relativeAt,
+              `could not determine the command directory: ${reached.failure}`
+            );
           base = withoutNewline(reached.stdout);
           if (!path.isAbsolute(base))
-            return {
-              unreadable: {
-                tool: scoped.tool,
-                label: scoped.label,
-                file: {
-                  flag: firstRelative.flag,
-                  path: firstRelative.operand,
-                  reason: "could not determine an absolute command directory",
-                },
-              },
-            };
+            return refuseFile(relativeAt, "could not determine an absolute command directory");
         }
 
         // Refused by name, before any `stat`: such a path resolves in whichever process opens it.
-        const descriptor = scoped.fileInputs.find(
+        const descriptorAt = inputs.findIndex(
           (file) =>
             PROCESS_FD_PATH.test(file.operand) || PROCESS_FD_PATH.test(operandPath(base, file))
         );
-        if (descriptor !== undefined)
-          return {
-            unreadable: {
-              tool: scoped.tool,
-              label: scoped.label,
-              file: {
-                flag: descriptor.flag,
-                path: descriptor.operand,
-                reason:
-                  "names a file descriptor of the process that opens it, which here is Oh My Pi's own and not the command's shell",
-                inMessage: true,
-              },
-            },
-          };
-        for (const file of scoped.fileInputs) {
+        if (descriptorAt !== -1)
+          return refuseFile(
+            descriptorAt,
+            "names a file descriptor of the process that opens it, which here is Oh My Pi's own and not the command's shell",
+            true
+          );
+        for (const [index, file] of inputs.entries()) {
           let bytes: Buffer;
           try {
             bytes = readReviewedFile(operandPath(base, file));
           } catch (error) {
-            return {
-              unreadable: {
-                tool: scoped.tool,
-                label: scoped.label,
-                file: {
-                  flag: file.flag,
-                  path: file.operand,
-                  reason:
-                    (error as NodeJS.ErrnoException).code === "ENOENT"
-                      ? "does not exist"
-                      : `could not be read: ${messageOf(error)}`,
-                  inMessage: true,
-                },
-              },
-            };
+            return refuseFile(
+              index,
+              (error as NodeJS.ErrnoException).code === "ENOENT"
+                ? "does not exist"
+                : `could not be read: ${messageOf(error)}`,
+              true
+            );
           }
           files.push({ ...file, sha256: bytesDigest(bytes) });
           if (file.flag === "--path") uploadText = bytes.toString("utf8");
         }
       }
 
-      const dry = await stdoutOf(scoped.dryRunScript, `${scoped.label} --dry-run`);
+      const dry = await stdoutOf(scoped.dryRunScriptFor(given.words), `${scoped.label} --dry-run`);
       if (!("stdout" in dry)) return dry;
       let args: Input | undefined;
       try {
@@ -3534,22 +3796,86 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
     });
 
     /**
+     * The words the CLI receives from `command` (`GivenWords`). Each `local://` and `artifact://`
+     * URL a word holds (`urlArgument`) is looked up once through its scheme's own handler in the
+     * host (`Deps.backingPath`), with the context the caller's `ctx` gives (`UrlContext`), the
+     * lookups of one call within DRY_RUN_TIMEOUT_MS together; any other URL costs no lookup. An
+     * `artifact://` path is taken only inside the caller's own artifacts directory: the host's
+     * handler falls back to other sessions' artifacts, which the bash tool, holding its own
+     * session, does not. Every later step of the call (its reads, its dry run, its marker) takes
+     * this one answer.
+     */
+    const giveWords = async (command: unknown, ctx: GateCtx): Promise<GivenWords> => {
+      const words = new Map<string, string>();
+      const failed = new Map<string, string>();
+      const missing = new Set<string>();
+      const unresolved = new Map<string, string>();
+      let context: UrlContext | undefined;
+      let signal: AbortSignal | undefined;
+      for (const word of new Set(commandArgv(command))) {
+        const found = urlArgument(word);
+        if (found === undefined) continue;
+        const scheme = found.url.slice(0, found.url.indexOf("://")).toLowerCase();
+        if (UNRESOLVED_SCHEMES.includes(scheme)) {
+          unresolved.set(word, scheme);
+          continue;
+        }
+        if (!RESOLVED_SCHEMES.includes(scheme)) continue;
+        // A path the shell would normalise before it asks the handler is not asked for (no
+        // lookup): its file operand takes the same note, the path `realpath` prints.
+        if (!plainUrlPath(found.url)) {
+          unresolved.set(word, scheme);
+          continue;
+        }
+        const options = ctx.localProtocolOptions;
+        const artifacts = scheme === "artifact" ? options?.getArtifactsDir?.() : undefined;
+        if (options === undefined || (scheme === "artifact" && !artifacts)) {
+          unresolved.set(word, scheme);
+          continue;
+        }
+        if (context === undefined) {
+          const sessionFile = ctx.sessionManager.getSessionFile?.() ?? undefined;
+          context = {
+            cwd: ctx.cwd,
+            localProtocolOptions: options,
+            ...(sessionFile === undefined ? {} : { sessionFile }),
+            sessionId: ctx.sessionManager.getSessionId(),
+          };
+        }
+        signal ??= AbortSignal.timeout(DRY_RUN_TIMEOUT_MS);
+        try {
+          const host = await deps.backingPath(found.url, context, signal);
+          if (host === undefined) missing.add(word);
+          else if (artifacts && !inside(host, artifacts)) unresolved.set(word, scheme);
+          else words.set(word, `${found.prefix}${host}`);
+        } catch (error) {
+          failed.set(word, messageOf(error));
+        }
+      }
+      return { words, failed, missing, unresolved };
+    };
+
+    /**
      * Mints the marker the CLI consumes for a literal call that will run: keyed by the argument
-     * vector of the command that runs, the final one the gate returns, bound to the dry run's
-     * arguments and the digests of the files the gate read when a review or a deliberate pass
-     * stands behind them (`bound`), argv-only otherwise. Undefined when it was minted; else the
-     * refusal of a mint that failed, since the CLI would refuse the call anyway. A command whose
-     * argument vector the gate cannot read gets no marker: `block` mode refuses it, and `warn`
-     * mode lets it run with a note, as the CLI then posts it with a warning.
+     * vector the CLI receives from the command that runs, the final one the gate returns, each
+     * word as the bash tool gives it (`given`), bound to the dry run's arguments and the digests
+     * of the files the gate read when a review or a deliberate pass stands behind them (`bound`),
+     * argv-only otherwise. Undefined when it was minted; else the refusal of a mint that failed,
+     * since the CLI would refuse the call anyway. A command whose argument vector the gate cannot
+     * read gets no marker: `block` mode refuses it, and `warn` mode lets it run with a note, as
+     * the CLI then posts it with a warning. A command one of whose lookups the host refused gets
+     * none either, and undefined: the bash tool starts no such command, so no marker is owed.
      */
     const mintFor = (
       toolCallId: string,
       command: unknown,
+      given: GivenWords,
       bound: { args: Input; files: readonly FileDigest[] } | null,
       outcome: string,
       mode: Mode = envMode ?? "warn"
     ): ToolCallResult => {
-      const argv = commandArgv(command);
+      if (given.failed.size > 0) return undefined;
+      const argv = commandArgv(command)?.map((word) => given.words.get(word) ?? word);
       if (argv === undefined)
         return mode === "block"
           ? { block: true, reason: UNKEYED_REFUSAL }
@@ -3576,6 +3902,9 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // A `dispatch` command with its override flag removed and put back as a shell comment,
       // which runs whatever the gate decides.
       let revised: Input | undefined;
+      // The words the CLI receives from the call's command, looked up once (`giveWords`): its
+      // reads, its dry run and its marker all take them.
+      let given: GivenWords | undefined;
       // What the call's dry run printed and the digests of the files the gate read, which a
       // marker for the command it ran binds.
       let dryRun: { args: Input; files: readonly FileDigest[] } | undefined;
@@ -3589,10 +3918,12 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         if (event.toolName === "bash") rememberCause(event.toolCallId, event.input.command);
         // A task subagent's literal write is neither reviewed nor recorded, as before the CLI
         // checked markers; it shares its parent's session, so it gets an argv-only marker.
-        if (ctx.agent.kind !== "main")
-          return event.toolName === "bash" && scopedCommand(event.input.command) !== undefined
-            ? mintFor(event.toolCallId, event.input.command, null, "subagent")
-            : undefined;
+        if (ctx.agent.kind !== "main") {
+          if (event.toolName !== "bash" || scopedCommand(event.input.command) === undefined)
+            return undefined;
+          const words = await giveWords(event.input.command, ctx);
+          return mintFor(event.toolCallId, event.input.command, words, null, "subagent");
+        }
         if (event.toolName === "write") return stripRebuttal(event);
         if (envMode === undefined) {
           const entries = ctx.sessionManager.getEntries();
@@ -3612,6 +3943,8 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
         if (event.toolName === "bash") {
           const scoped = scopedCommand(event.input.command);
           if (scoped === undefined) return undefined;
+          const words = await giveWords(event.input.command, ctx);
+          given = words;
           // The surface an override of this call is written on, whether it carries one or not:
           // both refusals say what becomes of one sent on it.
           const override = scoped.readsFile ? FILE_OVERRIDE : COMMAND_OVERRIDE;
@@ -3641,7 +3974,7 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
               // entry as the review is, which keeps the rest.
               const deadlineMs = callDeadlineMs();
               const readsEnd = started + Math.floor(deadlineMs * READ_SHARE);
-              const run = await readArgs(scoped, event.input, ctx, stop, readsEnd);
+              const run = await readArgs(scoped, event.input, ctx, stop, readsEnd, words);
               // An upload its dry run shows is no markdown document passes as an ungated call
               // does, with no entry and no marker, which the CLI needs for no such upload; an
               // override flag on it is still removed, since the CLI would refuse it, and put
@@ -3793,16 +4126,18 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
       // A review, or a pass the gate took over the dry run's arguments (a rebuttal, a breaker
       // trip), binds those arguments and the files' digests; a call no verdict stands behind (a
       // halt and another account among them) is argv-only. The mint reads the command the
-      // handler finally returns, the override comment put back, whose argv is what bash hands the
-      // CLI. A call this entry already refused mints nothing: no command of it runs.
+      // handler finally returns, the override comment put back, whose argv, each word as the bash
+      // tool gives it (`given`, set wherever `base` is), is what the CLI receives. A call this
+      // entry already refused mints nothing: no command of it runs.
       let minted: ToolCallResult;
-      if (refusal === undefined && mints && mintSkipped === undefined) {
+      if (refusal === undefined && mints && mintSkipped === undefined && given !== undefined) {
         const { outcome } = decision.fields;
         const bound =
           dryRun !== undefined && !UNREVIEWED_OUTCOMES.includes(outcome) ? dryRun : null;
         minted = mintFor(
           event.toolCallId,
           (revised ?? event.input).command,
+          given,
           bound,
           outcome,
           checks

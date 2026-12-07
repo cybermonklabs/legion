@@ -1,7 +1,8 @@
 // Entry of the AskGate pre-send gate; the behaviour is described and implemented in
 // askgate-core.ts. This file binds the Oh My Pi objects the core needs (the completion, the gate
-// role's retry.fallbackChains chain, buildSessionContext for the primary's context, and the handler
-// ceiling), so the core imports nothing from the host and runs under `bun test` with fakes.
+// role's retry.fallbackChains chain, buildSessionContext for the primary's context, the handler
+// ceiling, and the URL router whose handlers locate the file behind an internal URL), so the core
+// imports nothing from the host and runs under `bun test` with fakes.
 //
 // Every Oh My Pi module is loaded with a string-literal `import()` in `registerAskGate`, never a
 // static import, as `ompCapabilityHost` loads them (packages/pi-legion/src/capability-report.ts):
@@ -38,6 +39,7 @@ import {
   type GateModel,
   type GateRole,
   loadFailureGate,
+  locateBackingPath,
   type Message,
   type Pi,
   spawnDryRun,
@@ -203,6 +205,8 @@ async function loadAskGate(
     { findRetryFallbackCandidates, getRetryFallbackChains, resolveRetryFallbackChainKey },
     { cfgRetry },
     { lookup, register },
+    { InternalUrlRouter },
+    { parseInternalUrl },
   ] = await Promise.all([
     import("@oh-my-pi/pi-ai"),
     import("@oh-my-pi/pi-coding-agent/session/session-context"),
@@ -214,6 +218,8 @@ async function loadAskGate(
     import("@oh-my-pi/pi-coding-agent/session/retry-fallback-chains"),
     import("@oh-my-pi/pi-coding-agent/session/settings"),
     import("@oh-my-pi/pi-coding-agent/config/registry"),
+    import("@oh-my-pi/pi-coding-agent/internal-urls/router"),
+    import("@oh-my-pi/pi-coding-agent/internal-urls/parse"),
   ]);
 
   // AskGate's one setting of its own, declared on the host's registry so the gate reads it with
@@ -397,6 +403,11 @@ async function loadAskGate(
         : EXTENSION_HANDLER_TIMEOUT_MS;
     },
     dryRun: spawnDryRun,
+    // Each `local://` and `artifact://` URL's own handler in the host's process-wide router, the
+    // handler the bash tool's shell filesystem asks for a URL argument of an external command;
+    // the core builds its context from the caller's `ctx` (`locateBackingPath` says why it asks
+    // the handler and not the shell filesystem).
+    backingPath: locateBackingPath(InternalUrlRouter.instance(), parseInternalUrl),
     // The store envoy.ts names in the session's record: the CLI state root's, for this process.
     markerStore: self.store,
     // Records the check mode into the record of the session this process is bound to now, which

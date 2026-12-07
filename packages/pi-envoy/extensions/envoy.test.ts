@@ -8431,6 +8431,14 @@ describe("envoy OMP extension", () => {
       mock.module("@oh-my-pi/pi-coding-agent/session/settings", () => ({
         cfgRetry: { get: () => ({ enabled: false, modelFallback: false }) },
       }));
+      // The gate asks a scheme's handler for the file behind an internal URL; the stand-in host
+      // registers none.
+      mock.module("@oh-my-pi/pi-coding-agent/internal-urls/router", () => ({
+        InternalUrlRouter: { instance: () => ({ getHandler: () => undefined }) },
+      }));
+      mock.module("@oh-my-pi/pi-coding-agent/internal-urls/parse", () => ({
+        parseInternalUrl: (input: string) => new URL(input),
+      }));
       // The gate declares `askgate.sharedAccountProviders` on this registry at load; the stand-in
       // host declares no provider pair, so every comparison is the plain provider-id one.
       const settingHandles = new Map<string, { get: () => unknown }>();

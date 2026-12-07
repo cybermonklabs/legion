@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A gated `dispatch` call that names a file by an Oh My Pi internal URL, `local://q.md` or the
+    session's own `artifact://1`, is now reviewed: AskGate reads the file the command reads, and
+    its dry run and marker use the same path, so the call posts in block mode. Any other internal
+    URL is refused as unreadable, with a note to send the call again with the path that
+    `realpath <URL>` prints.
+time: 2026-12-07T23:16:45Z
+custom:
+    Issue: INFRA-7234

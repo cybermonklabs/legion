@@ -59,6 +59,8 @@ import {
   renderTranscript,
   scopedDevice,
   sessionMode,
+  type UrlContext,
+  type UrlHandler,
 } from "./askgate-core";
 import * as fx from "./askgate-fixtures";
 import askgateRequest from "./askgate-request.md" with { type: "text" };
@@ -366,6 +368,93 @@ interface BindOptions {
   dispatch?: (directory: string, signal: AbortSignal) => DispatchSession | undefined;
   /** The clock the gate times itself by; the real one unless a test drives it. */
   now?: () => number;
+  /** The session's context gives no `local://` mapping (`ctx.localProtocolOptions`). */
+  withoutLocalProtocol?: boolean;
+}
+
+/**
+ * One `locate` call a handler of the fake router took: the URL as parsed, the context and the
+ * options it was given.
+ */
+type Lookup = {
+  url: string;
+  context: UrlContext & { signal: AbortSignal };
+  options: unknown;
+};
+
+/** An internal URL as the fake router's handlers read it: the whole URL, and all after `://`. */
+type FakeUrl = { href: string; rest: string };
+
+/**
+ * The host's `parseInternalUrl` as the fake router reads its result: everything after `://` is
+ * the path, a suffix such as `:1-2` included (`new URL` would read that as a port and throw).
+ */
+const fakeParseInternalUrl = (input: string): FakeUrl => ({
+  href: input,
+  rest: decodeURIComponent(input.slice(input.indexOf("://") + 3)),
+});
+
+/**
+ * The host's URL router as the gate reads it (`core.locateBackingPath`), with a handler for each
+ * file-backed scheme. A context's artifacts directory is the session's, as its `local://` mapping
+ * names it; `other` is the fake host's own, as the host's process-wide default root and its
+ * registry of other sessions' artifacts hold one. Every `locate` call goes into `lookups`.
+ *   - `local`, as `locateLocalTarget`: the URL's path under `local/` of the context's artifacts
+ *     directory, or of `other` for a context with no mapping; its realpath when that lies inside
+ *     the root's, null for a missing target or a dangling link (a link whose literal target is a
+ *     URL is one), and a throw for a realpath outside the root.
+ *   - `artifact`: the file `<id>.<anything>` of the context's artifacts directory, else of
+ *     `other`; null for neither.
+ *   - `skill`, `agent`, `memory`, `vault` and `attachment`: a path, for any URL. The gate must
+ *     ask none of them.
+ */
+function fakeRouter(
+  other: () => string,
+  lookups: Lookup[]
+): { getHandler(scheme: string): UrlHandler | undefined } {
+  const located = (url: unknown, context: Lookup["context"], options: unknown) => {
+    const parsed = url as FakeUrl;
+    lookups.push({ url: parsed.href, context, options });
+    return { parsed, artifacts: context.localProtocolOptions?.getArtifactsDir?.() ?? other() };
+  };
+  const handlers: Record<string, UrlHandler> = {
+    local: {
+      async locate(url, context, options) {
+        const { parsed, artifacts } = located(url, context, options);
+        const root = path.join(artifacts, "local");
+        let real: string;
+        try {
+          real = fs.realpathSync(path.resolve(root, parsed.rest));
+        } catch {
+          return null;
+        }
+        const within = path.relative(fs.realpathSync(root), real);
+        if (within === ".." || within.startsWith(`..${path.sep}`) || path.isAbsolute(within))
+          throw new Error(`${parsed.href} leaves the local:// root`);
+        return real;
+      },
+    },
+    artifact: {
+      async locate(url, context, options) {
+        const { parsed, artifacts } = located(url, context, options);
+        for (const directory of [artifacts, other()]) {
+          const name = fs
+            .readdirSync(directory)
+            .find((entry) => entry.startsWith(`${parsed.rest}.`));
+          if (name !== undefined) return fs.realpathSync(path.join(directory, name));
+        }
+        return null;
+      },
+    },
+  };
+  for (const scheme of ["skill", "agent", "memory", "vault", "attachment"])
+    handlers[scheme] = {
+      async locate(url, context, options) {
+        located(url, context, options);
+        return path.join(other(), scheme);
+      },
+    };
+  return { getHandler: (scheme) => handlers[scheme.toLowerCase()] };
 }
 
 /** One session binding of the gate, driven through a fake `pi` and `ctx`. */
@@ -399,6 +488,20 @@ interface BoundGate {
   bash(toolCallId: string, command: string, extra?: Record<string, unknown>): Promise<Result>;
   /** Any other event the extension listens to, such as session_switch. */
   event(name: string, payload?: Record<string, unknown>): Promise<Result> | undefined;
+  /**
+   * The artifacts directory of the session's `local://` mapping, with its `local/`, made at the
+   * first call and named by its realpath (`fakeRouter`).
+   */
+  artifactsDir(): string;
+  /** `local/` of `artifactsDir`, where `local://<rest>` is `<rest>`. */
+  localRoot(): string;
+  /**
+   * The fake host's own artifacts directory, with its `local/`, never the session's: the root it
+   * reads for a context with no mapping, and the other sessions' artifacts its registry finds.
+   */
+  defaultArtifactsDir(): string;
+  /** Every `locate` call the fake router's handlers took, in order (`fakeRouter`). */
+  lookups: Lookup[];
 }
 
 function bind(opts: BindOptions = {}): BoundGate {
@@ -426,6 +529,25 @@ function bind(opts: BindOptions = {}): BoundGate {
   // The session directory the gate records its mode into (one real process keeps a record per
   // session it binds). A test may share a store and a session across binds to drive the switch case.
   const sessionDir = opts.sessionDir ?? bindDirectory("session");
+  /** Every `locate` call the fake router's handlers took, in order. */
+  const lookups: Lookup[] = [];
+  // An artifacts directory with its `local/`, made only for a row that reaches it (most rows name
+  // no internal URL), and named by its realpath, as the host names a path.
+  const artifactsDirectory = (prefix: string) => {
+    let made: string | undefined;
+    return () => {
+      if (made === undefined) {
+        const directory = bindDirectory(prefix);
+        fs.mkdirSync(path.join(directory, "local"));
+        made = fs.realpathSync(directory);
+      }
+      return made;
+    };
+  };
+  // The session's own, and the fake host's default, which a context without the session's
+  // mapping would read: two directories, so such a read finds other files.
+  const artifactsDir = artifactsDirectory("omp-artifacts");
+  const defaultArtifactsDir = artifactsDirectory("omp-default-artifacts");
   const self: AskgateOwner = {
     pid: process.pid,
     start: processStart(process.pid),
@@ -510,6 +632,11 @@ function bind(opts: BindOptions = {}): BoundGate {
       dryRuns.push({ script, cwd: runOpts.cwd, timeoutMs: runOpts.timeoutMs });
       return (opts.dryRun ?? core.spawnDryRun)(script, runOpts);
     },
+    // The entry's binding (`locateBackingPath`) over a fake of the host's router.
+    backingPath: core.locateBackingPath(
+      fakeRouter(defaultArtifactsDir, lookups),
+      fakeParseInternalUrl
+    ),
     markerStore: store,
     recordCheckMode: (mode) => setRecordMode(sessionDir, self, mode),
   })(pi as never);
@@ -529,8 +656,13 @@ function bind(opts: BindOptions = {}): BoundGate {
     sessionManager: {
       getSessionId: () => "sess-1",
       getEntries: () => (typeof sessionEntries === "function" ? sessionEntries() : sessionEntries),
+      getSessionFile: () => null,
     },
     cwd: opts.cwd ?? "/work",
+    // The session's `local://` mapping: its artifacts directory, never the fake host's default.
+    ...(opts.withoutLocalProtocol
+      ? {}
+      : { localProtocolOptions: { getArtifactsDir: artifactsDir, getSessionId: () => "sess-1" } }),
   };
   const handler = handlers.get("tool_call");
   /** Every call id this binding was handed, ended after the test (`callEnders`). */
@@ -577,6 +709,10 @@ function bind(opts: BindOptions = {}): BoundGate {
       stillOn(ownRow, `handing the gate ${name}`);
       return handlers.get(name)?.({ type: name, ...payload }, ctx);
     },
+    artifactsDir,
+    localRoot: () => path.join(artifactsDir(), "local"),
+    defaultArtifactsDir,
+    lookups,
   };
 }
 
@@ -6379,6 +6515,13 @@ describe("askgate.ts, the entry", () => {
     findRetryFallbackCandidates: (_context: unknown, key: string) =>
       CHAINS[key].map((raw) => ({ raw })),
   }));
+  // The gate asks a scheme's handler for the file behind an internal URL; no row here names one.
+  mock.module("@oh-my-pi/pi-coding-agent/internal-urls/router", () => ({
+    InternalUrlRouter: { instance: () => ({ getHandler: () => undefined }) },
+  }));
+  mock.module("@oh-my-pi/pi-coding-agent/internal-urls/parse", () => ({
+    parseInternalUrl: (input: string) => new URL(input),
+  }));
   /**
    * The environment this describe's rows start with, which the `afterEach` puts back. It is taken
    * in a `beforeAll`, after the file's `temporaryTmpdir` has pointed TMPDIR at the suite's
@@ -7056,8 +7199,16 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     );
   }
 
-  /** Posts `command` with the real CLI, as the session whose live record names `store`. */
-  async function post(command: string, store: string) {
+  /**
+   * Posts `command` with the real CLI, as the session whose live record names `store`. `argv` is
+   * what the CLI receives: the command's own words unless a row gives the words the bash tool
+   * gives, written out by the row.
+   */
+  async function post(
+    command: string,
+    store: string,
+    argv: readonly string[] = core.commandArgv(command) ?? []
+  ) {
     holdRecord(store);
     const sent: Array<{ path: string; body: unknown }> = [];
     // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
@@ -7092,7 +7243,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       });
     }) as typeof fetch;
     let stdout = "";
-    const code = await runDispatchCli(core.commandArgv(command) ?? [], env, {
+    const code = await runDispatchCli(argv, env, {
       stdout: (text) => {
         stdout += text;
       },
@@ -7355,6 +7506,452 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     });
     // What can hang is the gate's dry run, a real `dispatch` subprocess the gate spawns through
     // bash.
+  });
+
+  // Oh My Pi's bash tool gives an external command the host path behind each internal URL of a
+  // file-backed scheme, so the CLI receives `<artifacts>/local/q.md` where the command says
+  // `local://q.md`. Each row writes out the argv the bash tool gives from the session's path
+  // (`bind`'s `localRoot` and `artifactsDir`), never through the gate's own mapping. The fake host
+  // reads its own default directory for a context without the session's mapping, and every file
+  // a row stages is there too with other bytes, so a gate that dropped the mapping fails the row.
+  describe("an Oh My Pi internal URL, read where the bash tool gives the command its host path", () => {
+    const QUESTION = "Ship it on Friday or on Monday?";
+    const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+    /**
+     * Writes `text` as `name` under `directory` of the session's artifacts directory, and other
+     * bytes at the same place in the fake host's default one; answers the session's path.
+     */
+    const stage = (g: BoundGate, name: string, text: string, directory = "local") => {
+      fs.writeFileSync(path.join(g.defaultArtifactsDir(), directory, name), "Another session's.");
+      const host = path.join(g.artifactsDir(), directory, name);
+      fs.writeFileSync(host, text);
+      return host;
+    };
+
+    test("a --question-file named local://q.md is reviewed, dry-run, keyed and posted at the host path", async () => {
+      enterRow();
+      const g = bind({
+        env: gateEnv,
+        cwd: work,
+        complete: bySystem(ALLOW, RULES_NONE),
+        dryRun: dryRunToGuard,
+        now: clockHeldNow(),
+      });
+      const host = stage(g, "q.md", QUESTION);
+      const command = "dispatch ask --issue DSP-1 --question-file local://q.md";
+      expect(await g.bash("ask", command)).toBeUndefined();
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_ask", outcome: "verdict", decision: "allow" },
+      ]);
+      // The one lookup went out with the session's own context, asked as the shell asks it.
+      expect(g.lookups).toMatchObject([
+        {
+          url: "local://q.md",
+          context: { cwd: work, sessionId: "sess-1" },
+          options: { directory: true, create: false },
+        },
+      ]);
+      expect(g.lookups[0]?.context.localProtocolOptions.getArtifactsDir?.()).toBe(g.artifactsDir());
+      expect(g.calls.find(isCharter)?.user).toContain(`"question": ${JSON.stringify(QUESTION)}`);
+      expect(g.dryRuns[0]?.script).toBe(
+        `dispatch ask --issue DSP-1 --question-file '${host}' --dry-run`
+      );
+      const argv = ["ask", "--issue", "DSP-1", "--question-file", host];
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          argv: argvDigest(argv),
+          files: [{ flag: "--question-file", operand: host, sha256: sha256(QUESTION) }],
+        },
+      ]);
+      const posted = await post(command, g.store, argv);
+      expect(posted.code).toBe(0);
+      expect(posted.sent).toMatchObject([
+        { path: "/api/v1/issues/DSP-1/asks", body: { question: QUESTION } },
+      ]);
+      // What can hang is the gate's dry run or the post, each a real `dispatch` this describe
+      // stages, and the model calls the harness answers between them.
+    });
+
+    test("an upload's --path named local://a.md is reviewed as its bytes, keyed at the host path, and posts them once", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const host = stage(g, "a.md", BRIEF);
+      const command = "dispatch artifact --issue DSP-1 --name a.md --path local://a.md";
+      expect(await g.bash("upload", command)).toBeUndefined();
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_artifact", outcome: "verdict", decision: "allow" },
+      ]);
+      expect(g.calls.find(isCharter)?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
+      expect(g.dryRuns[0]?.script).toBe(
+        `dispatch artifact --issue DSP-1 --name a.md --path '${host}' --dry-run`
+      );
+      const argv = ["artifact", "--issue", "DSP-1", "--name", "a.md", "--path", host];
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          argv: argvDigest(argv),
+          files: [{ flag: "--path", operand: host, sha256: sha256(BRIEF) }],
+        },
+      ]);
+      const posted = await post(command, g.store, argv);
+      expect(posted.code).toBe(0);
+      expect(posted.sent).toEqual([{ path: "/api/v1/issues/DSP-1/artifacts", body: BRIEF }]);
+      // What can hang is the gate's dry run or the post, each a real `dispatch` this describe
+      // stages, and the model call the harness answers between them.
+    });
+
+    // The post of a doc-edit first resolves the document on Dispatch, which `post`'s stand-in
+    // does not serve, so this row holds the review, the dry run and the marker.
+    test("an --ops-json-file named local://ops.json is reviewed, dry-run and keyed at the host path", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const ops = JSON.stringify([
+        { op: "replace", find: "Ship it on Friday.", with: "Ship it on Monday." },
+      ]);
+      const host = stage(g, "ops.json", ops);
+      const command =
+        "dispatch doc-edit --issue DSP-1 --artifact plan-md --ops-json-file local://ops.json";
+      expect(await g.bash("doc-edit", command)).toBeUndefined();
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_doc_edit", outcome: "verdict", decision: "allow" },
+      ]);
+      expect(g.calls.find(isCharter)?.user).toContain('"with": "Ship it on Monday."');
+      expect(g.dryRuns[0]?.script).toBe(
+        `dispatch doc-edit --issue DSP-1 --artifact plan-md --ops-json-file '${host}' --dry-run`
+      );
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          argv: argvDigest([
+            "doc-edit",
+            "--issue",
+            "DSP-1",
+            "--artifact",
+            "plan-md",
+            "--ops-json-file",
+            host,
+          ]),
+          files: [{ flag: "--ops-json-file", operand: host, sha256: sha256(ops) }],
+        },
+      ]);
+      // What can hang is the gate's dry run, a real `dispatch` this describe stages.
+    });
+
+    test("a --question-file named artifact://1, the session's own artifact, is reviewed, keyed and posted at its path", async () => {
+      enterRow();
+      const g = bind({
+        env: gateEnv,
+        cwd: work,
+        complete: bySystem(ALLOW, RULES_NONE),
+        dryRun: dryRunToGuard,
+        now: clockHeldNow(),
+      });
+      const host = stage(g, "1.log", QUESTION, ".");
+      const command = "dispatch ask --issue DSP-1 --question-file artifact://1";
+      expect(await g.bash("artifact", command)).toBeUndefined();
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_ask", outcome: "verdict", decision: "allow" },
+      ]);
+      expect(g.calls.find(isCharter)?.user).toContain(`"question": ${JSON.stringify(QUESTION)}`);
+      expect(g.dryRuns[0]?.script).toBe(
+        `dispatch ask --issue DSP-1 --question-file '${host}' --dry-run`
+      );
+      const argv = ["ask", "--issue", "DSP-1", "--question-file", host];
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          argv: argvDigest(argv),
+          files: [{ flag: "--question-file", operand: host, sha256: sha256(QUESTION) }],
+        },
+      ]);
+      const posted = await post(command, g.store, argv);
+      expect(posted.code).toBe(0);
+      expect(posted.sent).toMatchObject([
+        { path: "/api/v1/issues/DSP-1/asks", body: { question: QUESTION } },
+      ]);
+      // What can hang is the gate's dry run or the post, each a real `dispatch` this describe
+      // stages, and the model calls the harness answers between them.
+    });
+
+    test("a local:// file the session does not hold is refused as one that does not exist", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work });
+      const result = await g.bash(
+        "missing",
+        "dispatch ask --issue DSP-1 --question-file local://missing.md"
+      );
+      expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toContain(
+        '`--question-file` names "local://missing.md", which does not exist.'
+      );
+      expect(markersIn(g.store)).toEqual([]);
+    });
+
+    test("a URL whose scheme backs no file is refused as one the bash tool gives as written, with no lookup", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work });
+      const result = await g.bash("nope", "dispatch ask --issue DSP-1 --question-file nope://q.md");
+      expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toContain(
+        '`--question-file` names "nope://q.md", which is an Oh My Pi internal URL that the bash tool gives the command as written, so the command would read no file of this session.'
+      );
+      expect(markersIn(g.store)).toEqual([]);
+      expect(g.lookups).toEqual([]);
+    });
+
+    // Text after `scheme://` that starts with whitespace names nothing (`names_nothing`), so the
+    // bash tool gives the word as written.
+    test("a local:// URL followed by whitespace is refused as one the bash tool gives as written, with no lookup", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work });
+      const result = await g.bash(
+        "spaced",
+        "dispatch ask --issue DSP-1 --question-file 'local:// q.md'"
+      );
+      expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toContain(
+        '`--question-file` names "local:// q.md", which is an Oh My Pi internal URL that the bash tool gives the command as written, so the command would read no file of this session.'
+      );
+      expect(markersIn(g.store)).toEqual([]);
+      expect(g.lookups).toEqual([]);
+    });
+
+    // The bash tool maps these with its whole session, which an extension's context does not
+    // give: the gate asks the host nothing for them and names the path `realpath` prints.
+    for (const [scheme, url] of [
+      ["skill", "skill://s/SKILL.md"],
+      ["agent", "agent://a"],
+      ["memory", "memory://root/m.md"],
+      ["vault", "vault://v/n.md"],
+      ["attachment", "attachment://1"],
+    ] as const)
+      test(`a --question-file named ${url} is refused with the path realpath prints, with no lookup`, async () => {
+        enterRow();
+        const g = bind({ env: gateEnv, cwd: work });
+        const result = await g.bash(scheme, `dispatch ask --issue DSP-1 --question-file ${url}`);
+        expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
+        expect(result?.block).toBe(true);
+        expect(result?.reason).toContain(
+          `\`--question-file\` names ${JSON.stringify(url)}, which is an Oh My Pi \`${scheme}://\` URL, whose file AskGate cannot find as the bash tool does. Send the call again with the file's path, which \`realpath ${url}\` prints in a bash call.`
+        );
+        expect(markersIn(g.store)).toEqual([]);
+        expect(g.lookups).toEqual([]);
+      });
+
+    test("an artifact:// whose path lies outside the session's artifacts directory is refused", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work });
+      // The session holds no artifact 9, and the fake host's registry finds another session's.
+      fs.writeFileSync(path.join(g.defaultArtifactsDir(), "9.log"), "Another session's.");
+      const result = await g.bash(
+        "foreign",
+        "dispatch ask --issue DSP-1 --question-file artifact://9"
+      );
+      expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toContain(
+        '`--question-file` names "artifact://9", which is an Oh My Pi `artifact://` URL, whose file AskGate cannot find as the bash tool does. Send the call again with the file\'s path, which `realpath artifact://9` prints in a bash call.'
+      );
+      expect(markersIn(g.store)).toEqual([]);
+    });
+
+    test("a session whose context gives no local:// mapping is refused a local:// file, with no lookup", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, withoutLocalProtocol: true });
+      stage(g, "q.md", QUESTION);
+      const result = await g.bash(
+        "unmapped",
+        "dispatch ask --issue DSP-1 --question-file local://q.md"
+      );
+      expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toContain(
+        "which is an Oh My Pi `local://` URL, whose file AskGate cannot find as the bash tool does."
+      );
+      expect(markersIn(g.store)).toEqual([]);
+      expect(g.lookups).toEqual([]);
+    });
+
+    // A link whose literal target is another scheme's URL: the host's shell filesystem would
+    // follow it into that scheme's handler, which the gate never asks. To the `local` handler the
+    // link dangles, so no file backs the URL.
+    for (const [scheme, target] of [
+      ["skill", "skill://s/SKILL.md"],
+      ["vault", "vault://v/n.md"],
+    ] as const)
+      test(`a local:// link whose target is ${target} is refused, and the ${scheme} handler is never asked`, async () => {
+        enterRow();
+        const g = bind({ env: gateEnv, cwd: work });
+        fs.symlinkSync(target, path.join(g.localRoot(), `to-${scheme}.md`));
+        const result = await g.bash(
+          scheme,
+          `dispatch ask --issue DSP-1 --question-file local://to-${scheme}.md`
+        );
+        expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
+        expect(result?.block).toBe(true);
+        expect(result?.reason).toContain(
+          `\`--question-file\` names "local://to-${scheme}.md", which does not exist.`
+        );
+        expect(markersIn(g.store)).toEqual([]);
+        expect(g.lookups.map((lookup) => lookup.url)).toEqual([`local://to-${scheme}.md`]);
+      });
+
+    test("a local:// URL ending in :1-2 is the file of that name, not a read selector", async () => {
+      enterRow();
+      const g = bind({
+        env: gateEnv,
+        cwd: work,
+        complete: bySystem(ALLOW, RULES_NONE),
+        dryRun: dryRunToGuard,
+        now: clockHeldNow(),
+      });
+      stage(g, "notes.md", "Ship it on Friday.");
+      const host = stage(g, "notes.md:1-2", QUESTION);
+      expect(
+        await g.bash("selector", "dispatch ask --issue DSP-1 --question-file local://notes.md:1-2")
+      ).toBeUndefined();
+      expect(g.entries).toMatchObject([
+        { tool: "dispatch_ask", outcome: "verdict", decision: "allow" },
+      ]);
+      expect(g.calls.find(isCharter)?.user).toContain(`"question": ${JSON.stringify(QUESTION)}`);
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          argv: argvDigest(["ask", "--issue", "DSP-1", "--question-file", host]),
+          files: [{ flag: "--question-file", operand: host, sha256: sha256(QUESTION) }],
+        },
+      ]);
+      // What can hang is the gate's dry run, a real `dispatch` this describe stages.
+    });
+
+    // A path the shell would normalise before it asks the handler: the gate asks for none, and
+    // names the path `realpath` prints.
+    for (const url of ["local://dir/../notes.md", "local://./notes.md", "local://dir//notes.md"])
+      test(`a --question-file named ${url} is refused with the path realpath prints, with no lookup`, async () => {
+        enterRow();
+        const g = bind({ env: gateEnv, cwd: work });
+        fs.mkdirSync(path.join(g.localRoot(), "dir"));
+        stage(g, "notes.md", QUESTION);
+        const result = await g.bash("dotted", `dispatch ask --issue DSP-1 --question-file ${url}`);
+        expect(g.entries).toMatchObject([{ outcome: "unreadable", decision: "revise" }]);
+        expect(result?.block).toBe(true);
+        expect(result?.reason).toContain(
+          `\`--question-file\` names ${JSON.stringify(url)}, which is an Oh My Pi \`local://\` URL, whose file AskGate cannot find as the bash tool does. Send the call again with the file's path, which \`realpath ${url}\` prints in a bash call.`
+        );
+        expect(markersIn(g.store)).toEqual([]);
+        expect(g.lookups).toEqual([]);
+      });
+
+    test("an attached --question-file=local://q.md is read at the host path and keyed with it attached", async () => {
+      enterRow();
+      const g = bind({
+        env: gateEnv,
+        cwd: work,
+        complete: bySystem(ALLOW, RULES_NONE),
+        dryRun: dryRunToGuard,
+        now: clockHeldNow(),
+      });
+      const host = stage(g, "q.md", QUESTION);
+      expect(
+        await g.bash("attached", "dispatch ask --issue DSP-1 --question-file=local://q.md")
+      ).toBeUndefined();
+      expect(g.calls.find(isCharter)?.user).toContain(`"question": ${JSON.stringify(QUESTION)}`);
+      expect(markersIn(g.store)).toMatchObject([
+        {
+          argv: argvDigest(["ask", "--issue", "DSP-1", `--question-file=${host}`]),
+          files: [{ flag: "--question-file", operand: host, sha256: sha256(QUESTION) }],
+        },
+      ]);
+      // What can hang is the gate's dry run, a real `dispatch` this describe stages.
+    });
+
+    test("a --body local://note.md is the host path text: the dry run gives it single-quoted and the marker keys it", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      // The handler locates only a file that is there.
+      const host = stage(g, "note.md", NOTE);
+      expect(
+        await g.bash("body", "dispatch comment --issue DSP-1 --body local://note.md")
+      ).toBeUndefined();
+      expect(g.dryRuns[0]?.script).toBe(
+        `dispatch comment --issue DSP-1 --body '${host}' --dry-run`
+      );
+      expect(g.calls.find(isCharter)?.user).toContain(`"body": ${JSON.stringify(host)}`);
+      expect(markersIn(g.store)).toMatchObject([
+        { argv: argvDigest(["comment", "--issue", "DSP-1", "--body", host]), files: [] },
+      ]);
+      // What can hang is the gate's dry run, a real `dispatch` this describe stages.
+    });
+
+    test("a local:// --body-file edited after the review is refused by the CLI at the host path, and nothing posts", async () => {
+      enterRow();
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const host = stage(g, "note.md", NOTE);
+      const command = "dispatch comment --issue DSP-1 --body-file local://note.md";
+      expect(await g.bash("edited", command)).toBeUndefined();
+      // An `edit` later in the same message changes the file after the gate read it.
+      fs.writeFileSync(host, `${NOTE}An edit made in the same message.\n`);
+      const posted = await post(command, g.store, [
+        "comment",
+        "--issue",
+        "DSP-1",
+        "--body-file",
+        host,
+      ]);
+      expect(posted.code).toBe(1);
+      expect(posted.stdout).toContain(`${CHANGED} (\`--body-file ${host}\`)`);
+      expect(posted.sent).toEqual([]);
+      // What can hang is the gate's dry run or the post, each a real `dispatch` this describe
+      // stages.
+    });
+
+    test("an absolute --body-file is read as before, with no lookup", async () => {
+      enterRow();
+      const file = path.join(work, "note.md");
+      fs.writeFileSync(file, NOTE);
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      const command = `dispatch comment --issue DSP-1 --body-file ${file}`;
+      expect(await g.bash("absolute", command)).toBeUndefined();
+      expect(g.calls.find(isCharter)?.user).toContain(`"body": ${JSON.stringify(NOTE)}`);
+      expect(markersIn(g.store)).toMatchObject([
+        { files: [{ flag: "--body-file", operand: file, sha256: sha256(NOTE) }] },
+      ]);
+      expect(g.lookups).toEqual([]);
+      // What can hang is the gate's dry run, a real `dispatch` this describe stages.
+    });
+
+    test("a relative --body-file is read as before, with no lookup", async () => {
+      enterRow();
+      fs.writeFileSync(path.join(work, "note.md"), NOTE);
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
+      expect(
+        await g.bash("relative", "dispatch comment --issue DSP-1 --body-file note.md")
+      ).toBeUndefined();
+      expect(g.calls.find(isCharter)?.user).toContain(`"body": ${JSON.stringify(NOTE)}`);
+      expect(markersIn(g.store)).toMatchObject([
+        { files: [{ flag: "--body-file", operand: "note.md", sha256: sha256(NOTE) }] },
+      ]);
+      expect(g.lookups).toEqual([]);
+      // What can hang is the gate's dry run, a real `dispatch` this describe stages.
+    });
+
+    test("urlArgument takes from each word the URL the bash tool asks the host to map, as host_arg does", () => {
+      enterRow();
+      const rows: Array<[string, { prefix: string; url: string } | undefined]> = [
+        ["local://a.md", { prefix: "", url: "local://a.md" }],
+        ["--x=local://a.md", { prefix: "--x=", url: "local://a.md" }],
+        ["x=local://a.md", { prefix: "x=", url: "local://a.md" }],
+        ["local://", undefined],
+        ["local:///", undefined],
+        ["local:// words", undefined],
+        ["https://h/cb?next=local://x", { prefix: "", url: "https://h/cb?next=local://x" }],
+        ["a://x", undefined],
+        ["1x://y", undefined],
+        ["plain", undefined],
+        ["--x=a=local://y", undefined],
+        ["--x=local://", undefined],
+      ];
+      expect(rows.map(([word]) => [word, core.urlArgument(word)])).toEqual(rows);
+    });
   });
 });
 
