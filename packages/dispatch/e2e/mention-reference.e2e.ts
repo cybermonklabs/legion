@@ -212,9 +212,7 @@ test("one party named twice delivers once, eleven are refused, and a person alon
     // (`useDraftPills`), so the refused draft's role pills are still drawn as the press begins,
     // and go while it is held.
     const answer = commentAnswer(page, issue.key);
-    const box = await composer.getByRole("button", { exact: true, name: "Send" }).boundingBox();
-    if (box === null) throw new Error("the composer's Send has no box on the page");
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await composer.getByRole("button", { exact: true, name: "Send" }).hover();
     await page.mouse.down();
     await expect(firstRolePill).toHaveCount(0);
     await page.mouse.up();
