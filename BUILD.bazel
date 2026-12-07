@@ -564,6 +564,16 @@ filegroup(
     ],
 )
 
+# The answers GitHub gave that tests/ci/ci-ok-replace records (its README.md gives each file's
+# command), for the harness of ci-ok-replace.sh's classifier, which serves them through its
+# stand-in gh (//.github/scripts:ci_ok_replace_test).
+# keep
+filegroup(
+    name = "ci_ok_replace_fixtures",
+    srcs = glob(["tests/ci/ci-ok-replace/**"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Every architecture note, which envoy-go-build's architecture-check target judges whole
 # (//.github/actions/architecture-check:action_run, the action's inputs.path.default).
 # keep

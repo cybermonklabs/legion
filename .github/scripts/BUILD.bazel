@@ -603,6 +603,25 @@ harness_test(
     ],
 )
 
+# Job test: the classifier of ci-ok's replacement of a lost job (ci-ok-replace.sh's classify mode,
+# the reader of the workflow files it sources, and runner-shutdown.sh's lost-runner forms and
+# failure markers), on the jobs, annotations and logs GitHub recorded (a stand-in gh). Cases read
+# ci.yaml's jobs, and write workflow trees of their own. ci-ok-replace.sh sources
+# ci-ok-replace-work.sh, the verdict and the wait, which the classify mode runs none of.
+harness_test(
+    name = "ci_ok_replace_test",
+    src = "ci-ok-replace.test.sh",
+    data = [
+        "ci-ok-replace.sh",
+        "ci-ok-replace-work.sh",
+        "gh-read.sh",
+        "runner-shutdown.sh",
+        "test-lib.sh",
+        "//:.github/workflows/ci.yaml",
+        "//:ci_ok_replace_fixtures",
+    ],
+)
+
 # The trusted large-PR label, approval deduplication and head-specific verdict hold.
 harness_test(
     name = "large_pr_lanes_test",

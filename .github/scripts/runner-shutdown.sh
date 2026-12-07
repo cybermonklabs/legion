@@ -87,12 +87,12 @@
 #
 # This reads the steps that failed, never every annotation's exit code. A step allowed to fail
 # leaves `Process completed with exit code 1.` on a job that succeeds, and GitHub concludes that
-# step `success`, not `failure`: the `tool-fallback` job (.github/workflows/ci-job-tool-fallback.yaml)
-# drives tool installs against a corrupted payload or a held-down host with
-# `continue-on-error: true`, and on run 43168566331 its job 131016374047 ended `success` carrying
-# 50 failure annotations, 23 of them naming exit code 1, with none of its 106 steps concluded
-# `failure`. A reading that refused every exit code but 143 would take a shutdown after such a
-# step for a fault of the change; this one reads it as the shutdown it is.
+# step `success`, not `failure`: the `tool-fallback` job, before its proof became a target
+# (//.github/ci/jobs:tool_fallback_test), drove tool installs against a corrupted payload or a
+# held-down host with `continue-on-error: true`, and on run 43168566331 its job 131016374047 ended
+# `success` carrying 50 failure annotations, 23 of them naming exit code 1, with none of its 106
+# steps concluded `failure`. A reading that refused every exit code but 143 would take a shutdown
+# after such a step for a fault of the change; this one reads it as the shutdown it is.
 #
 # Form 2, a shutdown the runner heard with no step's shell to end. The runner cancels the step
 # itself, which gets no exit status. Job 143030674554 (run 46755306161, `dispatch-browser / shard
@@ -108,10 +108,10 @@
 # failed before the shutdown failed of itself, and a shutdown after it hides nothing, so such a job
 # stays a failure. Form 1's own reading above already holds the steps that failed and the error
 # lines of the step the shutdown ended, and form 2's holds them through the step record and its one
-# annotation, so these two forms read the markers' test-runner lines and pool counts, not every
-# error line: a step allowed to fail still leaves its error line, as job 131016374047 shows. A
-# marker after the shutdown message counts for neither form, since a shutdown that ends a test or a
-# harness can make it print a failure of its own.
+# annotation, so these two forms read the markers' test-runner and Bazel lines, not every error
+# line: a step allowed to fail still leaves its error line, as job 131016374047 shows. A marker
+# after the shutdown message counts for neither form, since a shutdown that ends a test, or Bazel
+# under it, can make it print a failure of its own.
 #
 # Form 3, a runner the service stopped hearing from. Such a runner never finalises the job's log,
 # so the logs route answers 404 (docs/testing.md, "A CI job that failed with no log at all"), and
@@ -128,9 +128,33 @@
 # not make would let a real failure through.
 #
 # The failure markers. The lines a test runner that a required job of ci.yaml runs prints of a test
-# that failed, and the pool's counts of the harnesses that failed, each read after the time GitHub
-# puts in front of the line and with the line's ANSI escape sequences removed. Each is as narrow as
-# its runner's own format, so a test name that holds the word FAIL, or a count of 0, is none:
+# that failed, and Bazel's own lines of a target that failed, each read after the time GitHub puts
+# in front of the line and with the line's ANSI escape sequences removed. Every test of the shard,
+# browser and lint jobs runs under Bazel (`bazel-shards run`), which prints the log of each test
+# that failed, as .bazelrc sets `--test_output=errors`, and its own result lines, so a test that
+# failed shows as its runner's lines inside that log and as Bazel's. Each is as narrow as its
+# runner's own format, so a test name or a label that holds the word FAIL, or a count of 0, is none:
+#   Bazel        `FAIL: //<label> (Exit <n>) (see <dir>/test.log)`, the line of a test that failed,
+#                but not the line of a try that a later try may pass, whose log is
+#                `<dir>/test_attempts/attempt_<n>.log`; `TIMEOUT: //<label> (Summary)`, the line of
+#                a test its timeout ended; its summary line of each such target, `//<label>
+#                <spaces> FAILED in <time>` or `... TIMEOUT in <time>`; its count `Executed <n> out
+#                of <m> tests: ...` that holds `<k> fails` or `<k> fail` with <k> of 1 or more (`1
+#                fails locally`, `2 fail locally`, `1 fails to build`), wherever in the count's
+#                list of kinds; and its `ERROR: ` lines, a target that failed to build or a build
+#                that failed. A label may start with its repository, as `@ext//:ext_test` does.
+#                Bazel 8.9.0 printed each but the ERROR line in the captures of
+#                tools/bazelci/testdata, whose progress events hold them:
+#                tools/bazelci/testdata/bazel/failure/bep.json holds the FAIL line, the FAILED line
+#                and the count `Executed 1 out of 1 test: 1 fails locally.`, and
+#                tools/bazelci/testdata/bazel/timeout/bep.json both TIMEOUT lines. The ERROR line
+#                is Bazel 8's documented form of an error event, `ERROR: <where>: <what>`. A test
+#                that passed on a later try is no failure, and none of its lines is a marker, as
+#                tools/bazelci/testdata/bazel/flaky/bep.json holds them: the FAIL line of its
+#                first try, `FLAKY: //<label> (Summary)`, `//<label> <spaces> FLAKY, failed in 1
+#                out of 2 in <time>` and the count `Executed 1 out of 1 test: 1 test passes.`; nor
+#                is a passing count, as tools/bazelci/testdata/bazel/cold/bep.json holds one,
+#                `Executed 3 out of 3 tests: 3 tests pass.`;
 #   Bun          `(fail) <test name>`, the line of a test that failed, and its summary `<n> fail`
 #                with <n> of 1 or more, as job 143634541770's log holds both;
 #   go test and gotestsum, in the standard-quiet and standard-verbose formats the Go jobs run it in:
@@ -143,13 +167,11 @@
 #                more, in the shape of that log's `2173 passed (12.2m)`;
 #   pytest       its summary with 1 or more failed, `=== 1 failed, 2 passed in 0.12s ===`;
 #   vitest       its summaries with 1 or more failed, `Tests  1 failed | 2 passed (3)` and
-#                `Test Files  1 failed | 2 passed (3)`;
-#   harness-pool.sh's two count lines with 1 or more failed: `harness-pool: <n> harnesses, <f>
-#                failed, ...` and `harness-pool: <f> of <n> harnesses had failed when the report
-#                began`.
-# No captured log holds a go test, gotestsum, pytest or vitest failure, so those formats are the
-# runners' own documented ones. A test runner that a later change adds to a required job needs its
-# own marker here: until it has one, its failure before a cancel or a shutdown is read as no failure.
+#                `Test Files  1 failed | 2 passed (3)`.
+# No captured log holds a go test, gotestsum, pytest or vitest failure, or a Bazel line, so those
+# formats are the runners' own: the documented ones, and Bazel's as its captures above print them.
+# A test runner that a later change adds to a required job needs its own marker here: until it has
+# one, its failure before a cancel or a shutdown is read as no failure.
 #
 # A runner that colours its output writes ANSI escape sequences into its lines, and the job's log
 # keeps them: job 146248583355 (envoy-go) printed gotestsum's `=== FAIL: <package> <test>` line
@@ -257,8 +279,8 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
 # a log line is tied to a step by its time, whether the text of an `##[error]` line or a failure
 # annotation is one a lost runner's forms write (form 1's shutdown message and exit-143 line, form
 # 2's shutdown message, form 3's lost communication), and whether a log line's text is a failure
-# marker (the header's "The failure markers"): a test runner's failure line, or a pool count of a
-# harness that failed, each read with its ANSI escape sequences removed.
+# marker (the header's "The failure markers"): a test runner's failure line, or Bazel's line of a
+# target that failed, each read with its ANSI escape sequences removed.
 _runner_shutdown_jq='
 def runner_shutdown_line:
   ltrimstr("\ufeff") | rtrimstr("\r")
@@ -282,11 +304,14 @@ def runner_shutdown_test_failure:
   or test("^  ✘ +[0-9]+ ") or test("^  [1-9][0-9]* failed$")
   or test("^=+ ([0-9]+ [a-z]+, )*[1-9][0-9]* failed(, [0-9]+ [a-z]+)* in [0-9.]+s( \\([0-9:]+\\))? =+$")
   or test("^ *(Test Files|Tests)  [1-9][0-9]* failed (\\||\\()");
-def runner_shutdown_pool_failure:
+def runner_shutdown_bazel_failure:
   runner_shutdown_plain
-  | test("^harness-pool: [0-9]+ harnesses, [1-9][0-9]* failed")
-  or test("^harness-pool: [1-9][0-9]* of [0-9]+ harnesses had failed when the report began$");
-def runner_shutdown_marker: runner_shutdown_test_failure or runner_shutdown_pool_failure;
+  | (test("^FAIL: (@[^/ ]*)?//\\S+ ") and (test("/test_attempts/attempt_[0-9]+\\.log\\)$") | not))
+  or test("^TIMEOUT: (@[^/ ]*)?//\\S+ ")
+  or test("^(@[^/ ]*)?//\\S+ +(FAILED|TIMEOUT) in ")
+  or test("^Executed [0-9]+ out of [0-9]+ tests?: (.*[ ,])?[1-9][0-9]* fails?([ .,]|$)")
+  or test("^ERROR: ");
+def runner_shutdown_marker: runner_shutdown_test_failure or runner_shutdown_bazel_failure;
 '
 
 # _runner_shutdown_need <variable>...: returns 1, having warned, when one of them is empty.

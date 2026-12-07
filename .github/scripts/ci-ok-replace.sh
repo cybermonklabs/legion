@@ -41,19 +41,17 @@
 #     whose start or cancel moment the record does not give, since a time not read proves no step
 #     was cleanup after the cancel;
 #   - before the cancel's own line (the paragraph after this list says which line that is), an
-#     `##[error]` line that is none of: the lines of the three lost-runner forms, and, in the step
-#     of a harness-pool wait after its wait line, the three lines that name a harness the cancel
-#     stopped (harness-pool.sh's wait). The runner writes each of those `::error title=<name>::`
-#     lines as `##[error]<text>`, its seconds with one decimal, as F-w's two legs record it (jobs
-#     145810107177 and 145810107466 of run 47563557141, tests/ci/ci-ok-replace/README.md);
+#     `##[error]` line that is none of the lines of the three lost-runner forms;
 #   - before the cancel's own line, a failure line of a test runner that a required job of ci.yaml
-#     runs, as runner-shutdown.sh lists them ("The failure markers"), each read after the line's
-#     time with its ANSI escape sequences removed, and none with a count of 0: Bun's `(fail)` line
-#     and its `<n> fail` summary; go test's and gotestsum's `--- FAIL:`, `=== FAIL:` and
-#     `FAIL<tab><package>` lines and gotestsum's `DONE <n> tests, <m> failure(s)` line;
-#     Playwright's `✘` line and its `<n> failed` summary; and a pytest or vitest summary with 1 or
-#     more failed;
-#   - anywhere in the log, a harness-pool count line with 1 or more failed;
+#     runs, or Bazel's line of a target that failed, as runner-shutdown.sh lists them ("The
+#     failure markers"), each read after the line's time with its ANSI escape sequences removed,
+#     and none with a count of 0: Bazel's `FAIL: //<label>` line (not that of a try a later try
+#     may pass), its `TIMEOUT: //<label>` line, its `//<label> ... FAILED in` and `... TIMEOUT
+#     in` summaries, its count `Executed <n> out of <m> tests` with 1 or more that failed, and its
+#     `ERROR: ` lines; Bun's `(fail)` line and its `<n> fail` summary; go test's and gotestsum's
+#     `--- FAIL:`, `=== FAIL:` and `FAIL<tab><package>` lines and gotestsum's `DONE <n> tests,
+#     <m> failure(s)` line; Playwright's `✘` line and its `<n> failed` summary; and a pytest or
+#     vitest summary with 1 or more failed;
 #   - a log that holds no line of text, or, where a step concluded `cancelled`, no cancel line
 #     (`##[error]The operation was canceled.`) in the seconds of the first such step: such a log
 #     shows no proof that nothing failed, as a 404 does not.
@@ -75,8 +73,16 @@
 # of `==` or `!=`; one with text around `${{ matrix.<key> }}` renders once for each leg of a
 # literal matrix; no `name:` renders as the id, and as `<id> (<values>)` for each leg of a literal
 # matrix. The whole `name:` text of a job with an expression, and the bare id of a matrix job, are
-# names of it too, as GitHub lists a job it skipped or ended before its legs were made. A job that
-# sets no limit has 360. A name that two jobs with two limits render, or no job, has no limit.
+# names of it too, as GitHub lists a job it skipped or ended before its legs were made.
+# A matrix that is no literal one, as ci.yaml's shard, browser and lint take theirs from
+# `fromJSON(needs.changes.outputs.<job>)`, has entries the reader cannot list: its job renders as
+# its whole `name:` text, or as its id where it has no `name:`, and each entry as a template does,
+# a name of that job made of its `name:` with any value in place of its one `${{ matrix.<key> }}`
+# expression (`shard (x86-64-1)` for `shard (${{ matrix.entry.entry }})`), or, for a job with no
+# `name:` or a `name:` with no expression, of `<id> (<any value>)` (`lint (lint)`), as for a leg of
+# a literal matrix.
+# A job that sets no limit has 360. A name that two jobs with two limits render, by their names or
+# their templates, or no job, has no limit.
 # The reader leaves out every job that CI_OK_EXEMPT names but pr-title, and ci-ok-merge-group.
 #
 # The producers a job waits for (CL9): the failed step is the step of the consumer's job, in the
@@ -131,8 +137,9 @@
 # The workflow files are those of the checkout, as for the modes: CI_OK_WORKFLOW at the first such
 # call, else .github/workflows/ci.yaml beside this script. These are for such a caller:
 #   replace_limit <listed name>: prints the limit in minutes of the job a run lists under that
-#     name (`<caller> / <leaf>` for a job of a called file), and nothing when the name has no one
-#     limit. Returns 1, having said why, when a workflow file cannot be read.
+#     name (`<caller> / <leaf>` for a job of a called file, `<job> (<entry>)` for an entry of a
+#     matrix the reader cannot list), and nothing when the name has no one limit. Returns 1,
+#     having said why, when a workflow file cannot be read.
 #   replace_def <listed name>: prints the one job definition the name leads to, one JSON object,
 #     and nothing when it leads to none or to more than one: its `caller` (the ci.yaml id of the
 #     job that calls its file, null for a job of ci.yaml), `id`, `limit`, `needs` (job ids of its
@@ -161,8 +168,9 @@
 #
 # Run from anywhere: .github/scripts/ci-ok-replace.sh classify <jobs file> <producer job name>
 #   (and `verdict <jobs file>`, `wait`, with the environment ci-ok-replace-work.sh names)
-# Its tests are in ci-ok-replace.test.sh, which ci.yaml's test job runs; the verdict's and the
-# wait's are in ci-ok-replace-work.test.sh, which that job runs too.
+# Its tests are in ci-ok-replace.test.sh, which Bazel runs as
+# `//.github/scripts:ci_ok_replace_test`; the verdict's and the wait's are in
+# ci-ok-replace-work.test.sh.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   set -euo pipefail
   shopt -s inherit_errexit
@@ -215,12 +223,15 @@ replace_failed_before_cancel() {
 # the producers map (null where the tree holds none), it prints the inventory:
 #   defs      one object for each job: its caller (the ci.yaml id of the job that calls its file,
 #             null for a job of ci.yaml), file, id, the names it renders as (`rendered`) and every
-#             name it is listed under (`names`), its limit (null for an expression), its instances
-#             (one, or one for each leg of a literal matrix, each with the names it is listed
-#             under; null for a matrix that is not literal), its needs, whether it runs after a
-#             failed need, its job-level concurrency group, its steps (name and definition text)
-#             and whether the reader leaves it out;
-#   by_name   each name of a job the reader keeps, mapped to the indices of the defs it names;
+#             name it is listed under (`names`), its templates (`templates`, each the text before
+#             and after the value of an entry of a matrix that is not literal, `pre` and `post`;
+#             none for any other job), its limit (null for an expression), its instances (one, or
+#             one for each leg of a literal matrix, each with the names it is listed under; null
+#             for a matrix that is not literal), its needs, whether it runs after a failed need,
+#             its job-level concurrency group, its steps (name and definition text) and whether
+#             the reader leaves it out;
+#   by_name   each name of a job the reader keeps, mapped to the indices of the defs it names (a
+#             template's names are matched by replace_at below, as they cannot be listed);
 #   map       the producers map; ci_jobs, the ids of ci.yaml's jobs; exempt, CI_OK_EXEMPT.
 _replace_inventory_jq='
 def literal_legs:
@@ -238,7 +249,7 @@ def literal_names($n):
    | select(($n[0:.offset] | test("(==|!=)\\s*$") | not)
        and ($n[(.offset + .length):] | test("^\\s*(==|!=)") | not))
    | .captures[0].string];
-def matrix_name: "^(?<pre>.*)\\$\\{\\{\\s*matrix\\.(?<key>[A-Za-z0-9_-]+)\\s*\\}\\}(?<post>.*)$";
+def matrix_name: "^(?<pre>.*)\\$\\{\\{\\s*matrix\\.(?<key>[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*)\\s*\\}\\}(?<post>.*)$";
 def rendered($id; $job; $legs):
   ($job.name // null) as $n
   | if $n == null then
@@ -249,8 +260,18 @@ def rendered($id; $job; $legs):
     elif expressions($n) == 1 and ($n | test(matrix_name)) then
       ($n | capture(matrix_name)) as $c
       | if ($legs | type) == "array" and all($legs[]; has($c.key)) then [$legs[] | $c.pre + .[$c.key] + $c.post]
+        elif $legs == "unexpandable" then [$n]
         else [] end
     elif expressions($n) == 1 and ($n | test("^\\$\\{\\{.*\\}\\}$")) then literal_names($n)
+    else [] end;
+# The templates of a job whose matrix is not literal: its `name:` around its one matrix expression,
+# or `<id> (` and `)` where it has no `name:` or one with no expression.
+def templates($id; $job; $legs):
+  ($job.name // null) as $n
+  | if $legs != "unexpandable" then []
+    elif $n == null or (($n | type) == "string" and expressions($n) == 0) then [{pre: "\($id) (", post: ")"}]
+    elif ($n | type) == "string" and expressions($n) == 1 and ($n | test(matrix_name)) then
+      [$n | capture(matrix_name) | {pre, post}]
     else [] end;
 def needs_of: (.needs // []) | if type == "array" then . else [.] end;
 def after_failed_need:
@@ -267,6 +288,7 @@ def def_of($caller; $file; $id; $job; $left_out):
   ($job | literal_legs) as $legs
   | {caller: $caller, file: $file, id: $id, left_out: $left_out,
      rendered: rendered($id; $job; $legs),
+     templates: templates($id; $job; $legs),
      extra: ([if (($job.name // "") | tostring | contains("${{")) then $job.name else empty end]
        + [if $legs != null then $id else empty end]),
      instances: (if $legs == null then [{names: rendered($id; $job; null)}]
@@ -281,6 +303,7 @@ def def_of($caller; $file; $id; $job; $left_out):
 def under($prefixes):
   .rendered = [$prefixes[] as $p | .rendered[] | "\($p) / \(.)"]
   | .extra = [$prefixes[] as $p | .extra[] | "\($p) / \(.)"]
+  | .templates = [$prefixes[] as $p | .templates[] | {pre: "\($p) / \(.pre)", post}]
   | .instances |= (if . == null then null else map(.names = [$prefixes[] as $p | .names[] | "\($p) / \(.)"]) end);
 .files as $files
 | (.ci.env.CI_OK_EXEMPT // "[]" | fromjson) as $exempt
@@ -351,12 +374,26 @@ replace_inventory() {
   printf '%s\n' "$file"
 }
 
+# The lookup of a listed name in the inventory (the input): replace_at($name) is the indices of the
+# defs the reader keeps that the name names, by one of their names or as one of their templates
+# renders it, with any value, the empty one too, between the template's two parts.
+_replace_lookup_jq='
+def replace_at($name):
+  ((.by_name[$name] // [])
+   + [.defs | to_entries[] | select((.value.left_out | not)
+        and any((.value.templates // [])[]; . as $t
+          | ($name | startswith($t.pre)) and ($name | endswith($t.post))
+            and ($name | length) >= ($t.pre | length) + ($t.post | length)))
+      | .key])
+  | unique;
+'
+
 # replace_def <listed name>: prints the one job definition the name leads back to, and nothing
 # when it leads to none or to more than one.
 replace_def() {
   local inventory
   inventory=$(replace_inventory) || return 1
-  jq -c --arg name "$1" '(.by_name[$name] // []) as $at | if ($at | length) == 1 then .defs[$at[0]] else empty end' "$inventory"
+  jq -c --arg name "$1" "$_replace_lookup_jq"'replace_at($name) as $at | if ($at | length) == 1 then .defs[$at[0]] else empty end' "$inventory"
 }
 
 # replace_limit <listed name>: prints the limit in minutes of the job listed under that name, and
@@ -364,7 +401,7 @@ replace_def() {
 replace_limit() {
   local inventory
   inventory=$(replace_inventory) || return 1
-  jq -r --arg name "$1" '[.defs[(.by_name[$name] // [])[]].limit] | unique
+  jq -r --arg name "$1" "$_replace_lookup_jq"'replace_at($name) as $at | [.defs[$at[]].limit] | unique
     | if length == 1 and (.[0] | type) == "number" then .[0] else empty end' "$inventory"
 }
 
@@ -638,32 +675,24 @@ _replace_markers() {
   # The first step that concluded `cancelled`, the one the cancel ended, whose cancel line the log
   # must hold in its seconds; null where no step did. The cancel's own line, which ends the reading
   # of markers, is the first cancel line in that step's seconds, or the log's first where $step is
-  # null; a cancel line before it is an `##[error]` line like any other.
+  # null; a cancel line before it is an `##[error]` line like any other. Before it, an `##[error]`
+  # line that no lost-runner form writes is a marker, and so is a test runner's or Bazel's line of
+  # a failure (runner_shutdown_marker).
   answer=$(jq -R -n --argjson job "$job" "$_runner_shutdown_jq"'
-    def allowed($wait):
-      runner_shutdown_form_line
-      or ($wait and (test("^was still waiting for a slot when the wait was stopped, and never ran$")
-        or test("^ended after ([0-9]+(\\.[0-9]+)?|\\?) s, but its recorder had not yet written its status when the wait was stopped; ")
-        or test("^was still running after ([0-9]+(\\.[0-9]+)?|\\?) s when the wait was stopped; ")));
     (first(($job.steps // []) | sort_by(.number)[] | select(.conclusion == "cancelled")) // null) as $step
     | first(foreach ((inputs | runner_shutdown_line), null) as $line (
-        {text: false, before: true, wait: false, marker: false, cancel: false, end: false};
+        {text: false, before: true, marker: false, cancel: false, end: false};
         if $line == null then .end = true
         else
           $line.text as $t
           | .text = (.text or $line.time != null or ($t | test("\\S")))
-          | (if ($t | startswith("##[group]Run ")) then .wait = false
-             elif ($t | test("^harness-pool: (waiting for the harnesses still running of [0-9]+ queued|the job was cancelled; judging the [0-9]+ harnesses queued as they are now)$")) then .wait = true
-             else . end)
-          | .wait as $wait
           | ($t == "##[error]The operation was canceled.") as $cancel
           | ($cancel and $step != null and ($line | runner_shutdown_tied($step))) as $tied
           | (if $tied then .cancel = true else . end)
-          | if ($t | runner_shutdown_pool_failure) then .marker = true
-            elif .before | not then .
+          | if .before | not then .
             elif $cancel and ($step == null or $tied) then .before = false
-            elif ($t | startswith("##[error]")) and ($t | ltrimstr("##[error]") | allowed($wait) | not) then .marker = true
-            elif ($t | runner_shutdown_test_failure) then .marker = true
+            elif ($t | startswith("##[error]")) and ($t | ltrimstr("##[error]") | runner_shutdown_form_line | not) then .marker = true
+            elif ($t | runner_shutdown_marker) then .marker = true
             else . end
         end;
         if .marker then true
@@ -724,9 +753,9 @@ _replace_lost_legs() {
   inventory=$(replace_inventory) || return 1
   # The caller's leaves in the jobs file that are jobs this one needs, each with its job id in the
   # called file; those that ended neither success nor skipped are classed.
-  leaves=$(jq -c --slurpfile inventory "$inventory" --arg caller "$caller" --argjson needs "$(jq -c '.needs' <<<"$def")" '
+  leaves=$(jq -c --slurpfile inventory "$inventory" --arg caller "$caller" --argjson needs "$(jq -c '.needs' <<<"$def")" "$_replace_lookup_jq"'
     $inventory[0] as $i
-    | [.[] | . as $job | ($i.by_name[$job.name] // []) as $at | select(($at | length) == 1)
+    | [.[] | . as $job | ($i | replace_at($job.name)) as $at | select(($at | length) == 1)
        | $i.defs[$at[0]] as $d | select($d.caller == $caller and ($needs | index($d.id) != null))
        | {id, name, status, conclusion, def: $d.id,
           leaf: ($job.name | split(" / ") | .[1:] | join(" / ")), lost: false}]' "$replace_jobs") || return 1

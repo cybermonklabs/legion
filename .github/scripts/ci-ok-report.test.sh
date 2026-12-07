@@ -938,9 +938,8 @@ fh=143634541770 fh_runner='GitHub Actions 1001664433'
 # F-s: a job whose step 3 wrote an ::error:: line and exited 1, the shape of a wait's marker.
 fs=145045733165 fs_runner='GitHub Actions 1001872581'
 # Where a case is about this job's own cancel, the job is priority-conflicts or browser-report,
-# jobs of ci.yaml whose limit, 10 minutes each, ci-ok-replace.sh reads: it reads no limit for an
-# entry of a matrix whose entries the plan gives (`shard (<entry>)`), so such an entry's cancel is
-# CL6b, no cancel from outside. Where a case is about a failure, the job is an entry of shard.
+# jobs of ci.yaml with a limit of 10 minutes each, which the recorded times are set against. Where a
+# case is about a failure, the job is an entry of shard.
 
 echo "case: report: own job cancelled from outside posts nothing"
 # F-a in timestamp order, named priority-conflicts (a stated mutation): the job as the jobs route

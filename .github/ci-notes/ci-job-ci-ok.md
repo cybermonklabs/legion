@@ -41,19 +41,24 @@ A refused read is no class, not evidence of runner loss.
 A cancelled job's run time ends when its first cancelled step ended, not when its cleanup ended.
 With no cancelled step, use the job's end; the early reporter uses the current clock only while that end is absent.
 The limit comes from `timeout-minutes`, or the platform default of 360, never from `JOB_TIMEOUT_MINUTES`.
+The reader finds it by the name the run lists the job under, read off the group's workflow files.
+The shard, browser and lint jobs take their entries from `fromJSON(needs.changes.outputs.<job>)`, which the reader cannot list, so it reads each entry's name from its job's template: the job's `name:` with any value in place of its one `${{ matrix.<key> }}` expression, as `shard (x86-64-1)` is of `shard (${{ matrix.entry.entry }})`, or `<id> (<value>)` for a job whose `name:` has no such expression, as `lint (lint)` is.
+Such a name, the job's whole `name:` text and its bare id each have that job's limit, so an entry cancelled from outside before its limit is CL7, not CL6b.
+A name that two jobs render with two limits, by their names or their templates, has no limit and is CL6b.
 Queue time alone does not reach a job's limit.
 In the log, cancellation is the cancel's own line: the first cancel line (`##[error]The operation was canceled.`) in the seconds of the first step that concluded `cancelled`, or the log's first cancel line where no step did; a cancel line before it is an error line like any other.
 Before cancellation, an error line, a failing Bun summary or a failed step is evidence of failure.
-So is a failure line of a test runner that a required job runs, read after the time GitHub puts before each line: Bun's `(fail)` line; the `--- FAIL:`, `=== FAIL:` and `FAIL<tab><package>` lines of go test and gotestsum, and gotestsum's `DONE` line with 1 or more failures; Playwright's `✘` line and its summary of 1 or more failed; and a pytest or vitest summary with 1 or more failed.
-A count of 0, or a test name that holds the word FAIL, is no such line.
-A line that a test runner colours with ANSI escape sequences counts as its plain text does.
-`runner-shutdown.sh` holds these markers, and a test runner that a later change adds to a required job needs its own marker there, or its failure before a cancel reads as no failure.
+Every test runs under Bazel, which prints the log of each test that failed, as .bazelrc sets `--test_output=errors`, and its own result lines, so a test that failed shows as Bazel's lines and as its runner's lines inside that log.
+Bazel's lines are evidence of failure too, read after the time GitHub puts before each line: `FAIL: //<label>`, but not the line of a try that a later try may pass, whose log is under `test_attempts/`; `TIMEOUT: //<label>`; a target's summary, `//<label>` and `FAILED in` or `TIMEOUT in`; its count `Executed <n> out of <m> tests` with 1 or more that failed; and its `ERROR: ` lines.
+Its lines of a test that passed on a later try (`FLAKY`) and a count of tests that all passed are no such line.
+So is a failure line of a test runner that a required job runs: Bun's `(fail)` line; the `--- FAIL:`, `=== FAIL:` and `FAIL<tab><package>` lines of go test and gotestsum, and gotestsum's `DONE` line with 1 or more failures; Playwright's `✘` line and its summary of 1 or more failed; and a pytest or vitest summary with 1 or more failed.
+A count of 0, or a test name or label that holds the word FAIL, is no such line.
+A line that a test runner or Bazel colours with ANSI escape sequences counts as its plain text does.
+`runner-shutdown.sh` holds these markers and the captures of Bazel's output each of its lines is read from, and a test runner that a later change adds to a required job needs its own marker there, or its failure before a cancel reads as no failure.
 A Playwright `✘` line before the cancel stays a failure marker even where Playwright's own retry then passed the test (`packages/dispatch/e2e/playwright.config.ts` sets `retries: process.env.CI ? 1 : 0`): such a job is a failure, so a flaky test followed by an outside cancel in the same job is not recovered, and no failure passes.
-The pool's failed-count lines also count during cleanup, because they describe harnesses that had ended before the report.
-Its three stopped-harness messages are cancellation evidence only inside its wait step.
 An empty log of a cancelled job that ran, or a log with no cancel line in the seconds of its first cancelled step, is evidence of failure too: such a log shows no proof that nothing failed, as a 404 log does not.
-Lost-runner forms 1 and 2 read the test runners' lines and the pool's failed counts before the log's first shutdown line, and a marker there keeps the job a failure rather than CL8.
-They read no marker after that line, since a shutdown that ends a test or a harness can make it print a failure.
+Lost-runner forms 1 and 2 read the test runners' and Bazel's lines before the log's first shutdown line, and a marker there keeps the job a failure rather than CL8.
+They read no marker after that line, since a shutdown that ends a test, or Bazel under it, can make it print a failure.
 
 The marker is exactly `cancelled from outside, upstream: <producer job>`.
 The failed wait step's definition must name that producer's job id as a word in `run:`, `with:` or `env:`.
@@ -75,7 +80,8 @@ It recognizes three lost-runner forms:
 - Lost communication with no failed step, including a job that lists no steps.
 
 The other forms do not require an exit-code line.
-The verdict reads a job, or an entry of a matrix job, this way once it has ended, and reads such a job as cancelled.
+Forms 1 and 2 also need a log with no failure marker before its first shutdown line: a test runner's line of a failure or Bazel's, as "The classification rule" lists them.
+The verdict reads a job, or an entry of a matrix job (`shard (<entry>)`, `browser (<entry>)`, `lint (<entry>)`), this way once it has ended, and reads such a job as cancelled.
 The early reporter never reads its own job this way: its annotations and log are not final while its report step runs, so its own failure posts.
 
 ## The work and its states
