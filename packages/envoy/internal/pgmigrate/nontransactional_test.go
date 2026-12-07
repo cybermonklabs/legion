@@ -835,12 +835,14 @@ func TestExecNonTransactionalDropsAnIndexAndRestoresTheSession(t *testing.T) {
 // transactions that hold a lock on its table. One that gives up in that wait leaves the index
 // standing, INVALID, and the next attempt's drop, the same statement, finishes it. The holder's
 // transaction has read things, as a request's does, so it holds ACCESS SHARE on the table, and the
-// drop waits for it. The first attempt runs under a Locking whose Timeout and IndexBuildTimeout
-// are 300 ms, while the session's own lock_timeout is 0, no bound at all, so Postgres gives the
-// wait up at 300 ms only because the runner bounded it; the error is a *LockTimeoutError naming
-// that bound, which RetryLockTimeouts tries again. The second attempt runs once the holder has
-// ended. Both run on a fake clock the row never moves, so the lock watch never dials the row's
-// database.
+// drop waits for it. The first attempt runs under a Locking whose Timeout is 30 s and whose
+// IndexBuildTimeout is 300 ms, while the session's own lock_timeout is 0, no bound at all. The
+// drop must give the wait up well before 30 s, a third of it at most: only the IndexBuildTimeout
+// that ExecNonTransactional sets for the drop ends the wait there, so a drop that waited under
+// Timeout, the bound PinSession sets first, takes 30 s and fails. The error is a
+// *LockTimeoutError naming the IndexBuildTimeout, which RetryLockTimeouts tries again. The second
+// attempt runs once the holder has ended. Both run on a fake clock the row never moves, so the
+// lock watch never dials the row's database.
 func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -859,11 +861,16 @@ func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	short := Locking{Timeout: 300 * time.Millisecond, IndexBuildTimeout: 300 * time.Millisecond, Clock: fake}
+	short := Locking{Timeout: 30 * time.Second, IndexBuildTimeout: 300 * time.Millisecond, Clock: fake}
+	started := time.Now()
 	err = short.ExecNonTransactional(ctx, conn, dropMigration(), nil)
+	waited := time.Since(started)
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) || timedOut.Timeout != short.IndexBuildTimeout {
 		t.Fatalf("ExecNonTransactional = %v, want a *LockTimeoutError whose Timeout is %v, the Locking's IndexBuildTimeout", err, short.IndexBuildTimeout)
+	}
+	if waited >= short.Timeout/3 {
+		t.Fatalf("the drop gave up after %v, want well before the Locking's Timeout of %v: it waited under Timeout, not under the IndexBuildTimeout of %v", waited, short.Timeout, short.IndexBuildTimeout)
 	}
 	left := indexState(t, ctx, conn, "things_kind")
 	if want := (relation{OID: left.OID, Index: true, Table: "things"}); left.OID == 0 || left != want {

@@ -39,7 +39,7 @@ a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX
 `20261116172615_graph_nodes_proposed_index` is one, a partial index of the nodes at `proposed`, and `20261122230407_graph_nodes_interaction_live_index` builds `graph_nodes_interaction_live`, a partial index of the interaction nodes of the source `going_requests` that are not gone, which the sweep reads for the runs past the hour whose row is gone.
 Each has a `.down.sql`, the `DROP INDEX CONCURRENTLY` an operator runs by hand outside a transaction; nothing depends on any of these indexes, so rolling back past one is an image rollback alone.
 An enabled DDL event trigger voids the exemption, and a UNIQUE build is refused, so a unique key on a table that size needs a stop-the-world migration instead.
-A marked `DROP INDEX CONCURRENTLY IF EXISTS` needs no flag: the census exempts every `drop index` with `RESTRICT` as catalog-only work, which reads no row.
+A marked `DROP INDEX CONCURRENTLY IF EXISTS` needs no flag: the census exempts a `drop index` with `RESTRICT` as catalog-only work, which reads no row, unless an enabled DDL event trigger, or an earlier pending migration that can create or enable one, can run code on it.
 
 **A migration must leave the release before it able to read and write the schema.**
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.

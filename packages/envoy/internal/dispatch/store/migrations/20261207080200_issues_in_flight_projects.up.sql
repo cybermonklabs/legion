@@ -15,13 +15,15 @@
 -- cannot drop it, so it tests project_key on each issue in flight, and with only key in the index it
 -- read every heap page that holds one. How many pages that is depends on how the table's rows lie,
 -- and issues' fillfactor (20261205093459) keeps an updated row on its own page, which spreads the
--- issues in flight over more of them. With project_key in the entry, the generic plan tests it in
--- the index too, and reads the issues in flight by an index-only scan, whatever the heap's layout,
--- as the plan made for its values does. TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan holds
--- the two plans of each form to at most twice each other's shared buffers, and
--- TestThePrioritiesReadKeepsItsPlansWithAProjectNamed holds them with a project named. An
--- index-only scan still reads the heap page of an entry whose page the visibility map does not mark
--- all-visible, so it never reads more than the bitmap heap scan it replaces.
+-- issues in flight over more of them. With project_key in the entry, the summary's generic plan
+-- tests it in the index too, and reads the issues in flight by an index-only scan, whatever the
+-- heap's layout, as the plan made for its values does. The full read also selects updated_at,
+-- which the index does not hold, so both of its plans read the heap tuple of each issue in flight.
+-- TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan holds the two plans of each form to at most
+-- twice each other's shared buffers, and TestThePrioritiesReadKeepsItsPlansWithAProjectNamed holds
+-- them with a project named. An index-only scan still reads the heap page of an entry whose page
+-- the visibility map does not mark all-visible, so it never reads more than the bitmap heap scan it
+-- replaces.
 --
 -- Postgres uses a partial index only where the query's conditions imply its predicate, so the
 -- predicate is written as the reads write theirs, the statuses in model.IssueStatusesInFlight's

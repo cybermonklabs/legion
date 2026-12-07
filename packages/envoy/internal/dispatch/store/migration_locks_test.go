@@ -23,7 +23,7 @@ import (
 // existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
 // that long reads hold and that the pre-deploy census refuses that lock on. Each of this
-// change's eleven migrations has an exact list of locks above ACCESS SHARE; a later migration
+// change's migrations has an exact list of locks above ACCESS SHARE; a later migration
 // added to migrations/ enters the selected set without an edit to this test and is held to the
 // held-list check. The two restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock,
 // and the held list admits it, because a sample of the production database's locks found
@@ -72,7 +72,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal("no embedded migration differs from testdata/older_migrations.txt")
 	}
 
-	// wantAboveAccessRead is each of this change's fourteen migrations' exact locks above ACCESS
+	// wantAboveAccessRead is each of this change's migrations' exact locks above ACCESS
 	// SHARE on relations that existed before this change, keyed by migration stem, with each
 	// relation's lock modes in ascending alphabetical order. The last three hold issues to SHARE
 	// UPDATE EXCLUSIVE, which no read or write of an issue waits on: the fillfactor change, the

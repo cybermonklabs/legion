@@ -48,10 +48,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
 
 	// Nonempty ask reply chains add one batched side-table read to each ask GET. The answer
-	// and the comment post each also run main's settle of the decisions forms queue
+	// and the comment post each also run the settle of the decisions forms queue
 	// (refs.settleDecisionsFormsStatement, kept for one release: decisions-ref-repair). Each of
-	// the three writes also runs main's supertag check of the graph nodes it writes
-	// (graphstore's supertag_check.go), and the Send writes its request key to a table of its own
+	// the three writes also runs the supertag check of the graph nodes it writes (graphstore's
+	// supertag_check.go), and the Send writes its request key to a table of its own
 	// (message_send_request_keys).
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":        11,

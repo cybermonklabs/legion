@@ -382,8 +382,8 @@ func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]set
 // within a pause, or soon after, lets the next attempt through; one that outlives every attempt
 // fails the runner, after at most LockTimeoutAttempts waits of the Locking's Timeout (LockTimeout
 // in production), of FirstLockTimeout for the first lock, or of its IndexBuildTimeout
-// (IndexBuildLockTimeout in production) for a concurrent build or the drop of its leftover, each
-// of which is all the time the migration can hold up those reads and writes.
+// (IndexBuildLockTimeout in production) for a concurrent build or drop or the drop of a build's
+// leftover, each of which is all the time the migration can hold up those reads and writes.
 const (
 	LockTimeoutAttempts   = 3
 	LockTimeoutRetryPause = 2 * time.Second
@@ -857,8 +857,8 @@ func sessionList(sessions []Session) string {
 }
 
 // LockTimeoutError is a migration that gave up waiting for a lock. A transactional migration
-// rolled back; a concurrent build may have left an INVALID index of its own name, which the next
-// attempt drops and builds again.
+// rolled back; a concurrent build or drop may have left an INVALID index, which the next attempt
+// drops, and a build then builds again.
 type LockTimeoutError struct {
 	Migration        string
 	NonTransactional bool
@@ -867,9 +867,9 @@ type LockTimeoutError struct {
 	FirstLock bool
 	// Timeout is the lock_timeout the runner set for the timed-out wait: the first lock's
 	// (FirstLockTimeout) when FirstLock is true, its Locking's IndexBuildTimeout when
-	// NonTransactional is true, which bounded each wait of the concurrent build and of the drop of
-	// its leftover, or else its Locking's Timeout, which bounded each of the migration's lock waits
-	// unless the migration set its own.
+	// NonTransactional is true, which bounded each wait of the concurrent build or drop and of the
+	// drop of a build's leftover, or else its Locking's Timeout, which bounded each of the
+	// migration's lock waits unless the migration set its own.
 	Timeout time.Duration
 	// Wait is the lock the watch last saw the migration waiting for, nil when it saw none.
 	Wait *LockWait
@@ -886,7 +886,7 @@ func (e *LockTimeoutError) Error() string {
 	var b strings.Builder
 	effect := " and applied nothing"
 	if e.NonTransactional {
-		effect = "; a concurrent build may have left an INVALID index of its own name; the next attempt drops that leftover and builds the index again"
+		effect = "; a concurrent build or drop may have left an INVALID index, which the next attempt drops, and a build then builds again"
 	}
 	bound := fmt.Sprintf("%s unless the migration sets its own", e.Timeout)
 	switch {
