@@ -153,7 +153,8 @@
  * `harness-postgres-ends.test.ts` after 8 minutes, a run of the edge check after 9 minutes, and
  * the two-stack build after 30 minutes. The public T5 diagnostic child also gets 5 s from the T5
  * window line on stderr (`publicT5Diagnostic`); `publicRun` still stops it if that bound comes
- * first.
+ * first. The two children of the interrupted-runner row of `bounded-subprocess.test.ts` count
+ * their `short` bound from the runner's interrupt instead (`armedBy`), since that bound guards it.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
@@ -1265,8 +1266,14 @@ export interface StderrBound {
 }
 
 interface BoundedOptions extends Child {
-  /** The bound counted from the start, even if the stderr text never appears. */
+  /** The bound counted from the start (from `armedBy`, where given), even if the stderr text
+   *  never appears. */
   readonly bound: BoundName;
+  /** Where given, `bound` counts from when this settles rather than from the spawn, and the child
+   *  has no bound before it; a child that ends first is answered as any other. It is for a bound
+   *  that guards a later event: the inner rows of the interrupted-runner row of
+   *  `bounded-subprocess.test.ts` pass the runner's interrupt, and no other caller passes it. */
+  readonly armedBy?: Promise<unknown>;
   /** A second bound, counted from the first time `line` appears in the child's stderr; the
    *  earlier of the two deadlines stops the child. */
   readonly after?: StderrBound;
@@ -1361,16 +1368,18 @@ function stderrArrival(line: string) {
  *  The start bound covers the whole wait: the child's exit and the end of both pipes, so a
  *  process the child left holding a pipe is stuck as the child itself would be. It holds at any
  *  depth, since a child started inside another bounded child has a bound and a kill of its own,
- *  and its failure is named before its ancestor's bound fires. If `after` is set, the first match
- *  of its line in stderr starts a second bound, and the earlier deadline stops the wait. A bound
- *  passes only for a child that has not ended: when its timer fires, one more turn of the loop
- *  reads an end that came while this process was held. When a bound passes, `stopTreeYielding`
- *  kills the child and every process it started, the pipes get `pipeGrace` to end and are then
- *  cancelled, and this throws a message naming the file that started the child, the command with
- *  its arguments, the environment the caller gave it, the bound that fired, the stderr text it
- *  was counted from where it was the second, and the time waited. */
+ *  and its failure is named before its ancestor's bound fires. Where `armedBy` is given, the
+ *  start bound counts from when it settles instead, and the child has no bound until then. If
+ *  `after` is set, the first match of its line in stderr starts a second bound, and the earlier
+ *  deadline stops the wait. A bound passes only for a child that has not ended: when its timer
+ *  fires, one more turn of the loop reads an end that came while this process was held. When a
+ *  bound passes, `stopTreeYielding` kills the child and every process it started, the pipes get
+ *  `pipeGrace` to end and are then cancelled, and this throws a message naming the file that
+ *  started the child, the command with its arguments, the environment the caller gave it, the
+ *  bound that fired, the stderr text it was counted from where it was the second, and the time
+ *  waited. */
 export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
-  const { after, argv, bound, cwd, env, from, relaysLines = false } = options;
+  const { after, armedBy, argv, bound, cwd, env, from, relaysLines = false } = options;
   // Before the spawn: an empty `after.line` throws here, so options it refuses start no child.
   const stderrLine = after === undefined ? undefined : stderrArrival(after.line);
   const started = performance.now();
@@ -1409,7 +1418,13 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
   // Read once the child and its pipes ended, before its kill; a stuck child throws instead.
   let endedAt = Number.NaN;
   try {
-    const deadline = performance.now() + bounds[bound];
+    // The moment the start bound counts from: now, or, where the caller gives `armedBy`, when that
+    // settles, and no bound before it. A child that ends first ends that wait as well.
+    const armedAt =
+      armedBy === undefined
+        ? performance.now()
+        : await Promise.race([armedBy, whole]).then(() => performance.now());
+    const deadline = armedAt + bounds[bound];
     let settled =
       stderrLine === undefined
         ? await beforeDeadline(whole, deadline)
