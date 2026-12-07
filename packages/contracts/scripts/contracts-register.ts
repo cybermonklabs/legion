@@ -158,6 +158,9 @@ const EntrySchema = z.strictObject({
   source: z
     .strictObject({ symbol: z.string().optional(), paths: z.array(z.string()).optional() })
     .optional(),
+  /** The name of the root of the entry's JSON Schema documents where the root carries no
+   * `title`: the copy scan reads it as one of the entry's schema names. */
+  root_name: text.optional(),
   steps: z.array(StepSchema).default([]),
   writers: z.array(PlaceSchema).optional(),
   readers: z.array(PlaceSchema).optional(),

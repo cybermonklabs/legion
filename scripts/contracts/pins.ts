@@ -80,22 +80,33 @@ function dependencyVersion(manifest: unknown, name: string): string | undefined 
   return undefined;
 }
 
+/** The exact version of npm package `name` that `manifest`, the package.json at `pin`, pins, or
+ * what is wrong with its pin. */
+export function exactPin(
+  manifest: unknown,
+  pin: string,
+  name: string
+): { version: string } | { problem: string } {
+  const version = dependencyVersion(manifest, name);
+  if (version === undefined) return { problem: `${name} is not in ${pin}` };
+  if (!EXACT.test(version))
+    return { problem: `${name} is pinned as ${version} in ${pin}, not an exact version` };
+  return { version };
+}
+
 /** What is wrong with `step`'s pin, or undefined when it holds. An npm generator's package and
  * each package its `with` names are an exact version of the one package.json it names. */
 export function pinProblem(root: string, step: Step): string | undefined {
   const { generator } = step;
   switch (generator.kind) {
     case "npm": {
-      const pinFile = generator.pin ? join(root, generator.pin) : undefined;
-      if (!generator.package || !pinFile || !existsSync(pinFile))
+      const { pin } = generator;
+      if (!generator.package || !pin || !existsSync(join(root, pin)))
         return `npm generator ${generator.package ?? "(no package)"} names no package.json pin`;
-      const manifest: unknown = JSON.parse(readFileSync(pinFile, "utf8"));
+      const manifest: unknown = JSON.parse(readFileSync(join(root, pin), "utf8"));
       const problems = [generator.package, ...(generator.with ?? [])].flatMap((name) => {
-        const version = dependencyVersion(manifest, name);
-        if (version === undefined) return [`${name} is not in ${generator.pin}`];
-        if (!EXACT.test(version))
-          return [`${name} is pinned as ${version} in ${generator.pin}, not an exact version`];
-        return [];
+        const pinned = exactPin(manifest, pin, name);
+        return "problem" in pinned ? [pinned.problem] : [];
       });
       return problems.length === 0 ? undefined : problems.join("; ");
     }

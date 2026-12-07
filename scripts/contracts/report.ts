@@ -130,7 +130,7 @@ const METHODS: Record<string, true> = {
 const COMPONENT = /^#\/components\/schemas\/([^/]+)$/;
 
 /** The schema at the local `pointer` of `document`, or undefined. */
-function resolve(document: JsonObject, pointer: string): JsonObject | undefined {
+export function resolve(document: JsonObject, pointer: string): JsonObject | undefined {
   let value: unknown = document;
   for (const raw of pointer.replace(/^#\/?/, "").split("/")) {
     if (raw === "") continue;
@@ -185,7 +185,7 @@ function answerSchemas(document: JsonObject): [string, JsonObject][] {
 }
 
 /** Whether `document` is an OpenAPI document or a JSON Schema, the two kinds the report reads. */
-function documentKind(document: unknown): "openapi" | "json-schema" | undefined {
+export function documentKind(document: unknown): "openapi" | "json-schema" | undefined {
   if (!isObject(document)) return undefined;
   if (typeof document.openapi === "string") return "openapi";
   if (typeof document.$schema === "string") return "json-schema";
@@ -212,10 +212,10 @@ export function reportOf(document: unknown): Finding[] {
   return schemas.flatMap(([pointer, schema]) => findings(schema, pointer, pointer !== "#"));
 }
 
-/** The documents of `entry` the report reads, by path: each JSON output of its steps but a values
- * output, as the run wrote it under `out`, and each JSON file a source path names by itself, as
- * the tree at `root` holds it, that is an OpenAPI document or a JSON Schema. */
-export function entryDocuments(root: string, out: string, entry: Entry): Map<string, unknown> {
+/** Where each document of `entry` is, by its repository path: each JSON output of its steps but a
+ * values output, as the run wrote it under `out`, and each JSON file a source path names by
+ * itself, as the tree at `root` holds it. The report and the copy scan read their schemas. */
+export function documentPlaces(root: string, out: string, entry: Entry): Map<string, string> {
   const places = new Map<string, string>();
   for (const step of entry.steps) {
     for (const output of step.outputs) {
@@ -227,8 +227,14 @@ export function entryDocuments(root: string, out: string, entry: Entry): Map<str
     if (!places.has(path) && path.endsWith(".json") && !isGlob(path) && isFile(root, path))
       places.set(path, join(root, path));
   }
+  return places;
+}
+
+/** The documents of `entry` the report reads, by path: each of its document places that holds an
+ * OpenAPI document or a JSON Schema. */
+export function entryDocuments(root: string, out: string, entry: Entry): Map<string, unknown> {
   const documents = new Map<string, unknown>();
-  for (const [path, file] of places) {
+  for (const [path, file] of documentPlaces(root, out, entry)) {
     let document: unknown;
     try {
       document = JSON.parse(readFileSync(file, "utf8"));

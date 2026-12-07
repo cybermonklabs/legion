@@ -434,6 +434,60 @@ describe("bun run contracts:check", () => {
       expect(done.stderr).toContain("exited 3");
     }, 120_000);
   });
+
+  // T43: zod is a source only where every reader and writer is TypeScript. A new entry whose
+  // source is a zod schema and that names a Go reader or a Go writer fails, naming the entry; the
+  // gen-go.ts steps whose outputs name the child that ends them are the one transition (R4).
+  describe("a zod source", () => {
+    const SOURCE = "packages/contracts/src/widget.ts";
+    const ENTRY = "contracts/register/fixture-zod.yaml";
+    const zodEntry = (writers: string, readers: string) => `id: fixture-zod
+family: fixture
+owner: fixture
+release: [fixture-v]
+baseline_path: {none: "a test fixture"}
+source:
+  symbol: ${SOURCE}#WidgetSchema
+  paths: [${SOURCE}]
+writers: [${writers}]
+readers: [${readers}]
+compatibility: {none: "a test fixture"}
+`;
+    const TS_PLACE = `{path: ${SOURCE}, releases: [fixture-v]}`;
+    const treeWith = (writers: string, readers: string) => {
+      const root = suite.copy();
+      write(
+        root,
+        SOURCE,
+        'import { z } from "zod";\n\nexport const WidgetSchema = z.object({ name: z.string() });\n'
+      );
+      write(root, ENTRY, zodEntry(writers, readers));
+      return root;
+    };
+
+    test("fails on a new zod source with a Go reader or writer", () => {
+      for (const [writers, readers, place] of [
+        [TS_PLACE, "{path: gomod/consts, releases: [fixture-v]}", "reader gomod/consts"],
+        [
+          "{path: gomod/pages/pages.go, releases: [fixture-v]}",
+          TS_PLACE,
+          "writer gomod/pages/pages.go",
+        ],
+      ] as const) {
+        const done = suite.run(treeWith(writers, readers), ["--check"]);
+        expect(done.exitCode).not.toBe(0);
+        expect(done.stderr).toContain(
+          `fixture-zod: its source ${SOURCE}#WidgetSchema is a zod schema, and its ${place} is Go`
+        );
+      }
+    }, 240_000);
+
+    test("passes on a zod source whose readers and writers are all TypeScript", () => {
+      const done = suite.run(treeWith(TS_PLACE, TS_PLACE), ["--check"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+    }, 120_000);
+  });
 });
 
 // The gen-go.ts steps are the one way to write Go from TypeScript, and each output of one names
