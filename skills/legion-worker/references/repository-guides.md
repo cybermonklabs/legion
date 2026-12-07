@@ -58,8 +58,9 @@ The implementer, tester and reviewer read what those fields name.
 ## The implementer
 
 Follow each matched guide and run each check it gives for a developer.
-For each check, put the command and what it printed in the result of the issue's check it serves, if there is one, and in the pull request body.
-Put that evidence in the section the repository's body form gives for it, or under `## Verification` if there is no such section.
+For each check, put the command and what it printed in the result of the issue's check it serves, if there is one.
+Where no check of the issue serves it, write that evidence in the pull request body once, at your handoff.
+Put it in the section the repository's body form gives for it, or under `## Verification` if there is no such section.
 If the repository asks for a template, section or line in the pull request body, include its sections and lines alongside the blocks in `skill://legion-worker/references/pr-body.md`.
 
 ## The tester

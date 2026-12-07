@@ -1,0 +1,34 @@
+
+Running 6 tests using 1 worker
+
+  ✘  1 [chromium] › projects.e2e.ts › the describe suite › passes on its retry in chromium (9ms)
+  ✓  2 [chromium] › projects.e2e.ts › the describe suite › passes on its retry in chromium (retry #1) (7ms)
+  ✓  3 [chromium] › projects.e2e.ts › the describe suite › passes on its first try (1ms)
+  -  4 [chromium] › projects.e2e.ts › the describe suite › is skipped
+  ✓  5 [firefox] › projects.e2e.ts › the describe suite › passes on its retry in chromium (3ms)
+  ✓  6 [firefox] › projects.e2e.ts › the describe suite › passes on its first try (4ms)
+  -  7 [firefox] › projects.e2e.ts › the describe suite › is skipped
+
+
+  1) [chromium] › projects.e2e.ts › the describe suite › passes on its retry in chromium ──────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: true
+    Received: false
+
+      16 |     const present = existsSync(marker);
+      17 |     if (!present) writeFileSync(marker, "");
+    > 18 |     expect(present).toBe(true);
+         |                     ^
+      19 |   });
+      20 |
+      21 |   test("passes on its first try", () => {
+        at /legion/scratch/tmp/r1rows.MvSGd8/projects/projects.e2e.ts:18:21
+
+    Error Context: test-results/projects.e2e.ts-the-descri-766ae-es-on-its-retry-in-chromium-chromium/error-context.md
+
+  1 flaky
+    [chromium] › projects.e2e.ts › the describe suite › passes on its retry in chromium ───────
+  2 skipped
+  3 passed (2.4s)

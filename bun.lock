@@ -4,17 +4,12 @@
   "workspaces": {
     "": {
       "name": "legion",
-      "dependencies": {
-        "@toon-format/toon": "^4.1.1",
-        "nats": "^2.29.2",
-        "zod": "4.3.6",
-      },
       "devDependencies": {
+        "@actions/expressions": "0.3.61",
         "@biomejs/biome": "2.5.15",
         "@legion/dispatch-e2e": "workspace:*",
         "@legion/test-fixtures": "workspace:*",
-        "@types/bun": "latest",
-        "@types/spdx-expression-parse": "3.0.0",
+        "@types/bun": "1.4.2",
         "@typescript/native-preview": "7.0.0-dev.20260707.2",
         "mdast-util-from-markdown": "2.0.3",
         "mdast-util-frontmatter": "2.0.1",
@@ -22,9 +17,8 @@
         "micromark-extension-frontmatter": "2.0.0",
         "micromark-extension-gfm": "3.0.0",
         "prosemirror-model": "catalog:",
-        "spdx-expression-parse": "3.0.1",
-        "spdx-license-list": "6.12.0",
         "typescript": "^5.3.0",
+        "yaml": "2.9.0",
       },
     },
     "docs/site": {
@@ -129,6 +123,7 @@
         "react-dom": "catalog:",
         "react-router-dom": "^6",
         "remark-frontmatter": "^5.0.0",
+        "shiki": "4.5.0",
         "tailwindcss": "^4.3.3",
       },
       "devDependencies": {
@@ -150,6 +145,7 @@
         "happy-dom": "^20.14.0",
         "jscpd": "5.4.3",
         "msw": "3.0.4",
+        "nats": "^2.29.2",
         "typescript": "^5",
         "vite": "^5",
         "yaml": "2.9.0",
@@ -225,6 +221,7 @@
         "@legion/test-fixtures": "workspace:*",
         "@oh-my-pi/pi-utils": "^18.6.0",
         "@types/bun": "latest",
+        "nats": "^2.29.2",
         "recheck": "4.6.2",
         "typescript": "^5.3.0",
         "zod": "4.3.6",
@@ -306,11 +303,25 @@
         "typescript": "^5.3.0",
       },
     },
+    "scripts": {
+      "name": "@legion/scripts",
+      "version": "0.1.0",
+      "dependencies": {
+        "nats": "^2.29.2",
+        "zod": "4.3.6",
+      },
+      "devDependencies": {
+        "@types/spdx-expression-parse": "3.0.0",
+        "spdx-expression-parse": "3.0.1",
+        "spdx-license-list": "6.12.0",
+      },
+    },
   },
   "patchedDependencies": {
     "micromark-core-commonmark@2.0.3": "patches/micromark-core-commonmark@2.0.3.patch",
     "mdast-util-from-markdown@2.0.3": "patches/mdast-util-from-markdown@2.0.3.patch",
     "@assistant-ui/react@0.15.22": "patches/@assistant-ui%2Freact@0.15.22.patch",
+    "@biomejs/biome@2.5.15": "patches/@biomejs%2Fbiome@2.5.15.patch",
     "micromark-extension-gfm-footnote@2.1.0": "patches/micromark-extension-gfm-footnote@2.1.0.patch",
     "micromark@4.0.2": "patches/micromark@4.0.2.patch",
     "playwright@1.64.1": "patches/playwright@1.64.1.patch",
@@ -342,6 +353,8 @@
     "yjs": "^13.6.32",
   },
   "packages": {
+    "@actions/expressions": ["@actions/expressions@0.3.61", "", {}, "sha512-Ig+tXELvTjlqxQAWBQnLNn2dPpNraLMdSnT+vDzDPmJtbNUhIAH/Z9kVT8pZ8UtJi9vUGs8hwHE8JFJmbOnLEA=="],
+
     "@adobe/css-tools": ["@adobe/css-tools@4.5.0", "", {}, "sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q=="],
 
     "@ampproject/remapping": ["@ampproject/remapping@2.3.0", "", { "dependencies": { "@jridgewell/gen-mapping": "^0.3.5", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-30iZtAPgz+LTIYoeivqYo853f02jBYSd5uGnGpkFV0M3xOt9aN73erkgYAmZU43x4VfqcnLxW9Kpg3R5LC4YYw=="],
@@ -725,6 +738,8 @@
     "@legion/pi-shared": ["@legion/pi-shared@workspace:packages/pi-shared"],
 
     "@legion/proof-editor": ["@legion/proof-editor@workspace:packages/proof-editor"],
+
+    "@legion/scripts": ["@legion/scripts@workspace:scripts"],
 
     "@legion/test-fixtures": ["@legion/test-fixtures@workspace:packages/test-fixtures"],
 

@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testpg",
+    srcs = ["testpg.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testpg",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
+)
+
+# The Postgres image pin .github/scripts/check-ci-images.sh reads an image reference out of, for
+# that check's files in //.github/ci/jobs (check_ci_images).
+# keep
+exports_files(
+    [
+        "testpg.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+    ],
+)

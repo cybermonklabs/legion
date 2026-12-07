@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Stand-in `gh` for ci-replacement.test.sh, which puts this file (or a symlink to it) first on
+PATH. It answers the reads of a replaced merge-group run that the replacement selector makes, and
+GitHub's rate_limit route, which gh-read.sh asks after a refusal, from the files its environment
+names. Every other call exits 2, naming it, so a case sees each call it did not expect.
+
+  CI_REPLACEMENT_GH_RUN            a run object, as `gh api repos/<o>/<r>/actions/runs/<id>` prints
+                                   it: it answers the read of the run whose id is its own `.id`;
+                                   any other id is refused
+  CI_REPLACEMENT_GH_RUN_FAIL       when `1` or `true`, every read of a run is refused
+  CI_REPLACEMENT_GH_JOBS           a jobs file, one JSON array of job objects: it answers
+                                   `repos/<o>/<r>/actions/runs/<id>/jobs` of the run of
+                                   CI_REPLACEMENT_GH_RUN, as one page `{"total_count": <n>, "jobs": [...]}`
+  CI_REPLACEMENT_GH_JOBS_FAIL      when `1` or `true`, every jobs read is refused
+  CI_REPLACEMENT_GH_ARTIFACTS      an artifacts list, one page as
+                                   `gh api repos/<o>/<r>/actions/runs/<id>/artifacts` prints it: it
+                                   answers that read of the run of CI_REPLACEMENT_GH_RUN, keeping
+                                   only the artifacts whose name equals a `name` the call gives (a
+                                   `-f name=` field or `name=` in the query string); the read of an
+                                   artifact's archive_download_url,
+                                   `repos/<o>/<r>/actions/artifacts/<id>/zip`, with or without
+                                   https://api.github.com/ before it, answers a zip of every file
+                                   under the directory `zip-<id>` beside the list, and is refused
+                                   where there is no such directory or a file `zip-<id>.refused`
+  CI_REPLACEMENT_GH_ARTIFACTS_FAIL when `1` or `true`, the list is refused
+  CI_REPLACEMENT_GH_LOG            when set, each call this stand-in gets appends one line, its
+                                   arguments joined by spaces, to that file
+
+A refused read prints the body of GitHub's captured 404 answer (job-140956701409.log.answer beside
+this file: its status line, headers and body, as `gh api -i` printed them; the README says how it
+was read) on stdout, `gh: Not Found (HTTP 404)` on stderr, and exits 1, as gh ends on an answer
+GitHub refuses. Lists (the jobs and the artifacts) are answered only to a call with --paginate,
+as gh prints every page, and through the call's --jq as gh prints it (a string raw, any other
+value as compact JSON), one result a line; a read that carries -f/-F fields without -X GET, or
+another method, exits 2, since gh sends such a call as a POST. A zip is answered as raw bytes and
+takes no --jq."""
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from urllib.parse import parse_qsl
+
+HERE = Path(__file__).resolve().parent
+ARGS = sys.argv[1:]
+CALL = " ".join(ARGS)
+RATE_LIMIT = {"resources": {"core": {"remaining": 5000, "reset": 0}, "graphql": {"remaining": 5000, "reset": 0}}}
+
+
+def log():
+    path = os.environ.get("CI_REPLACEMENT_GH_LOG")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(CALL + "\n")
+
+
+def fail(message, status=2):
+    print(f"stand-in gh: {message}: gh {CALL}", file=sys.stderr)
+    sys.exit(status)
+
+
+def failing(name):
+    return os.environ.get(name, "") in ("1", "true")
+
+
+def refused():
+    answer = (HERE / "job-140956701409.log.answer").read_bytes()
+    body = answer.split(b"\r\n\r\n", 1)[-1]
+    sys.stdout.buffer.write(body)
+    print("gh: Not Found (HTTP 404)", file=sys.stderr)
+    sys.exit(1)
+
+
+log()
+if not ARGS or ARGS[0] != "api":
+    fail("unexpected subcommand")
+
+method, jq_filter, paginate, fields, endpoint = "", None, False, {}, ""
+rest = ARGS[1:]
+at = 0
+while at < len(rest):
+    arg = rest[at]
+    if arg in ("-X", "--method"):
+        method, at = rest[at + 1], at + 2
+    elif arg.startswith("--method="):
+        method, at = arg.split("=", 1)[1], at + 1
+    elif arg in ("-H", "--header"):
+        at += 2
+    elif arg in ("-q", "--jq"):
+        jq_filter, at = rest[at + 1], at + 2
+    elif arg.startswith("--jq="):
+        jq_filter, at = arg.split("=", 1)[1], at + 1
+    elif arg in ("-f", "-F", "--raw-field", "--field"):
+        key, _, value = rest[at + 1].partition("=")
+        fields[key], at = value, at + 2
+    elif arg == "--paginate":
+        paginate, at = True, at + 1
+    elif arg.startswith("-"):
+        fail(f"unsupported flag {arg}")
+    else:
+        if endpoint:
+            fail("a second endpoint")
+        endpoint, at = arg, at + 1
+
+if fields and method.upper() != "GET":
+    fail("a call with -f or -F fields and no -X GET is sent as a POST")
+if method and method.upper() != "GET":
+    fail(f"method {method}")
+
+endpoint = re.sub(r"^https://api\.github\.com/", "", endpoint).lstrip("/")
+route, _, query_string = endpoint.partition("?")
+query = dict(parse_qsl(query_string, keep_blank_values=True))
+query.update(fields)
+
+
+def serve(value, as_list):
+    if as_list and not paginate:
+        fail("a list read without --paginate reads its first page alone")
+    if jq_filter is None:
+        print(json.dumps(value))
+        return
+    out = subprocess.run(["jq", "-c", jq_filter], input=json.dumps(value), capture_output=True, text=True)
+    if out.returncode != 0:
+        print(out.stderr, file=sys.stderr, end="")
+        sys.exit(1)
+    for line in out.stdout.splitlines():
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            parsed = None
+        print(parsed if isinstance(parsed, str) else line)
+
+
+def run_object():
+    path = os.environ.get("CI_REPLACEMENT_GH_RUN")
+    return json.loads(Path(path).read_text()) if path else None
+
+
+if route == "rate_limit":
+    serve(RATE_LIMIT, False)
+    sys.exit(0)
+
+match = re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs/(\d+)(/jobs|/artifacts)?", route)
+if match:
+    run = run_object()
+    if run is None or str(run.get("id")) != match.group(1):
+        refused()
+    kind = match.group(2)
+    if kind is None:
+        if failing("CI_REPLACEMENT_GH_RUN_FAIL"):
+            refused()
+        serve(run, False)
+    elif kind == "/jobs":
+        if failing("CI_REPLACEMENT_GH_JOBS_FAIL") or not os.environ.get("CI_REPLACEMENT_GH_JOBS"):
+            refused()
+        jobs = json.loads(Path(os.environ["CI_REPLACEMENT_GH_JOBS"]).read_text())
+        serve({"total_count": len(jobs), "jobs": jobs}, True)
+    else:
+        if failing("CI_REPLACEMENT_GH_ARTIFACTS_FAIL") or not os.environ.get("CI_REPLACEMENT_GH_ARTIFACTS"):
+            refused()
+        listed = json.loads(Path(os.environ["CI_REPLACEMENT_GH_ARTIFACTS"]).read_text())
+        artifacts = [a for a in listed.get("artifacts", []) if "name" not in query or a.get("name") == query["name"]]
+        serve({"total_count": len(artifacts), "artifacts": artifacts}, True)
+    sys.exit(0)
+
+match = re.fullmatch(r"repos/[^/]+/[^/]+/actions/artifacts/(\d+)/zip", route)
+if match:
+    if jq_filter is not None:
+        fail("a zip read takes no --jq")
+    listed = os.environ.get("CI_REPLACEMENT_GH_ARTIFACTS")
+    folder = Path(listed).parent / f"zip-{match.group(1)}" if listed else None
+    if folder is None or not folder.is_dir() or (folder.parent / f"zip-{match.group(1)}.refused").exists():
+        refused()
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(folder).as_posix())
+    sys.stdout.buffer.write(buffer.getvalue())
+    sys.exit(0)
+
+fail(f"unexpected endpoint {route}")

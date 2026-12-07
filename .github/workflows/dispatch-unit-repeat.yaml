@@ -38,9 +38,8 @@ name: Dispatch unit suite repeated
 # preload (packages/dispatch/web/src/__tests__/hold-lazy-loads.ts) starts no run, and its author
 # runs that command when the change needs a run before the merge. Main's ruleset does not require
 # this workflow's check, so it gates nothing. The other route was a job in
-# dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on that file's two
-# jobs, since both of its crons start every job. And a dispatch of that file to prove this job
-# would start the eight-runner full browser lane beside it.
+# dispatch-browser-nightly.yaml. That would need a third cron there and an `if:` on that file's
+# other jobs, since both of its crons start every job.
 # why: .github/ci-notes/dispatch-unit-repeat.md#why-a-pull-request-starts-no-run
 #
 # Why 20 reruns a web or harness leg and three legs a lane. Under one seed every rerun repeats one
@@ -166,7 +165,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
-      # As ci-job-dispatch-ui.yaml's step of this name, for its reason:
+      # As //packages/dispatch:bun_test_harness holds zsh, for its reason:
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
       # and name bash; each skips that row where zsh is missing. The runner image has no zsh (dash,
@@ -174,7 +173,7 @@ jobs:
       - name: Install zsh
         if: matrix.lane == 'harness'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
-      # The harness rows that ci-job-dispatch-ui.yaml skips for want of a database repeat here,
+      # The harness rows that skip where LEGION_TEST_PG_DSN names no server repeat here,
       # as they run in a pod: e2e/__tests__/psql-session.test.ts, harness-stacks.test.ts's "psql
       # reads its own stack's database", and the rows of replace-blocks-guard.test.ts that need a
       # server. Each reads LEGION_TEST_PG_DSN and skips without it. They need a login role that

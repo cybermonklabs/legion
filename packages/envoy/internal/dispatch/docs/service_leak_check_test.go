@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // leakCheckChildEnv selects TestLeakCheckChild's case in a child of this test binary.
@@ -56,7 +57,7 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 	// plus 30 s of wall clock; beside the package's parallel tests those children would share the
 	// runner's 4 vCPU and its memory with them.
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL is unset, so the child builds no service and nothing here is tested")
+		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL is unset, so the child builds no service on Postgres and nothing here is tested")
 	}
 	for _, test := range []struct {
 		child    string

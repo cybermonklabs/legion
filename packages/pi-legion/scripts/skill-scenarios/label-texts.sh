@@ -21,8 +21,9 @@
 #
 # RIG_TEXTS_BIN, which every verb needs, is the directory the binaries are built in: an absolute
 # path outside the label's checkout, so that the build leaves the checkout as it was (git lists
-# nothing new, and jj snapshots nothing). The rig gives each label a directory of its own under its
-# work directory (rig.sh load_label), as it builds every other output there.
+# nothing new, and jj snapshots nothing). The rig gives each checkout a directory of its own under
+# its work directory (rig.sh load_label), as it builds every other output there, so the labels of
+# one checkout share its builds.
 #
 # Exit codes:
 #   0  the verb did what it says.
@@ -144,12 +145,7 @@ run_test() {
   grep -E "^--- PASS: $name \(" <<<"$output"
 }
 
-# compile <dir> compiles the three test binaries into <dir>, in the label's daemon module. The go
-# command stands alone on its line because the label-texts.sh row of .github/ci-gates/pi-legion.py
-# names it. CI's filter check fails that row when the script no longer holds its text; when the
-# line holding it holds more than the text alone, or continues, the check reads every Go file of
-# the repository for the row (ci_filter_coverage.py, check_table). It reads no go command a script
-# runs that no row names.
+# compile <dir> compiles the three test binaries into <dir>, in the label's daemon module.
 compile() {
   local bin=$1
   cd "$daemon" || return 1

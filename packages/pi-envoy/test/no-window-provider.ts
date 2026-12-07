@@ -5,7 +5,7 @@
 // `registered`). It lives under `test/`, which the package never publishes (`package.json`
 // `files`).
 //
-// An extension is the one way the pinned Oh My Pi (`.omp-pin`) gives a session such a model.
+// An extension is the one way the pinned Oh My Pi (the omp row of .github/ci-tools.yaml) gives a session such a model.
 // models.yml cannot carry one: the pin refuses a `contextWindow` of zero or below there and fails
 // the whole file (`config/models-config.ts:116-119`), and a model that leaves the field out gets
 // 128,000 (`config/custom-models.ts:137`). A provider an extension registers is checked in

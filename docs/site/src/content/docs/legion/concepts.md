@@ -108,8 +108,9 @@ slot is never a reason for the controller to take an issue: it takes only what a
 and the clear defects Legion's agents report.
 
 No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
-defect with a clear fix itself, in a separate pull request of its tree, from `main`, in
-whichever repository the defect is. When its token does not reach the repository, the controller
+defect with a clear fix itself, in a separate pull request of its tree, from the repository's
+default branch, in whichever repository the defect is.
+When its token does not reach the repository, the controller
 files the issue with the `legion` label, so Legion works it without
 asking you; the controller passes no message from one agent to another. A problem that needs a
 decision of yours goes into a Dispatch ask instead, naming the
@@ -286,13 +287,16 @@ against the issue's checks are the evidence, and a reviewer step refuses to appr
 them has no pass at the head. With no reviewer step, nothing approves the head, so on a base that
 requires an approving review the merger waits and tells the architect which review is missing.
 The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
-at each round, and before each completion, its retro's included, answers and resolves each bot
-review thread still open, naming each one it declined to the architect. With no acceptance step,
-the last step passing starts the merger and the retro together, and the retro reports a requirement
+at its handoff of each round, and before each completion, its retro's included, answers and
+resolves each bot review thread still open, naming each one it declined to the architect. With no
+acceptance step, the last step passing starts the merger and the retro together, and the retro reports a requirement
 it finds unmet as a defect to the architect of the tree's root; a parent that gets there while
-something holds its acceptance is held before its merge and its retro, and its architect is told
-what holds it: an issue beneath it still in the workflow and not in `verifying`, a root of another
-tree whose design rests on its approval and is still in the workflow, or an open Dispatch child of
+something
+holds its acceptance is held before its merge and its retro, and its architect is told
+what holds it: an issue
+beneath it still in the workflow and not in `verifying`, a root of another
+tree whose design rests
+on its approval and is still in the workflow, or an open Dispatch child of
 it, one never released included. Legion starts the two together by itself once none of them holds
 it.
 `dispatch steps --issue <KEY>` prints each run of each step of an issue.
@@ -751,11 +755,14 @@ of any pull request. The repository's own required reviews and checks decide whe
 bypasses none of them and waits for a review only a person can give. The one check the merger reads
 before it merges or enqueues is Dispatch's merge window, `merge-window`: the newest run of the App
 the base's rules require for it, or of any App while the rules name no App for it. Only a success,
-or no run at the head, lets the merge go on. While that run holds the head, its title starting
-`Held by`, `Not judged:`, `Waiting for the queue cap:` or `Waiting for #` (a layer below it in its
-stack must enter the merge queue first), while it is any other run, or while the merger cannot
-read it, the merger merges nothing, sends nothing back and waits; the window's success reaches it
-as a CI settlement. A pull request already in the merge queue stays there. On
+or no run at the head, lets the merge go on. A success whose title starts
+`Could not judge, holds nothing:` is the window giving way: it has had no complete read of the
+repository for 15 minutes, holds no head meanwhile, and the merger merges on it. While that run
+holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the queue cap:` or
+`Waiting for #` (a layer below it in its stack must enter the merge queue first), while it is any
+other run, or while the merger cannot read it, the merger merges nothing, sends nothing back and
+waits; the window's success reaches it as a CI settlement. A pull request already in the merge
+queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
@@ -923,8 +930,9 @@ published to your deploy role, with no reply awaited), reads whether production 
 and ends one of three ways:
 `pass`, once the agent drove the change in production through a user's own access path, drove each
 requirement of the issue only the deploy can show as the requirement names it, and recorded a
-result of each check the look's task names, naming what woke the look, with each result's line on
-the pull request;
+result of each check the look's task names, naming what woke the look, and wrote the pull
+request's one `Checks` line, naming `dispatch results --issue <KEY>` at the commit those results
+name;
 `pending`, when production does not carry the merge yet, or an observation a requirement names has
 not happened yet;
 or `fail`, a requirement observed as not met, or a defect of the change, naming the issue, the pull
@@ -936,9 +944,14 @@ Only one that needs a decision is a Dispatch ask, so you decide whether it needs
 The record is those results and the pull request.
 Each look's report gives `check_opened_at`, the RFC 3339 opening time its task gives, with the stored microseconds unchanged, and `look_id`, the secret id of that look, which only its task gives.
 The daemon takes the report's look from that id, never from the turn the agent is in, and it refuses a report with no look id, or with an id that is not the current look's, and records nothing.
-`check_opened_at` alone selects a report on that check: without it, `handoff_complete` completes a step, never a look, whatever phase the issue is in.
+`check_opened_at` selects the production check report.
+Without it, `handoff_complete` is a step completion or a report of the retro the agent serves.
+The daemon refuses a step completion with `CHECK_LOOK_NOT_SERVED` in `done`, or in `verifying`
+while the agent's claim serves a look. A refusal records nothing.
 A look's task ends when its look ends, and the daemon sends no task of a look that has ended.
-A child set back to `todo` keeps its open check while it runs again, and the check closes as not run when a later merge's check replaces it or when the run leaves with no merge.
+A child set back to `todo` keeps its open checks while it runs again.
+The earlier run's checks close as not run when its new merge opens a check or when the run leaves with no merge.
+Checks of different merges in the same run stay open together; the close waits for each one.
 
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
 the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The

@@ -8,15 +8,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
-- A pull request runs the fast checks, and the merge queue runs a slow suite when the queue's own generator selects it against the queue's base.
-  No `lane:` label runs a slow suite on a pull request, and a `workflow_dispatch` run off `main` accepts one job id in `job` (`every-job` is removed).
-  Request a held-back slow suite on a pull request only when a check names it, when a test only that suite runs is the change's proof, when the change fixes that suite's failure that took the pull request out of the queue, or before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**` (request each suite that `changes`' log says the run held back).
-  First check whether a pass already stands at that head (`gh api "repos/cybermonklabs/legion/commits/<sha>/check-runs?check_name=<job>%20%2F%20<job>"`).
-  Then check whether a request of that job at that head is still running, since its job has no check run until `changes` ends (`gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch --commit <sha> --json status,displayTitle --jq '.[] | select(.status != "completed" and (.displayTitle | contains("job=<job> ")))'`), and do not request again while one runs.
-  If no pass stands and no request runs, request the job at the exact head with `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha> -f issue=<KEY> -f check=<check id>`.
-  A request on a branch whose `ci.yaml` does not declare `job` is refused by GitHub with no run, so merge `main` first.
-  For a whole-tree reading of every job, read the daily scheduled run on `main`.
-  `.github/ci-notes/ci.md` gives the full request rules.
+- Every merge-group run requests every required target, including build-only targets.
+  An ordinary pull-request run requests the configured targets except the sixteen held-back slow suites and the worker image's targets.
+  A `lane:<suite>` label enables that suite's held-back targets; a trusted approval of a large pull request requests every held-back suite.
+  No label, lane or approval adds the worker image's targets to a pull request's run; a merge group requests them.
+  The remote cache decides which requested targets run, with the same flags and keys in each event.
+  `.github/ci-notes/ci.md` lists the lanes, their request rules and the cache contract.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
   The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.
@@ -40,5 +37,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Changing Bun, a CI image (copied or built here) or a CI tool follows the order in `.github/ci-images.yaml`'s header.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
+
+- A package that code imports goes in the manifest of the workspace whose directory holds the importing file, and code under `scripts/` takes it from `scripts/package.json`; an inline `bun -e` that imports one runs from that workspace's directory.
+  The root `package.json` lists no runtime dependency and pins `@types/bun` to one exact version: Bun's isolated install links into a workspace's `node_modules` only what its own manifest lists, and a Bun target holds of another workspace's manifest only its read fields (`docs/testing.md`, "Running tests with Bazel").
 
 - Deploys come only from main: a fix a deployment needs merges to `main` and ships in the next release, and no long-lived integration or deployment branch is kept.

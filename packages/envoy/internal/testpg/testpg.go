@@ -22,8 +22,8 @@ import (
 
 // Image is the pgvector server image CI uses for Dispatch's Postgres service: pgvector 0.8.7 on
 // PostgreSQL 18 (tag 0.8.7-pg18), as ghcr.io/cybermonklabs/legion/ci holds it, the copy of
-// pgvector/pgvector (.github/ci-images.yaml). The envoy-infra-go job pulls it before the natslive
-// tests run, so a test does not fetch it in the middle of a lane.
+// pgvector/pgvector (.github/ci-images.yaml). A test that starts it pulls it where the machine does
+// not hold it yet (containerURL).
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11"
 
 // databaseURLEnv names the Postgres server a test may be given instead of starting one. It is

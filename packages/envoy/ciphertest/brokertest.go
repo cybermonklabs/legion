@@ -63,7 +63,7 @@ const (
 const ExchangeProject = internal.ExchangeProject
 
 // NewRig forwards to internal/cipher/ciphertest.NewRig, including its own skip when
-// BROKER_TEST_DATABASE_URL is unset.
+// BROKER_TEST_DATABASE_URL is unset, which is a failure on GitHub Actions instead.
 func NewRig(t *testing.T, opts ...Option) *Rig {
 	return internal.NewRig(t, opts...)
 }

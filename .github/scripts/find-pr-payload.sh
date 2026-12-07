@@ -2,9 +2,9 @@
 # The pull request payloads a check of a pull request's text reads, as files: their paths on
 # stdout, one a line. pr-title-check.sh, the script `.github/workflows/ci.yaml#pr-title` job's
 # check step runs, hands each path to check-pr-text.sh as GITHUB_EVENT_PATH, because one of the
-# events that job runs on, a merge group, carries no pull request. pr-title.yaml runs on an edit
-# alone, whose payload carries it, so that workflow reads
-# the run's own GITHUB_EVENT_PATH and calls nothing here.
+# events that job runs on, a merge group, carries no pull request. pr-title.yaml and
+# private-names.yaml run on pull request events alone, whose payloads carry it, so those
+# workflows read the run's own GITHUB_EVENT_PATH and call nothing here.
 #
 # A payload that is not a merge group's carries the pull request already, so for any other event
 # the script prints GITHUB_EVENT_PATH and reads nothing. A merge_group payload carries no pull
@@ -42,7 +42,7 @@
 # request (gh-read.sh's header lists those).
 #
 # Run from the checkout: .github/scripts/find-pr-payload.sh
-# Its tests are in find-pr-payload.test.sh, which ci.yaml's test job runs.
+# Its tests are in find-pr-payload.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

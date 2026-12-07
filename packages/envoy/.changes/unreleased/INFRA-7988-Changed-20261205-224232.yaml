@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The going catalogue's `dispatch_result` description, which comes from `packages/contracts`, no
+  longer tells a writer to copy the line a record prints into the pull request body.
+time: 2026-12-05T22:42:32Z
+custom:
+  Issue: INFRA-7988

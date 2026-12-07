@@ -1,7 +1,7 @@
 # Checks, results and the evidence each phase owes
 
 Read it before you record or read a check's result, judge another role's evidence, act on a red or missing CI check at the head, or find that no surface reaches the changed path.
-The pull request body's `Checks` lines are in `skill://legion-worker/references/pr-body.md`.
+The pull request body's `Checks` line, and when each role writes it, are in `skill://legion-worker/references/pr-body.md`.
 
 ## What a result is
 
@@ -13,7 +13,7 @@ A gap that a result lists, and that its author could close with the data and too
 
 - **A result** is one run of one check: `dispatch result --issue <issue> --check <block id> --role <your role> --verdict pass --commit <sha>`, with `--surface`, `--run`, `--observed` and `--negative-control`.
   These refuse a bare `-`: use `--run-file` and its kin, one reading stdin per call.
-  Put the printed line into the body unchanged.
+  Do not copy the line it prints into the body: the body's `Checks` line names `dispatch results` instead.
 
 - The surface is production-like (the real-process harness, a sandbox repository, a real browser, a development stack, staging) and has the resource the change touches;
   `--run` or `--observed` links to the run.

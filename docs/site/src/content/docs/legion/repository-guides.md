@@ -82,8 +82,8 @@ It follows the instructions each file gives for its role.
 - The planner lists the matched guides and agent files in each task of the plan. The architect does
   the same for any task it writes.
 - The implementer follows the guides and runs their checks for a developer. It follows your
-  repository's pull request format alongside Legion's own, and includes each command and its output
-  in the pull request body.
+  repository's pull request format alongside Legion's own, and puts each command and its output in
+  the result of the issue's check it serves, or else in the pull request body once, at its handoff.
 - The tester runs a guide's test itself if the evidence is missing or does not cover the part of
   the system the change affects.
 - The reviewer reads the root agent file, the guide list, the matched guides, the agent files for

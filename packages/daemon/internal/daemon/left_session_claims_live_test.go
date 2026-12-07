@@ -64,6 +64,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -121,7 +122,7 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
-		t.Skipf("%s is unset, so there is no broker for Dispatch's events, the listener and the daemon's intake; scripts/e2e/left-session-claims.sh starts a nats-server and sets it", liveNATSURLEnv)
+		testdb.SkipOutsideCI(t, "%s is unset, so there is no NATS broker for Dispatch's events, the listener and the daemon's intake; scripts/e2e/left-session-claims.sh starts a nats-server and sets it", liveNATSURLEnv)
 	}
 	checkout := liveCLICheckout(t)
 	logs := t.TempDir()

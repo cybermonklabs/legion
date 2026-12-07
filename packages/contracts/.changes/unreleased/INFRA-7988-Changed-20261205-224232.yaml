@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `dispatch result` description no longer tells a writer to copy the line a record prints into
+  the pull request body. The `dispatch results` description no longer calls a check's
+  `Pull request line` the line to write there. Both commands print those lines as before.
+time: 2026-12-05T22:42:32Z
+custom:
+  Issue: INFRA-7988

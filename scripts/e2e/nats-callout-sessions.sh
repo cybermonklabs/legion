@@ -116,10 +116,11 @@
 #                                 (lib/model-endpoint.sh) before anything starts
 #     LEGION_E2E_MODEL_ID         the anthropic/<id> Oh My Pi runs
 #     LEGION_E2E_CLAUDE_MODEL     the model id Claude Code runs
-#     LEGION_E2E_OMP_PATH         the omp binary (default the build .omp-pin names, where mise has
-#                                 it; else the omp on PATH; else the worker image's
-#                                 /opt/omp/bin/omp), its --version held to .omp-pin's release and,
-#                                 for a mise install of oh-my-pi, its install to .omp-pin's build
+#     LEGION_E2E_OMP_PATH         the omp binary (default the build the omp row of
+#                                 .github/ci-tools.yaml names, where mise has it; else the omp on
+#                                 PATH; else the worker image's /opt/omp/bin/omp), its --version
+#                                 held to that row's release and, for a mise install of oh-my-pi,
+#                                 its install to the row's build
 #     LEGION_E2E_CLAUDE_CODE_PIN  the directory holding the package.json and package-lock.json that
 #                                 pin @anthropic-ai/claude-code (default the worker image's
 #                                 /opt/legion/claude-code), installed under $TMPDIR with `npm ci`
@@ -169,7 +170,7 @@ refuse() {
 # where OMP is a mise install of PIN's tool; nothing otherwise, a binary from anywhere else
 # included. mise installs `<backend>:<owner>/<repo>@<build>` in a directory named for the tool with
 # its `:` and `/` turned into `-` (github:cybermonklabs/oh-my-pi in github-cybermonklabs-oh-my-pi),
-# one directory per build, so the directory is read from the tool .omp-pin names, never written
+# one directory per build, so the directory is read from the tool the omp row names, never written
 # here: a fork that moves owner moves it with the pin.
 omp_install_refusal() {
   local tool=${1%@*} build=${1##*@} directory installed
@@ -179,7 +180,7 @@ omp_install_refusal() {
       installed=${2%/bin/omp}
       installed=${installed##*/}
       [ "$installed" = "$build" ] ||
-        printf '%s is the mise install of %s at %s; .omp-pin names %s\n' "$2" "$tool" "$installed" "$build"
+        printf '%s is the mise install of %s at %s; the omp row names %s\n' "$2" "$tool" "$installed" "$build"
       ;;
   esac
 }
@@ -230,7 +231,9 @@ source "$root/scripts/e2e/lib/codex-host.sh"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
-[ -f "$root/node_modules/nats/package.json" ] || refuse "$root/node_modules has no nats package: run bun install"
+# The Oh My Pi extension the drivers load imports nats, which the install links into pi-envoy's own
+# node_modules (the lock installs each workspace's dependencies there, not at the root).
+[ -f "$root/packages/pi-envoy/node_modules/nats/package.json" ] || refuse "$root/packages/pi-envoy/node_modules has no nats package: run bun install"
 # lib/model-endpoint.sh's own messages go out through these two.
 note() { echo "   $*"; }
 fail() { refuse "$*"; }
@@ -242,7 +245,9 @@ if [ "$hosts" = real ]; then
   model_key_file=${LEGION_E2E_MODEL_KEY_FILE:-}
   model_id=${LEGION_E2E_MODEL_ID:-}
   claude_model=${LEGION_E2E_CLAUDE_MODEL:-}
-  omp_pin=$(<"$root/.omp-pin")
+  # shellcheck source=.github/scripts/ci-tools.sh
+  . "$root/.github/scripts/ci-tools.sh"
+  omp_pin=$(ci_tools_github_pin omp) || refuse "cannot read the omp row of $root/.github/ci-tools.yaml"
   omp_build=${omp_pin##*@}
   pinned_omp=$(mise where "$omp_pin" 2>/dev/null || true)
   if [ -n "${LEGION_E2E_OMP_PATH:-}" ]; then
@@ -263,13 +268,13 @@ if [ "$hosts" = real ]; then
   [[ $model_id =~ ^anthropic/[^[:space:]]+$ ]] || refuse "LEGION_E2E_MODEL_ID is '$model_id'; it must be anthropic/<id>"
   [ -n "$claude_model" ] || refuse "LEGION_E2E_CLAUDE_MODEL is required with --real-hosts: the model id Claude Code runs"
   [[ -n "$omp_bin" && -x "$omp_bin" ]] || refuse "LEGION_E2E_OMP_PATH names '$omp_bin', which is no executable omp"
-  # .omp-pin names <backend>:<owner>/oh-my-pi@<release>-<build> (github:cybermonklabs/oh-my-pi@…);
+  # The omp row names <backend>:<owner>/oh-my-pi@<release>-<build> (github:cybermonklabs/oh-my-pi@…);
   # omp --version prints omp/<release> alone, so a mise install, whose directory is named for the
   # build, is held to the build too (omp_install_refusal).
   omp_release=${omp_build%%-*}
   omp_reported=$("$omp_bin" --version 2>/dev/null | head -n 1) || true
   [ "$omp_reported" = "omp/$omp_release" ] ||
-    refuse "$omp_bin prints --version '$omp_reported'; .omp-pin names $omp_pin (omp/$omp_release)"
+    refuse "$omp_bin prints --version '$omp_reported'; the omp row names $omp_pin (omp/$omp_release)"
   omp_real=$(realpath -e -- "$omp_bin")
   omp_refusal=$(omp_install_refusal "$omp_pin" "$omp_real")
   [ -z "$omp_refusal" ] || refuse "$omp_refusal"
@@ -423,7 +428,7 @@ if [ "$hosts" = real ]; then
   claude_reported=$("$claude_bin" --version) || refuse "the installed Claude Code does not run"
   [ "${claude_reported%% *}" = "$claude_version" ] ||
     refuse "the installed Claude Code prints --version '$claude_reported'; $claude_pin pins $claude_version"
-  note "Claude Code $claude_reported from $claude_pin; $omp_reported ($omp_real) as .omp-pin names; $codex_reported ($codex_bin); pi-envoy packed, claude-envoy built, legion built"
+  note "Claude Code $claude_reported from $claude_pin; $omp_reported ($omp_real) as the omp row names; $codex_reported ($codex_bin); pi-envoy packed, claude-envoy built, legion built"
 fi
 
 codex_pack

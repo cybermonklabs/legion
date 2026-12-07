@@ -1,6 +1,6 @@
 # A check CI proves
 
-Read it when a check of the issue's Verification document carries `ci_check`, before you run, record, judge or write the line of any check.
+Read it when a check of the issue's Verification document carries `ci_check`, before you run, record or judge any check.
 
 ## What it is
 
@@ -12,7 +12,7 @@ The architect writes it as `skill://legion-architect/references/design-gate.md` 
 
 A check carrying `ci_check` is CI's.
 No role runs its work in the pod or records a result for it: Dispatch refuses one with `409 CHECK_PROVED_BY_CI`.
-`dispatch results --issue <issue>` reads the named run at the head of the issue's pull request and prints the one result it derives, its `A pass stands:` line, and the line for the PR body:
+`dispatch results --issue <issue>` reads the named run at the head of the issue's pull request and prints the one result it derives, its `A pass stands:` line, and its `Pull request line`:
 
 ```
 - <id> (before_merge): <verdict> at <sha> by ci (CI run <name>, <conclusion>), <currency>. <text>
@@ -37,8 +37,8 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
 
 ## What each role does
 
-- The implementer copies each such check's `Pull request line` into the `Checks` block.
-  The next role that writes the body reads that line again and replaces a no-result line.
+- No role copies the `Pull request line` into the body.
+  The body's `Checks` line names `dispatch results`, which prints it (`skill://legion-worker/references/pr-body.md`).
 
 - The tester runs and records only the checks with no `ci_check`.
   A `ci_check` check goes in `failures` only when its derived result is a fail, its run concluded `skipped`, `neutral` or `cancelled`, or it names a job held back without its label, whose run is `absent` until the label is on (the last bullet below).

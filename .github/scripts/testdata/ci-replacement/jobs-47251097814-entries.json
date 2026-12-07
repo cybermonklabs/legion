@@ -1,0 +1,2159 @@
+[
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144766717418",
+    "completed_at": "2026-12-04T02:38:06Z",
+    "conclusion": "success",
+    "created_at": "2026-12-04T02:22:40Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47251097814/job/144766717418",
+    "id": 144766717418,
+    "labels": ["ubuntu-24.04-arm"],
+    "name": "changes",
+    "node_id": "CR_kwDORFy7ds8AAAAhtMTN6g",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions",
+    "runner_id": 1001823541,
+    "runner_name": "GitHub Actions 1001823541",
+    "started_at": "2026-12-04T02:37:13Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-04T02:37:15Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "number": 1,
+        "started_at": "2026-12-04T02:37:14Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:37:15Z",
+        "conclusion": "success",
+        "name": "Read whether this run's ref is exactly refs/heads/main",
+        "number": 2,
+        "started_at": "2026-12-04T02:37:15Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:37:15Z",
+        "conclusion": "success",
+        "name": "Read whether this run selects every job",
+        "number": 3,
+        "started_at": "2026-12-04T02:37:15Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:37:17Z",
+        "conclusion": "success",
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "number": 4,
+        "started_at": "2026-12-04T02:37:15Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:37:20Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 5,
+        "started_at": "2026-12-04T02:37:17Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:37:22Z",
+        "conclusion": "success",
+        "name": "Install the Go packages/daemon/go.mod names",
+        "number": 6,
+        "started_at": "2026-12-04T02:37:20Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:37:24Z",
+        "conclusion": "success",
+        "name": "Setup Bun",
+        "number": 7,
+        "started_at": "2026-12-04T02:37:22Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:37:30Z",
+        "conclusion": "success",
+        "name": "Install dependencies",
+        "number": 8,
+        "started_at": "2026-12-04T02:37:24Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:37:30Z",
+        "conclusion": "skipped",
+        "name": "Find the commit this run's change is measured against",
+        "number": 9,
+        "started_at": "2026-12-04T02:37:30Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:37:30Z",
+        "conclusion": "success",
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "number": 10,
+        "started_at": "2026-12-04T02:37:30Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:38:00Z",
+        "conclusion": "success",
+        "name": "Compute every filter from what each job reads",
+        "number": 11,
+        "started_at": "2026-12-04T02:37:30Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:38:01Z",
+        "conclusion": "success",
+        "name": "Keep the filters this run computed",
+        "number": 12,
+        "started_at": "2026-12-04T02:38:00Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:38:02Z",
+        "conclusion": "success",
+        "name": "Run dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d",
+        "number": 13,
+        "started_at": "2026-12-04T02:38:01Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:38:02Z",
+        "conclusion": "success",
+        "name": "Say what decided each slow suite on this run",
+        "number": 14,
+        "started_at": "2026-12-04T02:38:02Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:38:02Z",
+        "conclusion": "success",
+        "name": "Post Setup Bun",
+        "number": 27,
+        "started_at": "2026-12-04T02:38:02Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:38:02Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 28,
+        "started_at": "2026-12-04T02:38:02Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:38:02Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "number": 29,
+        "started_at": "2026-12-04T02:38:02Z",
+        "status": "completed"
+      }
+    ],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144766717418",
+    "workflow_name": "CI"
+  },
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144766717498",
+    "completed_at": "2026-12-04T02:36:54Z",
+    "conclusion": "success",
+    "created_at": "2026-12-04T02:22:40Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47251097814/job/144766717498",
+    "id": 144766717498,
+    "labels": ["ubuntu-24.04-arm"],
+    "name": "pr-title",
+    "node_id": "CR_kwDORFy7ds8AAAAhtMTOOg",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions",
+    "runner_id": 1001823483,
+    "runner_name": "GitHub Actions 1001823483",
+    "started_at": "2026-12-04T02:36:42Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-04T02:36:43Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "number": 1,
+        "started_at": "2026-12-04T02:36:43Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:36:44Z",
+        "conclusion": "skipped",
+        "name": "Refuse a re-run attempt of a merge-group run",
+        "number": 2,
+        "started_at": "2026-12-04T02:36:44Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:36:47Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 3,
+        "started_at": "2026-12-04T02:36:44Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:36:52Z",
+        "conclusion": "success",
+        "name": "Check the pull request's title, body, branch name, commits, comments and reviews",
+        "number": 4,
+        "started_at": "2026-12-04T02:36:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:36:52Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 8,
+        "started_at": "2026-12-04T02:36:52Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:36:52Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "number": 9,
+        "started_at": "2026-12-04T02:36:52Z",
+        "status": "completed"
+      }
+    ],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144766717498",
+    "workflow_name": "CI"
+  },
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144773559034",
+    "completed_at": "2026-12-04T02:54:21Z",
+    "conclusion": "success",
+    "created_at": "2026-12-04T02:38:06Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47251097814/job/144773559034",
+    "id": 144773559034,
+    "labels": ["ubuntu-24.04-arm"],
+    "name": "priority-conflicts",
+    "node_id": "CR_kwDORFy7ds8AAAAhtS0y-g",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions",
+    "runner_id": 1001824965,
+    "runner_name": "GitHub Actions 1001824965",
+    "started_at": "2026-12-04T02:54:15Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-04T02:54:16Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "number": 1,
+        "started_at": "2026-12-04T02:54:16Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:18Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 2,
+        "started_at": "2026-12-04T02:54:16Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:19Z",
+        "conclusion": "success",
+        "name": "Check this change against every approved or queued priority pull request",
+        "number": 3,
+        "started_at": "2026-12-04T02:54:18Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:19Z",
+        "conclusion": "success",
+        "name": "Report ci-ok when this job decides a merge-group run",
+        "number": 4,
+        "started_at": "2026-12-04T02:54:19Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:19Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 8,
+        "started_at": "2026-12-04T02:54:19Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:19Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "number": 9,
+        "started_at": "2026-12-04T02:54:19Z",
+        "status": "completed"
+      }
+    ],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144773559034",
+    "workflow_name": "CI"
+  },
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144773559258",
+    "completed_at": "2026-12-04T02:58:02Z",
+    "conclusion": "success",
+    "created_at": "2026-12-04T02:38:07Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47251097814/job/144773559258",
+    "id": 144773559258,
+    "labels": ["ubuntu-24.04-arm"],
+    "name": "shard (arm64-1)",
+    "node_id": "CR_kwDORFy7ds8AAAAhtS0z2g",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions",
+    "runner_id": 1001824989,
+    "runner_name": "GitHub Actions 1001824989",
+    "started_at": "2026-12-04T02:54:32Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-04T02:54:34Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "number": 1,
+        "started_at": "2026-12-04T02:54:33Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:53Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 2,
+        "started_at": "2026-12-04T02:54:34Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:01Z",
+        "conclusion": "success",
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 3,
+        "started_at": "2026-12-04T02:54:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:14Z",
+        "conclusion": "success",
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "number": 4,
+        "started_at": "2026-12-04T02:55:01Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:45Z",
+        "conclusion": "success",
+        "name": "Vet the Go daemon, its e2e-tagged live proofs included",
+        "number": 5,
+        "started_at": "2026-12-04T02:55:14Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:59Z",
+        "conclusion": "success",
+        "name": "Vet the Go daemon for darwin, its e2e-tagged live proofs included",
+        "number": 6,
+        "started_at": "2026-12-04T02:55:45Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:59Z",
+        "conclusion": "success",
+        "name": "Report ci-ok when this job decides a merge-group run",
+        "number": 7,
+        "started_at": "2026-12-04T02:57:59Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:59Z",
+        "conclusion": "success",
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 13,
+        "started_at": "2026-12-04T02:57:59Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:59Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 14,
+        "started_at": "2026-12-04T02:57:59Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:59Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "number": 15,
+        "started_at": "2026-12-04T02:57:59Z",
+        "status": "completed"
+      }
+    ],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144773559258",
+    "workflow_name": "CI"
+  },
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144773559520",
+    "completed_at": "2026-12-04T02:56:01Z",
+    "conclusion": "cancelled",
+    "created_at": "2026-12-04T02:38:07Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47251097814/job/144773559520",
+    "id": 144773559520,
+    "labels": ["ubuntu-24.04-arm"],
+    "name": "shard (x86-64-1)",
+    "node_id": "CR_kwDORFy7ds8AAAAhtS004A",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions",
+    "runner_id": 1001825040,
+    "runner_name": "GitHub Actions 1001825040",
+    "started_at": "2026-12-04T02:55:25Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-04T02:55:27Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "number": 1,
+        "started_at": "2026-12-04T02:55:25Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:32Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 2,
+        "started_at": "2026-12-04T02:55:27Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:34Z",
+        "conclusion": "success",
+        "name": "Setup Bun",
+        "number": 3,
+        "started_at": "2026-12-04T02:55:32Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:40Z",
+        "conclusion": "success",
+        "name": "Install dependencies",
+        "number": 4,
+        "started_at": "2026-12-04T02:55:34Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:41Z",
+        "conclusion": "success",
+        "name": "Run ./.github/actions/install-changie",
+        "number": 5,
+        "started_at": "2026-12-04T02:55:40Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:41Z",
+        "conclusion": "skipped",
+        "name": "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)",
+        "number": 6,
+        "started_at": "2026-12-04T02:55:41Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:41Z",
+        "conclusion": "skipped",
+        "name": "Test the browser lane's run reads",
+        "number": 7,
+        "started_at": "2026-12-04T02:55:41Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:41Z",
+        "conclusion": "skipped",
+        "name": "Test the harness pool",
+        "number": 8,
+        "started_at": "2026-12-04T02:55:41Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:41Z",
+        "conclusion": "skipped",
+        "name": "Test release scripts",
+        "number": 9,
+        "started_at": "2026-12-04T02:55:41Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:41Z",
+        "conclusion": "skipped",
+        "name": "Test the release version bump",
+        "number": 10,
+        "started_at": "2026-12-04T02:55:41Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:41Z",
+        "conclusion": "skipped",
+        "name": "Test the harness case time reader",
+        "number": 11,
+        "started_at": "2026-12-04T02:55:41Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:41Z",
+        "conclusion": "skipped",
+        "name": "Test the Go CPU record's reader",
+        "number": 12,
+        "started_at": "2026-12-04T02:55:41Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:41Z",
+        "conclusion": "success",
+        "name": "Test third-party notices",
+        "number": 13,
+        "started_at": "2026-12-04T02:55:41Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "success",
+        "name": "Test the semantic line-break checker",
+        "number": 14,
+        "started_at": "2026-12-04T02:55:41Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the Bun pin check",
+        "number": 15,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the Playwright version check",
+        "number": 16,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the frozen Bun workspace manifest check",
+        "number": 17,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the zod version check",
+        "number": 18,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the gh version check",
+        "number": 19,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the gitleaks version check",
+        "number": 20,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the workflow path model the path checks import",
+        "number": 21,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the image trigger path check",
+        "number": 22,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the image build input check",
+        "number": 23,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the CI image check",
+        "number": 24,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the CI image mirror",
+        "number": 25,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the tool fetch helper",
+        "number": 26,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the tool copy filler",
+        "number": 27,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the tool manifest check",
+        "number": 28,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the tool fallback rig",
+        "number": 29,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the action pin check",
+        "number": 30,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the workflow file check",
+        "number": 31,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the Postgres service settings and their read-back",
+        "number": 32,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the private-name check",
+        "number": 33,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the private-name check's term list",
+        "number": 34,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the private-name check's issue-key rule",
+        "number": 35,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test changelog fragment warnings",
+        "number": 36,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the plugin-name check",
+        "number": 37,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the kept-for-one-release list check",
+        "number": 38,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the fireEvent reason check",
+        "number": 39,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the reader's-place check",
+        "number": 40,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the whole-tree Biome check",
+        "number": 41,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the daemon API contract number check",
+        "number": 42,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the release credential check",
+        "number": 43,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the workflow secret check",
+        "number": 44,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the private-names sweep",
+        "number": 45,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the repository path derivation",
+        "number": 46,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the e2e proof selector",
+        "number": 47,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the build-tag test lister",
+        "number": 48,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test ci-ok's verdict",
+        "number": 49,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test ci-ok's report and the check-run post (a stand-in gh)",
+        "number": 50,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the reconciliation of this head's other ci-ok check runs (a stand-in gh)",
+        "number": 51,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the large pull request's label and its approval-time ci-ok (a stand-in gh)",
+        "number": 52,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the pull request payload both pr-title checks read (a stand-in gh)",
+        "number": 53,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the priority pull request conflict check (a fixture git origin; a stand-in gh)",
+        "number": 54,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the merge-group cancel decision",
+        "number": 55,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the merge queue's cancel acts and their report (a stand-in gh)",
+        "number": 56,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the check and the masks of the CI results secret (placeholder values)",
+        "number": 57,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the main bypass check's decision",
+        "number": 58,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the edited-migrations check's choice of base (fixture git remotes; no GitHub)",
+        "number": 59,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no GitHub)",
+        "number": 60,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the browser lane's blob attempt selection",
+        "number": 61,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the browser lane's second read of its binaries (a stand-in GitHub)",
+        "number": 62,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the browser lane's reading of its rows",
+        "number": 63,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the browser lane's memory and CPU sampler",
+        "number": 64,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the browser lane's shard record",
+        "number": 65,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the race memory sampler",
+        "number": 66,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the wrapper and the reader of the bun test reports",
+        "number": 67,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the workflow file check's bun test reports rule",
+        "number": 68,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Allow unprivileged user namespaces (the machine watch's test)",
+        "number": 69,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the machine watch",
+        "number": 70,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the daemon contract order script (a scratch repository)",
+        "number": 71,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the worker image's contract order step (a scratch repository)",
+        "number": 72,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:47Z",
+        "conclusion": "skipped",
+        "name": "Test the architecture-check action's go-path mode",
+        "number": 73,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "cancelled",
+        "name": "Test the Dispatch census script",
+        "number": 74,
+        "started_at": "2026-12-04T02:55:47Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the approval-eval statistics",
+        "number": 75,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the search-measure helpers",
+        "number": 76,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 77,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the red-at-base tool (a scratch repository)",
+        "number": 78,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Fetch the filters the changes job selected this run's jobs by",
+        "number": 79,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the CI filter check",
+        "number": 80,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test that two jobs added to the router merge cleanly, and the carry",
+        "number": 81,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the build cache prune of the cache fills",
+        "number": 82,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the testcontainers link check",
+        "number": 83,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the Go legs' package lists",
+        "number": 84,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the go.work.sum check over fixture workspaces and a file proxy",
+        "number": 85,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the Go CPU record's wrapper and runner",
+        "number": 86,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the TypeScript filter check",
+        "number": 87,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the go test step expansion",
+        "number": 88,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the legion release path check and the legion build it asks",
+        "number": 89,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the router outputs' label terms",
+        "number": 90,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Check that every checksum a root workspace download needs is committed",
+        "number": 91,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Test the live proofs' libraries (the proof human's check, the model gateway key command, the held-port helper)",
+        "number": 92,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "skipped",
+        "name": "Wait for the script harnesses and judge them",
+        "number": 93,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:53Z",
+        "conclusion": "success",
+        "name": "Name the script harnesses a cancelled job left",
+        "number": 94,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:54Z",
+        "conclusion": "success",
+        "name": "Keep the bun test reports",
+        "number": 95,
+        "started_at": "2026-12-04T02:55:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:55Z",
+        "conclusion": "success",
+        "name": "Upload the harness case times",
+        "number": 96,
+        "started_at": "2026-12-04T02:55:54Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:59Z",
+        "conclusion": "success",
+        "name": "Report ci-ok when this job decides a merge-group run",
+        "number": 97,
+        "started_at": "2026-12-04T02:55:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:59Z",
+        "conclusion": "success",
+        "name": "Post Setup Bun",
+        "number": 193,
+        "started_at": "2026-12-04T02:55:59Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:59Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 194,
+        "started_at": "2026-12-04T02:55:59Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:59Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "number": 195,
+        "started_at": "2026-12-04T02:55:59Z",
+        "status": "completed"
+      }
+    ],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144773559520",
+    "workflow_name": "CI"
+  },
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144773559653",
+    "completed_at": "2026-12-04T03:02:58Z",
+    "conclusion": "success",
+    "created_at": "2026-12-04T02:38:07Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47251097814/job/144773559653",
+    "id": 144773559653,
+    "labels": ["ubuntu-24.04-arm"],
+    "name": "lint",
+    "node_id": "CR_kwDORFy7ds8AAAAhtS01ZQ",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions",
+    "runner_id": 1001824995,
+    "runner_name": "GitHub Actions 1001824995",
+    "started_at": "2026-12-04T02:54:38Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-04T02:54:40Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "number": 1,
+        "started_at": "2026-12-04T02:54:38Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:53Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 2,
+        "started_at": "2026-12-04T02:54:40Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:55Z",
+        "conclusion": "success",
+        "name": "Check every Bun install reads .bun-version",
+        "number": 3,
+        "started_at": "2026-12-04T02:54:53Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:55Z",
+        "conclusion": "success",
+        "name": "Check the browser image's Playwright is the one bun.lock resolves",
+        "number": 4,
+        "started_at": "2026-12-04T02:54:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:55Z",
+        "conclusion": "success",
+        "name": "Check frozen Bun installs copy every workspace manifest",
+        "number": 5,
+        "started_at": "2026-12-04T02:54:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:55Z",
+        "conclusion": "success",
+        "name": "Check every manifest names the one exact zod",
+        "number": 6,
+        "started_at": "2026-12-04T02:54:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:55Z",
+        "conclusion": "success",
+        "name": "Check the saved gh help is the worker image's gh",
+        "number": 7,
+        "started_at": "2026-12-04T02:54:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:55Z",
+        "conclusion": "success",
+        "name": "Check the gitleaks the release lane fetches is the one the daemon links",
+        "number": 8,
+        "started_at": "2026-12-04T02:54:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:56Z",
+        "conclusion": "success",
+        "name": "Fetch the filters the changes job selected this run's jobs by",
+        "number": 9,
+        "started_at": "2026-12-04T02:54:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:00Z",
+        "conclusion": "success",
+        "name": "Check image triggers cover every image input",
+        "number": 10,
+        "started_at": "2026-12-04T02:54:56Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:02Z",
+        "conclusion": "success",
+        "name": "Check every image a CI job fetches is a row of .github/ci-images.yaml",
+        "number": 11,
+        "started_at": "2026-12-04T02:57:00Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:03Z",
+        "conclusion": "success",
+        "name": "Check every tool asset of .github/ci-tools.yaml agrees with its pin",
+        "number": 12,
+        "started_at": "2026-12-04T02:57:02Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:04Z",
+        "conclusion": "success",
+        "name": "Check every remote action is pinned to a commit SHA, and every setup-go step reads Go from go.dev",
+        "number": 13,
+        "started_at": "2026-12-04T02:57:03Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:05Z",
+        "conclusion": "success",
+        "name": "Check no current file names the pre-split Oh My Pi plugin",
+        "number": 14,
+        "started_at": "2026-12-04T02:57:04Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:05Z",
+        "conclusion": "success",
+        "name": "Check every thing kept for one release is listed and marked",
+        "number": 15,
+        "started_at": "2026-12-04T02:57:05Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:06Z",
+        "conclusion": "success",
+        "name": "Check every fireEvent call of the Dispatch suite carries its own reason",
+        "number": 16,
+        "started_at": "2026-12-04T02:57:05Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:07Z",
+        "conclusion": "success",
+        "name": "Check every reading of a reader's place and every scroll write goes through one module",
+        "number": 17,
+        "started_at": "2026-12-04T02:57:06Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:08Z",
+        "conclusion": "success",
+        "name": "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number",
+        "number": 18,
+        "started_at": "2026-12-04T02:57:07Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:08Z",
+        "conclusion": "success",
+        "name": "Check the release workflows keep credentials out of jobs that run dependency code",
+        "number": 19,
+        "started_at": "2026-12-04T02:57:08Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:09Z",
+        "conclusion": "success",
+        "name": "Check every changelog fragment belongs to a listed package",
+        "number": 20,
+        "started_at": "2026-12-04T02:57:08Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:57:16Z",
+        "conclusion": "success",
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 21,
+        "started_at": "2026-12-04T02:57:09Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:58:40Z",
+        "conclusion": "success",
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "number": 22,
+        "started_at": "2026-12-04T02:57:16Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:58:41Z",
+        "conclusion": "success",
+        "name": "Check the Go daemon's formatting",
+        "number": 23,
+        "started_at": "2026-12-04T02:58:40Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:58:44Z",
+        "conclusion": "success",
+        "name": "Setup Bun",
+        "number": 24,
+        "started_at": "2026-12-04T02:58:41Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:58:51Z",
+        "conclusion": "success",
+        "name": "Install dependencies",
+        "number": 25,
+        "started_at": "2026-12-04T02:58:44Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:00Z",
+        "conclusion": "success",
+        "name": "Test the citation check",
+        "number": 26,
+        "started_at": "2026-12-04T02:58:51Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:05Z",
+        "conclusion": "success",
+        "name": "Check every citation under .github is a token whose file holds its name",
+        "number": 27,
+        "started_at": "2026-12-04T02:59:00Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:05Z",
+        "conclusion": "success",
+        "name": "Check bun.lock agrees with the workspace manifests",
+        "number": 28,
+        "started_at": "2026-12-04T02:59:05Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:21Z",
+        "conclusion": "success",
+        "name": "Check the whole tree with Biome",
+        "number": 29,
+        "started_at": "2026-12-04T02:59:05Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:26Z",
+        "conclusion": "success",
+        "name": "Check every NATS server a script starts or installs is one the floor takes",
+        "number": 30,
+        "started_at": "2026-12-04T02:59:21Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:31Z",
+        "conclusion": "success",
+        "name": "Check the worker image's tar sources and that every tar option called has a tar-options.sh case",
+        "number": 31,
+        "started_at": "2026-12-04T02:59:26Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:57Z",
+        "conclusion": "success",
+        "name": "Check every Bun gate's filter selects the files its typecheck compiles",
+        "number": 32,
+        "started_at": "2026-12-04T02:59:31Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:00:05Z",
+        "conclusion": "success",
+        "name": "Check each image stage copies every file its Bun builds read",
+        "number": 33,
+        "started_at": "2026-12-04T02:59:57Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:00:07Z",
+        "conclusion": "success",
+        "name": "Check the legion release's version paths cover every package the binary links",
+        "number": 34,
+        "started_at": "2026-12-04T03:00:05Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:54Z",
+        "conclusion": "success",
+        "name": "Check every Go release archive's third-party notices can be written and the cross-built commands compile",
+        "number": 35,
+        "started_at": "2026-12-04T03:00:07Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:54Z",
+        "conclusion": "success",
+        "name": "Check every tracked path has a quality class",
+        "number": 36,
+        "started_at": "2026-12-04T03:02:54Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:55Z",
+        "conclusion": "success",
+        "name": "Check every shell file the change adds or edits with ShellCheck at error severity",
+        "number": 37,
+        "started_at": "2026-12-04T03:02:54Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:55Z",
+        "conclusion": "skipped",
+        "name": "Build the quality report",
+        "number": 38,
+        "started_at": "2026-12-04T03:02:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:55Z",
+        "conclusion": "skipped",
+        "name": "Report each tool's findings on the base and the head",
+        "number": 39,
+        "started_at": "2026-12-04T03:02:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:55Z",
+        "conclusion": "skipped",
+        "name": "Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+        "number": 40,
+        "started_at": "2026-12-04T03:02:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:55Z",
+        "conclusion": "skipped",
+        "name": "Post the quality-report check on the pull request's head",
+        "number": 41,
+        "started_at": "2026-12-04T03:02:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:56Z",
+        "conclusion": "success",
+        "name": "Keep the bun test reports",
+        "number": 42,
+        "started_at": "2026-12-04T03:02:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:56Z",
+        "conclusion": "success",
+        "name": "Report ci-ok when this job decides a merge-group run",
+        "number": 43,
+        "started_at": "2026-12-04T03:02:56Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:56Z",
+        "conclusion": "success",
+        "name": "Post Setup Bun",
+        "number": 84,
+        "started_at": "2026-12-04T03:02:56Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:56Z",
+        "conclusion": "success",
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 85,
+        "started_at": "2026-12-04T03:02:56Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:56Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 86,
+        "started_at": "2026-12-04T03:02:56Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T03:02:56Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "number": 87,
+        "started_at": "2026-12-04T03:02:56Z",
+        "status": "completed"
+      }
+    ],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144773559653",
+    "workflow_name": "CI"
+  },
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144773560904",
+    "completed_at": "2026-12-04T03:00:01Z",
+    "conclusion": "success",
+    "created_at": "2026-12-04T02:38:07Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47251097814/job/144773560904",
+    "id": 144773560904,
+    "labels": ["ubuntu-24.04-arm"],
+    "name": "shard (x86-64-2)",
+    "node_id": "CR_kwDORFy7ds8AAAAhtS06SA",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions",
+    "runner_id": 1001825055,
+    "runner_name": "GitHub Actions 1001825055",
+    "started_at": "2026-12-04T02:55:31Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-04T02:55:33Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "number": 1,
+        "started_at": "2026-12-04T02:55:32Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:37Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 2,
+        "started_at": "2026-12-04T02:55:33Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:43Z",
+        "conclusion": "success",
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 3,
+        "started_at": "2026-12-04T02:55:37Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:43Z",
+        "conclusion": "success",
+        "name": "Install gotestsum",
+        "number": 4,
+        "started_at": "2026-12-04T02:55:43Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:03Z",
+        "conclusion": "success",
+        "name": "Check the text packages/envoy pins",
+        "number": 5,
+        "started_at": "2026-12-04T02:55:43Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:13Z",
+        "conclusion": "success",
+        "name": "Check the text packages/envoy/infra pins",
+        "number": 6,
+        "started_at": "2026-12-04T02:56:03Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:58:26Z",
+        "conclusion": "success",
+        "name": "Check the text packages/daemon pins",
+        "number": 7,
+        "started_at": "2026-12-04T02:56:13Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:58:28Z",
+        "conclusion": "success",
+        "name": "Run ./.github/actions/install-jj",
+        "number": 8,
+        "started_at": "2026-12-04T02:58:26Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:58:29Z",
+        "conclusion": "success",
+        "name": "Point origin/main at the commit this run's tree lands onto",
+        "number": 9,
+        "started_at": "2026-12-04T02:58:28Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:58:58Z",
+        "conclusion": "success",
+        "name": "Test the tools module",
+        "number": 10,
+        "started_at": "2026-12-04T02:58:29Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:48Z",
+        "conclusion": "success",
+        "name": "Test the Dispatch API's source guards (no database)",
+        "number": 11,
+        "started_at": "2026-12-04T02:58:58Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:57Z",
+        "conclusion": "success",
+        "name": "Test the supervise table's two pure pins (no database)",
+        "number": 12,
+        "started_at": "2026-12-04T02:59:48Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:58Z",
+        "conclusion": "success",
+        "name": "Upload the go test events",
+        "number": 13,
+        "started_at": "2026-12-04T02:59:57Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:58Z",
+        "conclusion": "success",
+        "name": "Report ci-ok when this job decides a merge-group run",
+        "number": 14,
+        "started_at": "2026-12-04T02:59:58Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:58Z",
+        "conclusion": "success",
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 27,
+        "started_at": "2026-12-04T02:59:58Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:58Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 28,
+        "started_at": "2026-12-04T02:59:58Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:59:58Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "number": 29,
+        "started_at": "2026-12-04T02:59:58Z",
+        "status": "completed"
+      }
+    ],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144773560904",
+    "workflow_name": "CI"
+  },
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144773561621",
+    "completed_at": "2026-12-04T02:55:27Z",
+    "conclusion": "success",
+    "created_at": "2026-12-04T02:38:07Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47251097814/job/144773561621",
+    "id": 144773561621,
+    "labels": ["ubuntu-24.04"],
+    "name": "browser (alone)",
+    "node_id": "CR_kwDORFy7ds8AAAAhtS09FQ",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions",
+    "runner_id": 1001825006,
+    "runner_name": "GitHub Actions 1001825006",
+    "started_at": "2026-12-04T02:54:42Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-04T02:54:44Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "number": 1,
+        "started_at": "2026-12-04T02:54:43Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:54Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 2,
+        "started_at": "2026-12-04T02:54:44Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:02Z",
+        "conclusion": "success",
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 3,
+        "started_at": "2026-12-04T02:54:54Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:11Z",
+        "conclusion": "success",
+        "name": "Run actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "number": 4,
+        "started_at": "2026-12-04T02:55:02Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:17Z",
+        "conclusion": "success",
+        "name": "Build the binaries the browser suite runs",
+        "number": 5,
+        "started_at": "2026-12-04T02:55:11Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:17Z",
+        "conclusion": "success",
+        "name": "Read the connections each stack's Postgres must allow",
+        "number": 6,
+        "started_at": "2026-12-04T02:55:17Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:24Z",
+        "conclusion": "success",
+        "name": "Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+        "number": 7,
+        "started_at": "2026-12-04T02:55:17Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:24Z",
+        "conclusion": "success",
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 13,
+        "started_at": "2026-12-04T02:55:24Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:24Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 14,
+        "started_at": "2026-12-04T02:55:24Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:24Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "number": 15,
+        "started_at": "2026-12-04T02:55:24Z",
+        "status": "completed"
+      }
+    ],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144773561621",
+    "workflow_name": "CI"
+  },
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144773561675",
+    "completed_at": "2026-12-04T02:55:51Z",
+    "conclusion": "success",
+    "created_at": "2026-12-04T02:38:07Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47251097814/job/144773561675",
+    "id": 144773561675,
+    "labels": ["ubuntu-24.04"],
+    "name": "browser (embedder)",
+    "node_id": "CR_kwDORFy7ds8AAAAhtS09Sw",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions",
+    "runner_id": 1001825007,
+    "runner_name": "GitHub Actions 1001825007",
+    "started_at": "2026-12-04T02:54:42Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-04T02:54:43Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "number": 1,
+        "started_at": "2026-12-04T02:54:42Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:54Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 2,
+        "started_at": "2026-12-04T02:54:43Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:54:56Z",
+        "conclusion": "success",
+        "name": "Run ./.github/actions/setup-bun",
+        "number": 3,
+        "started_at": "2026-12-04T02:54:54Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:03Z",
+        "conclusion": "success",
+        "name": "Run bun install --frozen-lockfile",
+        "number": 4,
+        "started_at": "2026-12-04T02:54:56Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:48Z",
+        "conclusion": "success",
+        "name": "Build dispatch dashboard",
+        "number": 5,
+        "started_at": "2026-12-04T02:55:03Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:49Z",
+        "conclusion": "success",
+        "name": "Run actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+        "number": 6,
+        "started_at": "2026-12-04T02:55:48Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:50Z",
+        "conclusion": "success",
+        "name": "Post Run ./.github/actions/setup-bun",
+        "number": 11,
+        "started_at": "2026-12-04T02:55:49Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:50Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 12,
+        "started_at": "2026-12-04T02:55:50Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:50Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "number": 13,
+        "started_at": "2026-12-04T02:55:50Z",
+        "status": "completed"
+      }
+    ],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144773561675",
+    "workflow_name": "CI"
+  },
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144773561982",
+    "completed_at": "2026-12-04T02:56:58Z",
+    "conclusion": "success",
+    "created_at": "2026-12-04T02:38:07Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47251097814/job/144773561982",
+    "id": 144773561982,
+    "labels": ["ubuntu-24.04-arm"],
+    "name": "browser-report",
+    "node_id": "CR_kwDORFy7ds8AAAAhtS0-fg",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": 0,
+    "runner_group_name": "GitHub Actions",
+    "runner_id": 1001825044,
+    "runner_name": "GitHub Actions 1001825044",
+    "started_at": "2026-12-04T02:55:28Z",
+    "status": "completed",
+    "steps": [
+      {
+        "completed_at": "2026-12-04T02:55:30Z",
+        "conclusion": "success",
+        "name": "Set up job",
+        "number": 1,
+        "started_at": "2026-12-04T02:55:29Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:35Z",
+        "conclusion": "success",
+        "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 2,
+        "started_at": "2026-12-04T02:55:30Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:55:44Z",
+        "conclusion": "success",
+        "name": "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 3,
+        "started_at": "2026-12-04T02:55:35Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:20Z",
+        "conclusion": "success",
+        "name": "Check every CI filter matches every file its job reads",
+        "number": 4,
+        "started_at": "2026-12-04T02:55:44Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:37Z",
+        "conclusion": "success",
+        "name": "Check no command or self-starting test binary links testcontainers-go",
+        "number": 5,
+        "started_at": "2026-12-04T02:56:20Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:42Z",
+        "conclusion": "success",
+        "name": "Check every workflow file GitHub can read and its size",
+        "number": 6,
+        "started_at": "2026-12-04T02:56:37Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:43Z",
+        "conclusion": "success",
+        "name": "Check no job a pull request can change names a stored secret",
+        "number": 7,
+        "started_at": "2026-12-04T02:56:42Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:54Z",
+        "conclusion": "success",
+        "name": "Check every workflow file with actionlint",
+        "number": 8,
+        "started_at": "2026-12-04T02:56:43Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:54Z",
+        "conclusion": "success",
+        "name": "Report ci-ok when this job decides a merge-group run",
+        "number": 9,
+        "started_at": "2026-12-04T02:56:54Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:55Z",
+        "conclusion": "success",
+        "name": "Post Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
+        "number": 17,
+        "started_at": "2026-12-04T02:56:54Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:55Z",
+        "conclusion": "success",
+        "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "number": 18,
+        "started_at": "2026-12-04T02:56:55Z",
+        "status": "completed"
+      },
+      {
+        "completed_at": "2026-12-04T02:56:55Z",
+        "conclusion": "success",
+        "name": "Complete job",
+        "number": 19,
+        "started_at": "2026-12-04T02:56:55Z",
+        "status": "completed"
+      }
+    ],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144773561982",
+    "workflow_name": "CI"
+  },
+  {
+    "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/144781103219",
+    "completed_at": "2026-12-04T02:55:59Z",
+    "conclusion": "failure",
+    "created_at": "2026-12-04T02:55:59Z",
+    "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+    "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9",
+    "html_url": "https://github.com/cybermonklabs/legion/runs/144781103219",
+    "id": 144781103219,
+    "labels": [],
+    "name": "ci-ok",
+    "node_id": "CR_kwDORFy7ds8AAAAhtaBQcw",
+    "run_attempt": 1,
+    "run_id": 47251097814,
+    "run_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47251097814",
+    "runner_group_id": null,
+    "runner_group_name": null,
+    "runner_id": null,
+    "runner_name": null,
+    "started_at": "2026-12-04T02:55:59Z",
+    "status": "completed",
+    "steps": [],
+    "url": "https://api.github.com/repos/cybermonklabs/legion/actions/jobs/144781103219",
+    "workflow_name": "CI"
+  }
+]

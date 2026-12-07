@@ -204,7 +204,7 @@ Apps' installations on it, its name and default branch, and Dispatch's webhook A
     is refused for its daemon contract instead (the first cause above). Use a worker image with an
     Oh My Pi from the cybermonklabs/oh-my-pi release `v18.18.6-sami.20261117-074351` or a later
     one, and a `legion` from this daemon's release or a later one, or unset `exchange_audience`.
-    The Oh My Pi that this release's `.omp-pin` names is that release or a later one, so an image
+    The Oh My Pi that this release's `omp` row of `.github/ci-tools.yaml` names is that release or a later one, so an image
     built on that pin passes.
   - `… refused role <role>'s Oh My Pi overlays: <file> cannot be read: …` (or `Oh My Pi refuses
     <file>: error: …`, quoting Oh My Pi's own error): a file `role_config_files` names for that
@@ -1799,6 +1799,18 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   of that claim reaches the store. Each such write is owed, and the first decision after that time
   makes it, so a claim whose every write is refused tries one write in each probe interval and
   starts no process. The daemon asks the claim's agent for its state before it sends it anything.
+  An end the operator or the controller asks for inside that window is the one write it does not
+  hold back: `legion claims stop`, `legion claims suspend`, and the operator's close of a tree,
+  whose stops of the tree's other claims are part of it. Such a request is not what the pacing is
+  for: each makes one claim write and one read of the row, however often it is asked, while the
+  pacing is there to stop a claim retrying a write the store keeps refusing. Holding one back told
+  the asker to wait while the end stayed owed in memory alone — a daemon that stopped inside the
+  window lost it, and the row kept the claim as it was, its session still listed in Dispatch with
+  no process behind it. Each such request still passes its own refusals first: a stop still
+  cannot end a tree's root, and a close is still put to the tree's own rule. A write the store
+  refuses again fails the request with that refusal. The daemon's own decisions are paced as
+  before, those that name the operator included (a boot's session conflict, the boot's stop of a
+  controller an earlier boot launched).
   A read that fails or finds no row writes `supervise: the claim could not be read again from the
   store after a refused write` at Warn instead, with `store=`, `found=`, `error=` and `retry=`.
   The claim then decides nothing until a read lands, and the read is tried again every

@@ -1,0 +1,338 @@
+﻿2026-12-06T04:19:41.1851166Z Current runner version: '2.338.2'
+2026-12-06T04:19:41.1865620Z ##[group]Runner Image Provisioner
+2026-12-06T04:19:41.1866260Z Hosted Compute Agent
+2026-12-06T04:19:41.1866665Z Version: 20261111.635
+2026-12-06T04:19:41.1867122Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-06T04:19:41.1867652Z Build Date: 2026-11-11T01:49:01Z
+2026-12-06T04:19:41.1868120Z Worker ID: {d64205bd-ab25-47d9-8c12-408213ca391d}
+2026-12-06T04:19:41.1868627Z Region: westus2
+2026-12-06T04:19:41.1869016Z Cloud: Azure
+2026-12-06T04:19:41.1869408Z ##[endgroup]
+2026-12-06T04:19:41.1870218Z ##[group]Operating System
+2026-12-06T04:19:41.1870623Z Ubuntu
+2026-12-06T04:19:41.1870979Z 24.04.5
+2026-12-06T04:19:41.1871363Z LTS
+2026-12-06T04:19:41.1871737Z ##[endgroup]
+2026-12-06T04:19:41.1872126Z ##[group]Runner Image
+2026-12-06T04:19:41.1872542Z Image: ubuntu-24.04-arm
+2026-12-06T04:19:41.1873042Z Version: 20261129.199.1
+2026-12-06T04:19:41.1873949Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261129.199/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+2026-12-06T04:19:41.1875031Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261129.199
+2026-12-06T04:19:41.1875727Z ##[endgroup]
+2026-12-06T04:19:41.1876509Z ##[group]GITHUB_TOKEN Permissions
+2026-12-06T04:19:41.1877758Z Actions: write
+2026-12-06T04:19:41.1878124Z Contents: read
+2026-12-06T04:19:41.1878537Z Metadata: read
+2026-12-06T04:19:41.1878906Z ##[endgroup]
+2026-12-06T04:19:41.1880132Z Secret source: Actions
+2026-12-06T04:19:41.1880764Z Cache mode: write
+2026-12-06T04:19:41.1881228Z Prepare workflow directory
+2026-12-06T04:19:41.2115042Z Prepare all required actions
+2026-12-06T04:19:41.2159876Z Getting action download info
+2026-12-06T04:19:41.5234649Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-06T04:19:41.9823094Z Complete job name: changelog-fragments
+2026-12-06T04:19:42.0338906Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-06T04:19:42.0339669Z with:
+2026-12-06T04:19:42.0340065Z   sparse-checkout: .github
+2026-12-06T04:19:42.0340525Z   persist-credentials: false
+2026-12-06T04:19:42.0340966Z   repository: cybermonklabs/legion
+2026-12-06T04:19:42.0344198Z   token: ***
+2026-12-06T04:19:42.0344589Z   ssh-strict: true
+2026-12-06T04:19:42.0344983Z   ssh-user: git
+2026-12-06T04:19:42.0345337Z   clean: true
+2026-12-06T04:19:42.0345759Z   sparse-checkout-cone-mode: true
+2026-12-06T04:19:42.0346187Z   fetch-depth: 1
+2026-12-06T04:19:42.0346566Z   fetch-tags: false
+2026-12-06T04:19:42.0346963Z   show-progress: true
+2026-12-06T04:19:42.0347329Z   lfs: false
+2026-12-06T04:19:42.0347706Z   submodules: false
+2026-12-06T04:19:42.0348088Z   set-safe-directory: true
+2026-12-06T04:19:42.0348519Z   allow-unsafe-pr-checkout: false
+2026-12-06T04:19:42.0349052Z env:
+2026-12-06T04:19:42.0350166Z   CI_OK_EXEMPT: [
+  "cancel-started",
+  "changelog-fragments",
+  "ci-ok",
+  "dispatch-browser-pr-report",
+  "dispatch-browser-report",
+  "dispatch-references",
+  "dispatch-references-report",
+  "pr-title",
+  "private-names"
+]
+
+2026-12-06T04:19:42.0351293Z ##[endgroup]
+2026-12-06T04:19:42.0973657Z Syncing repository: cybermonklabs/legion
+2026-12-06T04:19:42.0974879Z ##[group]Getting Git version info
+2026-12-06T04:19:42.0975402Z Working directory is '/home/runner/work/legion/legion'
+2026-12-06T04:19:42.0976196Z [command]/usr/bin/git version
+2026-12-06T04:19:42.2163036Z git version 2.56.1
+2026-12-06T04:19:42.2175574Z ##[endgroup]
+2026-12-06T04:19:42.2180830Z Temporarily overriding HOME='/home/runner/work/_temp/e2c912b1-bc83-47a7-91d6-67ac51bbc206' before making global git config changes
+2026-12-06T04:19:42.2181847Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-06T04:19:42.2184113Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/legion/legion
+2026-12-06T04:19:42.2260251Z Deleting the contents of '/home/runner/work/legion/legion'
+2026-12-06T04:19:42.2261772Z ##[group]Determining repository object format
+2026-12-06T04:19:42.2262663Z ##[endgroup]
+2026-12-06T04:19:42.2263371Z ##[group]Initializing the repository
+2026-12-06T04:19:42.2265268Z [command]/usr/bin/git init /home/runner/work/legion/legion
+2026-12-06T04:19:42.2604976Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-06T04:19:42.2605718Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-06T04:19:42.2606475Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-06T04:19:42.2607042Z hint: call:
+2026-12-06T04:19:42.2607427Z hint:
+2026-12-06T04:19:42.2607885Z hint: 	git config --global init.defaultBranch <name>
+2026-12-06T04:19:42.2608367Z hint:
+2026-12-06T04:19:42.2608861Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-06T04:19:42.2609588Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-06T04:19:42.2610158Z hint:
+2026-12-06T04:19:42.2610582Z hint: 	git branch -m <name>
+2026-12-06T04:19:42.2610978Z hint:
+2026-12-06T04:19:42.2611491Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-06T04:19:42.2650346Z Initialized empty Git repository in /home/runner/work/legion/legion/.git/
+2026-12-06T04:19:42.2656239Z [command]/usr/bin/git remote add origin https://github.com/cybermonklabs/legion
+2026-12-06T04:19:42.2921478Z ##[endgroup]
+2026-12-06T04:19:42.2922213Z ##[group]Disabling automatic garbage collection
+2026-12-06T04:19:42.2923216Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-06T04:19:42.2947912Z ##[endgroup]
+2026-12-06T04:19:42.2948562Z ##[group]Setting up auth
+2026-12-06T04:19:42.2949024Z Removing SSH command configuration
+2026-12-06T04:19:42.2951387Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-06T04:19:42.2974151Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-06T04:19:42.4762607Z Removing HTTP extra header
+2026-12-06T04:19:42.4765406Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-06T04:19:42.4786464Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-06T04:19:42.4914366Z Removing includeIf entries pointing to credentials config files
+2026-12-06T04:19:42.4916451Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-06T04:19:42.4937359Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-06T04:19:42.5068966Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-26446186-91b0-454b-bec2-70abe2c56e08.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-06T04:19:42.5094921Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/legion/legion/.git.path /home/runner/work/_temp/git-credentials-26446186-91b0-454b-bec2-70abe2c56e08.config
+2026-12-06T04:19:42.5115088Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-26446186-91b0-454b-bec2-70abe2c56e08.config
+2026-12-06T04:19:42.5135436Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-26446186-91b0-454b-bec2-70abe2c56e08.config
+2026-12-06T04:19:42.5155959Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-26446186-91b0-454b-bec2-70abe2c56e08.config
+2026-12-06T04:19:42.5174702Z ##[endgroup]
+2026-12-06T04:19:42.5175437Z ##[group]Fetching the repository
+2026-12-06T04:19:42.5177673Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:none --depth=1 origin +1d6d58e491100522e7ef9297811e6b9e218ce9a7:refs/remotes/pull/7347/merge
+2026-12-06T04:19:42.9625795Z From https://github.com/cybermonklabs/legion
+2026-12-06T04:19:42.9627742Z  * [new ref]         1d6d58e491100522e7ef9297811e6b9e218ce9a7 -> pull/7347/merge
+2026-12-06T04:19:42.9631320Z ##[endgroup]
+2026-12-06T04:19:42.9632693Z ##[group]Determining the checkout info
+2026-12-06T04:19:42.9634352Z ##[endgroup]
+2026-12-06T04:19:42.9635724Z ##[group]Setting up sparse checkout
+2026-12-06T04:19:42.9636974Z [command]/usr/bin/git sparse-checkout set .github
+2026-12-06T04:19:42.9713130Z ##[endgroup]
+2026-12-06T04:19:42.9714460Z ##[group]Checking out the ref
+2026-12-06T04:19:42.9715966Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/7347/merge
+2026-12-06T04:19:44.4597795Z Updating files:   0% (1/913)
+2026-12-06T04:19:44.4600313Z Updating files:   1% (10/913)
+2026-12-06T04:19:44.4602563Z Updating files:   2% (19/913)
+2026-12-06T04:19:44.4605847Z Updating files:   3% (28/913)
+2026-12-06T04:19:44.4621664Z Updating files:   4% (37/913)
+2026-12-06T04:19:44.4622117Z Updating files:   5% (46/913)
+2026-12-06T04:19:44.4622374Z Updating files:   6% (55/913)
+2026-12-06T04:19:44.4622603Z Updating files:   7% (64/913)
+2026-12-06T04:19:44.4622940Z Updating files:   8% (74/913)
+2026-12-06T04:19:44.4633421Z Updating files:   9% (83/913)
+2026-12-06T04:19:44.4633752Z Updating files:  10% (92/913)
+2026-12-06T04:19:44.4634140Z Updating files:  11% (101/913)
+2026-12-06T04:19:44.4634359Z Updating files:  12% (110/913)
+2026-12-06T04:19:44.4634625Z Updating files:  13% (119/913)
+2026-12-06T04:19:44.4634835Z Updating files:  14% (128/913)
+2026-12-06T04:19:44.4635107Z Updating files:  15% (137/913)
+2026-12-06T04:19:44.4653611Z Updating files:  16% (147/913)
+2026-12-06T04:19:44.4654058Z Updating files:  17% (156/913)
+2026-12-06T04:19:44.4654783Z Updating files:  18% (165/913)
+2026-12-06T04:19:44.4655010Z Updating files:  19% (174/913)
+2026-12-06T04:19:44.4669508Z Updating files:  20% (183/913)
+2026-12-06T04:19:44.4669769Z Updating files:  21% (192/913)
+2026-12-06T04:19:44.4669981Z Updating files:  22% (201/913)
+2026-12-06T04:19:44.4687671Z Updating files:  23% (210/913)
+2026-12-06T04:19:44.4694217Z Updating files:  24% (220/913)
+2026-12-06T04:19:44.4699134Z Updating files:  25% (229/913)
+2026-12-06T04:19:44.4719395Z Updating files:  26% (238/913)
+2026-12-06T04:19:44.4728116Z Updating files:  27% (247/913)
+2026-12-06T04:19:44.4734521Z Updating files:  28% (256/913)
+2026-12-06T04:19:44.4741346Z Updating files:  29% (265/913)
+2026-12-06T04:19:44.4753073Z Updating files:  30% (274/913)
+2026-12-06T04:19:44.4761996Z Updating files:  31% (284/913)
+2026-12-06T04:19:44.4766390Z Updating files:  32% (293/913)
+2026-12-06T04:19:44.4776979Z Updating files:  33% (302/913)
+2026-12-06T04:19:44.4790737Z Updating files:  34% (311/913)
+2026-12-06T04:19:44.4810829Z Updating files:  35% (320/913)
+2026-12-06T04:19:44.4820133Z Updating files:  36% (329/913)
+2026-12-06T04:19:44.4826154Z Updating files:  37% (338/913)
+2026-12-06T04:19:44.4832461Z Updating files:  38% (347/913)
+2026-12-06T04:19:44.4838214Z Updating files:  39% (357/913)
+2026-12-06T04:19:44.4843666Z Updating files:  40% (366/913)
+2026-12-06T04:19:44.4849954Z Updating files:  41% (375/913)
+2026-12-06T04:19:44.4864935Z Updating files:  42% (384/913)
+2026-12-06T04:19:44.4871317Z Updating files:  43% (393/913)
+2026-12-06T04:19:44.4876817Z Updating files:  44% (402/913)
+2026-12-06T04:19:44.4882423Z Updating files:  45% (411/913)
+2026-12-06T04:19:44.4886682Z Updating files:  46% (420/913)
+2026-12-06T04:19:44.4895220Z Updating files:  47% (430/913)
+2026-12-06T04:19:44.4899719Z Updating files:  48% (439/913)
+2026-12-06T04:19:44.4902118Z Updating files:  49% (448/913)
+2026-12-06T04:19:44.4906393Z Updating files:  50% (457/913)
+2026-12-06T04:19:44.4908851Z Updating files:  51% (466/913)
+2026-12-06T04:19:44.4920390Z Updating files:  52% (475/913)
+2026-12-06T04:19:44.4924120Z Updating files:  53% (484/913)
+2026-12-06T04:19:44.4925683Z Updating files:  54% (494/913)
+2026-12-06T04:19:44.4926792Z Updating files:  55% (503/913)
+2026-12-06T04:19:44.4930185Z Updating files:  56% (512/913)
+2026-12-06T04:19:44.4932459Z Updating files:  57% (521/913)
+2026-12-06T04:19:44.4934199Z Updating files:  58% (530/913)
+2026-12-06T04:19:44.4936672Z Updating files:  59% (539/913)
+2026-12-06T04:19:44.4938731Z Updating files:  60% (548/913)
+2026-12-06T04:19:44.4940273Z Updating files:  61% (557/913)
+2026-12-06T04:19:44.4941611Z Updating files:  62% (567/913)
+2026-12-06T04:19:44.4943028Z Updating files:  63% (576/913)
+2026-12-06T04:19:44.4947158Z Updating files:  64% (585/913)
+2026-12-06T04:19:44.4948380Z Updating files:  65% (594/913)
+2026-12-06T04:19:44.4949263Z Updating files:  66% (603/913)
+2026-12-06T04:19:44.4950770Z Updating files:  67% (612/913)
+2026-12-06T04:19:44.4953968Z Updating files:  68% (621/913)
+2026-12-06T04:19:44.4955373Z Updating files:  69% (630/913)
+2026-12-06T04:19:44.4956257Z Updating files:  70% (640/913)
+2026-12-06T04:19:44.4957476Z Updating files:  71% (649/913)
+2026-12-06T04:19:44.4959623Z Updating files:  72% (658/913)
+2026-12-06T04:19:44.4963694Z Updating files:  73% (667/913)
+2026-12-06T04:19:44.4966917Z Updating files:  74% (676/913)
+2026-12-06T04:19:44.4968845Z Updating files:  75% (685/913)
+2026-12-06T04:19:44.4970235Z Updating files:  76% (694/913)
+2026-12-06T04:19:44.4971282Z Updating files:  77% (704/913)
+2026-12-06T04:19:44.4972963Z Updating files:  78% (713/913)
+2026-12-06T04:19:44.4978026Z Updating files:  79% (722/913)
+2026-12-06T04:19:44.4982172Z Updating files:  80% (731/913)
+2026-12-06T04:19:44.4985259Z Updating files:  81% (740/913)
+2026-12-06T04:19:44.4987871Z Updating files:  82% (749/913)
+2026-12-06T04:19:44.4991067Z Updating files:  83% (758/913)
+2026-12-06T04:19:44.4994011Z Updating files:  84% (767/913)
+2026-12-06T04:19:44.4996035Z Updating files:  85% (777/913)
+2026-12-06T04:19:44.4997699Z Updating files:  86% (786/913)
+2026-12-06T04:19:44.5001293Z Updating files:  87% (795/913)
+2026-12-06T04:19:44.5010938Z Updating files:  88% (804/913)
+2026-12-06T04:19:44.5013516Z Updating files:  89% (813/913)
+2026-12-06T04:19:44.5018641Z Updating files:  90% (822/913)
+2026-12-06T04:19:44.5022335Z Updating files:  91% (831/913)
+2026-12-06T04:19:44.5027962Z Updating files:  92% (840/913)
+2026-12-06T04:19:44.5033741Z Updating files:  93% (850/913)
+2026-12-06T04:19:44.5038894Z Updating files:  94% (859/913)
+2026-12-06T04:19:44.5044659Z Updating files:  95% (868/913)
+2026-12-06T04:19:44.5048783Z Updating files:  96% (877/913)
+2026-12-06T04:19:44.5054642Z Updating files:  97% (886/913)
+2026-12-06T04:19:44.5056479Z Updating files:  98% (895/913)
+2026-12-06T04:19:44.5071504Z Updating files:  99% (904/913)
+2026-12-06T04:19:44.5071814Z Updating files: 100% (913/913)
+2026-12-06T04:19:44.5072024Z Updating files: 100% (913/913), done.
+2026-12-06T04:19:44.5218577Z Note: switching to 'refs/remotes/pull/7347/merge'.
+2026-12-06T04:19:44.5218812Z 
+2026-12-06T04:19:44.5219003Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-06T04:19:44.5219488Z changes and commit them, and you can discard any commits you make in this
+2026-12-06T04:19:44.5219867Z state without impacting any branches by switching back to a branch.
+2026-12-06T04:19:44.5220079Z 
+2026-12-06T04:19:44.5220238Z If you want to create a new branch to retain commits you create, you may
+2026-12-06T04:19:44.5220634Z do so (now or later) by using -c with the switch command. Example:
+2026-12-06T04:19:44.5220847Z 
+2026-12-06T04:19:44.5220935Z   git switch -c <new-branch-name>
+2026-12-06T04:19:44.5221081Z 
+2026-12-06T04:19:44.5221212Z Or undo this operation with:
+2026-12-06T04:19:44.5221360Z 
+2026-12-06T04:19:44.5221449Z   git switch -
+2026-12-06T04:19:44.5221546Z 
+2026-12-06T04:19:44.5221717Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-06T04:19:44.5221964Z 
+2026-12-06T04:19:44.5222273Z HEAD is now at 1d6d58e Merge 75cc7649a6927fbaffcfc6f996851a7e98b262a0 into ff1a74b1c3c3f5f706505de860317079cd504358
+2026-12-06T04:19:44.5227430Z ##[endgroup]
+2026-12-06T04:19:44.5321082Z [command]/usr/bin/git log -1 --format=%H
+2026-12-06T04:19:44.5339274Z 1d6d58e491100522e7ef9297811e6b9e218ce9a7
+2026-12-06T04:19:44.5347206Z ##[group]Removing auth
+2026-12-06T04:19:44.5347481Z Removing SSH command configuration
+2026-12-06T04:19:44.5347899Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-06T04:19:44.5370437Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-06T04:19:44.5519084Z Removing HTTP extra header
+2026-12-06T04:19:44.5521183Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-06T04:19:44.5542148Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-06T04:19:44.5682751Z Removing includeIf entries pointing to credentials config files
+2026-12-06T04:19:44.5684451Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-06T04:19:44.5700381Z includeif.gitdir:/home/runner/work/legion/legion/.git.path
+2026-12-06T04:19:44.5700790Z includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path
+2026-12-06T04:19:44.5701124Z includeif.gitdir:/github/workspace/.git.path
+2026-12-06T04:19:44.5701442Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-06T04:19:44.5705444Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/legion/legion/.git.path
+2026-12-06T04:19:44.5720910Z /home/runner/work/_temp/git-credentials-26446186-91b0-454b-bec2-70abe2c56e08.config
+2026-12-06T04:19:44.5730571Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/legion/legion/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-26446186\-91b0\-454b\-bec2\-70abe2c56e08\.config
+2026-12-06T04:19:44.5748381Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path
+2026-12-06T04:19:44.5763970Z /home/runner/work/_temp/git-credentials-26446186-91b0-454b-bec2-70abe2c56e08.config
+2026-12-06T04:19:44.5768924Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/legion/legion/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-26446186\-91b0\-454b\-bec2\-70abe2c56e08\.config
+2026-12-06T04:19:44.5790079Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-06T04:19:44.5804506Z /github/runner_temp/git-credentials-26446186-91b0-454b-bec2-70abe2c56e08.config
+2026-12-06T04:19:44.5813718Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-26446186\-91b0\-454b\-bec2\-70abe2c56e08\.config
+2026-12-06T04:19:44.5830157Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-06T04:19:44.5845822Z /github/runner_temp/git-credentials-26446186-91b0-454b-bec2-70abe2c56e08.config
+2026-12-06T04:19:44.5849682Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-26446186\-91b0\-454b\-bec2\-70abe2c56e08\.config
+2026-12-06T04:19:44.5871320Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-06T04:19:44.6013343Z Removing credentials config '/home/runner/work/_temp/git-credentials-26446186-91b0-454b-bec2-70abe2c56e08.config'
+2026-12-06T04:19:44.6018991Z ##[endgroup]
+2026-12-06T04:19:44.6153270Z ##[group]Run .github/scripts/ci-pull-request-runs.sh cancel
+2026-12-06T04:19:44.6153713Z [36;1m.github/scripts/ci-pull-request-runs.sh cancel[0m
+2026-12-06T04:19:44.6172089Z shell: /usr/bin/bash -e {0}
+2026-12-06T04:19:44.6172351Z env:
+2026-12-06T04:19:44.6173233Z   CI_OK_EXEMPT: [
+  "cancel-started",
+  "changelog-fragments",
+  "ci-ok",
+  "dispatch-browser-pr-report",
+  "dispatch-browser-report",
+  "dispatch-references",
+  "dispatch-references-report",
+  "pr-title",
+  "private-names"
+]
+
+2026-12-06T04:19:44.6176267Z   GH_TOKEN: ***
+2026-12-06T04:19:44.6176485Z   STEP_TIMEOUT_MINUTES: 3
+2026-12-06T04:19:44.6176690Z ##[endgroup]
+2026-12-06T04:19:44.6412664Z this run: run 47607201023 attempt 1 head 75cc7649a6927fbaffcfc6f996851a7e98b262a0 before df01112e41d0069b48915871b9ab9876bb4fa874
+2026-12-06T04:19:47.9821661Z head read 1: 75cc7649a6927fbaffcfc6f996851a7e98b262a0
+2026-12-06T04:19:58.3245326Z head read 2: 75cc7649a6927fbaffcfc6f996851a7e98b262a0
+2026-12-06T04:19:59.8587257Z later list taken at 2026-12-06T04:19:59Z
+2026-12-06T04:20:00.1925210Z head read 3: 75cc7649a6927fbaffcfc6f996851a7e98b262a0
+2026-12-06T04:20:00.2079397Z ##[group]Run base=$(.github/scripts/edited-migrations-base.sh)
+2026-12-06T04:20:00.2079790Z [36;1mbase=$(.github/scripts/edited-migrations-base.sh)[0m
+2026-12-06T04:20:00.2080182Z [36;1m.github/scripts/check-changelog-fragments.py "$base" HEAD[0m
+2026-12-06T04:20:00.2096798Z shell: /usr/bin/bash -e {0}
+2026-12-06T04:20:00.2097017Z env:
+2026-12-06T04:20:00.2097677Z   CI_OK_EXEMPT: [
+  "cancel-started",
+  "changelog-fragments",
+  "ci-ok",
+  "dispatch-browser-pr-report",
+  "dispatch-browser-report",
+  "dispatch-references",
+  "dispatch-references-report",
+  "pr-title",
+  "private-names"
+]
+
+2026-12-06T04:20:00.2098374Z ##[endgroup]
+2026-12-06T04:20:00.4341336Z From https://github.com/cybermonklabs/legion
+2026-12-06T04:20:00.4341856Z  * branch            1d6d58e491100522e7ef9297811e6b9e218ce9a7 -> FETCH_HEAD
+2026-12-06T04:20:00.4364316Z edited-migrations base: ff1a74b1c3c3f5f706505de860317079cd504358, the first parent of 1d6d58e491100522e7ef9297811e6b9e218ce9a7, the commit this pull_request run checked out
+2026-12-06T04:20:00.4600690Z Checked added changelog fragments.
+2026-12-06T04:20:00.4729303Z Post job cleanup.
+2026-12-06T04:20:00.5261261Z [command]/usr/bin/git version
+2026-12-06T04:20:00.5284529Z git version 2.56.1
+2026-12-06T04:20:00.5303926Z Temporarily overriding HOME='/home/runner/work/_temp/25c8eca0-3ec8-4ce1-9618-572bd0db88c9' before making global git config changes
+2026-12-06T04:20:00.5305159Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-06T04:20:00.5333294Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/legion/legion
+2026-12-06T04:20:00.5350456Z Removing SSH command configuration
+2026-12-06T04:20:00.5350836Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-06T04:20:00.5351767Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-06T04:20:00.5500827Z Removing HTTP extra header
+2026-12-06T04:20:00.5504315Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-06T04:20:00.5538937Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-06T04:20:00.5698329Z Removing includeIf entries pointing to credentials config files
+2026-12-06T04:20:00.5702726Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-06T04:20:00.5720522Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-06T04:20:00.5970155Z Cleaning up orphan processes

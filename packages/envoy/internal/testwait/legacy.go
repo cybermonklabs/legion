@@ -28,9 +28,10 @@ const Poll = pace
 // Callers not yet moved still use this; it goes with its last caller.
 const Margin = margin
 
-// PastTheRun is a span longer than any run of a test binary: longer than the longest -timeout a
-// command of this repository gives one (the API race step's 70 minutes,
-// .github/workflows/ci-job-envoy-go-race-api.yaml). A test sets a product's window, interval or
+// PastTheRun is a span longer than any run of a test binary: longer than every -timeout a command
+// of this repository gives one, the 3 hours of packages/envoy/scripts/coverage-scale.sh's runs and
+// the 50 minutes of the configuration arm64-race-3000 of .github/ci/configurations.json among
+// them. A test sets a product's window, interval or
 // timeout to it where the row needs that span never to end during the run (a hold that must stay
 // live, a ping on a healthy connection, a publish bound the row does not race), so a loaded machine
 // cannot end it before the binary's deadline ends the test.

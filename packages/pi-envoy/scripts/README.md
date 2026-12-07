@@ -122,7 +122,7 @@ runs it as a step of the `envoy-session-stall` job.
 
 It builds natsd (`packages/envoy/internal/testnats/cmd/natsd`) and the listener
 (`packages/envoy/cmd/listener`) from the checkout, or starts them from the directory
-`LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets, and runs both on loopback
+`LEGION_ENVOY_STACK_BIN` names, which its Bazel target's `envoy_stack` tool sets, and runs both on loopback
 ports of its own, as [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts)
 does, and drives them with real client processes:
 
@@ -176,9 +176,7 @@ decided inside the window, its holder having answered for the claim immediately 
 that waits the window out waits for the listener to say so, never for a sleep.
 
 Eighteen rows are driven, and each prints its verdict line as it ends: `PASS: <row> — <evidence>`
-or `FAIL: <row> — <the first check that failed>`, so that CI's record of when each line of the
-smoke's log was written times each row
-([When each shell harness ran its cases](../../../docs/testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases)).
+or `FAIL: <row> — <the first check that failed>`.
 The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hold, each as
 `did not hold: <row> — <the check that failed>`, and then `SMOKE ROLE TAKEOVER FAIL:`. The rows:
 

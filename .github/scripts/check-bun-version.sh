@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Bun is a toolchain, and CI must run the one this repository locks. The pin lives in
-# `.bun-version`. A Dockerfile that declares `ARG BUN_VERSION` must give it the pinned version
-# as its default (nothing passes `--build-arg`, so the default is what every image build
-# resolves), and this check fails until the two agree. One file declares it today:
+# `.bun-version`, and it is the one place: a Dockerfile that declares `ARG BUN_VERSION` declares it
+# with no default, and its build passes the pinned version (the worker image's builds do so with
+# `bazel-pins build-args`, tools/bazelci/cmd/bazel-pins). One file declares it today:
 # packages/daemon/docker/worker.Dockerfile, whose notices stage fetches Bun's licence at
-# `bun-v${BUN_VERSION}`. A Dockerfile that reads the variable nowhere declares no ARG for it:
-# that default would decide nothing, and a bump would carry an edit that changes no build.
+# `bun-v${BUN_VERSION}`. A Dockerfile that reads the variable nowhere declares no ARG for it.
 #
 # What this gate is for is accidental drift: an unpinned setup-bun step, a floating Docker tag, a
 # Bun install that never reads `.bun-version`. It does not try to stop someone who is deliberately
@@ -51,9 +50,14 @@
 #  10. a `FROM oven/bun` (case-insensitive) whose tag does not come from `${BUN_VERSION}`, a
 #      `FROM` on `ghcr.io/cybermonklabs/legion/ci` — the package every image a CI job fetches is copied
 #      into, named by digest — whose digest no row of `.github/ci-images.yaml` holds, or whose row
-#      copies another Bun release, an `ARG BUN_VERSION` default that disagrees with the pin, or
+#      copies another Bun release, an `ARG BUN_VERSION` default (the pin's one place is the file), or
 #      a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
-#  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun.
+#  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
+#  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
+#      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
+#      of its own: the Bun every Bazel Bun target runs is the one that rule fetches, and it reads
+#      its release from the pin (and holds the binary to the `.github/ci-tools.yaml` row of the
+#      host), so the pin decides it only while MODULE.bazel hands the rule the pin.
 #
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally. Workflows and actions are parsed as YAML, never grepped, and an image
@@ -62,7 +66,7 @@
 # is printed with its file and line; the only non-zero exit is a named problem.
 #
 # Run from anywhere: .github/scripts/check-bun-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -551,25 +555,24 @@ for dockerfile in dockerfiles:
     if content is None:
         continue
     instructions = list(joined_lines(content))
-    # The ARG's default is what every build of this repository resolves, since nothing passes
-    # `--build-arg`, so it is held to the pin wherever it is declared. A Dockerfile that reads
-    # the variable nowhere declares no ARG for it: that default would decide no byte of the
-    # image, and a bump would carry an edit that changes no build.
+    # Bun's pin has one place, .bun-version, and a build passes it: the worker image's builds hand
+    # it to the Dockerfile with `bazel-pins build-args`. So no Dockerfile defaults the ARG, which
+    # would be a second copy of the pin for this gate to hold equal to the first.
     for number, stripped in instructions:
         upper = stripped.upper()
         if stripped.startswith("ARG BUN_VERSION="):
             default = stripped[len("ARG BUN_VERSION=") :].strip().strip('"')
-            if default != pinned:
-                problems.append(
-                    f"{dockerfile}:{number}: ARG BUN_VERSION={one_line(default)}, but {PIN_FILE} "
-                    f"locks {pinned} — raise both together"
-                )
+            problems.append(
+                f"{dockerfile}:{number}: ARG BUN_VERSION={one_line(default)} gives Bun a version of "
+                f"its own, and {PIN_FILE} is the one place it is pinned — declare ARG BUN_VERSION "
+                f"with no default, and pass {PIN_FILE}'s version as a build argument"
+            )
         elif upper.startswith("FROM ") and "oven/bun" in stripped.lower():
             image = stripped.split()[1]
             if BUN_ARG not in reference_parts(image)[2]:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} hardcodes its Bun tag — use "
-                    f"oven/bun:${{BUN_VERSION}} and ARG BUN_VERSION={pinned}"
+                    f"oven/bun:${{BUN_VERSION}}, which the build passes from {PIN_FILE}"
                 )
         elif upper.startswith("FROM ") and MIRROR_REGISTRY in stripped.lower():
             image = stripped.split()[1]
@@ -579,7 +582,7 @@ for dockerfile in dockerfiles:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
                     f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
-                    f"its rows, which ci.yaml's ci-images job publishes"
+                    f"its rows, which ci.yaml's changes job publishes"
                 )
             elif "oven/bun" in upstream.lower() and not bun_tag_is_pinned(upstream, pinned):
                 problems.append(
@@ -607,6 +610,57 @@ for manifest in manifests:
                 f"not read {PIN_FILE}; install Bun with ./.github/actions/setup-bun"
             )
 
+# Rule 12. Bazel's Bun targets run the Bun bazel/bun/repositories.bzl's bun_toolchain fetches,
+# whose release is the content of its version_file. MODULE.bazel is Starlark, which Python's own
+# parser reads: the rule is the name a `use_repo_rule(<file>, "bun_toolchain")` is bound to.
+MODULE = Path("MODULE.bazel")
+module_text = read_text(MODULE) if MODULE.is_file() else None
+if module_text is not None:
+    import ast
+
+    try:
+        module = ast.parse(module_text)
+    except SyntaxError as error:
+        module = None
+        problems.append(f"::error file={MODULE}::{MODULE} cannot be read as Starlark: {one_line(error)}")
+    if module is not None:
+        rule_names = set()
+        for node in ast.walk(module):
+            value = getattr(node, "value", None)
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(value, ast.Call)
+                and getattr(value.func, "id", None) == "use_repo_rule"
+                and len(value.args) == 2
+                and isinstance(value.args[1], ast.Constant)
+                and value.args[1].value == "bun_toolchain"
+            ):
+                rule_names.update(target.id for target in node.targets if isinstance(target, ast.Name))
+        calls = [
+            node
+            for node in ast.walk(module)
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) in rule_names
+        ]
+        if len(calls) != 1:
+            problems.append(
+                f"{MODULE}:1: calls bazel/bun/repositories.bzl's bun_toolchain {len(calls)} times, "
+                f"not once — the Bun every Bazel Bun target runs is the one that call fetches"
+            )
+        for call in calls:
+            given = {keyword.arg: keyword.value for keyword in call.keywords}
+            version_file = given.get("version_file")
+            named = version_file.value if isinstance(version_file, ast.Constant) else None
+            if named != f"//:{PIN_FILE}":
+                problems.append(
+                    f"{MODULE}:{call.lineno}: bun_toolchain reads its release from "
+                    f"{one_line(named)}, not //:{PIN_FILE} — give it version_file = \"//:{PIN_FILE}\""
+                )
+        for number, line in enumerate(module_text.splitlines(), start=1):
+            if not line.lstrip().startswith("#") and any(marker in line for marker in BUN_INSTALLERS):
+                problems.append(
+                    f"{MODULE}:{number}: names a Bun archive of its own, which does not read "
+                    f"{PIN_FILE} — Bazel's Bun comes from bun_toolchain"
+                )
 for problem in problems:
     print(problem, file=sys.stderr)
 if problems:

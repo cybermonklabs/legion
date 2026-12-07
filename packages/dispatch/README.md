@@ -33,6 +33,34 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
+## Code in Markdown
+
+Documents, comments, asks, messages, agent turns and compact previews share one syntax highlighter.
+Fenced blocks support Lean 4, C, C++, Rust, Go, Python, TypeScript, JavaScript, JSON, YAML, TOML, Bash, diff, SQL, Markdown and Coq.
+Common aliases include `lean`, `py`, `ts`, `js`, `sh` and `yml`.
+Unmarked blocks and unknown languages stay plain code.
+Mermaid keeps its diagram renderer.
+Inline code keeps its formatting in every paragraph.
+
+Dispatch's `web/src/features/refs/code-highlighting.ts` owns the worker queue, successful token cache and read-only DOM colouring.
+Its language table accepts known languages before creating a worker.
+The worker uses Shiki and loads its engine, two palettes and each grammar on demand.
+The first draw does not wait for the worker.
+Highlighting waits through slow engine, palette and grammar chunk loads rather than expiring.
+Matching language and text share one job and successful result across surfaces.
+One job runs at a time, and cancelled readers and replaced editor blocks release their queued requests.
+An abandoned running job finishes, but queued snapshots with no readers are removed.
+Failures are not cached, so later passes can retry a failed request or create a replacement worker.
+Each editor block redraws independently when its tokens arrive.
+Blocks use one dark token palette in both themes, without changing their backgrounds.
+Compact previews keep their inline-code surface and use a light or dark token palette to match it.
+The editor takes the host's optional `highlightCode` callback and applies token ranges as ProseMirror decorations.
+Without that callback it adds no colours, and highlighting writes no document text or collaboration updates.
+Existing editor colours stay mapped through edits until fresh tokens arrive.
+Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
+Read-only code tokens inside search hits inherit the search mark's foreground colour.
+Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
+
 ## Development
 
 Run commands from this package:
@@ -59,6 +87,10 @@ declarations only, under the ignored `.tsbuild/`, and an import of another progr
 that no reference allows fails. The clean comes first so that every run checks every file:
 `tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
 `paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
+
+CI runs two checks of this package's structure, each from this package as a person runs it.
+`bun run census:structure` is the structure census (`web/scripts/census/census.ts`, whose `--group <name>` runs one group of `web/scripts/census/groups/`), which the `lint` configuration of `.github/ci/configurations.json` runs as `//packages/dispatch:census_names` and `//packages/dispatch:census_guidance_scripts`.
+`bun run check:clones` is the clone ratchet (`web/scripts/clone-gate.ts`), which the `lint-base` configuration runs as `//packages/dispatch:check_clones`.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
 

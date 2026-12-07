@@ -13,7 +13,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 // as `--plugin-dir`, an isolated HOME and CLAUDE_CONFIG_DIR, and one stand-in as both its Messages
 // endpoint (`ANTHROPIC_BASE_URL`, streaming as the API does) and Dispatch (`DISPATCH_URL`), whose
 // answers route serves a list each case changes between moments. LEGION_TEST_CLAUDE names the
-// binary: the version the repository's .claude-code-pin pins, which CI installs
+// binary: the version the claude-code row of .github/ci-tools.yaml pins, which CI installs
 // (.github/actions/install-claude-code). A run without one skips, except on GitHub Actions, where a
 // skip would hide the only run of the check (GITHUB_ACTIONS, not CI: agent harnesses on the devbox
 // export CI=true).
@@ -116,7 +116,7 @@ function answer(id: string, text: string, minutesAgo: number): SessionAnswer {
 }
 
 function rendered(items: readonly SessionAnswer[]): string {
-  const text = renderSessionAnswers(items, { now: Date.now(), total: items.length })
+  const { text } = renderSessionAnswers(items, { now: Date.now(), total: items.length })
   if (text === undefined) throw new Error("an empty list renders nothing")
   return text
 }

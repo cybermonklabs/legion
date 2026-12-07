@@ -9,10 +9,10 @@ import { z } from "zod";
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
 // LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd and
 // listener built from this checkout (`go build -o <dir>/ ./internal/testnats/cmd/natsd
-// ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. The
-// envoy-session-stall job links them once there before its harness pool starts and names the
-// directory on each step whose suite starts a stack of this file, so none of those suites links
-// them beside rows that read real clocks.
+// ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. Under Bazel
+// a target whose stack is this one alone holds the envoy_stack tool (bazel/tools/defs.bzl), the two
+// Bazel built in one directory, which the variable names, so none of those suites links them beside
+// rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**

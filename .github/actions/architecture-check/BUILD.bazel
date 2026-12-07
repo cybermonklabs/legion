@@ -1,0 +1,61 @@
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+
+# Job test (unit test/test): the architecture-check action's go-path mode. check.sh asks the host
+# go for its version (go env GOVERSION).
+harness_test(
+    name = "check_test",
+    src = "check.test.sh",
+    data = [
+        "check.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Job envoy-go-build (unit envoy-go-build/envoy-go-build): the action's steps over this
+# repository's own .dispatch/architecture, as a caller's job runs them in path mode: check.sh
+# go-path with the Go SDK the target holds first on PATH, then build and run, and the count it
+# hands to the job must be a positive whole number. The build reads and fills the module cache
+# setup-bazel restores (GOMODCACHE, which .bazelrc's ci configuration passes) where one is set,
+# through a link at the action's module cache. The step makes that directory before it links it: a
+# job whose restore of the go-modules fill missed has none, and the build's `mkdir -p` of the
+# module cache refuses a link to a missing directory ("File exists"). It runs in the checkout,
+# outside the sandbox, as the action runs in the caller's.
+step_test(
+    name = "action_run",
+    command = [
+        "bash",
+        "-c",
+        "export GITHUB_ACTION_PATH=\"$$PWD/.github/actions/architecture-check\" " +
+        "GITHUB_WORKSPACE=\"$$PWD\" GITHUB_OUTPUT=\"$$TEST_TMPDIR/output\" " +
+        "RUNNER_TEMP=\"$$TEST_TMPDIR\" ARCHITECTURE_CHECK_PATH=.dispatch/architecture " +
+        "ARCHITECTURE_CHECK_ALLOW_EMPTY=false && " +
+        "mkdir -p \"$$TEST_TMPDIR/architecture-check\" && " +
+        "{ [ -z \"$${GOMODCACHE:-}\" ] || { mkdir -p \"$$GOMODCACHE\" && " +
+        "ln -s \"$$GOMODCACHE\" \"$$TEST_TMPDIR/architecture-check/mod\"; }; } && " +
+        "bash .github/actions/architecture-check/check.sh go-path && " +
+        "bash .github/actions/architecture-check/check.sh build && " +
+        "bash .github/actions/architecture-check/check.sh run && " +
+        "count=$$(sed -n 's/^count=//p' \"$$GITHUB_OUTPUT\") && " +
+        "if ! [[ $$count =~ ^[1-9][0-9]*$$ ]]; then " +
+        "echo \"the architecture-check action's count output is '$$count', not a positive whole number\" >&2; exit 1; fi && " +
+        "echo \"The architecture-check action judged $$count notes.\"",
+    ],
+    data = [
+        "check.sh",
+        "//:dispatch_architecture",
+        "//.github/scripts:build-envoy-command.sh",
+        "//packages/envoy:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["go"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

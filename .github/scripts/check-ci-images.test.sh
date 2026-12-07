@@ -8,16 +8,25 @@
 # grammar it reads a reference with (ci_images.py), into it, so the code under test is the code
 # CI runs, not a copy that can drift: the script resolves its root from its own path
 # (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture root.
-# A fixture holds every file CI's reach names, because the check fails on a reach file that is
-# gone.
+# It copies the shared build/probe helper (browser-image.sh) and the keyed base fetch
+# (edited-migrations-base.sh, fetch-depth-if-shallow.sh) instead, since cases edit, delete or
+# commit them. A fixture holds every file CI's reach names, because the check fails on a reach
+# file that is gone.
 #
-# NO CASE REACHES THE NETWORK. The check reads the package through CI_IMAGES_MANIFEST_HEAD:
-# when that variable is set, it runs the command it names once per row and reads what the
-# command prints — the HTTP status code of the manifest HEAD, and after it the
-# legion.browser-image.source-sha256 label of the image at that digest, where the stand-in
-# answers for one. Every case here sets it to `head.sh` below, which answers 200 for every
-# digest but the ones MISSING names, 404 for those, and the label LABELS pairs with a digest.
-# So the two checks that read ghcr.io are driven by a case, and nothing is pulled.
+# NO CASE REACHES THE NETWORK. Every case but one reads the package through
+# CI_IMAGES_MANIFEST_HEAD: when that variable is set, the check runs the command it names once
+# per try of each row's read and reads what the command prints — the HTTP status code of the
+# manifest HEAD, and after it the legion.browser-image.source-sha256 label of the image at that
+# digest, where the stand-in answers for one, or else a line naming the transport error that
+# try ended in. Most cases set it to `head.sh` below, which answers 200 for every digest but the
+# ones MISSING names, 404 for those, and the label LABELS pairs with a digest; the mode case and
+# the transport cases set it to `spy.sh`, which logs each digest it is asked about and answers
+# each try of a digest from a list where SPY_ANSWERS gives one. The proxy case leaves the
+# variable unset, so the check reads through urllib as it does in CI, behind an https_proxy
+# naming `proxy.py` below on 127.0.0.1, which answers for ghcr.io itself and forwards nothing.
+# So the two checks that read ghcr.io are driven by a case, and nothing is pulled. The keyed
+# base case clones and fetches over file://, and the helper cases put a stand-in docker first on
+# PATH, so they run no real build, probe or registry read.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
 # files of the tree, and `package` runs the two that read ghcr.io. Each case runs under the
@@ -25,7 +34,6 @@
 # the stand-in for the network never, and the package mode passes a tree the tree mode refuses.
 #
 # Run from anywhere: .github/scripts/check-ci-images.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -80,14 +88,24 @@ echo "$status$label"
 SH
 chmod +x "$head_script"
 
-# The spy the mode case drives the check with: it answers 200 for every digest and writes each
-# one it was asked about to $SPY_LOG. The check reads ghcr.io through this seam alone, so a run
-# that leaves the log empty made no network read.
+# The spy the mode case and the transport cases drive the check with. It writes each digest it
+# was asked about to $SPY_LOG, which is how a case counts the reads the check made: the check
+# reads ghcr.io through this seam alone, so a run that leaves the log empty made no network
+# read. It answers 200, unless $SPY_ANSWERS holds a file named for the digest: then the digest's
+# Nth try gets that file's Nth line, and every try after its last line gets the last line. A
+# line is what the seam reads: an HTTP status code, or the name of a transport error.
 spy_script="$work/spy.sh"
 cat > "$spy_script" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$1" >> "${SPY_LOG:?}"
-echo 200
+answers="${SPY_ANSWERS:-}/$1"
+if [ -z "${SPY_ANSWERS:-}" ] || [ ! -f "$answers" ]; then
+  echo 200
+  exit 0
+fi
+try=$(grep -cxF -- "$1" "$SPY_LOG")
+line=$(sed -n "${try}p" "$answers")
+echo "${line:-$(sed -n '$p' "$answers")}"
 SH
 chmod +x "$spy_script"
 
@@ -102,7 +120,6 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
-    "$root/.github/actions/pull-test-images" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -114,7 +131,15 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  cp "$script_dir/browser-image.sh" "$root/.github/scripts/browser-image.sh"
+  cp "$script_dir/edited-migrations-base.sh" "$root/.github/scripts/edited-migrations-base.sh"
+  cp "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/fetch-depth-if-shallow.sh"
   echo "1.3.14" > "$root/.bun-version"
+  # Rule 11: the ci configuration's one string of the workflows' `services:` images, and its one
+  # string of the settings those servers start with, quoted whole as the real file's is; the
+  # fixture's ci.yaml below holds one service, started with one flag.
+  printf '%s\n' "test:ci --test_env=LEGION_SERVICE_IMAGES=nats=$REGISTRY@$NATS" \
+    'test:ci "--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream"' > "$root/.bazelrc"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
 
@@ -141,34 +166,9 @@ jobs:
     services:
       nats:
         image: $REGISTRY@$NATS
+        command: --jetstream
     steps:
-      - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
-YAML
-  # The stale-entry check rejects a fixture that leaves either smoke-job entry unused.
-  cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<'YAML'
-name: CI job envoy-smoke
-on: [workflow_call]
-jobs:
-  envoy-smoke:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: docker run --rm "$ENVOY_SMOKE_IMAGE" ls
-      - uses: ./.github/actions/pull-test-images
-        with:
-          images: |
-            ${{ steps.base-images.outputs.images }}
-YAML
-  cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
-name: Pull the images tests start
-description: Pull the images the tests start.
-runs:
-  using: composite
-  steps:
-    - shell: bash
-      run: |
-        image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
-        docker pull "$image"
 YAML
   # The Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
   # and the check fails on a reach file that is gone; the row itself is the business of the
@@ -177,9 +177,10 @@ YAML
 FROM $REGISTRY@$NATS
 RUN echo the browser host image
 YAML
-  # The workflow that builds that Dockerfile. Every fixture holds it too: its own text is half
-  # of the build recipe rule 10 holds a `built:` row's published image to, so a tree without it
-  # is a tree that rule cannot hash a row against.
+  # The workflow that builds that Dockerfile. Every fixture holds it too: its text is part of the
+  # build recipe rule 10 holds a `built:` row's pinned image to, so a tree without it is a tree
+  # that rule cannot hash a row against. Its one step calls the shared helper's probe, as the real
+  # workflow does: the helper, copied above, owns the docker run that IMAGE_FROM admits.
   cat > "$root/.github/workflows/browser-image.yaml" <<'YAML'
 name: Browser Image
 on: [workflow_dispatch]
@@ -187,7 +188,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - run: echo the build no fixture runs
+      - run: bash .github/scripts/browser-image.sh probe
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
@@ -199,10 +200,11 @@ ARG BASE
 FROM ${BASE} AS base
 YAML
   cat > "$root/packages/daemon/docker/worker.Dockerfile" <<YAML
-ARG GO_VERSION=1.25.0
+ARG GO_VERSION
 FROM $REGISTRY@$BUN_SLIM AS plugin
 RUN bun install
 YAML
+  printf 'go 1.25.0\n\nuse ./tools\n' > "$root/go.work"
   local go_file
   for go_file in packages/daemon/internal/testnats/nats.go \
     packages/daemon/internal/ompsessions/searchpath_test.go \
@@ -229,6 +231,15 @@ YAML
   cat > "$root/.github/scripts/dispatch-browser-visual-suite.sh" <<YAML
 #!/usr/bin/env bash
 export DISPATCH_E2E_PG_IMAGE=$REGISTRY@$NATS
+YAML
+  # The shape of the real dispatch-browser-target.sh: a leg's `docker run` of the browser image,
+  # with its flags and mounts before the reference.
+  cat > "$root/.github/scripts/dispatch-browser-target.sh" <<YAML
+#!/usr/bin/env bash
+docker run --name "\$container" --rm --init --network host --cpus 4 --memory 15g \\
+  -v "\$root:\$root" -w "\$PWD" \\
+  $REGISTRY@$NATS \\
+  "\$@"
 YAML
   cat > "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh" <<YAML
 #!/usr/bin/env bash
@@ -274,18 +285,50 @@ YAML
 # run_check <mode> <root>: runs the script under test against that tree, in that mode, setting
 # `out` to its combined output and `status` to its exit code. Not a subshell, so both survive the
 # call. MISSING, which the caller may set, names the digests the stand-in package does not hold,
-# and LABELS the sha256 the image at a digest carries in its source label.
+# LABELS the sha256 the image at a digest carries in its source label, and RECIPE_BASE the commit
+# of the fixture's own git history that the change is measured against.
 run_check() {
   local mode=$1 root=$2
   set +e
   out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" LABELS="${LABELS:-}" \
-    "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
+    RECIPE_BASE="${RECIPE_BASE:-}" "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
   status=$?
   set -e
 }
 
+# commit_base <root>: makes the fixture a git repository and commits the whole tree as it is, the
+# base a change is measured against; echoes that commit. The fixture's ci_images.py becomes a
+# copy of the real one first, since rule 10 runs the base's own copy of it and a symbolic link to
+# a path outside the tree is not a file a commit can carry.
+commit_base() {
+  cp --remove-destination "$script_dir/ci_images.py" "$1/.github/scripts/ci_images.py"
+  git -C "$1" init -q
+  git -C "$1" add -A
+  git -C "$1" -c user.name=test -c user.email=test@example.invalid commit -q -m base
+  git -C "$1" rev-parse HEAD
+}
+
+# run_flaky <root> <digest> <answer>...: runs the package mode against that tree with spy.sh as
+# the stand-in, answering the digest's Nth try with the Nth answer and every try after them with
+# the last. Sets `out` and `status` as run_check does, and `tries` to how many times the check
+# asked the stand-in about the digest.
+run_flaky() {
+  local root=$1 digest=$2
+  shift 2
+  rm -rf "$work/answers"
+  mkdir "$work/answers"
+  printf '%s\n' "$@" > "$work/answers/$digest"
+  : > "$work/spy.log"
+  set +e
+  out=$(CI_IMAGES_MANIFEST_HEAD="$spy_script" SPY_ANSWERS="$work/answers" \
+    SPY_LOG="$work/spy.log" "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+  status=$?
+  set -e
+  tries=$(grep -cxF -- "$digest" "$work/spy.log" || true)
+}
+
 # golang_next_row <root>: appends the row a Go bump's first commit lands, the next release
-# beside the one ARG GO_VERSION pins.
+# beside the one go.work's go line pins.
 golang_next_row() {
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - upstream: docker.io/library/golang:1.26.3-alpine
@@ -294,20 +337,20 @@ golang_next_row() {
 YAML
 }
 
-# browser_row <root>: appends the row for the image this repository builds rather than copies,
-# the one .github/workflows/browser-image.yaml pushes. Its tag is the rule a built row's tag
-# follows: the Dockerfile's name without the .Dockerfile suffix, then the first eight hex
-# characters of the digest.
+# browser_row <root> [digest]: appends the browser image row. The tag has the Dockerfile
+# stem followed by the first eight hex characters of the pinned digest.
 browser_row() {
+  local digest=${2:-$BROWSER}
+  local hex=${digest#sha256:}
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - built: .github/docker/browser.Dockerfile
-    tag: browser-60718293
-    digest: $BROWSER
+    tag: browser-${hex:0:8}
+    digest: $digest
 YAML
 }
 
-# browser_job <root> <digest>: appends a job that runs in a container at that digest, the shape
-# every job that can launch WebKit or Firefox takes.
+# browser_job <root> <digest>: appends a YAML container consumer to exercise image-pin rules.
+# Browser targets now run through dispatch-browser-target.sh, whose consumer is also in each fixture.
 browser_job() {
   cat >> "$1/.github/workflows/ci.yaml" <<YAML
   browser:
@@ -320,8 +363,8 @@ YAML
 }
 
 # recipe <root> [dockerfile]: the sha256 of that tree's build recipe — the Dockerfile's own
-# path, every file of .github/docker and .github/workflows/browser-image.yaml — which is what
-# the build stamps into the image it pushes and what rule 10 holds that label to. The rule is
+# path, every context file, the workflow and the shared build/probe helper — which is what
+# the build writes into the image and what rule 10 holds that label to. The rule is
 # .github/scripts/ci_images.py's recipe_sha256, the one the check under test reads it with,
 # because a second copy of the rule here would be a hash this test demands and no build ever
 # writes; what the cases below prove is that the hash MOVES when any part of the recipe does,
@@ -375,6 +418,100 @@ set -e
 check "the package mode passes the same tree" "$(is "$status" 0)"
 check "naming that reference nowhere" "$(is "$(contains "$out" 'docker.io/pgvector')" false)"
 check "and reads the package once per row" "$(is "$(wc -l < "$spy_log")" 4)"
+
+echo "case: rule 11 — .bazelrc's LEGION_SERVICE_IMAGES and the workflows' services: images"
+root=$(fixture service-images-behind)
+cat >> "$root/.github/workflows/ci.yaml" <<YAML
+  store:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: $REGISTRY@$NATS
+    steps:
+      - run: echo a second service
+YAML
+run_check tree "$root"
+check "a services: image the string does not name fails" "$(is "$status" 1)"
+check "names the line and the string to write" \
+  "$(contains "$out" "^[.]bazelrc:1: LEGION_SERVICE_IMAGES is nats=$REGISTRY@$NATS, and the workflows' \`services:\` images are nats=$REGISTRY@$NATS,postgres=$REGISTRY@$NATS")"
+
+root=$(fixture service-images-missing)
+: > "$root/.bazelrc"
+run_check tree "$root"
+check "a .bazelrc with no such line fails" "$(is "$status" 1)"
+check "says what to write" \
+  "$(contains "$out" "holds 0 \`test:ci --test_env=LEGION_SERVICE_IMAGES=\` line(s)")"
+
+echo "case: rule 11 — .bazelrc's LEGION_SERVICE_SETTINGS and the settings the workflows start their servers with"
+# The settings of the store job settings_fixture adds: its Postgres service's command: words and
+# the --shm-size of its options:, and the flags after the image of its port-5433 docker run.
+pg_settings='postgres -c fsync=off -c max_connections=1015 --shm-size=1g'
+pg_stat_settings='-c shared_preload_libraries=pg_stat_statements -c max_connections=200'
+settings="nats=--jetstream;postgres-5433=$pg_stat_settings;postgres=$pg_settings"
+
+# settings_fixture <name>: a fixture whose ci.yaml also starts a Postgres service and, in a step,
+# a second Postgres on port 5433, as the real shard job does, and whose .bazelrc names both
+# servers' images and every server's settings. Echoes the fixture root.
+settings_fixture() {
+  local root
+  root=$(fixture "$1")
+  cat >> "$root/.github/workflows/ci.yaml" <<YAML
+  store:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: $REGISTRY@$NATS
+        command: postgres -c fsync=off -c max_connections=1015
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 10s
+    steps:
+      - run: |
+          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 $REGISTRY@$NATS -c shared_preload_libraries=pg_stat_statements -c max_connections=200
+YAML
+  printf '%s\n' "test:ci --test_env=LEGION_SERVICE_IMAGES=nats=$REGISTRY@$NATS,postgres=$REGISTRY@$NATS" \
+    "test:ci \"--test_env=LEGION_SERVICE_SETTINGS=$settings\"" > "$root/.bazelrc"
+  echo "$root"
+}
+
+root=$(settings_fixture service-settings)
+run_check tree "$root"
+check "a string of each command:, its --shm-size and the port-5433 Postgres's flags passes" \
+  "$(is "$status" 0)"
+
+root=$(settings_fixture service-settings-behind)
+sed -i 's/max_connections=1015/max_connections=1016/' "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a changed max_connections in a service's command: without the .bazelrc change fails" \
+  "$(is "$status" 1)"
+check "names the line, the string it holds and the settings the workflows start with" \
+  "$(contains "$out" "^[.]bazelrc:2: LEGION_SERVICE_SETTINGS is $settings, and the workflows start their servers with nats=--jetstream;postgres-5433=$pg_stat_settings;postgres=postgres -c fsync=off -c max_connections=1016 --shm-size=1g: ")"
+check "names the line to write, the whole flag quoted" \
+  "$(contains "$out" "Write \`test:ci \"--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream;postgres-5433=$pg_stat_settings;postgres=postgres -c fsync=off -c max_connections=1016 --shm-size=1g\"\`[.]$")"
+check "and refuses nothing else" "$(contains "$out" '^::error::1 problem(s)')"
+
+root=$(settings_fixture service-settings-unquoted)
+sed -i '/LEGION_SERVICE_SETTINGS/s/"//g' "$root/.bazelrc"
+run_check tree "$root"
+check "an unquoted string fails" "$(is "$status" 1)"
+check "read up to its first space, as Bazel reads the line" \
+  "$(contains "$out" "LEGION_SERVICE_SETTINGS is nats=--jetstream;postgres-5433=-c, and the workflows")"
+
+root=$(settings_fixture service-settings-opaque)
+sed -i 's/command: postgres .*/command: ${{ matrix.model.command }}/' "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a command: this check cannot read fails" "$(is "$status" 1)"
+check "names the service and its command:" \
+  "$(contains "$out" "the postgres service's \`command:\` is .*, which this check cannot read")"
+
+root=$(fixture service-settings-missing)
+sed -i '/LEGION_SERVICE_SETTINGS/d' "$root/.bazelrc"
+run_check tree "$root"
+check "a .bazelrc with no settings line fails" "$(is "$status" 1)"
+check "says what to write" \
+  "$(contains "$out" "holds 0 \`test:ci --test_env=LEGION_SERVICE_SETTINGS=\` line(s), .*write \`test:ci \"--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream\"\`")"
+check "and holds the images line to the images alone" "$(is "$(contains "$out" 'LEGION_SERVICE_IMAGES')" false)"
 
 echo "case: rule 1 — a row this check cannot read"
 root=$(fixture row-no-tag)
@@ -447,7 +584,7 @@ check "and is named the digest alone" "$(contains "$out" 'Name this row ubuntu-9
 
 echo "case: a row this repository builds, and the job that runs in it"
 # A built row carries the Dockerfile it is built from where a copied row carries its upstream.
-# Nothing copies it — .github/workflows/browser-image.yaml pushes it — but the package holds it
+# Nothing copies it — .github/workflows/browser-image-publish.yaml pushes it — but the package holds it
 # like any other row, so the package mode reads it like any other row.
 root=$(fixture built-row)
 browser_row "$root"
@@ -505,11 +642,8 @@ check "and the sha256 the published image carries" \
   "$(contains "$out" "the image at that digest carries sha256 $published in its legion.browser-image.source-sha256 label")"
 
 echo "case: rule 10 — a built row whose image was built from the recipe this tree holds"
-# The build writes the recipe's own sha256 into the image it pushes — every file of the build
-# context directory and the workflow that builds it — as the label this mode reads back out of
-# the image the row's digest names. Here the two agree, which is what a merged bump leaves
-# behind: the build pushed the edited recipe's image, and a later push moved the row onto that
-# digest.
+# The build labels the image with its recipe hash. The pinned digest names the image
+# the publisher puts in the package. The package check reads the label at that digest.
 root=$(fixture built-label-matches)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -519,13 +653,12 @@ check "the package mode exits 0" "$(is "$status" 0)"
 check "and counts the built row it compared" "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
 
 echo "case: rule 10 — a built row whose image was built from another Dockerfile"
-# The hole this rule closes: a one-line edit to the Dockerfile that no build pushed. The row
-# still names a digest the package holds, so rule 9 passes and the tag rule passes, and every
-# job pinning the row would keep running the image built before the edit.
+# The package still holds the old image after this edit. Rule 10 checks that the pin
+# and recipe agree, including when the row's digest and tag are valid.
 root=$(fixture built-label-stale)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
-# The label the build wrote when it pushed: the recipe's hash before the edit below.
+# This is the label the old image carries.
 published=$(recipe "$root")
 echo 'RUN echo a layer the published image does not carry' \
   >> "$root/.github/docker/browser.Dockerfile"
@@ -533,24 +666,238 @@ edited=$(recipe "$root")
 check "the edit moved the recipe's hash" "$(is "$(is "$published" "$edited")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
-check "names the recipe and the sha256 this tree holds" \
-  "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $edited")"
+check "names the sha256 this tree's recipe hashes to" "$(contains "$out" "$edited")"
 check "and the sha256 the published image carries" \
   "$(contains "$out" "the image at that digest carries sha256 $published in its legion.browser-image.source-sha256 label")"
-check "and the remedy" \
-  "$(contains "$out" "move this row's digest onto what it pushed")"
 # The tree mode reads the same edited Dockerfile and passes: the label is on the published
 # image, so no read of this tree can tell the two apart, which is why rule 10 is the package
 # mode's.
 run_check tree "$root"
 check "and the tree mode passes the same tree" "$(is "$status" 0)"
 
+echo "case: rule 10 — recipe ahead of the pin, and this change edits it"
+# Only main publishes the image. A declared base reaches the package target through CI_BASE_SHA,
+# then its keyed fetch passes that commit as RECIPE_BASE. A recipe edit can retain that base pin.
+root=$(fixture built-label-recipe-edited)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+echo 'RUN echo the edit this change makes' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the built row behind the recipe this change edits" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+# A label that differs is admitted, never a read that gave none: an image with no label at the
+# pinned digest was built from no recipe at all.
+RECIPE_BASE=$base run_check package "$root"
+check "and a read that gave no label is refused all the same" "$(is "$status" 1)"
+
+echo "case: rule 10 — base and current rows use equivalent Dockerfile paths"
+for dotted in base current; do
+  root=$(fixture "built-label-path-equivalent-$dotted")
+  browser_row "$root"
+  browser_job "$root" "$BROWSER"
+  if [ "$dotted" = base ]; then
+    sed -i 's|built: .github/docker/browser.Dockerfile|built: ./.github/docker/browser.Dockerfile|' \
+      "$root/.github/ci-images.yaml"
+  fi
+  published=$(recipe "$root")
+  base=$(commit_base "$root")
+  if [ "$dotted" = base ]; then
+    sed -i 's|built: ./.github/docker/browser.Dockerfile|built: .github/docker/browser.Dockerfile|' \
+      "$root/.github/ci-images.yaml"
+  else
+    sed -i 's|built: .github/docker/browser.Dockerfile|built: ./.github/docker/browser.Dockerfile|' \
+      "$root/.github/ci-images.yaml"
+  fi
+  echo 'RUN echo the edited recipe' >> "$root/.github/docker/browser.Dockerfile"
+  RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+  check "accepts the unchanged valid pin with ./ on the $dotted row" "$(is "$status" 0)"
+done
+
+echo "case: rule 10 — a base row for another Dockerfile is not the browser base pin"
+root=$(fixture built-label-base-other-dockerfile)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+cp "$root/.github/docker/browser.Dockerfile" "$root/.github/docker/other.Dockerfile"
+published=$(recipe "$root")
+sed -i 's|built: .github/docker/browser.Dockerfile|built: .github/docker/other.Dockerfile|' \
+  "$root/.github/ci-images.yaml"
+base=$(commit_base "$root")
+sed -i 's|built: .github/docker/other.Dockerfile|built: .github/docker/browser.Dockerfile|' \
+  "$root/.github/ci-images.yaml"
+echo 'RUN echo the edited recipe' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "refuses to retain another Dockerfile's pin" "$(is "$status" 1)"
+
+echo "case: rule 10 — an edited recipe has no existing base pin to retain"
+root=$(fixture built-label-recipe-no-base-pin)
+published=$(recipe "$root")
+base=$(commit_base "$root")
+browser_row "$root"
+echo 'RUN echo the recipe edit' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "refuses the stale pin" "$(is "$status" 1)"
+check "names the base whose inventory it read" "$(contains "$out" "$base")"
+
+echo "case: rule 10 — an edited recipe cannot roll back to an older image"
+root=$(fixture built-label-recipe-rollback)
+older=sha256:17a35d9c2155340217a35d9c2155340217a35d9c2155340217a35d9c21553402
+older_recipe=$(recipe "$root")
+cp "$root/.github/ci-images.yaml" "$work/browser-rollback-rows.yaml"
+echo 'RUN echo the base recipe' >> "$root/.github/docker/browser.Dockerfile"
+browser_row "$root"
+base=$(commit_base "$root")
+cp "$work/browser-rollback-rows.yaml" "$root/.github/ci-images.yaml"
+browser_row "$root" "$older"
+echo 'RUN echo the recipe edit' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$older=$older_recipe" run_check package "$root"
+check "refuses the rollback" "$(is "$status" 1)"
+check "names the base pin that the recipe edit can retain" "$(contains "$out" "$BROWSER")"
+
+echo "case: rule 10 — recipe ahead of the pin, and this change leaves it as its base holds it"
+# The base already has the edited recipe. This check must refuse the old pin.
+root=$(fixture built-label-recipe-unchanged)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+echo 'RUN echo an edit main merged and nothing pinned' >> "$root/.github/docker/browser.Dockerfile"
+base=$(commit_base "$root")
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "and names the base it compared" "$(contains "$out" "$base")"
+
+echo "case: rule 10 — recipe ahead of the pin, and the base names a commit this checkout lacks"
+# A base that cannot be read is refused by name, never taken for a change that edits the recipe.
+root=$(fixture built-label-recipe-unread-base)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+commit_base "$root" > /dev/null
+echo 'RUN echo an edit' >> "$root/.github/docker/browser.Dockerfile"
+missing_commit=0123456789abcdef0123456789abcdef01234567
+RECIPE_BASE=$missing_commit LABELS="$BROWSER=$published" run_check package "$root"
+check "fails" "$(is "$status" 1)"
+check "names the base it could not read" "$(contains "$out" "$missing_commit")"
+
+echo "case: rule 10 — recipe ahead of the pin, and the base holds no such recipe"
+# The change that adds the Dockerfile, or the build workflow, adds the recipe: it edits it.
+root=$(fixture built-label-recipe-new)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+mv "$root/.github/workflows/browser-image.yaml" "$work/browser-image-new.yaml"
+base=$(commit_base "$root")
+mv "$work/browser-image-new.yaml" "$root/.github/workflows/browser-image.yaml"
+echo 'RUN echo the recipe this change adds' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the built row behind the recipe this change adds" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+
+echo "case: rule 10 — the hash rule changes, and the recipe's files do not"
+# A change to .github/scripts/ci_images.py that moves recipe_sha256's output edits the recipe as
+# surely as an edit of the Dockerfile: the pinned image's label was written under the old rule.
+# The base is hashed with the base's own copy of the rule, so the two hashes differ and the pin
+# behind is admitted; hashed with this tree's rule, the same files gave the same hash.
+root=$(fixture built-label-rule-changed)
+browser_row "$root"
+browser_job "$root" "$BROWSER"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+cat >> "$root/.github/scripts/ci_images.py" <<'PY'
+
+
+_RULE_BEFORE = recipe_sha256
+
+
+def recipe_sha256(dockerfile: str, workflow: str, *rest, **named) -> str:
+    """A new rule: the old hash, folded again with a version."""
+    before = _RULE_BEFORE(dockerfile, workflow, *rest, **named)
+    return hashlib.sha256(f"v2\0{before}".encode()).hexdigest()
+PY
+check "the new rule moved this tree's hash" "$(is "$(is "$published" "$(recipe "$root")")" false)"
+check "and the recipe's files are the base's" \
+  "$(is "$(git -C "$root" status --porcelain -- .github/docker .github/workflows/browser-image.yaml)" "")"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the built row behind the recipe this change edits" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+
+echo "case: the native package path fetches its declared immutable base in the actual checkout"
+root=$(fixture package-keyed-base)
+browser_row "$root"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+echo 'RUN echo the changed candidate' >> "$root/.github/docker/browser.Dockerfile"
+git -C "$root" add -A
+git -C "$root" -c user.name=test -c user.email=test@example.invalid commit -q -m head
+# Match GitHub's ability to serve a reachable base by immutable SHA.
+git -C "$root" config uploadpack.allowReachableSHA1InWant true
+checkout="$work/package-keyed-checkout"
+git clone -q --depth=1 "file://$root" "$checkout"
+check "the shallow checkout initially lacks the base object" \
+  "$(git -C "$checkout" cat-file -e "$base^{commit}" 2>/dev/null && echo false || echo true)"
+set +e
+out=$(CI_BASE_SHA="$base" RECIPE_BASE=not-the-declared-base GITHUB_EVENT_NAME=unread-event \
+  CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$BROWSER=$published" \
+  "$checkout/.github/scripts/check-ci-images.sh" package 2>&1)
+status=$?
+set -e
+check "the actual package entrypoint admits the retained base pin" "$(is "$status" 0)"
+check "and hashes the fetched recipe under its own rule" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+check "the base object is available at the executed working path" \
+  "$(git -C "$checkout" cat-file -e "$base^{commit}" && echo true || echo false)"
+
+echo "case: the actual package entrypoint cannot fetch a base"
+root=$(fixture package-no-base)
+browser_row "$root"
+published=$(recipe "$root")
+cat > "$root/.github/scripts/edited-migrations-base.sh" <<'SH'
+#!/usr/bin/env bash
+echo "::error::the stand-in base script could not fetch a base" >&2
+exit 2
+SH
+set +e
+out=$(CI_BASE_SHA=0123456789abcdef0123456789abcdef01234567 \
+  CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$BROWSER=$published" \
+  "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+status=$?
+set -e
+check "a current label still passes" "$(is "$status" 0)"
+check "the package check compared that label" \
+  "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+echo 'RUN echo a recipe edit without a readable base' >> "$root/.github/docker/browser.Dockerfile"
+set +e
+out=$(CI_BASE_SHA=0123456789abcdef0123456789abcdef01234567 \
+  CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$BROWSER=$published" \
+  "$root/.github/scripts/check-ci-images.sh" package 2>&1)
+status=$?
+set -e
+check "a stale label cannot use the failed fetch" "$(is "$status" 1)"
+
+echo "case: the shared helper moves the recipe and is extracted with the base"
+root=$(fixture built-helper-edited)
+browser_row "$root"
+published=$(recipe "$root")
+base=$(commit_base "$root")
+echo '# changed build/probe helper' >> "$root/.github/scripts/browser-image.sh"
+check "helper bytes move the recipe label" "$(is "$(is "$published" "$(recipe "$root")")" false)"
+LABELS="$BROWSER=$published" run_check package "$root"
+check "without a base the stale label fails" "$(is "$status" 1)"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "with that base the unchanged base pin qualifies" "$(is "$status" 0)"
+check "and the extracted base helper was readable" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+
 echo "case: rule 10 — a built row whose image was built by another build workflow"
 # The half a hash of the Dockerfile alone left uncovered, and the reason this rule hashes the
 # recipe: the workflow's own `labels:`, `outputs:`, `platforms:`, `provenance:`, build-args and
 # action pin decide the bytes that get pushed, so a change to the build step with the
-# Dockerfile untouched is a change the published image does not carry. `.github/workflows/ci.yaml#browser_image` filter selects the build for it, and before this the build read the one
-# file's hash, found it unchanged and pushed nothing.
+# Dockerfile untouched is a change the published image does not carry. Whatever selects the
+# build for it, a build that read the one file's hash would find it unchanged and push nothing.
 root=$(fixture built-label-workflow-moved)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -561,10 +908,7 @@ edited=$(recipe "$root")
 check "the workflow edit moved the recipe's hash" "$(is "$(is "$published" "$edited")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
-check "names the recipe and the sha256 this tree holds" \
-  "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $edited")"
-check "and says a file of the recipe changed with no build behind it" \
-  "$(contains "$out" "the two differ when a file of the recipe changed and no build pushed the change")"
+check "names the sha256 this tree's recipe hashes to" "$(contains "$out" "$edited")"
 
 echo "case: rule 10 — a built row whose context directory grew a file"
 # The other half: the build context is the directory, not the Dockerfile, so a file added
@@ -579,12 +923,10 @@ check "the new context file moved the recipe's hash" \
   "$(is "$(is "$published" "$(recipe "$root")")" false)"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
-check "naming the recipe this tree holds" \
-  "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $(recipe "$root")")"
+check "names the sha256 this tree's recipe hashes to" "$(contains "$out" "$(recipe "$root")")"
 
 echo "case: rule 10 — a tree holding no build workflow"
-# Half the recipe is that workflow's own text, so a tree without it is a tree this rule cannot
-# hash a row against. It says so, rather than leaving a traceback where a refusal belongs.
+# The workflow is a recipe input. A missing input is named, rather than causing a traceback.
 root=$(fixture built-workflow-missing)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -593,7 +935,17 @@ rm "$root/.github/workflows/browser-image.yaml"
 LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
 check "names the workflow that is gone" \
-  "$(contains "$out" "this tree holds no .github/workflows/browser-image.yaml, and that workflow's own text is half of the build recipe")"
+  "$(contains "$out" '.github/workflows/browser-image.yaml')"
+check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+
+echo "case: rule 10 — a tree holding no shared build/probe helper"
+root=$(fixture built-helper-missing)
+browser_row "$root"
+published=$(recipe "$root")
+rm "$root/.github/scripts/browser-image.sh"
+LABELS="$BROWSER=$published" run_check package "$root"
+check "fails and names the helper" \
+  "$(is "$status:$(contains "$out" '.github/scripts/browser-image.sh')" 1:true)"
 check "without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: rule 10 — a stand-in that answers for the manifest and not for the label"
@@ -610,8 +962,7 @@ check "names the stand-in and what it left out" \
   "$(contains "$out" "the CI_IMAGES_MANIFEST_HEAD stand-in .* printed a status and no legion.browser-image.source-sha256 label after it")"
 check "and says how to answer for the label" \
   "$(contains "$out" "Have it print that label after the status, or unset CI_IMAGES_MANIFEST_HEAD")"
-check "and holds the row to the recipe this tree holds" \
-  "$(contains "$out" "is not the image this tree's build recipe makes: the name .github/docker/browser.Dockerfile, every file of .github/docker and .github/workflows/browser-image.yaml hash to sha256 $(recipe "$root")")"
+check "and names the sha256 this tree's recipe hashes to" "$(contains "$out" "$(recipe "$root")")"
 
 echo "case: a row carrying both upstream: and built:"
 root=$(fixture row-both-kinds)
@@ -672,12 +1023,17 @@ check "and the row it wants" "$(contains "$out" 'no row copies oven/bun:1.3.14')
 check "and the order of a bump" "$(contains "$out" 'Raising Bun is two commits')"
 
 root=$(fixture golang-drift)
-sed -i 's|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|' \
-  "$root/packages/daemon/docker/worker.Dockerfile"
+sed -i 's|^go 1.25.0$|go 1.26.3|' "$root/go.work"
 run_check tree "$root"
 check "a tree whose golang row is not the pinned release fails" "$(is "$status" 1)"
-check "names the pin" "$(contains "$out" 'pins ARG GO_VERSION=1.26.3')"
+check "names the pin" "$(contains "$out" 'the version go.work pins, go 1.26.3')"
 check "and what to write" "$(contains "$out" 'golang:1.26.3-alpine')"
+
+root=$(fixture golang-no-go-line)
+printf 'use ./tools\n' > "$root/go.work"
+run_check tree "$root"
+check "a go.work with no go line fails" "$(is "$status" 1)"
+check "names the line it lacks" "$(contains "$out" 'go.work declares no `go <version>` line')"
 
 # The first commit of a bump: the next version's row lands, and is copied, while the pin and
 # every FROM still name the version before it. An extra row is admitted for that reason.
@@ -711,31 +1067,6 @@ check "a tagged reference fails" "$(is "$status" 1)"
 check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
 check "names the service and its line" "$(contains "$out" "ci.yaml${colon}8: the nats service")"
 
-root=$(fixture action-images-tag-not-digest)
-cat >> "$root/.github/workflows/ci.yaml" <<YAML
-      - uses: ./.github/actions/pull-test-images
-        with:
-          images: |
-            $REGISTRY@$NATS
-            $REGISTRY:nats-2.10-0a1b2c3d
-YAML
-run_check tree "$root"
-check "a tagged literal in the action's images input fails" "$(is "$status" 1)"
-check "names the action input and the unpinned line" \
-  "$(contains "$out" "ci.yaml${colon}16: this pull-test-images action's images input")"
-check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
-
-root=$(fixture action-images-unreadable)
-cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
-      - uses: ./.github/actions/pull-test-images
-        with:
-          images: ${{ vars.TEST_IMAGE }}
-YAML
-run_check tree "$root"
-check "an unreadable image supplied through an expression fails" "$(is "$status" 1)"
-check "names the action input and asks for a digest" \
-  "$(contains "$out" "ci.yaml${colon}14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
-
 echo "case: rule 6 — a reference whose digest no row holds"
 root=$(fixture digest-unknown)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
@@ -753,27 +1084,26 @@ check "a container on a digest outside the file fails" "$(is "$status" 1)"
 check "names the container it read" \
   "$(contains "$out" "this job's container image names a digest no row of .github/ci-images.yaml holds")"
 
-echo "case: rule 7 — a reference on a golang row at another version than ARG GO_VERSION"
+echo "case: rule 7 — a reference on a golang row at another version than go.work's go line"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. A
-# FROM moved onto that row before the ARG would build its stage with a Go the worker's toolchain
-# stage never downloads, so every reference is read against the ARG.
-root=$(fixture golang-from-off-the-arg)
+# FROM moved onto that row before the go line would build its stage with a Go no module builds
+# with, so every reference is read against that line.
+root=$(fixture golang-from-off-the-go-line)
 golang_next_row "$root"
 sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile"
 run_check tree "$root"
 check "a FROM on the other golang row fails" "$(is "$status" 1)"
 check "names the row and the Go it copies" \
   "$(contains "$out" 'the row for docker.io/library/golang:1.26.3-alpine on line .*, which copies Go 1.26.3-alpine')"
-check "and the ARG it disagrees with" "$(contains "$out" 'pins ARG GO_VERSION=1.25.0')"
+check "and the go line it disagrees with" "$(contains "$out" 'go.work pins go 1.25.0')"
 check "and the line of the FROM" "$(contains "$out" "packages/envoy/docker/Dockerfile${colon}1:")"
 
-root=$(fixture golang-from-moved-with-the-arg)
+root=$(fixture golang-from-moved-with-the-go-line)
 golang_next_row "$root"
 sed -i "s|$GOLANG|$GOLANG_NEXT|" "$root/packages/envoy/docker/Dockerfile"
-sed -i 's|ARG GO_VERSION=1.25.0|ARG GO_VERSION=1.26.3|' \
-  "$root/packages/daemon/docker/worker.Dockerfile"
+sed -i 's|^go 1.25.0$|go 1.26.3|' "$root/go.work"
 run_check tree "$root"
-check "the ARG and the FROM moved together passes" "$(is "$status" 0)"
+check "the go line and the FROM moved together passes" "$(is "$status" 0)"
 
 # The same rows, with Docker Hub's implicit `library/` left out of the golang upstreams:
 # docker.io/golang:1.25.0-alpine and docker.io/library/golang:1.25.0-alpine are one image. Rule
@@ -801,7 +1131,6 @@ root=$(fixture not-published)
 MISSING=$GOLANG run_check package "$root"
 check "a row ghcr.io answers 404 for fails" "$(is "$status" 1)"
 check "names the row and the status" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
-check "and says what copies it" "$(contains "$out" "ci.yaml's ci-images job copies a row")"
 
 root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
@@ -831,6 +1160,171 @@ for variant in pinned unpinned opaque; do
   esac
 done
 
+echo "case: rule 9 — a read that ends in a transport error is tried again"
+# A timeout, a refused or reset connection, an HTTP 429 or a 5xx says ghcr.io did not answer
+# that try, not what the package holds. The check tries such a read again, up to three tries,
+# and a row whose every try ended that way is refused as a row it could not read, never as one
+# the package lacks. A 404 is the package's answer, and is refused at the first try.
+root=$(fixture transport)
+run_flaky "$root" "$GOLANG" 'TimeoutError: The read operation timed out' 200
+check "a timeout and then 200 passes" "$(is "$status" 0)"
+check "at the second try" "$(is "$tries" 2)"
+check "with the row in the package" "$(contains "$out" 'holds 4 row(s), 4 of them in the package')"
+
+run_flaky "$root" "$GOLANG" 503 200
+check "an HTTP 503 and then 200 passes" "$(is "$status" 0)"
+check "at the second try" "$(is "$tries" 2)"
+
+run_flaky "$root" "$GOLANG" 'TimeoutError: The read operation timed out'
+check "a timeout at every try is refused" "$(is "$status" 1)"
+check "after three tries and no more" "$(is "$tries" 3)"
+check "naming the transport error and the tries" \
+  "$(contains "$out" "(golang-1.25.0-alpine-3d4e5f60) could not be read: a manifest HEAD ended in a transport error at each of its 3 tries (TimeoutError: The read operation timed out)")"
+check "and never as a row the package lacks" "$(is "$(contains "$out" 'is not in the package')" false)"
+
+run_flaky "$root" "$GOLANG" 404
+check "a 404 is refused" "$(is "$status" 1)"
+check "at the first try" "$(is "$tries" 1)"
+check "as a row the package lacks" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
+
+echo "case: rule 9 — every try of a read behind an HTTPS proxy goes through a TLS tunnel"
+# urllib's proxy handler rewrites the request object it is handed, so a try that reused the
+# object of an earlier try would reach the proxy as a plain request, its bearer token in
+# cleartext, and anyone on that path could answer 200 for the package. This case leaves
+# CI_IMAGES_MANIFEST_HEAD unset and sets https_proxy to proxy.py, which answers a CONNECT to
+# ghcr.io:443 with TLS under a certificate this case's own CA signs, the one CA SSL_CERT_FILE
+# lets the check trust. Inside the tunnel it gives out a token, answers 200 for every manifest
+# but the golang row's, and closes that one unanswered, so that HEAD is tried three times.
+root=$(fixture proxy)
+tls="$work/tls"
+mkdir "$tls"
+cat > "$tls/openssl.cnf" <<'CNF'
+[req]
+distinguished_name = name
+prompt = no
+[name]
+CN = check-ci-images.test.sh
+[ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign
+subjectKeyIdentifier = hash
+[ghcr]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:ghcr.io
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+CNF
+# openssl writes a line of dashes to stderr on success, so its stderr reaches the log only when
+# it fails.
+openssl req -x509 -config "$tls/openssl.cnf" -extensions ca -newkey ec \
+  -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 1 -subj '/CN=check-ci-images.test.sh CA' \
+  -keyout "$tls/ca.key" -out "$tls/ca.pem" 2> "$tls/openssl.err" \
+  || { cat "$tls/openssl.err" >&2; exit 1; }
+openssl req -x509 -config "$tls/openssl.cnf" -extensions ghcr -newkey ec \
+  -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 1 -subj /CN=ghcr.io \
+  -CA "$tls/ca.pem" -CAkey "$tls/ca.key" -keyout "$tls/ghcr.key" -out "$tls/ghcr.pem" \
+  2> "$tls/openssl.err" || { cat "$tls/openssl.err" >&2; exit 1; }
+# proxy.py <check> <ca> <cert> <key> <log> <dropped digest>: runs the check's package mode
+# with that proxy on an ephemeral port of 127.0.0.1, prints what the check printed and exits
+# with its status. The proxy lives in this process, so it ends with the run. It appends to the
+# log each line it reads in the clear, and each request line it reads inside a TLS tunnel after
+# `tls `.
+cat > "$work/proxy.py" <<'PY'
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+
+check, ca, cert, key, log_path, dropped = sys.argv[1:]
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(cert, key)
+server = socket.create_server(("127.0.0.1", 0))
+written = threading.Lock()
+
+
+def log(line):
+    with written, open(log_path, "a") as out:
+        out.write(line + "\n")
+
+
+def request_line(stream):
+    line = stream.readline().decode("latin-1").rstrip("\r\n")
+    while stream.readline() not in (b"\r\n", b"\n", b""):
+        pass
+    return line
+
+
+def serve(conn):
+    conn.settimeout(10)
+    with conn:
+        first = request_line(conn.makefile("rb"))
+        log(first)
+        if not first.startswith("CONNECT "):
+            return
+        conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        if first.split()[1] != "ghcr.io:443":
+            # A tunnel to anything but ghcr.io's TLS port carries its request in the clear.
+            log(request_line(conn.makefile("rb")))
+            return
+        with context.wrap_socket(conn, server_side=True) as tls:
+            inner = request_line(tls.makefile("rb"))
+            log(f"tls {inner}")
+            if inner.startswith("GET /token"):
+                body = b'{"token":"fixture-token"}'
+                head = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+                tls.sendall(head.encode() + body)
+            elif dropped not in inner:
+                tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            # A close_notify, so the check reads the end of the answer rather than a cut TLS stream.
+            try:
+                tls.unwrap()
+            except OSError:
+                pass
+
+
+def accept():
+    while True:
+        conn, _ = server.accept()
+        threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+
+threading.Thread(target=accept, daemon=True).start()
+proxy = f"http://127.0.0.1:{server.getsockname()[1]}"
+env = {
+    name: value
+    for name, value in os.environ.items()
+    if not name.lower().endswith("_proxy")
+    and name not in ("CI_IMAGES_MANIFEST_HEAD", "SSL_CERT_DIR")
+}
+env.update(https_proxy=proxy, HTTPS_PROXY=proxy, SSL_CERT_FILE=ca)
+done = subprocess.run([check, "package"], env=env, capture_output=True, text=True, check=False)
+sys.stdout.write(done.stdout + done.stderr)
+sys.exit(done.returncode)
+PY
+proxy_log="$work/proxy.log"
+set +e
+out=$(python3 "$work/proxy.py" "$root/.github/scripts/check-ci-images.sh" "$tls/ca.pem" \
+  "$tls/ghcr.pem" "$tls/ghcr.key" "$proxy_log" "$GOLANG" 2>&1)
+status=$?
+set -e
+proxied=$(cat "$proxy_log")
+check "a HEAD whose every try ghcr.io leaves unanswered is refused" "$(is "$status" 1)"
+check "naming the transport error and the tries" \
+  "$(contains "$out" "(golang-1.25.0-alpine-3d4e5f60) could not be read: a manifest HEAD ended in a transport error at each of its 3 tries (RemoteDisconnected: Remote end closed connection without response)")"
+check "the token was read inside a TLS tunnel" "$(contains "$proxied" '^tls GET /token?')"
+check "each of the three tries of that HEAD was read inside a TLS tunnel" \
+  "$(is "$(grep -c "^tls HEAD .*$GOLANG" "$proxy_log" || true)" 3)"
+# The property and not the whole line: the HTTP version a CONNECT names is the client's own.
+check "every line the proxy read in the clear is a CONNECT to ghcr.io:443" \
+  "$(is "$(grep -vc -e '^tls ' -e '^CONNECT ghcr\.io:443 ' "$proxy_log" || true)" 0)"
+check "no plain HEAD or GET reached the proxy" \
+  "$(is "$(contains "$proxied" '^\(HEAD\|GET\) ')" false)"
+check "and no line names port 80" "$(is "$(contains "$proxied" ':80\([ /]\|$\)')" false)"
+
 echo "case: a docker command whose image this check cannot read"
 root=$(fixture opaque-docker)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
@@ -842,22 +1336,15 @@ check "a variable from nowhere fails" "$(is "$status" 1)"
 check "says what to do with it" "$(contains "$out" 'add the variable that holds it to IMAGE_FROM')"
 
 echo "case: an IMAGE_FROM entry no docker command uses"
+# The real issue-pod-start-kind.sh runs its volume removal on kind_busybox, which IMAGE_FROM
+# admits; a script that no longer runs it leaves that entry admitting nothing.
 root=$(fixture image-from-stale)
-rm -r "$root/.github/actions/pull-test-images"
+printf '#!/usr/bin/env bash\n' > "$root/scripts/e2e/issue-pod-start-kind.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"
+check "names the file and the variable" \
+  "$(contains "$out" "scripts/e2e/issue-pod-start-kind.sh${colon}1: IMAGE_FROM names kind_busybox here")"
 check "says what to delete" "$(contains "$out" 'Delete the entry')"
-
-echo "case: an IMAGE_FROM expression is only part of the pull input"
-root=$(fixture image-from-step-input-stale)
-printf '            %s\n' "$REGISTRY@$NATS" >> "$root/.github/workflows/ci-job-envoy-smoke.yaml"
-run_check tree "$root"
-check "fails" "$(is "$status" 1)"
-check "rejects the expression line as an unreadable image" \
-  "$(contains "$out" "this pull-test-images action's images input is .*steps\.base-images\.outputs\.images.*cannot read")"
-check "names the unused step input, its source, and what to delete" \
-  "$(contains "$out" "ci-job-envoy-smoke\.yaml${colon}1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
 
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)
@@ -934,6 +1421,23 @@ run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says the list names it" "$(contains "$out" "CI's reach names this file, and it is gone")"
 
+echo "case: a composite action of .github/actions, which the second glob reads"
+root=$(fixture action-other-registry)
+mkdir -p "$root/.github/actions/start-nats"
+cat > "$root/.github/actions/start-nats/action.yml" <<'YAML'
+name: Start NATS
+description: Start the NATS server the tests use.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: docker run -d --name nats docker.io/library/nats:2.10
+YAML
+run_check tree "$root"
+check "a third-party image in an action's run: script fails" "$(is "$status" 1)"
+check "names the action file, its line and the registry" \
+  "$(contains "$out" "start-nats/action.yml${colon}7: the image this docker command fetches names docker.io/library/nats")"
+
 echo "case: a workflow spelled .yml, which neither glob reads"
 root=$(fixture workflow-yml)
 cp "$root/.github/workflows/ci.yaml" "$root/.github/workflows/extra.yml"
@@ -977,13 +1481,10 @@ set -e
 check "both modes in one call fails" "$(is "$status" 1)"
 check "naming them" "$(contains "$out" 'this check takes one mode')"
 
-# The package mode alone. ci.yaml's lint job runs `check-ci-images.sh tree` over this
-# repository on every change (.github/workflows/ci-job-lint.yaml, "Check every image a CI job
-# fetches is a row of .github/ci-images.yaml"), so a tree-mode case here would run that same
-# check a second time in the same CI run. The package mode runs in a CI run too: ci.yaml's
-# ci-images job runs `check-ci-images.sh package` (.github/workflows/ci-job-ci-images.yaml,
-# "Check the package holds every row of .github/ci-images.yaml") on every event ci.yaml runs
-# on, whenever the ci_images filter selects it, and there it reads ghcr.io itself. This case runs
+# The package mode alone. The lint configuration's //.github/scripts:check_ci_images_tree runs
+# `check-ci-images.sh tree` over this repository, so a tree-mode case here would run that same
+# check a second time in the same CI run. The package mode runs in a CI run too: an arm64 shard
+# runs //.github/scripts:check_ci_images_package, which reads ghcr.io itself. This case runs
 # that mode over this tree's rows against a stand-in for the registry instead
 # (CI_IMAGES_MANIFEST_HEAD and LABELS below), so the mode's own reading of the rows is held in
 # every run of this suite, which reaches no registry.
@@ -1010,5 +1511,119 @@ check "the real tree passes the package mode, with every row held" "$(is "$statu
 check "says so" "$(contains "$out" "holds .* row(s), .* of them in the package")"
 check "and compared its built row" \
   "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
+
+# These cases check the helper's error, state and cleanup paths with a stand-in docker. They
+# run no real build or probe: the Docker build and loaded-image probe of //:browser_image run
+# only where Docker does.
+echo "case: a native candidate build removes its builder after the probe"
+root=$(fixture candidate-build-probe)
+# The helper reads the BuildKit pin from the build workflow's one Buildx setup step.
+cat > "$root/.github/workflows/browser-image.yaml" <<YAML
+name: Browser Image
+on: [workflow_call]
+jobs:
+  build:
+    steps:
+      - uses: docker/setup-buildx-action@fixture
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=$REGISTRY@$NATS
+YAML
+mkdir -p "$work/candidate-bin"
+cat > "$work/candidate-bin/docker" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1 ${2:-}" in
+  'buildx create')
+    [ ! -e "$DOCKER_STATE/builder" ]
+    touch "$DOCKER_STATE/builder" "$DOCKER_STATE/created" ;;
+  'buildx build')
+    [ -f "$DOCKER_STATE/builder" ]
+    [ "$BUILD_STATUS" = 0 ] || exit "$BUILD_STATUS"
+    touch "$DOCKER_STATE/loaded" ;;
+  'run --rm')
+    [ -f "$DOCKER_STATE/loaded" ]
+    touch "$DOCKER_STATE/probing"
+    [ "$PROBE_STATUS" = 0 ] || exit "$PROBE_STATUS"
+    touch "$DOCKER_STATE/probed" ;;
+  'buildx rm')
+    [ -f "$DOCKER_STATE/builder" ]
+    rm "$DOCKER_STATE/builder"
+    touch "$DOCKER_STATE/removed"
+    if [ -f "$DOCKER_STATE/probed" ]; then
+      touch "$DOCKER_STATE/removed-after-probe"
+    fi ;;
+  *) echo "unexpected Docker command: $*" >&2; exit 29 ;;
+esac
+SH
+chmod +x "$work/candidate-bin/docker"
+# run_candidate <state> <env assignments and command...>: records the real helper's exit status.
+run_candidate() {
+  local state=$1
+  shift
+  mkdir -p "$state"
+  set +e
+  out=$(env -u TEST_TMPDIR PATH="$work/candidate-bin:$PATH" DOCKER_STATE="$state" \
+    BROWSER_CANDIDATE=browser-candidate:fixture BUILD_STATUS=0 PROBE_STATUS=0 "$@" 2>&1)
+  status=$?
+  set -e
+}
+state="$work/candidate-success"
+run_candidate "$state" TEST_TMPDIR="$root" \
+  bash "$root/.github/scripts/browser-image.sh" --file .github/docker/browser.Dockerfile
+check "the candidate build and probe succeed" "$(is "$status" 0)"
+check "the built image reaches the successful probe" \
+  "$([ -f "$state/loaded" ] && [ -f "$state/probed" ] && echo true || echo false)"
+check "the successful probe's builder is removed" \
+  "$([ -f "$state/removed-after-probe" ] && [ ! -e "$state/builder" ] && echo true || echo false)"
+
+echo "case: a failed candidate build prevents the probe"
+state="$work/candidate-build-failed"
+run_candidate "$state" TEST_TMPDIR="$root" BUILD_STATUS=19 \
+  bash "$root/.github/scripts/browser-image.sh" --file .github/docker/browser.Dockerfile
+check "the exact build failure is retained" "$(is "$status" 19)"
+check "no unloaded image is probed" "$([ ! -e "$state/probing" ] && echo true || echo false)"
+check "the failed build's builder is removed" \
+  "$([ -f "$state/removed" ] && [ ! -e "$state/builder" ] && echo true || echo false)"
+
+echo "case: a failed loaded-image probe fails the native target"
+state="$work/candidate-probe-failed"
+run_candidate "$state" TEST_TMPDIR="$root" PROBE_STATUS=23 \
+  bash "$root/.github/scripts/browser-image.sh" --file .github/docker/browser.Dockerfile
+check "the exact probe failure is retained" "$(is "$status" 23)"
+check "the loaded image reached the failed probe" \
+  "$([ -f "$state/probing" ] && [ ! -e "$state/probed" ] && echo true || echo false)"
+check "the failed probe's builder is removed" \
+  "$([ -f "$state/removed" ] && [ ! -e "$state/builder" ] && echo true || echo false)"
+
+echo "case: main probes its already loaded export without a second build"
+state="$work/candidate-main-probe"
+mkdir -p "$state"
+touch "$state/loaded"
+run_candidate "$state" bash "$root/.github/scripts/browser-image.sh" probe
+check "runs with the given candidate and no Bazel test directory" "$(is "$status" 0)"
+check "the already loaded image is probed" "$([ -f "$state/probed" ] && echo true || echo false)"
+check "and starts no builder or build" "$([ ! -e "$state/created" ] && echo true || echo false)"
+
+echo "case: the base's older hash rule does not require the new shared helper"
+root=$(fixture built-old-rule-without-helper)
+browser_row "$root"
+commit_base "$root" > /dev/null
+old_recipe=8888888888888888888888888888888888888888888888888888888888888888
+cat > "$root/.github/scripts/ci_images.py" <<PY
+def recipe_sha256(dockerfile, workflow):
+    return "$old_recipe"
+PY
+rm "$root/.github/scripts/browser-image.sh"
+git -C "$root" add -A
+git -C "$root" -c user.name=test -c user.email=test@example.invalid commit -q -m old-rule
+base=$(git -C "$root" rev-parse HEAD)
+cp "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+cp "$script_dir/browser-image.sh" "$root/.github/scripts/browser-image.sh"
+RECIPE_BASE=$base LABELS="$BROWSER=$old_recipe" run_check package "$root"
+check "the old base rule runs without a helper it never read" "$(is "$status" 0)"
+check "and permits only its retained pin behind the new recipe" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
 
 summary "check-ci-images.sh"

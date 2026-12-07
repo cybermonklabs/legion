@@ -56,7 +56,8 @@ The controller never takes an issue on its own, whatever slots are free: Legion 
 hands it, and the clear defects its own agents report. You can also ask the
 controller to hand an issue over for you, in a message or in Slack. An agent that finds a defect
 outside its own issue whose fix needs no choice of yours fixes it itself, in a separate pull
-request of its tree, from `main`, in whichever repository the defect is. The controller
+request of its tree, from the repository's default branch, in whichever repository the
+defect is. The controller
 files the defect labelled `legion` when the agent's token does not reach the repository, and it
 passes no defect on to a tree. When the problem needs a decision, a deploy
 window or work much larger than the agent's own, the agent asks you in a Dispatch ask whether to
@@ -119,20 +120,21 @@ and why. The pull request appears under the issue's external links, and its body
 ## Review the pull request
 
 You can read the pull request at any time. Legion's implementer writes its description from a fixed
-template, and the later phases fill in their own lines:
+template when it opens the pull request, and each role writes its own lines once, at its handoff:
 
 - **Outcome** and **Why**: what changes for a user, and the issue it answers.
-- **Proven by** and **Checks**: one line per check of the issue's Verification document, each the
-  line Dispatch printed when the result was recorded — the check, when it runs, the verdict, the
-  commit it ran at and the role that ran it.
+- **Proven by** and **Checks**: the check the change turns on, and one line naming
+  `dispatch results --issue <KEY>` at the head its role read. That command prints each check of the
+  issue's Verification document with its results: the verdict, the commit it ran at and the role
+  that ran it.
 - **Look at first** and **Not proven / risk**: written by Legion's reviewer, or by its implementer
   on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where
   one stands, a risk.
 - Each check that runs after the merge, recorded by the role your project's `production_check`
   names — the tester, unless the setting is `off`, where no production check opens — once your
-  deploy carries the change. Its line reads `not yet run` until then. On the production check's
-  last look, a requirement still unobserved is `pending`, which closes the production check as not
-  run, and one observed as not met is a `fail`.
+  deploy carries the change. `dispatch results` says it has no result until then. On the
+  production check's last look, a requirement still unobserved is `pending`, which closes the
+  production check as not run, and one observed as not met is a `fail`.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
@@ -185,7 +187,8 @@ and each requirement of its spec among it; the daemon refuses that acceptance wh
 beneath it is still being worked, so a parent is accepted after its children. After the merge the
 role your project's `production_check` names — the tester, unless the setting is `off` — checks
 the change in production and records what it saw as results of the issue's checks that run after
-the merge, with each result's line on the pull request, so look in both places.
+the merge. A look that passes or fails writes the pull request's one `Checks` line, naming
+`dispatch results --issue <KEY>` at the commit those results name, so that command shows what it saw.
 Each look that finds the deploy missing says when it wants to look again; besides that, only the
 check's bound and the retry of a look nobody reported bring it back. On its last look a requirement
 still unobserved is `pending`, which closes the check as not run and leaves the issue open; after

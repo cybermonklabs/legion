@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package store
 
 import (
@@ -15,12 +17,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The inputs of TestSessionTitlesBootScale, which only scripts/session-titles-scale.sh sets:
 //   - sessionTitlesScaleURLEnv names a Postgres server the test may create and drop databases on,
 //     one database for each run, and never a server that holds anything else of value. CI never
-//     sets it, so the test skips there. Its database path is ignored, as
+//     sets it, and this file builds only under the benchdb tag (go test -tags benchdb), so no CI
+//     target runs the test. Its database path is ignored, as
 //     DISPATCH_TEST_DATABASE_URL's is.
 //   - sessionTitlesScaleNewestEnv is production's newest event id on the day of the run, read
 //     through GET /api/v1/events/log. The floor of events each run loads is the larger of
@@ -136,7 +140,9 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 	if err != nil {
 		t.Fatalf("open %s: %v", name, err)
 	}
-	t.Cleanup(database.Pool.Close)
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of "+name+"'s pool to come back, so the pool closes", database.Pool.Close)
+	})
 
 	// 1. Every shipped migration up to the slice's last version but the four, in version order.
 	lastVersion := migrateSessionTitlesScaleFixture(t, database)

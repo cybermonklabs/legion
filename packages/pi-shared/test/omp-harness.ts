@@ -4,7 +4,7 @@
 // loaded, one interactive `omp` under a pseudo-terminal whose screen a test reads as an operator
 // sees it (`spawnInteractive`), and the Legion pane runner (`runLegionPane`) that puts those
 // together as one Legion pane against a stand-in daemon and listener. The profile format, the
-// flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin bump that
+// flags and the RPC stream are the Oh My Pi pin's (the omp row of .github/ci-tools.yaml), so a pin bump that
 // changes one is fixed here once.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -935,7 +935,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2190-2224` and `:3562-3572` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2354-2388` and `:3747-3757` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -944,7 +944,7 @@ export interface Refusal {
 /**
  * The Anthropic Messages stream of one refused turn: a `message_delta` whose `stop_reason` is
  * `refusal` and whose `stop_details` names the category
- * (`packages/ai/src/providers/anthropic.ts:3303-3311` at the pinned tag). The host reads it as an
+ * (`packages/ai/src/providers/anthropic.ts:3342-3350` at the pinned tag). The host reads it as an
  * assistant message with `stopReason: "error"`, `stopDetails.type: "refusal"` and an
  * `errorMessage` of `Refusal (<category>): <explanation>`, which is what
  * `classifyProviderTurn` (`@legion/pi-shared/provider-refusal`) calls a content filter. It
@@ -1164,7 +1164,7 @@ export function isRequestOf(agentFile: string): (request: Request) => boolean {
  *  resolves them: `binary` is what `runLegionPane` spawns, `nats` what `LegionPaneOptions.nats`
  *  takes. */
 export interface OmpNatsRun {
-  /** `LEGION_TEST_OMP`: the Oh My Pi binary of the repository's .omp-pin. */
+  /** `LEGION_TEST_OMP`: the Oh My Pi binary of the omp row of .github/ci-tools.yaml. */
   readonly binary: string;
   /** `LEGION_TEST_NATS_URL`: the NATS server the pane's Envoy extension connects to. */
   readonly nats: string;

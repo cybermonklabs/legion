@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "integration_test",
+    srcs = [
+        "bucket_replicas_test.go",
+        "delivery_test.go",
+        "e2e_test.go",
+        "main_test.go",
+        "mcpbridge_dedupe_test.go",
+        "parallel_rule_test.go",
+        "webhook_redelivery_sweep_test.go",
+        "webhook_redelivery_test.go",
+    ],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
+        "//packages/envoy/internal/dispatch/redeliver",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/mcpbridge",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
+        "//packages/envoy/testparallel",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

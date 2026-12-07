@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The `legion-worker` and `legion-retro` skills replace the pull request body's line per check
+  with one `Checks` line: `dispatch results --issue <KEY>` at the head, read by the role that
+  wrote it at its handoff. Each role writes its own lines of the body once, at its handoff, and
+  not after each result. Thread replies still go out at once, and only the body's `Threads` list
+  waits for the handoff.
+
+  The tester-proof skill scenario scores that line. A run passes its body rule when the tester's
+  last body write names `dispatch results` for the run's own issue, a commit of the run's own and
+  `read by tester`. The implementer's line, a line that names another issue, and lines per check
+  alone fail it. A line that names another run's head is still a rig error.
+time: 2026-12-05T22:42:32Z
+custom:
+  Issue: INFRA-7988

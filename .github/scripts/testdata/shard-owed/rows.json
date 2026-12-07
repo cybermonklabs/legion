@@ -1,0 +1,18 @@
+{
+  "selection": [
+    "[\"chromium\",\"first.spec.ts\",\"row A\"]",
+    "[\"chromium\",\"second.spec.ts\",\"row B\"]",
+    "[\"chromium\",\"third.spec.ts\",\"row C\"]",
+    "[\"chromium\",\"fourth.spec.ts\",\"row D\"]",
+    "[\"chromium\",\"fifth.spec.ts\",\"row E\"]",
+    "[\"chromium\",\"last.spec.ts\",\"row F\"]"
+  ],
+  "ran": {
+    "1": ["[\"chromium\",\"first.spec.ts\",\"row A\"]"],
+    "2": ["[\"chromium\",\"second.spec.ts\",\"row B\"]"],
+    "3": ["[\"chromium\",\"third.spec.ts\",\"row C\"]"],
+    "4": ["[\"chromium\",\"fourth.spec.ts\",\"row D\"]"],
+    "5": ["[\"chromium\",\"fifth.spec.ts\",\"row E\"]"],
+    "6": ["[\"chromium\",\"last.spec.ts\",\"row F\"]"]
+  }
+}

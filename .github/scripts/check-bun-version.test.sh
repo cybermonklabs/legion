@@ -9,12 +9,11 @@
 # root from its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture
 # root, and imports the module from the .github/scripts under it.
 #
-# No case runs the gate over this repository's own tree: ci.yaml's lint job does
-# (.github/workflows/ci-job-lint.yaml, "Check every Bun install reads .bun-version"), on every
-# change, so a case here would only run that same check a second time in the same CI run.
+# No case runs the gate over this repository's own tree: the lint configuration's
+# //.github/scripts:check_bun_version does, so a case here would only run that same check a second
+# time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-bun-version.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Every fixture is built inside `root=$(fixture …)`, and bash does not carry errexit into a
 # command substitution on its own: without this, a tree that failed to build is used anyway and
@@ -80,7 +79,7 @@ jobs:
       - run: bun install --frozen-lockfile
 YAML
   cat > "$root/Dockerfile" <<'YAML'
-ARG BUN_VERSION=1.3.14
+ARG BUN_VERSION
 FROM oven/bun:${BUN_VERSION} AS web
 RUN bun install
 YAML
@@ -149,7 +148,6 @@ check "names the file" "$(contains "$out" '.bun-version is empty')"
 for range in 1 1.3 "^1.3.14"; do
   root=$(fixture "pin-range-$(echo "$range" | tr -d '^.')")
   echo "$range" > "$root/.bun-version"
-  sed -i "s/^ARG BUN_VERSION=.*/ARG BUN_VERSION=$range/" "$root/Dockerfile"
   run_check "$root"
   check "a floating pin ($range) fails even when everything agrees with it" "$(is "$status" 1)"
   check "says it is not a release" "$(contains "$out" 'not a release')"
@@ -301,14 +299,14 @@ printf 'from oven/bun:latest as web\n' > "$root/Dockerfile"
 run_check "$root"
 check "a lowercase from is judged the same" "$(is "$status" 1)"
 
-root=$(fixture arg-drift)
-sed -i 's/^ARG BUN_VERSION=.*/ARG BUN_VERSION=1.4.2/' "$root/Dockerfile"
+root=$(fixture arg-default)
+sed -i 's/^ARG BUN_VERSION$/ARG BUN_VERSION=1.3.14/' "$root/Dockerfile"
 run_check "$root"
-check "an ARG default that disagrees with the pin fails" "$(is "$status" 1)"
-check "names both versions" "$(contains "$out" 'but .bun-version locks 1.3.14')"
+check "an ARG default fails, even the pinned version" "$(is "$status" 1)"
+check "names the pin's one place" "$(contains "$out" 'ARG BUN_VERSION=1.3.14 gives Bun a version of its own, and .bun-version is the one place it is pinned')"
 
 root=$(fixture dockerfile-suffix)
-printf 'ARG BUN_VERSION=1.3.14\nFROM oven/bun:${BUN_VERSION}-slim AS cli\n' > "$root/worker.Dockerfile"
+printf 'ARG BUN_VERSION\nFROM oven/bun:${BUN_VERSION}-slim AS cli\n' > "$root/worker.Dockerfile"
 run_check "$root"
 check "a -slim suffix on the ARG tag passes" "$(is "$status" 0)"
 
@@ -744,5 +742,44 @@ jobs:
 YAML
 run_check "$root"
 check "an unsnapshotted workflow is read" "$(is "$status" 1)"
+
+# module_bazel <root> <version_file value> [line…]: a MODULE.bazel whose bun_toolchain call reads
+# its release from the value given, with the extra lines after it.
+module_bazel() {
+  local root=$1 version_file=$2
+  shift 2
+  {
+    printf 'module(name = "fixture")\n\n'
+    printf 'bun_toolchain = use_repo_rule("//bazel/bun:repositories.bzl", "bun_toolchain")\n\n'
+    printf 'bun_toolchain(\n    name = "bun",\n    ci_tools = "//:.github/ci-tools.yaml",\n'
+    printf '    version_file = "%s",\n)\n' "$version_file"
+    printf '%s\n' "$@"
+  } > "$root/MODULE.bazel"
+}
+
+echo "case: rule 12 — Bazel's Bun reads the pin"
+root=$(fixture bazel-green)
+module_bazel "$root" "//:.bun-version"
+run_check "$root"
+check "a MODULE.bazel whose bun_toolchain reads .bun-version passes" "$(is "$status" 0)"
+
+root=$(fixture bazel-other-file)
+module_bazel "$root" "//:bun-version.txt"
+run_check "$root"
+check "a bun_toolchain that reads another file fails" "$(is "$status" 1)"
+check "names the call's line" "$(contains "$out" "MODULE.bazel${colon}5: bun_toolchain reads its release from //:bun-version.txt")"
+
+root=$(fixture bazel-no-call)
+printf 'module(name = "fixture")\n' > "$root/MODULE.bazel"
+run_check "$root"
+check "a MODULE.bazel with no bun_toolchain fails" "$(is "$status" 1)"
+check "says so" "$(contains "$out" "calls bazel/bun/repositories.bzl's bun_toolchain 0 times")"
+
+root=$(fixture bazel-archive)
+module_bazel "$root" "//:.bun-version" \
+  'http_archive(name = "bun_x64", urls = ["https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip"])'
+run_check "$root"
+check "a Bun archive beside the rule fails" "$(is "$status" 1)"
+check "names its line" "$(contains "$out" "MODULE.bazel${colon}10: names a Bun archive of its own")"
 
 summary "check-bun-version.sh"

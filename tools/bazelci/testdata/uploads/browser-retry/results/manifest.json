@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "origin": {
+    "repository": "cybermonklabs/legion",
+    "head_sha": "1da3054315baabe702181749b357d7a921dd2fec",
+    "event": "capture",
+    "run_id": 1,
+    "attempt": 1,
+    "job": "capture",
+    "invocation": "browser-retry-0000",
+    "architecture": "x64",
+    "command": "test",
+    "bazel_uuid": "5e9c2646-b58b-4f6c-9e7d-a8a74780a819"
+  },
+  "directories": [
+    {
+      "path": "testlogs/d000001",
+      "source": "/legion/scratch/tmp/infra-7803/bazel-root/07f5e9905e427ea6d2d931507b3fb77d/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test",
+      "origins": [
+        {
+          "bep_event": 17,
+          "output": 0
+        }
+      ],
+      "members": [
+        {
+          "path": "testlogs/d000001/test.cache_status",
+          "sha256": "7a71a0548ffe488352a1c704043da4b7288c4efb41604fc75bd4020bdb1122a8",
+          "bytes": 178
+        },
+        {
+          "path": "testlogs/d000001/test.log",
+          "sha256": "7b76470fa66a5a98724e0db9de3190fe1b312774611295bad52034817f9e966a",
+          "bytes": 305
+        },
+        {
+          "path": "testlogs/d000001/test.outputs/playwright-report.json",
+          "sha256": "5d823f6b3fd2632e41b8238b3e86057c09e504eecda1a2fcd600a3e2c82510db",
+          "bytes": 6391
+        },
+        {
+          "path": "testlogs/d000001/test.outputs_manifest/MANIFEST",
+          "sha256": "d0db1a4edda53841cbd5a4dda0a742486a4b3e1b4631ade0ed51536a27f9b339",
+          "bytes": 29
+        },
+        {
+          "path": "testlogs/d000001/test.xml",
+          "sha256": "8c2ec16074cb2a5b48b2a94f71d7939c721d2fad367b5867c8fb6af20521c3f8",
+          "bytes": 676
+        }
+      ]
+    }
+  ],
+  "results": [
+    {
+      "result": {
+        "label": "//:browser_retry_test",
+        "configuration": "c5c171101b26aaaa46afb6c1101587724450fc2447cb97ced43593e790c16a43",
+        "run": 1,
+        "shard": 1,
+        "attempt": 1
+      },
+      "bep_event": 17,
+      "reports": [
+        {
+          "output": 0,
+          "reference": {
+            "name": "test.log",
+            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/07f5e9905e427ea6d2d931507b3fb77d/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.log"
+          },
+          "path": "testlogs/d000001/test.log",
+          "directory": "testlogs/d000001",
+          "sha256": "7b76470fa66a5a98724e0db9de3190fe1b312774611295bad52034817f9e966a",
+          "bytes": 305
+        },
+        {
+          "output": 1,
+          "reference": {
+            "name": "test.xml",
+            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/07f5e9905e427ea6d2d931507b3fb77d/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.xml"
+          },
+          "path": "testlogs/d000001/test.xml",
+          "directory": "testlogs/d000001",
+          "sha256": "8c2ec16074cb2a5b48b2a94f71d7939c721d2fad367b5867c8fb6af20521c3f8",
+          "bytes": 676
+        },
+        {
+          "output": 2,
+          "reference": {
+            "name": "test.outputs/playwright-report.json",
+            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/07f5e9905e427ea6d2d931507b3fb77d/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.outputs/playwright-report.json"
+          },
+          "path": "testlogs/d000001/test.outputs/playwright-report.json",
+          "directory": "testlogs/d000001",
+          "sha256": "5d823f6b3fd2632e41b8238b3e86057c09e504eecda1a2fcd600a3e2c82510db",
+          "bytes": 6391
+        },
+        {
+          "output": 3,
+          "reference": {
+            "name": "test.outputs_manifest__MANIFEST",
+            "uri": "file:///legion/scratch/tmp/infra-7803/bazel-root/07f5e9905e427ea6d2d931507b3fb77d/execroot/_main/bazel-out/k8-fastbuild/testlogs/browser_retry_test/test.outputs_manifest/MANIFEST"
+          },
+          "path": "testlogs/d000001/test.outputs_manifest/MANIFEST",
+          "directory": "testlogs/d000001",
+          "sha256": "d0db1a4edda53841cbd5a4dda0a742486a4b3e1b4631ade0ed51536a27f9b339",
+          "bytes": 29
+        }
+      ]
+    }
+  ]
+}

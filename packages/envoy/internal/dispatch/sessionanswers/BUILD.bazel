@@ -1,0 +1,58 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "sessionanswers",
+    srcs = [
+        "latency.go",
+        "sessionanswers.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "sessionanswers_test",
+    srcs = [
+        "answers_by_destination_test.go",
+        "answers_fixture_test.go",
+        "latency_test.go",
+        "main_query_test.go",
+        "parallel_rule_test.go",
+        "sessionanswers_test.go",
+        "statement_timing_test.go",
+    ],
+    embed = [":sessionanswers"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/testparallel",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# Job envoy-go-build (unit envoy-go-build/compile-only): sessionanswers' tests built with the
+# benchdb tag and not run, so statement_timing_test.go compiles in a required target: no unit's
+# configuration sets benchdb (docs/testing.md, "A test that needs a corpus database"). A build
+# target, tagged manual: envoy-go's legs leave it out of the tests they run.
+# keep
+go_test_part(
+    name = "sessionanswers_benchdb_build",
+    of = "sessionanswers_test",
+    args = [],
+    gotags = ["benchdb"],
+    tags = ["manual"],
+)

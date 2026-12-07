@@ -1,10 +1,10 @@
-"""ci-ok's four classes of a router's jobs, as ci-ok-classes.jq reads them off each job's `if:`
-(its header says how), for the Python readers: lane-verdicts.py, which names each gated output's
-job, and check-ci-filters.sh, which refuses each job the program leaves unclassified.
+"""ci-ok's class of a router's jobs, as ci-ok-classes.jq reads it off each job's `if:` (its header
+says how), for the Python readers: check-workflow-files.sh (rule 16), which refuses each job the
+program leaves unclassified, and bazel/coverage-list.py, which lists the jobs every merge group runs,
+the planned ones, whose start gate a merge group's whole plan sets, among them.
 
-One program, run by jq for every reader, so the ci-ok job, ci-ok-report.sh and these never read a
-job's class two ways. It needs jq on PATH, as the shell readers do. run_jq is the one way the
-Python readers run a jq program: check-ci-filters.sh's rule 29 runs ci-job-graph.jq through it too.
+One program, run by jq for every reader, so the ci-ok job, ci-ok-report.sh and this never read a
+job's class two ways. It needs jq on PATH, as the shell readers do.
 """
 
 import json
@@ -18,20 +18,15 @@ class Unreadable(Exception):
     """jq could not run the program over the document; the message is jq's own."""
 
 
-def run_jq(args: list, document) -> object:
-    """jq -c run with `args` over `document` written as JSON, its output read back. A key YAML 1.1
-    reads as a boolean (`on:`) is written as JSON's "true", which no program here reads."""
+def classes(document: dict, program: Path = PROGRAM) -> dict:
+    """{planned, always_run, same_head, deep_run, deep_only, not_deep, unclassified} of a workflow loaded with
+    yaml.safe_load. A key YAML 1.1 reads as a boolean (`on:`) is written as JSON's "true", which
+    the program never reads."""
     try:
-        done = subprocess.run(["jq", "-c", *args], input=json.dumps(document, default=str),
+        done = subprocess.run(["jq", "-c", "-f", str(program)], input=json.dumps(document, default=str),
                               capture_output=True, text=True, check=False)
     except OSError as error:
         raise Unreadable(f"jq could not be started: {error}") from error
     if done.returncode != 0:
         raise Unreadable(done.stderr.strip() or f"jq exited {done.returncode}")
     return json.loads(done.stdout)
-
-
-def classes(document: dict, program: Path = PROGRAM) -> dict:
-    """{selected_by, pull_request_only, merge_group_only, always_run, unclassified} of a workflow
-    loaded with yaml.safe_load."""
-    return run_jq(["-f", str(program)], document)

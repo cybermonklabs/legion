@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
-# ci-ok's four classes of a router's jobs, read off each job's own `if:` by ci-ok-classes.jq
-# (its header says how), printed as one JSON object: selected_by, pull_request_only,
-# merge_group_only, always_run and unclassified. With --outputs, the same five as step outputs, one
-# `name=<JSON>` line each, for `>> "$GITHUB_OUTPUT"`.
+# ci-ok's class of a router's jobs, read off each job's own `if:` by ci-ok-classes.jq (its header
+# says how), printed as one JSON object: planned, the jobs their own start gate starts, each mapped
+# to that output of `changes`, which ci-ok holds to success where the gate is true and to a skip
+# elsewhere; always_run, the jobs ci-ok holds to success on every run but a formal-models-deep
+# dispatch; same_head, the jobs the skip term holds back on a skip run alone, which ci-ok holds to
+# success on every other run but such a dispatch; deep_run, those it holds to success on such a
+# dispatch; deep_only and not_deep, those it holds to a skip on every other run and on such a
+# dispatch; and unclassified, the jobs whose `if:` tests an output of `changes` in any other way.
+# With --outputs, the same seven as step outputs, one `name=<JSON>` line each, for
+# `>> "$GITHUB_OUTPUT"`.
 #
 # The ci-ok job runs it before its verdict, and ci-ok-report.sh before the verdict it posts; both
-# hand the four classes to ci-ok.sh. No list of the classes is written in ci.yaml: a job's `if:`
-# is the one place that says what selects it.
+# hand ci-ok.sh the jobs it holds to success (always_run and same_head, or deep_run on such a
+# dispatch), the planned jobs, and the ci-ok job the jobs it holds to a skip. No list of the jobs is
+# written in ci.yaml but ci-ok's needs: and CI_OK_EXEMPT: a job's `if:` is the one place that says
+# when it runs.
 #
 # Exits non-zero, printing nothing on standard output, when the file cannot be read as YAML or
 # CI_OK_EXEMPT is not a JSON array.
 #
 # Run from anywhere: .github/scripts/ci-ok-classes.sh <workflow> [--outputs]
-# Its tests are in ci-ok-report.test.sh, which ci.yaml's test job runs.
+# Its tests are in ci-ok-report.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 

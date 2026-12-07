@@ -1,0 +1,3 @@
+This file stands for GitHub's archive of a commit in the test of dispatch_release_source
+(bazel/dispatch/BUILD.bazel, source_digest_mismatch_test). Its sha256 is not the one
+testdata/mismatch-pin.txt names.

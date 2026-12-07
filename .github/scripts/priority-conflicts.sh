@@ -24,7 +24,19 @@
 #     checked here (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). That script
 #     refuses a commit whose subject names no pull request, and a range that does not hold the
 #     pull request the group's branch (merge_group.head_ref) names, and the check fails on either.
-#   * any other event, a dispatched run: nothing lands from it, so it passes and reads nothing.
+#   * the merge queue's replacement run of a group, a workflow_dispatch on that group's queue
+#     branch whose step sets REPLACES_RUN, MERGE_GROUP_BASE and MERGE_GROUP_EVENT_BASE from the
+#     outputs of the replacement ci-replacement.sh accepted: judged as that merge group, never as
+#     a dispatch that lands nothing. Its queue branch is GITHUB_REF, its head GITHUB_SHA, and its
+#     range starts at MERGE_GROUP_BASE, main's commit under the group as the group's own run
+#     recorded it, which edited-migrations-base.sh prints for merge-group-entries.sh in place of
+#     finding it again, since main moves between the group's run and its replacement. The group's
+#     own entry, the commits from its event base MERGE_GROUP_EVENT_BASE (the head of the group
+#     ahead) to its head, must lie on that range and hold the pull request the branch names, or
+#     the identity is not this group's and the check fails. A replacement whose run or bases are
+#     no run id and no commits fails before any read.
+#   * any other event, another dispatched run: nothing lands from it, so it passes and reads
+#     nothing.
 #
 # What it is checked against: every open pull request labelled `priority` that is approved
 # (reviewDecision APPROVED) or in the merge queue, read through GitHub's GraphQL API, whose budget
@@ -94,6 +106,12 @@
 # Its inputs, from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_EVENT_PATH  the event and the payload Actions wrote for it.
 #   GITHUB_SHA         the run's commit: a pull request's test merge, or a merge group's head.
+#   GITHUB_REF, REPLACES_RUN, MERGE_GROUP_BASE, MERGE_GROUP_EVENT_BASE  on the merge queue's
+#                      replacement run alone: its queue branch, the run it replaces, and the
+#                      group's recorded base and event base (ci-replacement.sh's outputs
+#                      replaces_run, base_sha and event_base_sha), which merge-group-entries.sh and
+#                      edited-migrations-base.sh read from this environment too; REPLACES_RUN is
+#                      empty on every other run.
 #   GH_TOKEN           the job's github.token, with `pull-requests: read`: the label read, through
 #                      gh-read.sh's gh_read, which waits out a spent budget within the job's
 #                      JOB_TIMEOUT_MINUTES and tries twice more after any other refusal.
@@ -105,7 +123,7 @@
 # number, so no title can start a line of the log.
 #
 # Run from anywhere: .github/scripts/priority-conflicts.sh
-# Its tests are in priority-conflicts.test.sh, which ci.yaml's test job runs.
+# Its tests are in priority-conflicts.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 # sort compares the NUL-separated path lists byte for byte.
@@ -130,6 +148,12 @@ fail() {
 }
 
 event_name=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
+# The merge queue's replacement run of a group is judged as that merge group.
+replacement=''
+if [ "$event_name" = workflow_dispatch ] && [ -n "${REPLACES_RUN:-}" ]; then
+  replacement=yes
+  event_name=merge_group
+fi
 if [ "$event_name" != pull_request ] && [ "$event_name" != merge_group ]; then
   echo "A $event_name run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check."
   exit 0
@@ -151,6 +175,21 @@ if [ "$event_name" = pull_request ]; then
   target=$(jq -r '.pull_request.base.ref // ""' "$event")
   change="pull request #$number"
   remedy="merge ${target:-its base branch} into this pull request's branch and resolve the conflict there"
+elif [ -n "$replacement" ]; then
+  head_ref=${GITHUB_REF:-}
+  if ! [[ $head_ref =~ ^refs/heads/${queue_branch}$ ]]; then
+    fail "GITHUB_REF '$head_ref' of the replacement of run $REPLACES_RUN names no queued pull request (want refs/heads/gh-readonly-queue/<base>/pr-<number>-<40 hex>)"
+  fi
+  number=${BASH_REMATCH[1]}
+  target=${head_ref#refs/heads/gh-readonly-queue/}
+  target=${target%/pr-*}
+  change="the merge group of #$number"
+  [[ $REPLACES_RUN =~ ^[1-9][0-9]*$ ]] ||
+    fail "REPLACES_RUN '$REPLACES_RUN', the merge_group run of $change that this run replaces, is no run id"
+  [[ ${MERGE_GROUP_BASE:-} =~ ^[0-9a-f]{40}$ ]] ||
+    fail "MERGE_GROUP_BASE '${MERGE_GROUP_BASE:-}', main's commit under $change as run $REPLACES_RUN recorded it, is no commit, so the pull requests the group lands cannot be read without finding that commit again"
+  [[ ${MERGE_GROUP_EVENT_BASE:-} =~ ^[0-9a-f]{40}$ ]] ||
+    fail "MERGE_GROUP_EVENT_BASE '${MERGE_GROUP_EVENT_BASE:-}', the event base of $change as run $REPLACES_RUN recorded it, is no commit"
 else
   head_ref=$(jq -r '.merge_group.head_ref // ""' "$event")
   if ! [[ $head_ref =~ ^(refs/heads/)?${queue_branch}$ ]]; then
@@ -278,6 +317,19 @@ else
   for entry in "${entries[@]}"; do
     own+=("${entry#* }")
   done
+  # A replacement's own entry: the commits from the group's recorded event base, the head of the
+  # group ahead, to its head, which lie on the range and hold the pull request its branch names.
+  if [ -n "$replacement" ]; then
+    if ! git -C "$repo" merge-base --is-ancestor "$MERGE_GROUP_BASE" "$MERGE_GROUP_EVENT_BASE" 2> /dev/null ||
+      ! git -C "$repo" merge-base --is-ancestor "$MERGE_GROUP_EVENT_BASE" "$head" 2> /dev/null; then
+      fail "the event base $MERGE_GROUP_EVENT_BASE of $change does not lie between main's commit under it, $MERGE_GROUP_BASE, and its head $head, so the group that run $REPLACES_RUN recorded is not this one, $unread"
+    fi
+    own_entry=$(git -C "$repo" log --format=%s "$MERGE_GROUP_EVENT_BASE..$head") ||
+      fail "git could not list the commits of $change above its event base $MERGE_GROUP_EVENT_BASE, $unread"
+    if [[ $'\n'"$own_entry"$'\n' != *"(#$number)"$'\n'* ]]; then
+      fail "no commit of $change above its event base $MERGE_GROUP_EVENT_BASE names #$number, the pull request its branch names, so the group that run $REPLACES_RUN recorded is not this one, $unread"
+    fi
+  fi
   # Main's commit under the group, the parent of the oldest commit of the range.
   base=$(git -C "$repo" rev-parse --verify "${entries[0]% *}^1") ||
     fail "git could not read the commit before the oldest commit of $change, $unread"

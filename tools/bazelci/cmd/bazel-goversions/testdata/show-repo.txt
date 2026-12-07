@@ -1,0 +1,2484 @@
+## @@gazelle++go_deps+com_authelia_provider_oauth2:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_authelia_provider_oauth2",
+  _original_name = "com_authelia_provider_oauth2",
+  importpath = "authelia.com/provider/oauth2",
+  version = "v0.3.3",
+  sum = "h1:XKe7bm/2bxMxGoe8W1OpOBmplj+FThZuglj6yqQWcQk=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_authelia_provider_oauth2",
+)
+# Rule gazelle++go_deps+com_authelia_provider_oauth2 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_google_cloud_go_auth:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_google_cloud_go_auth",
+  _original_name = "com_google_cloud_go_auth",
+  importpath = "cloud.google.com/go/auth",
+  version = "v0.24.4",
+  sum = "h1:m49juFKXOaeRwmLgcrd3e4hrwqLDe1+4g8fH0EoznUU=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_google_cloud_go_auth",
+)
+# Rule gazelle++go_deps+com_google_cloud_go_auth instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_google_cloud_go_auth_oauth2adapt:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_google_cloud_go_auth_oauth2adapt",
+  _original_name = "com_google_cloud_go_auth_oauth2adapt",
+  importpath = "cloud.google.com/go/auth/oauth2adapt",
+  version = "v0.3.1",
+  sum = "h1:BKLDdbWS7pafd820dsyFDF6fPEzIGqr7ny6hbTzCCgE=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_google_cloud_go_auth_oauth2adapt",
+)
+# Rule gazelle++go_deps+com_google_cloud_go_auth_oauth2adapt instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_google_cloud_go_compute_metadata:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_google_cloud_go_compute_metadata",
+  _original_name = "com_google_cloud_go_compute_metadata",
+  importpath = "cloud.google.com/go/compute/metadata",
+  version = "v0.10.0",
+  sum = "h1:pyKMUQSwchgkIBBJGdILqQbs/BNJXqwSA7Ej6LAvvtY=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_google_cloud_go_compute_metadata",
+)
+# Rule gazelle++go_deps+com_google_cloud_go_compute_metadata instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_google_cloud_go_iam:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_google_cloud_go_iam",
+  _original_name = "com_google_cloud_go_iam",
+  importpath = "cloud.google.com/go/iam",
+  version = "v1.15.1",
+  sum = "h1:i6EXLKyIi0Sh72p+5+Fz0PfnzB63bkneVpaBCGrjlWs=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_google_cloud_go_iam",
+)
+# Rule gazelle++go_deps+com_google_cloud_go_iam instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_google_cloud_go_secretmanager:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_google_cloud_go_secretmanager",
+  _original_name = "com_google_cloud_go_secretmanager",
+  importpath = "cloud.google.com/go/secretmanager",
+  version = "v1.22.0",
+  sum = "h1:c9nPLiK4IZeT/zDyLjvNaBw1BHNkp0Ysybj1FfFIAPQ=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_google_cloud_go_secretmanager",
+)
+# Rule gazelle++go_deps+com_google_cloud_go_secretmanager instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_anthropics_anthropic_sdk_go:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_anthropics_anthropic_sdk_go",
+  _original_name = "com_github_anthropics_anthropic_sdk_go",
+  importpath = "github.com/anthropics/anthropic-sdk-go",
+  version = "v1.84.0",
+  sum = "h1:mnAhggc5H5A98JYmhQELT+j4J89PYBFKnnSvUTNwNd8=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_anthropics_anthropic_sdk_go",
+)
+# Rule gazelle++go_deps+com_github_anthropics_anthropic_sdk_go instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2",
+  _original_name = "com_github_aws_aws_sdk_go_v2",
+  importpath = "github.com/aws/aws-sdk-go-v2",
+  version = "v1.47.4",
+  sum = "h1:bTvk6UdSSSvaQsfLVj1JRDEEqj/PDRwGf1KanaRzau0=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_aws_protocol_eventstream:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_aws_protocol_eventstream",
+  _original_name = "com_github_aws_aws_sdk_go_v2_aws_protocol_eventstream",
+  importpath = "github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream",
+  version = "v1.7.20",
+  sum = "h1:GPRlPwz40I2B2VrBEASOA3Bi77NyeqejNLkifosX0rs=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_aws_protocol_eventstream",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_aws_protocol_eventstream instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_config:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_config",
+  _original_name = "com_github_aws_aws_sdk_go_v2_config",
+  importpath = "github.com/aws/aws-sdk-go-v2/config",
+  version = "v1.33.10",
+  sum = "h1:RRb0GghYqq2ikMXzfT4r9NO9lVhOld3FIhJJWDIdk+w=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_config",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_config instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_credentials:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_credentials",
+  _original_name = "com_github_aws_aws_sdk_go_v2_credentials",
+  importpath = "github.com/aws/aws-sdk-go-v2/credentials",
+  version = "v1.20.10",
+  sum = "h1:ItSjcLk+2M15RnRxO105uVIqLiVQn8y3gaeHC7W0iqs=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_credentials",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_credentials instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_feature_ec2_imds:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_feature_ec2_imds",
+  _original_name = "com_github_aws_aws_sdk_go_v2_feature_ec2_imds",
+  importpath = "github.com/aws/aws-sdk-go-v2/feature/ec2/imds",
+  version = "v1.20.4",
+  sum = "h1:7ksj/zMap9+831SmNQZkcpmfuATp3DKr4BfLNnBdYXM=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_feature_ec2_imds",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_feature_ec2_imds instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_feature_rds_auth:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_feature_rds_auth",
+  _original_name = "com_github_aws_aws_sdk_go_v2_feature_rds_auth",
+  importpath = "github.com/aws/aws-sdk-go-v2/feature/rds/auth",
+  version = "v1.7.4",
+  sum = "h1:DsW6xUKRhy6HhbadXNPIRB2/8CAFk0mSH63RVhR12l0=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_feature_rds_auth",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_feature_rds_auth instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_configsources:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_configsources",
+  _original_name = "com_github_aws_aws_sdk_go_v2_internal_configsources",
+  importpath = "github.com/aws/aws-sdk-go-v2/internal/configsources",
+  version = "v1.5.7",
+  sum = "h1:fSNAt6hs4qLjb9tMZc6vj3PHlOCYGXK2JjJZ7AW2tf4=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_internal_configsources",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_configsources instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_endpoints_v2:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_endpoints_v2",
+  _original_name = "com_github_aws_aws_sdk_go_v2_internal_endpoints_v2",
+  importpath = "github.com/aws/aws-sdk-go-v2/internal/endpoints/v2",
+  version = "v2.8.7",
+  sum = "h1:7NS6kqBjkWIN8P/AEdmtyq6eQGAhN1oHTZdzXclpH6Y=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_internal_endpoints_v2",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_endpoints_v2 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_v4a:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_v4a",
+  _original_name = "com_github_aws_aws_sdk_go_v2_internal_v4a",
+  importpath = "github.com/aws/aws-sdk-go-v2/internal/v4a",
+  version = "v1.5.7",
+  sum = "h1:wYu55QUHARwu9YzeuY5yEJUTsIu8ahkmp1l3QmbzHn8=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_internal_v4a",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_v4a instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_bedrockruntime:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_bedrockruntime",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_bedrockruntime",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/bedrockruntime",
+  version = "v1.63.1",
+  sum = "h1:tVg987qhntW9rVFTYyVjU+HnIkrmXzOf7Tqw+Iq+398=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_bedrockruntime",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_bedrockruntime instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_accept_encoding:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_accept_encoding",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_internal_accept_encoding",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding",
+  version = "v1.13.22",
+  sum = "h1:qHfXn1Tm2Rh8kic/DvdKaiSVlHQRSr5C+rMuBR29D44=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_internal_accept_encoding",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_accept_encoding instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_checksum:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_checksum",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_internal_checksum",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/internal/checksum",
+  version = "v1.11.5",
+  sum = "h1:/TYsZXdA8UTa+WCtCYSAJIr1vwl0+eho6TUgJGwFFO8=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_internal_checksum",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_checksum instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_presigned_url:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_presigned_url",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_internal_presigned_url",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/internal/presigned-url",
+  version = "v1.14.7",
+  sum = "h1:6MSlRo7aiUVBftQ8XmW7XIh3EZqCbkN9zI0YlGW8nl0=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_internal_presigned_url",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_presigned_url instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_s3shared:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_s3shared",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_internal_s3shared",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/internal/s3shared",
+  version = "v1.20.4",
+  sum = "h1:pPiWfgeNxqluKEph7hvU88kuGKBPOWzO+Dk9t2zqqNs=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_internal_s3shared",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_internal_s3shared instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_kms:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_kms",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_kms",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/kms",
+  version = "v1.61.1",
+  sum = "h1:BNBCE5IGMCehEPpSbPqhdyV4ZS9Y1Yr9NuvR9itr7aE=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_kms",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_kms instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_s3:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_s3",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_s3",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/s3",
+  version = "v1.113.4",
+  sum = "h1:n6kO3OlBvnDEksQpvBLbAldjHwGlu8kErvhHJkhlaRY=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_s3",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_s3 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_secretsmanager:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_secretsmanager",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_secretsmanager",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/secretsmanager",
+  version = "v1.50.4",
+  sum = "h1:+qOKY5eW7mwAEUWoIEtNR2qj351eOWMo+nglB+AhCQU=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_secretsmanager",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_secretsmanager instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_signin:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_signin",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_signin",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/signin",
+  version = "v1.10.5",
+  sum = "h1:oFsZ3u5PPFSO1YZDGKFgyDuwgpbv/sTmVShEZfRnyaE=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_signin",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_signin instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_sso:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_sso",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_sso",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/sso",
+  version = "v1.38.5",
+  sum = "h1:EYD6E6CsgRQPazaOfZ6suyTgfZjg07HoT4S3qB9Exkg=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_sso",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_sso instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_ssooidc:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_ssooidc",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_ssooidc",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/ssooidc",
+  version = "v1.43.5",
+  sum = "h1:v6V0AnJ0aDmivAIie/6iT7sGpjnNmzaAdxZwZ0dhwqI=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_ssooidc",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_ssooidc instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_sts:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_sts",
+  _original_name = "com_github_aws_aws_sdk_go_v2_service_sts",
+  importpath = "github.com/aws/aws-sdk-go-v2/service/sts",
+  version = "v1.51.5",
+  sum = "h1:OuyNaMncYP4ftrvcnOHJ9j3AxO3zsC5C/ewD0HoHdjQ=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_aws_sdk_go_v2_service_sts",
+)
+# Rule gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_sts instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_aws_smithy_go:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_aws_smithy_go",
+  _original_name = "com_github_aws_smithy_go",
+  importpath = "github.com/aws/smithy-go",
+  version = "v1.28.6",
+  sum = "h1:Pj+/sUviNYjow8ELRtNwKHZ9ECeF+7pATX3+shjLIrw=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_aws_smithy_go",
+)
+# Rule gazelle++go_deps+com_github_aws_smithy_go instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_bahlo_generic_list_go:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_bahlo_generic_list_go",
+  _original_name = "com_github_bahlo_generic_list_go",
+  importpath = "github.com/bahlo/generic-list-go",
+  version = "v0.2.0",
+  sum = "h1:5sz/EEAK+ls5wF+NeqDpk5+iNdMDXrh3z3nPnH1Wvgk=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_bahlo_generic_list_go",
+)
+# Rule gazelle++go_deps+com_github_bahlo_generic_list_go instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_buger_jsonparser:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_buger_jsonparser",
+  _original_name = "com_github_buger_jsonparser",
+  importpath = "github.com/buger/jsonparser",
+  version = "v1.6.1",
+  sum = "h1:I0phFv0PlbLHnM7TZAVjZ2MJ2/eWRTDyuO7GLR98IEs=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_buger_jsonparser",
+)
+# Rule gazelle++go_deps+com_github_buger_jsonparser instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_cespare_xxhash_v2:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_cespare_xxhash_v2",
+  _original_name = "com_github_cespare_xxhash_v2",
+  importpath = "github.com/cespare/xxhash/v2",
+  version = "v2.3.0",
+  sum = "h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_cespare_xxhash_v2",
+)
+# Rule gazelle++go_deps+com_github_cespare_xxhash_v2 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_coder_websocket:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_coder_websocket",
+  _original_name = "com_github_coder_websocket",
+  importpath = "github.com/coder/websocket",
+  version = "v1.8.15",
+  sum = "h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_coder_websocket",
+)
+# Rule gazelle++go_deps+com_github_coder_websocket instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_coreos_go_oidc_v3:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_coreos_go_oidc_v3",
+  _original_name = "com_github_coreos_go_oidc_v3",
+  importpath = "github.com/coreos/go-oidc/v3",
+  version = "v3.21.0",
+  sum = "h1:wZo4Q9Pum8dYEj0eMUPrqR+kvuGkeUplbLpNCkBqoWM=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_coreos_go_oidc_v3",
+)
+# Rule gazelle++go_deps+com_github_coreos_go_oidc_v3 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_dgraph_io_ristretto:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_dgraph_io_ristretto",
+  _original_name = "com_github_dgraph_io_ristretto",
+  importpath = "github.com/dgraph-io/ristretto",
+  version = "v0.2.0",
+  sum = "h1:XAfl+7cmoUDWW/2Lx8TGZQjjxIQ2Ley9DSf52dru4WE=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_dgraph_io_ristretto",
+)
+# Rule gazelle++go_deps+com_github_dgraph_io_ristretto instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_dustin_go_humanize:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_dustin_go_humanize",
+  _original_name = "com_github_dustin_go_humanize",
+  importpath = "github.com/dustin/go-humanize",
+  version = "v1.0.1",
+  sum = "h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_dustin_go_humanize",
+)
+# Rule gazelle++go_deps+com_github_dustin_go_humanize instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_felixge_httpsnoop:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_felixge_httpsnoop",
+  _original_name = "com_github_felixge_httpsnoop",
+  importpath = "github.com/felixge/httpsnoop",
+  version = "v1.1.0",
+  sum = "h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_felixge_httpsnoop",
+)
+# Rule gazelle++go_deps+com_github_felixge_httpsnoop instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_go_jose_go_jose_v4:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_go_jose_go_jose_v4",
+  _original_name = "com_github_go_jose_go_jose_v4",
+  importpath = "github.com/go-jose/go-jose/v4",
+  version = "v4.1.6",
+  sum = "h1:sNRkftxFJxwsILiQukqp5z83QBSmntVwmgRY7AqBDO4=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_go_jose_go_jose_v4",
+)
+# Rule gazelle++go_deps+com_github_go_jose_go_jose_v4 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_go_logr_logr:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_go_logr_logr",
+  _original_name = "com_github_go_logr_logr",
+  importpath = "github.com/go-logr/logr",
+  version = "v1.4.4",
+  sum = "h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_go_logr_logr",
+)
+# Rule gazelle++go_deps+com_github_go_logr_logr instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_go_logr_stdr:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_go_logr_stdr",
+  _original_name = "com_github_go_logr_stdr",
+  importpath = "github.com/go-logr/stdr",
+  version = "v1.2.2",
+  sum = "h1:hSWxHoqTgW2S2qGc0LTAI563KZ5YKYRhT3MFKZMbjag=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_go_logr_stdr",
+)
+# Rule gazelle++go_deps+com_github_go_logr_stdr instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_google_s2a_go:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_google_s2a_go",
+  _original_name = "com_github_google_s2a_go",
+  importpath = "github.com/google/s2a-go",
+  version = "v0.1.11",
+  sum = "h1:7v1V1TraNGP63WptsAkNqr2w8jgm4vM6A6qx6Lsw9iM=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_google_s2a_go",
+)
+# Rule gazelle++go_deps+com_github_google_s2a_go instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_google_uuid:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_google_uuid",
+  _original_name = "com_github_google_uuid",
+  importpath = "github.com/google/uuid",
+  version = "v1.6.0",
+  sum = "h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_google_uuid",
+)
+# Rule gazelle++go_deps+com_github_google_uuid instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_googleapis_enterprise_certificate_proxy:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_googleapis_enterprise_certificate_proxy",
+  _original_name = "com_github_googleapis_enterprise_certificate_proxy",
+  importpath = "github.com/googleapis/enterprise-certificate-proxy",
+  version = "v0.3.25",
+  sum = "h1:n/6K8rCcoQQjGZ+o5irYrdwAFZIclQMXq0yeJyK2FaI=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_googleapis_enterprise_certificate_proxy",
+)
+# Rule gazelle++go_deps+com_github_googleapis_enterprise_certificate_proxy instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_googleapis_gax_go_v2:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_googleapis_gax_go_v2",
+  _original_name = "com_github_googleapis_gax_go_v2",
+  importpath = "github.com/googleapis/gax-go/v2",
+  version = "v2.27.0",
+  sum = "h1:qe2iQOUzxb3fd6x6ewpIEixPQhJ+0Ihc/RRZhKA/2g0=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = ["gazelle:proto disable"],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_googleapis_gax_go_v2",
+)
+# Rule gazelle++go_deps+com_github_googleapis_gax_go_v2 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_gorilla_websocket:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_gorilla_websocket",
+  _original_name = "com_github_gorilla_websocket",
+  importpath = "github.com/gorilla/websocket",
+  version = "v1.5.4-0.20240701034025-d67f41855da4",
+  sum = "h1:PYKzliEgITjLJoJqbV90S0YRaG8LNAsICH6fp6MApC0=",
+  replace = "github.com/gorilla/websocket",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_gorilla_websocket",
+)
+# Rule gazelle++go_deps+com_github_gorilla_websocket instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_grafana_ai_sdk:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_grafana_ai_sdk",
+  _original_name = "com_github_grafana_ai_sdk",
+  importpath = "github.com/grafana/ai-sdk",
+  version = "v0.1.0-alpha.5",
+  sum = "h1:VUXyW001rp067opDGFfnxJSGzr1Nboon/A6z//tJM4A=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_grafana_ai_sdk",
+)
+# Rule gazelle++go_deps+com_github_grafana_ai_sdk instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_grafana_ai_sdk_providers_anthropic:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_grafana_ai_sdk_providers_anthropic",
+  _original_name = "com_github_grafana_ai_sdk_providers_anthropic",
+  importpath = "github.com/grafana/ai-sdk/providers/anthropic",
+  version = "v0.1.0-alpha.3",
+  sum = "h1:y4gYfTy/hZcuWrzPAMQ/l9RB+JiTcH9HMLsqp48PSIk=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_grafana_ai_sdk_providers_anthropic",
+)
+# Rule gazelle++go_deps+com_github_grafana_ai_sdk_providers_anthropic instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_grafana_ai_sdk_providers_azure:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_grafana_ai_sdk_providers_azure",
+  _original_name = "com_github_grafana_ai_sdk_providers_azure",
+  importpath = "github.com/grafana/ai-sdk/providers/azure",
+  version = "v0.1.0-alpha.1",
+  sum = "h1:KTTDnuy95KhuhP3UYYs07IzpIoVbTCydfMeYEAjUwHg=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_grafana_ai_sdk_providers_azure",
+)
+# Rule gazelle++go_deps+com_github_grafana_ai_sdk_providers_azure instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_grafana_ai_sdk_providers_openai:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_grafana_ai_sdk_providers_openai",
+  _original_name = "com_github_grafana_ai_sdk_providers_openai",
+  importpath = "github.com/grafana/ai-sdk/providers/openai",
+  version = "v0.1.0-alpha.2",
+  sum = "h1:UceJTvHRN/1BT2Bg0xSgK6ETW9JGxfQWLQ0r83jzE3Q=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_grafana_ai_sdk_providers_openai",
+)
+# Rule gazelle++go_deps+com_github_grafana_ai_sdk_providers_openai instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_grafana_ai_sdk_providers_openai_compatible:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_grafana_ai_sdk_providers_openai_compatible",
+  _original_name = "com_github_grafana_ai_sdk_providers_openai_compatible",
+  importpath = "github.com/grafana/ai-sdk/providers/openai-compatible",
+  version = "v0.1.0-alpha.2",
+  sum = "h1:Y0itM5K33BMLH3m4Neb18c8yEK+G7W79CxutCgK3eKY=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_grafana_ai_sdk_providers_openai_compatible",
+)
+# Rule gazelle++go_deps+com_github_grafana_ai_sdk_providers_openai_compatible instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_hashicorp_go_cleanhttp:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_hashicorp_go_cleanhttp",
+  _original_name = "com_github_hashicorp_go_cleanhttp",
+  importpath = "github.com/hashicorp/go-cleanhttp",
+  version = "v0.5.2",
+  sum = "h1:035FKYIWjmULyFRBKPs8TBQoi0x6d9G4xc9neXJWAZQ=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_hashicorp_go_cleanhttp",
+)
+# Rule gazelle++go_deps+com_github_hashicorp_go_cleanhttp instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_hashicorp_go_retryablehttp:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_hashicorp_go_retryablehttp",
+  _original_name = "com_github_hashicorp_go_retryablehttp",
+  importpath = "github.com/hashicorp/go-retryablehttp",
+  version = "v0.7.8",
+  sum = "h1:ylXZWnqa7Lhqpk0L1P1LzDtGcCR0rPVUrx/c8Unxc48=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_hashicorp_go_retryablehttp",
+)
+# Rule gazelle++go_deps+com_github_hashicorp_go_retryablehttp instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_invopop_jsonschema:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_invopop_jsonschema",
+  _original_name = "com_github_invopop_jsonschema",
+  importpath = "github.com/invopop/jsonschema",
+  version = "v0.14.0",
+  sum = "h1:MHQqLhvpNUZfw+hM3AZDYK7jxO8FZoQeQM77g8iyZjg=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_invopop_jsonschema",
+)
+# Rule gazelle++go_deps+com_github_invopop_jsonschema instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_jackc_pgpassfile:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_jackc_pgpassfile",
+  _original_name = "com_github_jackc_pgpassfile",
+  importpath = "github.com/jackc/pgpassfile",
+  version = "v1.0.0",
+  sum = "h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_jackc_pgpassfile",
+)
+# Rule gazelle++go_deps+com_github_jackc_pgpassfile instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_jackc_pgservicefile:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_jackc_pgservicefile",
+  _original_name = "com_github_jackc_pgservicefile",
+  importpath = "github.com/jackc/pgservicefile",
+  version = "v0.0.0-20240606120523-5a60cdf6a761",
+  sum = "h1:iCEnooe7UlwOQYpKFhBabPMi4aNAfoODPEFNiAnClxo=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_jackc_pgservicefile",
+)
+# Rule gazelle++go_deps+com_github_jackc_pgservicefile instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_jackc_pgx_v5:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_jackc_pgx_v5",
+  _original_name = "com_github_jackc_pgx_v5",
+  importpath = "github.com/jackc/pgx/v5",
+  version = "v5.13.0",
+  sum = "h1:Hl08k64maU0nrRyVUEbwCnK6/gT0EhMrtAqBHz9/gA4=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_jackc_pgx_v5",
+)
+# Rule gazelle++go_deps+com_github_jackc_pgx_v5 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_jackc_puddle_v2:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_jackc_puddle_v2",
+  _original_name = "com_github_jackc_puddle_v2",
+  importpath = "github.com/jackc/puddle/v2",
+  version = "v2.2.3",
+  sum = "h1:f8HoREISb3l5eO9coPgK7U3hKLhWGokOFVcThl5jrao=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_jackc_puddle_v2",
+)
+# Rule gazelle++go_deps+com_github_jackc_puddle_v2 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_klauspost_compress:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_klauspost_compress",
+  _original_name = "com_github_klauspost_compress",
+  importpath = "github.com/klauspost/compress",
+  version = "v1.20.1",
+  sum = "h1:T7kKElXUMXrUJ2E9QhQhxFtcK5rPyLdsGZvdbLMPdiQ=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_klauspost_compress",
+)
+# Rule gazelle++go_deps+com_github_klauspost_compress instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_nats_io_jwt_v2:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_nats_io_jwt_v2",
+  _original_name = "com_github_nats_io_jwt_v2",
+  importpath = "github.com/nats-io/jwt/v2",
+  version = "v2.8.2",
+  sum = "h1:XXRgB60MSTnqsRwejQurVDs/hcv2dkt+86GjI+I/bMc=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_nats_io_jwt_v2",
+)
+# Rule gazelle++go_deps+com_github_nats_io_jwt_v2 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_nats_io_nats_go:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_nats_io_nats_go",
+  _original_name = "com_github_nats_io_nats_go",
+  importpath = "github.com/nats-io/nats.go",
+  version = "v1.55.0",
+  sum = "h1:Ng8QKHdvdHIWoaiq0+d/aH1BWkxvcJxWJ0Y/9BPKx3M=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_nats_io_nats_go",
+)
+# Rule gazelle++go_deps+com_github_nats_io_nats_go instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_nats_io_nkeys:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_nats_io_nkeys",
+  _original_name = "com_github_nats_io_nkeys",
+  importpath = "github.com/nats-io/nkeys",
+  version = "v0.4.16",
+  sum = "h1:rd5oAuLOb8mnAycB0xleuEBNS1pVVnN0fv/FF34Eypg=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_nats_io_nkeys",
+)
+# Rule gazelle++go_deps+com_github_nats_io_nkeys instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_nats_io_nuid:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_nats_io_nuid",
+  _original_name = "com_github_nats_io_nuid",
+  importpath = "github.com/nats-io/nuid",
+  version = "v1.0.1",
+  sum = "h1:5iA8DT8V7q8WK2EScv2padNa/rTESc1KdnPw4TC2paw=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_nats_io_nuid",
+)
+# Rule gazelle++go_deps+com_github_nats_io_nuid instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_openai_openai_go_v3:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_openai_openai_go_v3",
+  _original_name = "com_github_openai_openai_go_v3",
+  importpath = "github.com/openai/openai-go/v3",
+  version = "v3.96.0",
+  sum = "h1:90zNgNiJvCEG+HODmgEksXjT0+gtxsZFTsfTNpgHeSw=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_openai_openai_go_v3",
+)
+# Rule gazelle++go_deps+com_github_openai_openai_go_v3 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_pb33f_go_yaml:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_pb33f_go_yaml",
+  _original_name = "com_github_pb33f_go_yaml",
+  importpath = "github.com/pb33f/go-yaml",
+  version = "v0.1.1",
+  sum = "h1:yWGmhVdwzionRnSc/hEJwcfq6PaZL2QdYzyReXBbX7Q=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_pb33f_go_yaml",
+)
+# Rule gazelle++go_deps+com_github_pb33f_go_yaml instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_pb33f_ordered_map_v2:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_pb33f_ordered_map_v2",
+  _original_name = "com_github_pb33f_ordered_map_v2",
+  importpath = "github.com/pb33f/ordered-map/v2",
+  version = "v2.3.2",
+  sum = "h1:wDyaZ2Pv9QLh64X4utCeD5Zoi9nIv2aW3lwv172O5PQ=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_pb33f_ordered_map_v2",
+)
+# Rule gazelle++go_deps+com_github_pb33f_ordered_map_v2 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_pganalyze_pg_query_go_v6:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_pganalyze_pg_query_go_v6",
+  _original_name = "com_github_pganalyze_pg_query_go_v6",
+  importpath = "github.com/pganalyze/pg_query_go/v6",
+  version = "v6.2.5",
+  sum = "h1:i7dvkA5167th3rXtk0jv9+r5DeJd4GqeGOVKuMTda8s=",
+  replace = "",
+  build_file_generation = "on",
+  build_extra_args = [],
+  build_directives = ["gazelle:exclude pg_query.go"],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_pganalyze_pg_query_go_v6",
+)
+# Rule gazelle++go_deps+com_github_pganalyze_pg_query_go_v6 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_pires_go_proxyproto:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_pires_go_proxyproto",
+  _original_name = "com_github_pires_go_proxyproto",
+  importpath = "github.com/pires/go-proxyproto",
+  version = "v0.16.0",
+  sum = "h1:9KYT/fM3wpjT8bdMEj/7FBcoiUG1KyzEjRYnPu+vz7A=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_pires_go_proxyproto",
+)
+# Rule gazelle++go_deps+com_github_pires_go_proxyproto instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_pkg_errors:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_pkg_errors",
+  _original_name = "com_github_pkg_errors",
+  importpath = "github.com/pkg/errors",
+  version = "v0.9.1",
+  sum = "h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_pkg_errors",
+)
+# Rule gazelle++go_deps+com_github_pkg_errors instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_pmezard_go_difflib:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_pmezard_go_difflib",
+  _original_name = "com_github_pmezard_go_difflib",
+  importpath = "github.com/pmezard/go-difflib",
+  version = "v1.0.1-0.20181226105442-5d4384ee4fb2",
+  sum = "h1:Jamvg5psRIccs7FGNTlIRMkT8wgtp5eCXdBlqhYGL6U=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_pmezard_go_difflib",
+)
+# Rule gazelle++go_deps+com_github_pmezard_go_difflib instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_reearth_ygo:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_reearth_ygo",
+  _original_name = "com_github_reearth_ygo",
+  importpath = "github.com/reearth/ygo",
+  version = "v1.55.1-legion.7",
+  sum = "h1:hFcHmpBWdz6W9TDcGz75zuEK0TgnjWalbzjq4tXbD+o=",
+  replace = "github.com/cybermonklabs/ygo",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_reearth_ygo",
+)
+# Rule gazelle++go_deps+com_github_reearth_ygo instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_santhosh_tekuri_jsonschema_v6:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_santhosh_tekuri_jsonschema_v6",
+  _original_name = "com_github_santhosh_tekuri_jsonschema_v6",
+  importpath = "github.com/santhosh-tekuri/jsonschema/v6",
+  version = "v6.0.3",
+  sum = "h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_santhosh_tekuri_jsonschema_v6",
+)
+# Rule gazelle++go_deps+com_github_santhosh_tekuri_jsonschema_v6 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_standard_webhooks_standard_webhooks_libraries:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_standard_webhooks_standard_webhooks_libraries",
+  _original_name = "com_github_standard_webhooks_standard_webhooks_libraries",
+  importpath = "github.com/standard-webhooks/standard-webhooks/libraries",
+  version = "v0.0.1",
+  sum = "h1:uOfcYT+3QungH6tIGSVCR/Y3KJmgJiHcojJbMTPDZAI=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_standard_webhooks_standard_webhooks_libraries",
+)
+# Rule gazelle++go_deps+com_github_standard_webhooks_standard_webhooks_libraries instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_stretchr_testify:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_stretchr_testify",
+  _original_name = "com_github_stretchr_testify",
+  importpath = "github.com/stretchr/testify",
+  version = "v1.12.1",
+  sum = "h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_stretchr_testify",
+)
+# Rule gazelle++go_deps+com_github_stretchr_testify instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_swaggest_jsonschema_go:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_swaggest_jsonschema_go",
+  _original_name = "com_github_swaggest_jsonschema_go",
+  importpath = "github.com/swaggest/jsonschema-go",
+  version = "v0.3.78",
+  sum = "h1:5+YFQrLxOR8z6CHvgtZc42WRy/Q9zRQQ4HoAxlinlHw=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_swaggest_jsonschema_go",
+)
+# Rule gazelle++go_deps+com_github_swaggest_jsonschema_go instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_swaggest_openapi_go:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_swaggest_openapi_go",
+  _original_name = "com_github_swaggest_openapi_go",
+  importpath = "github.com/swaggest/openapi-go",
+  version = "v0.2.61",
+  sum = "h1:psc+LE7pWhEjmJpmkti9tUmBPkkobdUNflBf5Ps6JSc=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_swaggest_openapi_go",
+)
+# Rule gazelle++go_deps+com_github_swaggest_openapi_go instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_swaggest_refl:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_swaggest_refl",
+  _original_name = "com_github_swaggest_refl",
+  importpath = "github.com/swaggest/refl",
+  version = "v1.4.0",
+  sum = "h1:CftOSdTqRqs100xpFOT/Rifss5xBV/CT0S/FN60Xe9k=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_swaggest_refl",
+)
+# Rule gazelle++go_deps+com_github_swaggest_refl instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_tetratelabs_wazero:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_tetratelabs_wazero",
+  _original_name = "com_github_tetratelabs_wazero",
+  importpath = "github.com/tetratelabs/wazero",
+  version = "v1.12.0",
+  sum = "h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZopYU=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_tetratelabs_wazero",
+)
+# Rule gazelle++go_deps+com_github_tetratelabs_wazero instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_tidwall_gjson:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_tidwall_gjson",
+  _original_name = "com_github_tidwall_gjson",
+  importpath = "github.com/tidwall/gjson",
+  version = "v1.20.0",
+  sum = "h1:+agJ3rEzKcCXKDKo0ml26UROcpcAlnZyjq+TjbY5Fto=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_tidwall_gjson",
+)
+# Rule gazelle++go_deps+com_github_tidwall_gjson instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_tidwall_match:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_tidwall_match",
+  _original_name = "com_github_tidwall_match",
+  importpath = "github.com/tidwall/match",
+  version = "v1.2.0",
+  sum = "h1:0pt8FlkOwjN2fPt4bIl4BoNxb98gGHN2ObFEDkrfZnM=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_tidwall_match",
+)
+# Rule gazelle++go_deps+com_github_tidwall_match instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_tidwall_pretty:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_tidwall_pretty",
+  _original_name = "com_github_tidwall_pretty",
+  importpath = "github.com/tidwall/pretty",
+  version = "v1.2.2",
+  sum = "h1:dz1jrRuE7or/74V490B4/GP1pZm5WKlt2bgCP5A83w8=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_tidwall_pretty",
+)
+# Rule gazelle++go_deps+com_github_tidwall_pretty instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_tidwall_sjson:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_tidwall_sjson",
+  _original_name = "com_github_tidwall_sjson",
+  importpath = "github.com/tidwall/sjson",
+  version = "v1.2.5",
+  sum = "h1:kLy8mja+1c9jlljvWTlSazM7cKDRfJuR/bOJhcY5NcY=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_tidwall_sjson",
+)
+# Rule gazelle++go_deps+com_github_tidwall_sjson instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_wasilibs_go_pgquery:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_wasilibs_go_pgquery",
+  _original_name = "com_github_wasilibs_go_pgquery",
+  importpath = "github.com/wasilibs/go-pgquery",
+  version = "v0.0.0-20261027025405-3048dd293555",
+  sum = "h1:aBMNXPjZKwRTB8QRa2/w3W6IXAtwv5aZTG9BiLyouMg=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_wasilibs_go_pgquery",
+)
+# Rule gazelle++go_deps+com_github_wasilibs_go_pgquery instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_wasilibs_wazero_helpers:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_wasilibs_wazero_helpers",
+  _original_name = "com_github_wasilibs_wazero_helpers",
+  importpath = "github.com/wasilibs/wazero-helpers",
+  version = "v0.0.0-20250123031827-cd30c44769bb",
+  sum = "h1:gQ+ZV4wJke/EBKYciZ2MshEouEHFuinB85dY3f5s1q8=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_wasilibs_wazero_helpers",
+)
+# Rule gazelle++go_deps+com_github_wasilibs_wazero_helpers instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+com_github_yuin_goldmark:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+com_github_yuin_goldmark",
+  _original_name = "com_github_yuin_goldmark",
+  importpath = "github.com/yuin/goldmark",
+  version = "v1.8.6",
+  sum = "h1:d0VcaP1sx9GkFVkoW+KtggpGi2KZ965i14b0+bDQST4=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "com_github_yuin_goldmark",
+)
+# Rule gazelle++go_deps+com_github_yuin_goldmark instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+io_opentelemetry_go_auto_sdk:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+io_opentelemetry_go_auto_sdk",
+  _original_name = "io_opentelemetry_go_auto_sdk",
+  importpath = "go.opentelemetry.io/auto/sdk",
+  version = "v1.2.1",
+  sum = "h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "io_opentelemetry_go_auto_sdk",
+)
+# Rule gazelle++go_deps+io_opentelemetry_go_auto_sdk instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+io_opentelemetry_go_contrib_instrumentation_google_golang_org_grpc_otelgrpc:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+io_opentelemetry_go_contrib_instrumentation_google_golang_org_grpc_otelgrpc",
+  _original_name = "io_opentelemetry_go_contrib_instrumentation_google_golang_org_grpc_otelgrpc",
+  importpath = "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc",
+  version = "v0.72.0",
+  sum = "h1:Tq+E65HaNbZTeqcLw6QUhsV+/EIWdkfUH2CQzcrlE5M=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "io_opentelemetry_go_contrib_instrumentation_google_golang_org_grpc_otelgrpc",
+)
+# Rule gazelle++go_deps+io_opentelemetry_go_contrib_instrumentation_google_golang_org_grpc_otelgrpc instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+io_opentelemetry_go_contrib_instrumentation_net_http_otelhttp:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+io_opentelemetry_go_contrib_instrumentation_net_http_otelhttp",
+  _original_name = "io_opentelemetry_go_contrib_instrumentation_net_http_otelhttp",
+  importpath = "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
+  version = "v0.72.0",
+  sum = "h1:LxwW/9ctSCv+QkE/cLR7M91ZIkXNMqJtEMi1vCw9U8s=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "io_opentelemetry_go_contrib_instrumentation_net_http_otelhttp",
+)
+# Rule gazelle++go_deps+io_opentelemetry_go_contrib_instrumentation_net_http_otelhttp instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+io_opentelemetry_go_otel:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+io_opentelemetry_go_otel",
+  _original_name = "io_opentelemetry_go_otel",
+  importpath = "go.opentelemetry.io/otel",
+  version = "v1.47.0",
+  sum = "h1:j7ALJ/zgkS7Z6aeJW09p8VC9804bC+PpeTfCD4XPnOM=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "io_opentelemetry_go_otel",
+)
+# Rule gazelle++go_deps+io_opentelemetry_go_otel instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+io_opentelemetry_go_otel_log:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+io_opentelemetry_go_otel_log",
+  _original_name = "io_opentelemetry_go_otel_log",
+  importpath = "go.opentelemetry.io/otel/log",
+  version = "v1.47.0",
+  sum = "h1:cOTS1CcLbSQeZKanGJ+0JpF/+t4PELi3O3bbl2lqCcI=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "io_opentelemetry_go_otel_log",
+)
+# Rule gazelle++go_deps+io_opentelemetry_go_otel_log instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+io_opentelemetry_go_otel_metric:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+io_opentelemetry_go_otel_metric",
+  _original_name = "io_opentelemetry_go_otel_metric",
+  importpath = "go.opentelemetry.io/otel/metric",
+  version = "v1.47.0",
+  sum = "h1:4PptaldXx3Eat1XjMZ68pPJEs5wrhlemctZE9a3UdWY=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "io_opentelemetry_go_otel_metric",
+)
+# Rule gazelle++go_deps+io_opentelemetry_go_otel_metric instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+io_opentelemetry_go_otel_trace:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+io_opentelemetry_go_otel_trace",
+  _original_name = "io_opentelemetry_go_otel_trace",
+  importpath = "go.opentelemetry.io/otel/trace",
+  version = "v1.47.0",
+  sum = "h1:JOjX/Oci8K94QHddo+bbfya/Ai/nf6/dt9ZfrFNWSrM=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "io_opentelemetry_go_otel_trace",
+)
+# Rule gazelle++go_deps+io_opentelemetry_go_otel_trace instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+in_yaml_go_yaml_v3:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+in_yaml_go_yaml_v3",
+  _original_name = "in_yaml_go_yaml_v3",
+  importpath = "go.yaml.in/yaml/v3",
+  version = "v3.0.5",
+  sum = "h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "in_yaml_go_yaml_v3",
+)
+# Rule gazelle++go_deps+in_yaml_go_yaml_v3 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_x_crypto:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_x_crypto",
+  _original_name = "org_golang_x_crypto",
+  importpath = "golang.org/x/crypto",
+  version = "v0.58.0",
+  sum = "h1:COkYLr4k7nDI4r6QtMML2AfzeIswWHAJthLS6K/M/54=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_x_crypto",
+)
+# Rule gazelle++go_deps+org_golang_x_crypto instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_x_net:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_x_net",
+  _original_name = "org_golang_x_net",
+  importpath = "golang.org/x/net",
+  version = "v0.62.0",
+  sum = "h1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_x_net",
+)
+# Rule gazelle++go_deps+org_golang_x_net instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_x_oauth2:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_x_oauth2",
+  _original_name = "org_golang_x_oauth2",
+  importpath = "golang.org/x/oauth2",
+  version = "v0.38.0",
+  sum = "h1:uW7XQbcu1eoiQS7uMJvLOjPMl04bTbmY1VeRPxvbspI=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_x_oauth2",
+)
+# Rule gazelle++go_deps+org_golang_x_oauth2 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_x_sync:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_x_sync",
+  _original_name = "org_golang_x_sync",
+  importpath = "golang.org/x/sync",
+  version = "v0.25.0",
+  sum = "h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_x_sync",
+)
+# Rule gazelle++go_deps+org_golang_x_sync instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_x_sys:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_x_sys",
+  _original_name = "org_golang_x_sys",
+  importpath = "golang.org/x/sys",
+  version = "v0.50.0",
+  sum = "h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_x_sys",
+)
+# Rule gazelle++go_deps+org_golang_x_sys instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_x_term:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_x_term",
+  _original_name = "org_golang_x_term",
+  importpath = "golang.org/x/term",
+  version = "v0.47.0",
+  sum = "h1:cpyOwQkr2Nzxe2p6KnrTG7Ei2wtzjsuSjhpXXepZ/BM=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_x_term",
+)
+# Rule gazelle++go_deps+org_golang_x_term instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_x_text:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_x_text",
+  _original_name = "org_golang_x_text",
+  importpath = "golang.org/x/text",
+  version = "v0.44.0",
+  sum = "h1:YItdp/mQNGnsmrgpcdA5yQ3bnRxCfo/Tj/iByGW9GGo=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_x_text",
+)
+# Rule gazelle++go_deps+org_golang_x_text instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_x_time:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_x_time",
+  _original_name = "org_golang_x_time",
+  importpath = "golang.org/x/time",
+  version = "v0.16.0",
+  sum = "h1:vMb6ptszcQMkcwiRTAuNNU50gom6++Q/6gY2hDM6VDE=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_x_time",
+)
+# Rule gazelle++go_deps+org_golang_x_time instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_google_api:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_google_api",
+  _original_name = "org_golang_google_api",
+  importpath = "google.golang.org/api",
+  version = "v0.312.0",
+  sum = "h1:c6EbM0/irOk8MemsYRO3ewSQWxVk2QYQJ/rYHXwEYh0=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_google_api",
+)
+# Rule gazelle++go_deps+org_golang_google_api instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_google_genproto:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_google_genproto",
+  _original_name = "org_golang_google_genproto",
+  importpath = "google.golang.org/genproto",
+  version = "v0.0.0-20261110000943-09e21b237f2c",
+  sum = "h1:4nfdocNgwiZ3kcGvgxucXk/gTqG6kCkbel7m0iP5oOc=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_google_genproto",
+)
+# Rule gazelle++go_deps+org_golang_google_genproto instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_google_genproto_googleapis_api:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_google_genproto_googleapis_api",
+  _original_name = "org_golang_google_genproto_googleapis_api",
+  importpath = "google.golang.org/genproto/googleapis/api",
+  version = "v0.0.0-20261110000943-09e21b237f2c",
+  sum = "h1:ofk4SEqvpf6M5VWh88xRp42IYgdVOh7gffebnDj3OqU=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_google_genproto_googleapis_api",
+)
+# Rule gazelle++go_deps+org_golang_google_genproto_googleapis_api instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_google_genproto_googleapis_rpc:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_google_genproto_googleapis_rpc",
+  _original_name = "org_golang_google_genproto_googleapis_rpc",
+  importpath = "google.golang.org/genproto/googleapis/rpc",
+  version = "v0.0.0-20261110000943-09e21b237f2c",
+  sum = "h1:XXChExL+Tm7Ubp0x0VXUEncPLHrkXIgoVWqnxmKNbAA=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_google_genproto_googleapis_rpc",
+)
+# Rule gazelle++go_deps+org_golang_google_genproto_googleapis_rpc instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_google_grpc:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_google_grpc",
+  _original_name = "org_golang_google_grpc",
+  importpath = "google.golang.org/grpc",
+  version = "v1.85.0",
+  sum = "h1:BPBCfuVRQ1qvBhKDOq9uvQllMvO59rKsYhXpp7Dd8vw=",
+  replace = "",
+  build_file_generation = "on",
+  build_extra_args = [],
+  build_directives = ["gazelle:proto disable"],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_google_grpc",
+)
+# Rule gazelle++go_deps+org_golang_google_grpc instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+org_golang_google_protobuf:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+org_golang_google_protobuf",
+  _original_name = "org_golang_google_protobuf",
+  importpath = "google.golang.org/protobuf",
+  version = "v1.36.12",
+  sum = "h1:pJOKDDOyeXErUroCihFAd5LQuwXBSpVnKGrj5o/fwxc=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = ["gazelle:proto disable"],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "org_golang_google_protobuf",
+)
+# Rule gazelle++go_deps+org_golang_google_protobuf instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+in_gopkg_yaml_v2:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+in_gopkg_yaml_v2",
+  _original_name = "in_gopkg_yaml_v2",
+  importpath = "gopkg.in/yaml.v2",
+  version = "v2.4.0",
+  sum = "h1:D8xgwECY7CYvx+Y2n4sBz93Jn9JRvxdiyyo8CTfuKaY=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "in_gopkg_yaml_v2",
+)
+# Rule gazelle++go_deps+in_gopkg_yaml_v2 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+
+## @@gazelle++go_deps+in_gopkg_yaml_v3:
+# <builtin>
+go_repository(
+  name = "gazelle++go_deps+in_gopkg_yaml_v3",
+  _original_name = "in_gopkg_yaml_v3",
+  importpath = "gopkg.in/yaml.v3",
+  version = "v3.0.1",
+  sum = "h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=",
+  replace = "",
+  build_file_generation = "auto",
+  build_extra_args = [],
+  build_directives = [],
+  patches = [],
+  patch_args = [],
+  patch_cmds = [],
+  debug_mode = False,
+  internal_only_do_not_use_apparent_name = "in_gopkg_yaml_v3",
+)
+# Rule gazelle++go_deps+in_gopkg_yaml_v3 instantiated at (most recent call last):
+#   <builtin> in <toplevel>
+# Rule go_repository defined at (most recent call last):
+#   /legion/scratch/tmp/infra-7803/bazel-root/f83266ce37c882427f7a81f781880ded/external/gazelle+/internal/go_repository.bzl:502:32 in <toplevel>
+

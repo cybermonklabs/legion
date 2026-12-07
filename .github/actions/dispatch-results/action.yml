@@ -30,8 +30,8 @@ inputs:
       The path of the job's `go test -json` report. A relative path is read from the checkout. The
       command that makes it passes no -v and no -test.v but the -test.v=test2json that -json passes
       itself: under any other value a test can print a line that reads as its own pass, and such a
-      report cannot be told from one made without -v, so rule 26 of
-      .github/scripts/check-ci-filters.sh holds a job that runs this action to a list of go test
+      report cannot be told from one made without -v, so rule 18 of
+      .github/scripts/check-workflow-files.sh holds a job that runs this action to a list of go test
       lines, none of which passes one.
     required: true
   project:
