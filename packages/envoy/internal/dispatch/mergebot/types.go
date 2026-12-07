@@ -193,6 +193,9 @@ type Store interface {
 	// LastOutcomes answers the outcomes of the last n pull-request heads of repo that ended, by At,
 	// newest first.
 	LastOutcomes(ctx context.Context, repo string, n int) ([]Outcome, error)
+	// OutcomesBetween answers the outcomes of repo whose At falls in [from, to), in At order,
+	// oldest first.
+	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]Outcome, error)
 	// DayQueueReads answers repo's queue reads whose ReadAt falls in day.
 	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]QueueRead, error)
 }
