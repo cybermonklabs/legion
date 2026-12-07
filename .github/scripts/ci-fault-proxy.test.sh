@@ -8,7 +8,7 @@
 # passed on and as faulted; for a run that faults one host, the window the rig's probe opens and
 # the report's faulted-host and attempt checks; and for an image build, the attempt check
 # `report` reads from a build log, the Dockerfiles' retry() attempt lines and curl's own
-# `curl: (N)` lines.
+# `curl: (N)` lines, and the address of a fetch() that ran out that the check lets through.
 #
 # Nothing here touches the real internet. The host that is passed on is an origin this test
 # starts, a `python3 -m http.server` on a loopback port, and the host that is faulted is either
@@ -941,5 +941,74 @@ check "7 \`curl: (N)\` lines each followed by a retry() attempt line do not coun
   "$(is "$rig_report:$rig_errors:$(grep -c '^    #14 (toolchain 3/9): 0 counted toward the 7, and 7 that retry() attempt lines account for$' <<<"$rig_out")" 0::1)"
 check "and each call is printed with the URL its \`what\` names taken out" \
   "$(is "$(grep -c '^    #14 (toolchain 3/9) [a-z]* download from <url>: attempt 2 of 5 reached, 1 failed$' <<<"$rig_out"):$(contains "$rig_out" 'download from https://')" 7:false)"
+
+# A fetch() that tries several addresses in turn, as the worker image's tar stage fetches musl's
+# release: one retry() call for each address, its `what` being `<name> from <url>`. When a call
+# runs out, fetch() prints `tar: <name> did not download from <url> (exit <s>)` and tries the
+# next address, and when one passes it prints `tar: <name> from <url>`; each failed attempt
+# prints curl's line and then retry()'s. This proxy faults fetch.invalid alone, so musl.libc.org
+# and distfiles.alpinelinux.org are hosts it did not fault. Neither is asked for: each is text in
+# the log. Each case below names the guard of the excusal it holds.
+tar_header='#22 [tar 3/7] RUN set -eu; retry() { b=$1; what=$2; shift 2; i=1; while :; do timeout "$b" "$@" && return 0; s=$?; echo "retry: $what: attempt $i of 5 failed" >&2; [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; return "$s"; }; sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; };     fetch() { dest=$1; name=$2; shift 2; for url in "$@"; do rc=0; retry 65 "$name from $url" curl -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; done; return 1; }'
+tar_run=${tar_header:0:80}
+musl_name=musl-1.2.6.tar.gz
+musl_url=https://musl.libc.org/releases/musl-1.2.6.tar.gz
+alpine_url=https://distfiles.alpinelinux.org/distfiles/edge/musl-1.2.6.tar.gz
+musl_timeout='curl: (28) Connection timed out after 15002 milliseconds'
+alpine_refused='curl: (22) The requested URL returned error: 504'
+# tar_attempts <url> <k> <second> <curl line>: curl's line and retry()'s attempt line for each of
+# attempts 1 to k of the musl call of that URL, each failed, the first at <second>.66 and each
+# 40 s after the one before.
+tar_attempts() {
+  local k at
+  for k in $(seq "$2"); do
+    at=$(($3 + (k - 1) * 40)).66
+    printf '#22 %s %s\n#22 %s retry: %s from %s: attempt %d of 5 failed\n' "$at" "$4" "$at" "$musl_name" "$1" "$k"
+  done
+}
+# musl_ran_out <url>: the musl call of that URL running out, its five attempts failed from 15.66 s
+# on, each with curl's timeout, and its ladder's last line.
+musl_ran_out() {
+  tar_attempts "$1" 5 15 "$musl_timeout"
+  printf '#22 175.9 %s from %s failed after 5 attempts (last exit 28)\n' "$musl_name" "$1"
+}
+musl_moved_on="#22 175.9 tar: $musl_name did not download from $musl_url (exit 28)"
+musl_landed="#22 187.2 tar: $musl_name from $alpine_url"
+# The two refusals of the attempt check for a musl call that ran out, and the one for a musl call
+# whose attempt 4 of 5 failed, as the report prints them: the URL each `what` names is <url>.
+musl_last="::error::download-retry: the image case: the attempt check: $musl_name from <url> in #22 (tar 3/7) failed attempt 5 of 5, its last, so it ran out; its RUN: $tar_run"
+musl_out="::error::download-retry: the image case: the attempt check: $musl_name from <url> in #22 (tar 3/7) failed after 5 attempts, its ladder run out; its RUN: $tar_run"
+musl_fourth="::error::download-retry: the image case: the attempt check: $musl_name from <url> in #22 (tar 3/7) failed attempt 4 of 5, so attempt 5 of 5, its last, ran: it passed with no attempt to spare or ran out; its RUN: $tar_run"
+spared_header="^  the addresses of a fetch() call that ran out on a host this arm did not fault, "
+
+image_report "$tar_header" "$(musl_ran_out "$musl_url")" "$musl_moved_on" \
+  "$(tar_attempts "$alpine_url" 1 176 "$alpine_refused")" "$musl_landed" '#22 DONE 190.1s'
+check "an address of a fetch() call that ran out on a host this arm did not fault, its RUN moving on to a later address that passed on attempt 2 of 5, passes the report (the excusal)" \
+  "$(is "$rig_report:$rig_errors" 0:)"
+check "which prints it in a line of its own, with the host that ran out, each of its five attempts' seconds and curl's line, and the host and attempt the later address passed on" \
+  "$(is "$(sed -n "/$spared_header/{n;p;}" <<<"$rig_out")" \
+    "    #22 (tar 3/7) $musl_name from musl.libc.org, a host this arm did not fault: all 5 attempts failed (15.66 s: $musl_timeout; 55.66 s: $musl_timeout; 95.66 s: $musl_timeout; 135.66 s: $musl_timeout; 175.66 s: $musl_timeout); the same fetch() call then passed from distfiles.alpinelinux.org on attempt 2 of 5")"
+
+fetch_url=https://fetch.invalid/releases/musl-1.2.6.tar.gz
+image_report "$tar_header" "$(musl_ran_out "$fetch_url")" "#22 175.9 tar: $musl_name did not download from $fetch_url (exit 28)" \
+  "$(tar_attempts "$alpine_url" 1 176 "$alpine_refused")" "$musl_landed" '#22 DONE 190.1s'
+check "the same address on fetch.invalid, a host this arm faulted, fails the attempt check by its two lines, and none is let through (the faulted-host guard)" \
+  "$(is "$rig_report:$rig_errors:$(sed -n "/$spared_header/{n;p;}" <<<"$rig_out")" "1:$(printf '%s\n' "$musl_last" "$musl_out"):    none at all")"
+
+image_report "$tar_header" "$(musl_ran_out "$musl_url")" "$musl_moved_on" \
+  "#22 175.9 tar: musl's release did not download from any of its addresses" \
+  '#22 ERROR: process "/bin/sh -c set -eu; retry() { ..." did not complete successfully: exit code: 1'
+check "an address that ran out with no later address passing after it, as the last address of a fetch() call does, fails the attempt check (the later-success guard)" \
+  "$(is "$rig_report:$rig_errors" "1:$(printf '%s\n' "$musl_last" "$musl_out")")"
+
+image_report "$tar_header" "$(musl_ran_out "$musl_url")" "$musl_moved_on" \
+  "$(tar_attempts "$alpine_url" 4 176 "$alpine_refused")" "#22 330.2 tar: $musl_name from $alpine_url" '#22 DONE 333.0s'
+check "an address whose later address passed only on attempt 5 of 5 fails the attempt check, for both addresses (the spare-attempt guard)" \
+  "$(is "$rig_report:$rig_errors" "1:$(printf '%s\n' "$musl_last" "$musl_fourth" "$musl_out")")"
+
+image_report "$tar_header" "$(musl_ran_out "$musl_url")" \
+  "$(tar_attempts "$alpine_url" 1 176 "$alpine_refused")" "$musl_landed" '#22 DONE 190.1s'
+check "an address that ran out, a later address passing, fails the attempt check where its RUN printed no \`did not download from\` line for it (the moved-on guard)" \
+  "$(is "$rig_report:$rig_errors" "1:$(printf '%s\n' "$musl_last" "$musl_out")")"
 
 summary "ci-fault-proxy.py and download-retry-proof.sh's counts by host"

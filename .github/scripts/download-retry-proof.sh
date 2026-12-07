@@ -147,6 +147,17 @@
 #            fails closed elsewhere (the comment above `report`'s reading of the log says why). A
 #            build log that holds no attempt line and no `curl: (N)` line at all fails too, since
 #            then the fault reached no retried call of the build.
+#            One call that ran out is let through: an address of a fetch() that tries several
+#            addresses in turn (the worker image's tar stage), on a host this arm did not fault
+#            (the proxy refused or stalled no request of this site for it), where its RUN printed
+#            that it moved on and a later address of the same call then passed with an attempt
+#            to spare. A host down for hours that the proxy did not fault says nothing about
+#            whether a ladder outlasted the injected minute
+#            (dispatch://INFRA-1545/comment/86c10796-6529-433a-9625-cc7008282e1c). The report
+#            names each such address in a line of its own, with its host, each failed attempt's
+#            seconds and curl's error, and the host and attempt the later address passed on. An
+#            address on a host this arm faulted, the last address of a fetch(), and an address
+#            whose later address passed on its last attempt fail as any other call does.
 #   stall    the step failed, which is the retry exhausting its five attempts against a host
 #            that answers nothing; the proxy was reached at least once per attempt; the step
 #            took at least --floor, the loop's own sleeps, so every attempt really happened
@@ -678,11 +689,34 @@ report() {
   # retried curls whose hosts the worker arms' outages can fault, could print more than 7 and fail
   # a build whose retries held. No `curl --retry 7` of the tree runs inside retry().
   #
+  # A fetch() that tries several addresses in turn (the worker image's tar stage) runs one
+  # retry() call for each address, its `what` being `<name> from <url>`. When that call runs
+  # out, fetch() prints `<word>: <name> did not download from <url> (exit <s>)` and tries the
+  # next address; when one passes, it prints `<word>: <name> from <url>`. A host down for hours
+  # that the proxy did not fault says nothing about whether a ladder outlasted the injected
+  # minute, so an address that ran out, its attempt n of n failed or its ladder printed
+  # `failed after`, is let through where all of these hold: the host of its URL is none this
+  # arm faulted (faulted_set, each host with a request of this site that the proxy refused or
+  # stalled, read as fault_hosts reads them); its step printed that it moved on from that URL;
+  # and later in the same step a line names the same <name> from another URL whose own call
+  # failed at most n - 2 of its n attempts, a call with no failed attempt counting as none, so
+  # it passed with an attempt to spare. Such an address prints an S line in place of its F
+  # lines: its step, its name, the host that ran out, each failed attempt's seconds and the
+  # `curl: (N)` line just before it, and the host and the attempt the later address passed on.
+  # Anything short of that keeps its F lines: an address on a faulted host; the last address of
+  # a fetch(), which no later address follows; and an address whose later address passed on
+  # its last attempt, which fails by its own F line too.
+  #
   # Each line out of the awk opens with P, an attempt line to print, C, a count of curl's lines
-  # to print, or F, a failure for `fail` below.
-  local build_read="" attempt_prints="" curl_counts="" attempt_failures=""
+  # to print, S, an address let through to print, or F, a failure for `fail` below.
+  local build_read="" attempt_prints="" curl_counts="" spared_addresses="" attempt_failures="" faulted_set=""
   if [ -n "$build_log" ]; then
-    build_read=$(awk '
+    faulted_set=$(awk -v skip="${probe_lines:-0}" "$request_host"'
+                    NR > skip && ($3 == "504" || $3 == "stall") {
+                      host = tolower(request_host())
+                      if (!(host in seen)) { seen[host] = 1; printf " %s", host }
+                    }' "$log")
+    build_read=$(awk -v faulted_set="$faulted_set" '
       function where(step) {
         return "#" step " (" ((step in stage) ? stage[step] : "a step whose RUN header this log does not hold") ")"
       }
@@ -697,6 +731,52 @@ report() {
         if (pending[step]) bare[step]++
         pending[step] = 0
       }
+      function last_from(what,    i, at) {
+        at = 0
+        while ((i = index(substr(what, at + 1), " from ")) > 0) at += i
+        return at
+      }
+      function host_of(url) {
+        sub(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, "", url)
+        sub(/\/.*$/, "", url)
+        sub(/:[0-9]*$/, "", url)
+        return tolower(url)
+      }
+      function excuse(call, n,    piece, cut, name, url, host, moved_on, j, land, later_url, later, k2, n2, a, list, sep, reason) {
+        if (call in tried) return
+        tried[call] = 1
+        split(call, piece, SUBSEP)
+        if (!(cut = last_from(piece[2]))) return
+        name = substr(piece[2], 1, cut - 1); url = substr(piece[2], cut + 6); host = host_of(url)
+        moved_on = piece[1] SUBSEP name SUBSEP url
+        # The faulted-host guard: a host this arm faulted keeps its F lines.
+        if (index(faulted_set " ", " " host " ")) return
+        # The moved-on guard: the step printed that fetch() moved on from this URL.
+        if (!(moved_on in moved)) return
+        later_url = ""
+        for (j = 1; j <= lands && later_url == ""; j++) {
+          split(landed[j], land, SUBSEP)
+          if (land[1] == piece[1] && land[2] == name && land[3] != url && land[4] + 0 > moved[moved_on] + 0) later_url = land[3]
+        }
+        # The later-success guard: a later address of the same call passed.
+        if (later_url == "") return
+        later = piece[1] SUBSEP name " from " later_url
+        k2 = (later in failed) ? failed[later] : 0
+        n2 = (later in of) ? of[later] : 0
+        # The spare-attempt guard: that address failed at most n - 2 of its n attempts.
+        if (k2 > 0 && k2 > n2 - 2) return
+        list = ""; sep = ""
+        for (a = 1; a <= n; a++) {
+          if (!((call, a) in when)) continue
+          reason = (cause[call, a] != "") ? plain(cause[call, a]) : "no `curl: (N)` line just before it"
+          list = list sep when[call, a] " s: " reason
+          sep = "; "
+        }
+        spared[++spares] = call
+        spare_line[call] = sprintf("%s %s from %s, a host this arm did not fault: all %d attempts failed (%s); the same fetch() call then passed from %s on %s",
+          where(piece[1]), plain(name), host, n, (list == "" ? "no attempt line of it is in this log" : list), host_of(later_url),
+          (k2 ? "attempt " (k2 + 1) " of " n2 : "its first attempt"))
+      }
       !/^#[0-9]+ / { next }
       { step = substr($1, 2); rest = substr($0, length($1) + 2) }
       substr(rest, 1, 1) == "[" && (closed = index(rest, "] RUN ")) > 0 {
@@ -707,7 +787,7 @@ report() {
         next
       }
       rest !~ /^[0-9]+(\.[0-9]+)? / { next }
-      { text = substr(rest, index(rest, " ") + 1) }
+      { seconds = substr(rest, 1, index(rest, " ") - 1); text = substr(rest, index(rest, " ") + 1) }
       text ~ /^\+ / { next }
       substr(text, 1, 7) == "retry: " && match(text, /: attempt [0-9]+ of [0-9]+ failed with an answer no retry changes \(exit [0-9]+\)$/) {
         split(substr(text, RSTART + 10), number, " ")
@@ -722,6 +802,8 @@ report() {
         if (!(call in failed)) order[++calls] = call
         if (number[1] + 0 > failed[call]) failed[call] = number[1] + 0
         of[call] = number[3] + 0
+        when[call, number[1] + 0] = seconds
+        cause[call, number[1] + 0] = pending[step] ? said[step] : ""
         if (pending[step]) wrapped[step]++
         pending[step] = 0
         next
@@ -730,6 +812,7 @@ report() {
         settle(step)
         if (!(step in counted)) { counted[step] = 1; curl_order[++curl_steps] = step }
         pending[step] = 1
+        said[step] = text
         next
       }
       { settle(step) }
@@ -737,12 +820,29 @@ report() {
         split(substr(text, RSTART + 14), number, " ")
         ran_out[++outs] = step SUBSEP substr(text, 1, RSTART - 1) SUBSEP number[1]
       }
+      match(text, / did not download from [^ ]+ \(exit [0-9]+\)$/) {
+        prefix = substr(text, 1, RSTART - 1)
+        url = substr(text, RSTART + 23)
+        sub(/ \(exit [0-9]+\)$/, "", url)
+        if (match(prefix, /^[^ :]+: /) && RLENGTH < length(prefix)) moved[step SUBSEP substr(prefix, RLENGTH + 1) SUBSEP url] = NR
+        next
+      }
+      match(text, /^[^ :]+: /) && (cut = last_from(text)) > RLENGTH + 1 && substr(text, cut + 6) ~ /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^ ]+$/ {
+        landed[++lands] = step SUBSEP substr(text, RLENGTH + 1, cut - RLENGTH - 1) SUBSEP substr(text, cut + 6) SUBSEP NR
+      }
       END {
         for (step in pending) settle(step)
+        for (i = 1; i <= calls; i++)
+          if (failed[order[i]] >= of[order[i]]) excuse(order[i], of[order[i]])
+        for (i = 1; i <= outs; i++) {
+          split(ran_out[i], part, SUBSEP)
+          excuse(part[1] SUBSEP part[2], part[3])
+        }
         for (i = 1; i <= calls; i++) {
           split(order[i], part, SUBSEP)
           k = failed[order[i]]; n = of[order[i]]
           printf "P     %s %s: attempt %d of %d reached, %d failed\n", where(part[1]), plain(part[2]), (k < n ? k + 1 : n), n, k
+          if (order[i] in spare_line) continue
           if (k >= n)
             printf "F the attempt check: %s in %s failed attempt %d of %d, its last, so it ran out; its RUN: %s\n",
               plain(part[2]), where(part[1]), k, n, run_of(part[1])
@@ -757,9 +857,12 @@ report() {
         }
         for (i = 1; i <= outs; i++) {
           split(ran_out[i], part, SUBSEP)
+          if ((part[1] SUBSEP part[2]) in spare_line) continue
           printf "F the attempt check: %s in %s failed after %d attempts, its ladder run out; its RUN: %s\n",
             plain(part[2]), where(part[1]), part[3], run_of(part[1])
         }
+        for (i = 1; i <= spares; i++)
+          printf "S     %s\n", spare_line[spared[i]]
         for (i = 1; i <= curl_steps; i++) {
           step = curl_order[i]
           printf "C     %s: %d counted toward the 7, and %d that retry() attempt lines account for\n", where(step), bare[step], wrapped[step]
@@ -772,6 +875,7 @@ report() {
       }' "$build_log")
     attempt_prints=$(sed -n 's/^P //p' <<<"$build_read")
     curl_counts=$(sed -n 's/^C //p' <<<"$build_read")
+    spared_addresses=$(sed -n 's/^S //p' <<<"$build_read")
     attempt_failures=$(sed -n 's/^F //p' <<<"$build_read")
   fi
 
@@ -806,6 +910,8 @@ report() {
     if [ -n "$attempt_prints" ]; then printf '%s\n' "$attempt_prints"; else echo "    none at all"; fi
     echo "  the \`curl: (N)\` lines of each RUN, one for each failed attempt of a curl call: curl's own (curl --retry 7: the worker image's mise archive and its notices stage's reads), held under 7 a RUN, and a retry() attempt's own, which its attempt line above accounts for:"
     if [ -n "$curl_counts" ]; then printf '%s\n' "$curl_counts"; else echo "    none at all"; fi
+    echo "  the addresses of a fetch() call that ran out on a host this arm did not fault, let through because a later address of the same call then passed with an attempt to spare, each with its host, each failed attempt's seconds and the curl line before it, and the host and attempt the later address passed on:"
+    if [ -n "$spared_addresses" ]; then printf '%s\n' "$spared_addresses"; else echo "    none at all"; fi
   fi
 
   kill "$pid" 2> /dev/null || true

@@ -304,10 +304,12 @@ Every RUN line of a Dockerfile that reaches a listed host is meant to meet a fau
 Each report prints, beside the requests its proxy passed on by host, the requests it faulted by host, with the second each host's first request came after the proxy started, and the outages the proxy opened and the hosts it left within G.
 Each report also reads its build's own log, BuildKit's plain progress, which `build` keeps beside the job log, and the rig builds the committed Dockerfiles themselves, never a copy of them:
 each inline retry() prints `retry: <what>: attempt <k> of 5 failed` on stderr for each attempt that fails, from an echo in the one definition of it each of those Dockerfiles writes, and the report prints each call that failed an attempt with the last attempt it reached.
-THE ATTEMPT CHECK OF AN IMAGE BUILD fails a build where a call's attempt 4 of 5 failed, since its last attempt then ran, and where a ladder printed `<what> failed after 5 attempts`;
+THE ATTEMPT CHECK OF AN IMAGE BUILD fails a build where a call's attempt 4 of 5 failed, since its last attempt then ran, and where a ladder printed `<what> failed after 5 attempts`, but for the one address of a fetch() it lets through (below);
 where a RUN printed 7 `curl: (N)` lines of curl's own `--retry 7` (curl's 7th attempt starts about 63 s after its first, so a 60 s outage costs a call about 6, and a 7th means attempt 8 of 8 may have run), the lines a retry() attempt line follows being that attempt's own and not counted;
 and where the log holds neither kind of line, since then the fault reached no retried call of the build.
 download-retry-proof.sh's comment above that reading says why the curl lines are counted by RUN and where that fails closed.
+The attempt check lets through an address of a fetch() that tries several in turn (the worker image's tar stage) that ran out on a host for which the arm's proxy refused or stalled no request, where the RUN printed that it moved on and a later address of the same call then passed with an attempt to spare: a host down for hours that the proxy did not fault says nothing about whether a ladder outlasted the injected minute, and the report names each such address in a line of its own, with each failed attempt's seconds and curl's error.
+An address on a host the arm faulted, the last address of a fetch(), and an address whose later address passed on its last attempt fail the check as any other call does.
 A build reads none of the runner's environment, so each one is passed the proxy as http_proxy and https_proxy build arguments:
 those are Docker's own predefined build arguments, which BuildKit sets as environment variables of every RUN and keeps out of the cache key, so no Dockerfile names a proxy anywhere.
 
