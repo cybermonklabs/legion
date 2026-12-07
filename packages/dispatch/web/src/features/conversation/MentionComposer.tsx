@@ -124,6 +124,7 @@ import { createHeldSend, heldThroughAnswer } from "./composer-held-send";
 import {
   composerBodyLabel,
   composerFieldsetClass,
+  composerFootGap,
   composerFootInsetActive,
   composerFormPresentation,
   composerNamesOf,
@@ -131,6 +132,7 @@ import {
   composerPickerScope,
   composerPillsDraft,
   composerReadsAgents,
+  composerRedrawOrder,
   composerSendBusy,
   composerTitle,
   composerTones,
@@ -573,7 +575,10 @@ export interface OutlineLook {
  *  (`pageComposer`'s `group-focus-within:`), so a press that moved the focus into the box would
  *  lay the line out again under the pointer and its click would land on nothing. The keyboard
  *  still reaches each control, and a press inside a dialog a control opens - drawn elsewhere in
- *  the document, whose events React hands to the control's own parents - is the dialog's. */
+ *  the document, whose events React hands to the control's own parents - is the dialog's. The
+ *  Send of every composer outside the issue page's line takes it too (`ComposerFoot`): the field's
+ *  reference list shows only while the field holds the focus, so a press that took the focus would
+ *  close the list above Send and move Send out from under the pointer. */
 export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
   if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
     event.preventDefault();
@@ -655,6 +660,11 @@ export interface HostDraft {
   readonly onSend?: () => void;
 }
 
+/** A host's box around the composer (`MentionComposerProps.frame`): its classes, for a box in the
+ *  page's flow, or as `atFoot` the classes of a box fixed at the foot of the screen at every width,
+ *  which grows upward (`composerRedrawOrder`). */
+export type ComposerFrame = string | { readonly atFoot: string };
+
 interface MentionComposerProps {
   /** The registry rows the delivery-mode check reads, where the host already holds them; else the
    *  composer reads them itself (`composerReadsAgents`): the view of every session without `seen`
@@ -693,8 +703,9 @@ interface MentionComposerProps {
   readonly finishing?: boolean;
   /** The box a host places the composer in - its border, padding and place on screen - which the
    *  composer draws around itself, so the box goes with it: a closed or finishing composer with
-   *  nothing of its own to show renders neither. */
-  readonly frame?: string;
+   *  nothing of its own to show renders neither. A box fixed at the foot of the screen comes as
+   *  `atFoot` (`ComposerFrame`). */
+  readonly frame?: ComposerFrame;
   readonly edit?: { readonly body: string; readonly id: string };
   /** The Inbox's draft survives changes of recipients. The field uses `starting` on mount and
    *  reports its text without the address it seeded itself. No separate unsent draft is kept. */
@@ -800,7 +811,7 @@ export function MentionComposer({
   closed = false,
   docked = false,
   finishing = false,
-  frame,
+  frame: hostFrame,
   edit,
   heldSend = false,
   hostDraft,
@@ -825,6 +836,8 @@ export function MentionComposer({
   standing = false,
   stoppedAside,
 }: MentionComposerProps): ReactNode {
+  const frame = typeof hostFrame === "object" ? hostFrame.atFoot : hostFrame;
+  const frameAtFoot = typeof hostFrame === "object";
   /** The statement the issue page's box comments on: part of the address the composer shows, as
    *  its reply is. */
   const statement = outline?.anchor;
@@ -1575,6 +1588,7 @@ export function MentionComposer({
           compact={compact}
           controls={controls}
           docked={docked}
+          frameAtFoot={frameAtFoot}
           inline={inline}
           kindSwitch={kindSwitch}
           optionLabelFields={optionLabelFields}
@@ -2054,6 +2068,18 @@ function renderComposerAskOptionRow(
   );
 }
 
+/**
+ * A composer's controls outside the issue page's line, in the document's order: the header of a
+ * composer over a quote, the reply it answers, the quote, the kinds, the discard question, the
+ * fields and an ask's settings, then the foot (`ComposerFoot`) - the paste line, Send, the line
+ * under Send, and one group of what redraws without the reader's own act: the draft's pills, the
+ * kept offers, which a read of the host's list can add, the delivery notices with the waiting
+ * line, which change as the sessions' rows answer, and the send state, which changes as a send,
+ * an upload or the host's read answers. The group is drawn on the side of Send away from the edge
+ * the box is held at (`composerRedrawOrder`), so a press of Send stays on Send while it redraws.
+ * Above Send, the reply's quote is one line whatever its read answers (`ReplyQuote`), so it moves
+ * nothing.
+ */
 function ComposerControls({
   anchor,
   askFields,
@@ -2062,6 +2088,7 @@ function ComposerControls({
   compact,
   controls,
   docked,
+  frameAtFoot,
   inline,
   kindSwitch,
   optionLabelFields,
@@ -2083,6 +2110,8 @@ function ComposerControls({
   readonly compact: boolean;
   readonly controls: SharedControls;
   readonly docked: boolean;
+  /** The host's frame fixes the composer at the foot of the screen (`ComposerFrame`). */
+  readonly frameAtFoot: boolean;
   readonly inline: boolean;
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
@@ -2171,8 +2200,6 @@ function ComposerControls({
         readOnly={changed !== undefined || offered !== undefined}
         writing={dispatchWritingBox(box, writes)}
       />
-      {controls.keptOffers}
-      {controls.deliveryNotices}
       {controls.kind === "ask" ? (
         <ComposerAskSettings
           disabled={controls.offered !== undefined}
@@ -2192,6 +2219,7 @@ function ComposerControls({
         compact={compact}
         footId={controls.footId}
         footTone={tones.foot}
+        gap={composerFootGap(compact, docked)}
         held={controls.sending}
         hint={
           <ComposerSendHint
@@ -2200,12 +2228,16 @@ function ComposerControls({
             submitReason={submitReason}
           />
         }
+        keepFocusOnPress={keepFocusOnPress}
         pills={pills}
+        redrawOrder={composerRedrawOrder(compact, docked, frameAtFoot)}
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}
         submitReason={submitReason}
         title={title}
       >
+        {controls.keptOffers}
+        {controls.deliveryNotices}
         {controls.sendState}
       </ComposerFoot>
     </fieldset>

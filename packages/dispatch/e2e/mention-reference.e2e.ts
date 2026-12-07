@@ -24,13 +24,18 @@ import { asUser } from "./users";
  *  not a session holds that role, which is what the cap counts. */
 const role = (token: string) => `[${token}](dispatch://role/${token})`;
 
-/** Sends the draft and answers the comment route's own answer. */
-async function send(page: Page, issueKey: string) {
-  const answer = page.waitForResponse(
+/** The comment route's answer to the next send of the draft. */
+function commentAnswer(page: Page, issueKey: string) {
+  return page.waitForResponse(
     (candidate) =>
       candidate.request().method() === "POST" &&
       new URL(candidate.url()).pathname === `/api/v1/issues/${issueKey}/comments`
   );
+}
+
+/** Sends the draft and answers the comment route's own answer. */
+async function send(page: Page, issueKey: string) {
+  const answer = commentAnswer(page, issueKey);
   await page
     .getByRole("form", { name: "Comment composer" })
     .getByRole("button", { exact: true, name: "Send" })
@@ -191,12 +196,29 @@ test("one party named twice delivers once, eleven are refused, and a person alon
     });
     await expect(page.getByText("mentions allow at most 10 targets")).toBeVisible();
     // The refusal hands the draft back and keeps it, with Retry beside it; the next send is
-    // simply the next draft, as a reader writing on would make it.
+    // simply the next draft, as a reader writing on would make it. The draft kept draws its
+    // pills: its first role's is the link named for it in the composer's References region.
+    const composer = page.getByRole("form", { name: "Comment composer" });
+    const firstRolePill = composer
+      .getByRole("region", { name: "References" })
+      .getByRole("link", { name: /\bcap-role-1\b/ });
+    await expect(firstRolePill).toHaveCount(1);
 
     // A person is a party nothing is delivered to, so a body naming one and a mode typed in
     // front of it is written and reaches nobody - never refused for naming no recipient.
     await field.fill("/btw [Dana](dispatch://person/dana@example.test) take a look.");
-    const person = await send(page, issue.key);
+    // The press is held across the pills' redraw, because a press of Send must send even when
+    // the draft's references redraw under it: the pills read the draft once its typing rests
+    // (`useDraftPills`), so the refused draft's role pills are still drawn as the press begins,
+    // and go while it is held.
+    const answer = commentAnswer(page, issue.key);
+    const box = await composer.getByRole("button", { exact: true, name: "Send" }).boundingBox();
+    if (box === null) throw new Error("the composer's Send has no box on the page");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(firstRolePill).toHaveCount(0);
+    await page.mouse.up();
+    const person = await answer;
     expect(person.status()).toBe(201);
     expect(person.request().postDataJSON()).toEqual({
       body: "[Dana](dispatch://person/dana@example.test) take a look.",

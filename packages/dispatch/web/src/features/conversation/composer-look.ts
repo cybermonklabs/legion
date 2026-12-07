@@ -196,6 +196,40 @@ export function composerFieldsetClass(compact: boolean, docked: boolean): string
   return "min-w-0 space-y-3 border-0 p-0";
 }
 
+/** The gap between the parts of a composer's foot (`ComposerFoot`): the space its fieldset sets
+ *  between its other parts (`composerFieldsetClass`), as a flex column's gap, which follows the
+ *  order the parts are drawn in where `composerRedrawOrder` moves some of them. */
+export function composerFootGap(compact: boolean, docked: boolean): string {
+  if (compact) return "gap-2";
+  if (docked) return "";
+  return "gap-3";
+}
+
+/**
+ * Where a composer's foot draws the parts that redraw without the reader's own act - the draft's
+ * pills once the typing rests, the kept offers and the delivery notices once a read answers, the
+ * send state once a send, an upload or the host's read answers (`ComposerFoot`'s group): on the
+ * side of Send away from the edge the composer's box is held at. A redraw there changes the box on
+ * its free side only, so Send stays under a press of it while they redraw.
+ *
+ * A box in the page's flow, or stuck to the top of the screen, is held at its top and grows
+ * downward: the parts go after Send, in the document's order. A box fixed at the foot of the screen
+ * is held at its bottom and grows upward: the parts go before Send (`order-first`). The docked look
+ * is fixed at the foot below `sm` and sticks to the top from `sm` up (`composerFormClass`), so its
+ * order switches at `sm`; a compact composer is never drawn docked. A host's frame fixed at the
+ * foot (`ComposerFrame`'s `atFoot`) is fixed there at every width. The document keeps one order
+ * everywhere, Send and its line first, so only the drawn order changes.
+ */
+export function composerRedrawOrder(
+  compact: boolean,
+  docked: boolean,
+  frameAtFoot: boolean
+): string {
+  if (frameAtFoot) return "order-first";
+  if (docked && !compact) return "order-first sm:order-none";
+  return "";
+}
+
 export function composerFootInsetActive(
   dormant: boolean,
   docked: boolean,

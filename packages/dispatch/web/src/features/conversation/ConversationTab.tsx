@@ -107,7 +107,7 @@ import {
 } from "./held-sends";
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
-import { MentionComposer } from "./MentionComposer";
+import { type ComposerFrame, MentionComposer } from "./MentionComposer";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { CarriedBlockIds } from "./send-request";
@@ -705,7 +705,7 @@ function CommentTurn({
   actionFailure,
   agents,
   issueArtifacts,
-  composerClassName,
+  composerFrame,
   current,
   currentReplyId,
   editingCommentId,
@@ -736,7 +736,7 @@ function CommentTurn({
    *  read is not current, when every capability is unknown (`capabilitiesForTarget`). */
   agents: readonly AgentRow[] | undefined;
   issueArtifacts: ConversationTabProps["issueArtifacts"];
-  composerClassName?: string;
+  composerFrame?: ComposerFrame;
   current: boolean;
   /** The reply a deep link named, marked inside the thread. */
   currentReplyId: string | undefined;
@@ -857,7 +857,7 @@ function CommentTurn({
       <ThreadCard
         actionFailure={actionFailure}
         artifactSlug={artifactSlug}
-        composerClassName={composerClassName}
+        composerFrame={composerFrame}
         currentReplyId={currentReplyId}
         expanded={currentExpanded}
         hovered={false}
@@ -1695,7 +1695,9 @@ export function ConversationTab({
                 }
                 agents={agents}
                 issueArtifacts={issueArtifacts}
-                composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                composerFrame={{
+                  atFoot: `fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`,
+                }}
                 current={phoneThread.id === focus?.id}
                 currentReplyId={phoneThread.id === focus?.id ? focus?.replyId : undefined}
                 viewerLogin={viewer.data?.login ?? ""}
@@ -1729,7 +1731,9 @@ export function ConversationTab({
               <MentionComposer
                 box="phone-thread-composer"
                 closed={isClosed}
-                frame={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                frame={{
+                  atFoot: `fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`,
+                }}
                 intake={phone.threadIntake}
                 listed={listed}
                 mutationKey={phone.composerKey}
