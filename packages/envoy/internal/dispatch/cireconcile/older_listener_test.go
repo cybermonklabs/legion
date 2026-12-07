@@ -43,8 +43,8 @@ func (h *harness) putOlderListenerRecord(st cistore.State) {
 // leaves it at its next write: with no `webhook` field and no `webhook_at`, and no
 // `no_pull_request` on any suite. That listener decodes a record into a State that has none of
 // them, so it judges the record as if none were there, and its own next write drops them. This
-// listener's own rule on a record with none of them is the older one's -- suiteHolds and
-// settlementReady read only a suite's status, conclusion and App where it carries no
+// listener's own rule on a record with none of them is the older one's -- cistore's suiteHolds and
+// SettlementReady read only a suite's status, conclusion and App where it carries no
 // no_pull_request -- so the test shows the record to this listener as the older listener reads it.
 // The write is a compare-and-swap at the revision it read, as that listener's writes are, and one
 // another write overtook is made again from a new read; any other failure fails the test.
@@ -939,16 +939,16 @@ func TestAfterALeaseMoveAndAFailedReadOfTheMarksThePassReadsAgainAHeadStampedBes
 	}
 }
 
-// Beside the older listener a head given up is read again once in each round, after the heads read
-// before it and not first, as the pass that listed every open pull request read every open head once
-// a round: the pass remembers when it stamped the head (headStamped). Two heads are open beside a
-// listener that writes no mark: one GitHub answers 404 for, whose event is the older, and one whose
-// record carries nothing after its read. The first pass reads the newer one first, gives the other
-// up and stamps it. The pass one Interval on reads both again, the one whose record carries nothing
-// first, and gives the head up again. The control is a stamp that forgets the head's read time
-// beside the older listener, under which the given-up head is read first, as a head the pass has
-// not read.
-func TestBesideAnOlderListenerAGivenUpHeadIsReadAgainInTheRoundAfterTheHeadsReadBeforeIt(t *testing.T) {
+// Beside the older listener a head given up is read no more at that commit, in the round as beside
+// a listener that marks records: the give-up marks its row given up (ci_gave_up_sha), which the
+// round's read of every open head leaves out (openHeadsQuery), while the round still reads the
+// other heads again. Two heads are open beside a listener that writes no mark: one GitHub answers
+// 404 for, whose event is the older, and one whose record carries nothing after its read. The first
+// pass reads the newer one first, gives the other up and stamps it. The pass one Interval on reads
+// the head whose record carries nothing again and the given-up head not at all. The control is the
+// round of the release before this one, which read a given-up head again once a round, under which
+// the pass one Interval on reads it and gives it up again.
+func TestBesideAnOlderListenerAGivenUpHeadIsNotReadAgainInTheRound(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
@@ -986,13 +986,13 @@ func TestBesideAnOlderListenerAGivenUpHeadIsReadAgainInTheRoundAfterTheHeadsRead
 	advance(Interval)
 	from = h.github.count()
 	h.pass()
-	if first := firstRead(from); first != "the head whose record carries nothing" {
-		t.Fatalf("the pass one Interval on read %s first, want the given-up head after the heads read before it", first)
+	if asked := h.github.sincePath(from, runsOf(waiting)); len(asked) != 1 {
+		t.Fatalf("the pass one Interval on read the head whose record carries nothing %d times, want once: the round reads it again", len(asked))
 	}
-	if asked := h.github.sincePath(from, runsOf(gaveUp)); len(asked) != 1 {
-		t.Fatalf("the pass one Interval on read the given-up head %d times, want once: the round reads every open head", len(asked))
+	if asked := h.github.sincePath(from, runsOf(gaveUp)); len(asked) != 0 {
+		t.Fatalf("the pass one Interval on read the given-up head %d times, want none: no pass reads it again at that commit", len(asked))
 	}
-	if line := h.passLine(); number(t, line, "heads_given_up") != 1 {
-		t.Fatalf("the pass one Interval on is %v, want the head given up again", line)
+	if line := h.passLine(); number(t, line, "heads_unread") != 1 || number(t, line, "heads_given_up") != 0 {
+		t.Fatalf("the pass one Interval on is %v, want the one head it has not given up taken up and none given up", line)
 	}
 }

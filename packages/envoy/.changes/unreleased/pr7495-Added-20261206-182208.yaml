@@ -1,0 +1,37 @@
+kind: Added
+body: |-
+  Dispatch publishes one `check.state_changed` event on an issue, by the system actor
+  `dispatch-check-states`, for each change of the state of a `before_merge` check at a head of the
+  issue's open pull requests, attributed or linked, and at each former head of an open pull
+  request: a head a `synchronize` push of its current open lifetime replaced. A trigger on each
+  table a state is computed from marks the issue owed in the writer's own transaction, whichever
+  build wrote it, and notifies `dispatch_check_states_owed` (migrations `20261206090012` to
+  `20261206090024`); `20261206090025` marks every issue that holds an open pull request once. The
+  settler (`api.Background.RunCheckStates`) runs in every process, settles each issue under a lease
+  of its own (`check-states:<issue>`), computes its states from what Dispatch stores and from the
+  listener's CI record of each head, with no call to GitHub, and appends one event for each state
+  that changed, with a serial that counts the issue's events (`check_state_serials`). A pass that
+  finds nothing due schedules the next pass a second after it, so a mark whose notification no
+  process received waits for no later write, and a failed read of a CI record publishes `unknown`
+  for `read_failed` and is read again 30 s later, doubling to 10 minutes. A settlement of a pull
+  request's checks (`pr.<n>.checks`), of every repository, marks the issues that hold the pull
+  request, and so does a write of the CI record
+  that brings no settlement (a job still running beside one that ended, a suite that holds, an
+  overflow, a verification the listener gave up), which a watch of the bucket's records reads; the
+  delivery intake's holder runs that watch, and a process with no GitHub App key runs it alone
+  under the hold `dispatch-ci-record-watch`. New table `pull_request_former_heads` keeps each head
+  a push replaced, and the new columns `pull_request_heads.closed_at`, `opened_at` and
+  `head_before_sha` bound the open lifetime a former head belongs to (`20261206090014`,
+  `20261206090015`); the boot's rename pass moves an old-name row's former heads onto the row that
+  stays before it deletes the old one (`check_states_rekey_former_heads`, `20261206090016`). A
+  `test` handoff waits up to 30 s until each mark of its issue that was due when it began is
+  settled, stores the serial of the issue's newest state event as `check_states_serial`
+  (`20261206162945`) and answers it, and past that wait answers `503 CHECK_STATES_UNSETTLED` and
+  records nothing; the keyed layer stores that answer under the request's `Idempotency-Key`, the one
+  5xx it stores, so a repeat under the key is refused the same way. `GET
+  /api/v1/issues/{key}/results` still reads CI from GitHub, so where GitHub and the record differ it
+  and an event can name two states of one check at one head, and the event follows the record. Each
+  census answers `0`, and the release before this one rolls beside this one.
+time: 2026-12-06T18:22:08Z
+custom:
+  Issue: pr7495

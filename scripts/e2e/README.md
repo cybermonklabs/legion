@@ -332,6 +332,16 @@ Each item below names a script, then what it proves.
   It keeps every other value of a text flag byte for byte.
   Run against a base binary (`DISPATCH_BIN`) or against the command of another tree (`VERIFICATION_RESULTS_E2E_DISPATCH_CLI`), it is the change's negative control
 
+- `check-states-publish.sh`
+
+  Dispatch publishes one `check.state_changed` event for each change of the state of a `before_merge` check at an open head of a pull request and at a head an open pull request left, and a `test` handoff waits until those states are published and carries the serial of the newest, driven through the real `envoy-dispatch` and the real `dispatch` command against a loopback PostgreSQL the caller names, a NATS of the run's own and the e2e harness's fake GitHub, reading the events off the bus:
+  a fail at a new head publishes its state;
+  a pass at the head a push left publishes its state there;
+  the same pass again publishes nothing;
+  a `test` handoff comes after the state its tester's fail caused and carries that state's serial;
+  and a `test` handoff whose states cannot settle is refused `CHECK_STATES_UNSETTLED` after the server's 30 s wait and records nothing.
+  Run against main's binary (`DISPATCH_BIN`), every case fails, which is the change's negative control
+
 - `child-adoption.sh`
 
   a labelled root still queued in admission, which a person then makes a child of a live tree, joins that tree and runs there, driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own:
@@ -830,7 +840,7 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `TAR_PIN_EVIDENCE_DIR`
 
-It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh` and `verification-results.sh` leave a reader:
+It also keeps the run's own output as `output.log` in the same directory, which is what `stage1-skeleton.sh`, `dispatch-claimant-delivery.sh`, `dispatch-broker.sh`, `verification-results.sh` and `check-states-publish.sh` leave a reader:
 they take no evidence variable, and that output names the path of what each keeps: a work directory of its own, or each test's tables and go test's output under `TMPDIR` for `dispatch-broker.sh`.
 
 ## stage1-skeleton.sh
@@ -1950,7 +1960,7 @@ Each item below names an input and its default, then what it means.
 - `DATABASE_URL` — required
 
   a scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
-  The run empties its `public` schema with [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, routine and type goes, and the extensions stay.
+  The run empties its `public` schema with [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, sequence, routine and type goes, and the extensions stay.
   It leaves what it wrote there for inspection
 
 - `DISPATCH_BIN` — unset
@@ -2227,7 +2237,7 @@ Each item below names an input and its default, then what it means.
 - `DATABASE_URL` — required
 
   a scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
-  The run empties its `public` schema with [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, routine and type goes, and the extensions stay.
+  The run empties its `public` schema with [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, sequence, routine and type goes, and the extensions stay.
   In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
   The run leaves what it wrote there for inspection.
   The driver reads it too, as `VERIFICATION_RESULTS_E2E_DATABASE_URL`, for the one fixture no route of Dispatch can write: a stored pull request row of the attribution rule before this build's, since every write of this build stamps the rule it judges by
@@ -2425,6 +2435,98 @@ DATABASE_URL=… [DISPATCH_BIN=<envoy-dispatch>] \
 #   line for --negative-control
 #   exit 1
 git -C <checkout> worktree remove --force "$TMPDIR/<head tree>"
+```
+
+## check-states-publish.sh
+
+```sh
+DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [DISPATCH_BIN=<envoy-dispatch>] [CHECK_STATES_PUBLISH_E2E_CASES=<case>[,<case>...]] \
+  bash scripts/e2e/check-states-publish.sh     # → "check states publish e2e: PASS in <n>s", exit 0
+```
+
+Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy) and [`lib/held-port.py`](#libheld-portpy)) — no Docker.
+It proves the check states settler (`packages/envoy/internal/dispatch/api/check_states.go`) and the wait of a `test` handoff (`api/check_states_fence.go`, `recordHandoff` in `api/handoffs.go`) on the wire:
+the real `envoy-dispatch` computes the state of each `before_merge` check of an issue at each head of its pull request, publishes one `check.state_changed` event for each change of a state, and the run reads each event's envelope on the run's own NATS, where the Legion daemon reads it.
+
+Each item below names an input and its default, then what it means.
+
+- `DATABASE_URL` — required
+
+  a scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
+  The run empties its `public` schema with [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, sequence, routine and type goes, and the extensions stay.
+  In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
+  The run leaves what it wrote there for inspection.
+  The driver reads it too, as `CHECK_STATES_PUBLISH_E2E_DATABASE_URL`, for the one connection of its own on which `test-handoff-unsettled` holds the settler's lease of the issue
+
+- `DISPATCH_BIN` — unset
+
+  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatch` from this checkout's `packages/envoy`
+
+- `CHECK_STATES_PUBLISH_E2E_CASES` — unset
+
+  the cases to run, a comma- or space-separated list; unset or empty, every case.
+  The cases run in the order below whatever order the list gives, and a name that is no case stops the driver with exit 2 before its setup.
+  `scripts/red-at-base.sh` runs one case of an `e2e` line through it
+
+The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
+It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
+Every one of them serves on a port the kernel picks.
+NATS (`-p -1`) and the two fakes, whose `FAKE_ENVOY_PORT` and `FAKE_GITHUB_PORT` the sweep above drops, bind port 0 themselves and log the port they got, which the script reads back with [`lib/rig.sh`](#librigsh)'s `report_port`.
+The server serves on a socket the script holds from the kernel's pick until the server serves on it, handed over as `DISPATCH_LISTEN_FD` (`start_held`).
+The App key is what makes the delivery intake run at all, and every GitHub call the server makes goes to the fake.
+No setting and no test hook touches the settler: it runs on the schedule a deployment runs, and a `test` handoff waits the 30 s a deployment waits.
+
+The driver, `check-states-publish.ts`, acts as one session with the agent token (each write naming the session as `actor`) and as the person `alice` through `GET /auth/_dev/signin`.
+It records every result with this checkout's `dispatch result` and writes every handoff with its `dispatch handoff-write`, each run as a process with a home of its own.
+It subscribes to `notifications.dispatch.issue.ACME-1.>`, which holds the subject the daemon's durable consumes (`notifications.dispatch.issue.>`), and parses the payload of every `check.state_changed` event it reads with `CheckStateChangedEventPayloadSchema` of `packages/contracts`: a payload the schema refuses fails the case that reads it, and the run.
+Its setup seeds the fake GitHub with `acme/app`, whose commits are the heads H1 and H2 (the record route refuses a result at a commit the repository does not hold), makes the project `ACME` with `acme/app` as its default repository, waits for the delivery intake to bind its durable, and makes the issue `ACME-1` with a Verification document holding the `before_merge` checks `k1` and `k2`, with the run's session as its tester.
+The pull request is `acme/app#70` on the branch `legion/ACME-1`, published as the normalized `pull_request` envelope on `notifications.github.acme.app.pr.70`.
+A case that needs the pull request at a head brings it there itself, once a run: the `opened` envelope at H1, then the `synchronize` envelope from H1 to H2, each followed by the first states of `k1` and `k2` at that head, which it waits for.
+So each case runs alone, and a case that runs after another finds the pull request where that one left it.
+
+Each item below names a case and how it is driven, then what must hold for it to pass.
+
+- `open-head` — the `opened` envelope at H1, then a fail of `k1` at H1 recorded with `dispatch result`
+
+  exactly one envelope of `k1` at H1 within 30 s of the fail and none in the 3 s after it: `no` for `fail`, naming `acme/app` and `[70]`.
+  The case then retracts the fail, so that the pass `former-head` records at H1 counts there alone, and reads exactly one envelope of `k1` at H1, `no` for `no_result`
+
+- `former-head` — the `synchronize` envelope with `before` H1 and head H2, then a pass of `k1` at H1, the head #70 left
+
+  exactly one envelope of `k1` at H1: `yes` from the tester, naming `[70]`
+
+- `no-change` — a pass of `k2` at H2, then the same pass again
+
+  exactly one envelope of `k2` at H2 after the first, `yes` from the tester, and none in the 10 s after the second
+
+- `test-handoff` — a fail of `k2` at H2, then at once `dispatch handoff-write --issue ACME-1 --phase test --body-file -`
+
+  the command exits 0; the envelope of `k2` at H2 comes before the `handoff.recorded` envelope, both by the event's id in the issue's log and in the order the run read the bus;
+  and `GET /api/v1/handoffs/{id}` of the handoff that `handoff.recorded` names, read with the agent token, carries `check_states_serial` equal to the `serial` of `k2`'s envelope.
+  `dispatch handoff-read` prints no serial, so the case does not read it
+
+- `test-handoff-unsettled` — the settler's lease of `ACME-1` held on a `psql` session of the driver's own, as another process's settle would hold it: `select pg_advisory_lock(1280266064, hashtext('check-states:ACME-1'))`, the waiting form of the two-key lock `duty.Exclusive` tries (`internal/dispatch/duty/exclusive.go`, the namespace `LOOP`, and the lease name `check-states:<issue>` of `api/check_states.go`), so a settle running at that moment ends first; the driver reads that its session holds the lock from `pg_locks`, by the session's `application_name`.
+  Then a pass of `k1` at H2 and `dispatch handoff-write --issue ACME-1 --phase test --body-file -`; then the lease let go, and a second `dispatch handoff-write` of the same kind
+
+  the first command exits 1 naming `CHECK_STATES_UNSETTLED`, after the server's 30 s wait and the command's own asks under its key (a 20 s silence, then an ask every 3 s up to 55 s); `GET /api/v1/issues/ACME-1/handoffs` lists no new `test` handoff, and no state of `k1` at H2 was published while the lease was held.
+  Once the lease is let go, the envelope of `k1` at H2 comes, `yes` from the tester; the second command exits 0, the issue holds exactly one new `test` handoff, and `GET /api/v1/handoffs/{id}` of it carries `check_states_serial` equal to that envelope's `serial`
+
+Every case prints `== <case>`, what it read, and `ok <case> (<n>s)` or `FAIL <case>: <why>`; every chosen case runs, a summary follows, and any FAIL exits 1.
+The work directory, under `TMPDIR`, holds the binaries, the server's port file and the logs of natsd, the two fakes and the server:
+removed when the run passes, kept (without the binaries) and printed when it fails.
+Every process the run started is stopped on any exit.
+
+**Negative control.**
+Built from main, whose server has no check states settler, the same run fails every case: no case finds its first envelope, and `test-handoff-unsettled`'s first `dispatch handoff-write` is recorded at once and exits 0:
+
+```sh
+git -C <checkout> worktree add --detach "$TMPDIR/<main tree>" "$(git -C <checkout> merge-base HEAD origin/main)"
+go -C "$TMPDIR/<main tree>/packages/envoy" build -o "$TMPDIR/envoy-dispatch-main" ./cmd/dispatch
+DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-main" bash scripts/e2e/check-states-publish.sh
+# → FAIL open-head, FAIL former-head, FAIL no-change, FAIL test-handoff and
+#   FAIL test-handoff-unsettled, exit 1
+git -C <checkout> worktree remove --force "$TMPDIR/<main tree>"
 ```
 
 ## child-adoption.sh
@@ -4964,8 +5066,8 @@ It reads and starts nothing else: no write of any kind reaches Dispatch or GitHu
 
 Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, or refuses the DSN in one line.
 Python 3.9 or later, the standard library, and libpq itself, which it loads with `ctypes`.
-Fifteen call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
-Seven are proofs of their own:
+Twenty call sites read a DSN with it before they start anything, each of which creates, resets or drops something on the server its caller's DSN names.
+The first seven are proofs of their own:
 [`plan-pointer-drive.sh`](#plan-pointer-drivesh), [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh).
 The eighth is [`lib/two-builds.sh`](#libtwo-buildssh), the harness the two two-builds proofs share, which reads `DATABASE_URL` once for `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`.
 Each of those eight call sites calls it in one line, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s `require_loopback_dsn` or through its `run_database_url`, which begins with the same check.
@@ -4982,19 +5084,25 @@ The twelfth is the skill-scenario rig, `packages/pi-legion/scripts/skill-scenari
 The thirteenth is `hook-prompt-two-builds.sh`'s `prerequisites` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
 The fourteenth is [`left-session-claims.sh`](#left-session-claimssh)'s negative control, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh)'s does.
 The fifteenth is [`merger-queued-conflict.sh`](#merger-queued-conflictsh)'s `arguments` check, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it builds or extracts anything, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`approved-version-news.sh`](#approved-version-newssh)'s does.
+The sixteenth is [`check-states-publish.sh`](#check-states-publishsh), a proof of its own as the first seven are, which reads `DATABASE_URL` with the one line of `require_loopback_dsn` above, through the copy [`lib/rig.sh`](#librigsh) sources.
+The seventeenth is [`dispatch-served-addresses.sh`](#dispatch-served-addressessh), a proof of its own, whose `prerequisites` check reads `LEGION_TEST_PG_DSN` with `require_loopback_dsn` before it builds anything, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
+The eighteenth is `dispatch-broker.sh`, a proof of its own, which reads `LEGION_TEST_PG_DSN` with `require_loopback_dsn` before anything builds or starts, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
+The nineteenth is [`dispatch-live-stop.sh`](#dispatch-live-stopsh), a proof of its own, which reads `LEGION_TEST_PG_DSN` with `run_database_url_env` alone in its setup step, before it builds anything or creates its database, through the copy [`lib/rig.sh`](#librigsh) sources.
+The twentieth is [`production-check-look-id.sh`](#production-check-look-idsh)'s negative control, which reads `LEGION_TEST_PG_DSN` with `require_loopback_env` before it takes the base commit's tree, through the copy [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) sources, as [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh)'s does.
 `require_loopback_env` takes the variable's name rather than its value and hands the value to `require_loopback_dsn` with the shell's xtrace off, so a run under `bash -x` traces no DSN, where a caller's own line that passed the DSN would trace it.
 [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) read their DSN with `run_database_url` alone, in the step that names the run's own database, through `run_database_url_env`, which takes the variable's name in the same way.
 They create and drop that database with `psql_env`, which takes the name in the same way too, and hand Dispatch the connection string `run_database_url_env` rebuilt from a subshell that turns xtrace off before it expands that string, so a run of either under `bash -x` traces no part of the DSN.
 Every proof that writes a server its caller's DSN names reads that DSN with this guard before it starts anything.
 That is the first of two frames for the whole-daemon proofs: this guard reads the caller's DSN with libpq in the shell, and the test binary each of them runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
 The rationale is written once, above `require_loopback_dsn` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh): the client the run then writes that server with must be libpq too, because libpq and a URL parser read different text as the host.
-That one copy also says which client each call site then writes the server with, what the pinned `github.com/jackc/pgx/v5 v5.11.0` carries for the four proofs that give Dispatch the caller's raw DSN and for the binary's own rewrites, and what a raise of that pin moves.
+That one copy also says which client each call site then writes the server with, what the pinned `github.com/jackc/pgx/v5 v5.11.0` carries for the five proofs that give Dispatch the caller's raw DSN and for the binary's own rewrites, and what a raise of that pin moves.
 
 A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first connection, because this helper reads the DSN alone.
 psql reads `PGHOSTADDR`, and `PGSERVICE` with `PGSERVICEFILE` name an entry of `~/.pg_service.conf` that can set `hostaddr`.
 Measured with an exported entry that sets `hostaddr=127.0.0.2`: psql connected to 127.0.0.2, and the helper printed `127.0.0.1` for the same DSN.
 Each of the nine proofs those eight call sites serve drops the three before its first connection: six in the sweep of the environment it does not inherit, the two two-builds proofs through [`lib/two-builds.sh`](#libtwo-buildssh), and `plan-pointer-drive.sh` in an `unset` of its own.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unsets the three in `prerequisites`, before its own call, and [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh), [`approved-version-news.sh`](#approved-version-newssh) and [`merger-queued-conflict.sh`](#merger-queued-conflictsh) unset them before their own calls.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) unsets the three in `prerequisites`, before its own call, and [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), [`left-session-claims.sh`](#left-session-claimssh), [`approved-version-news.sh`](#approved-version-newssh), [`merger-queued-conflict.sh`](#merger-queued-conflictsh), [`production-check-look-id.sh`](#production-check-look-idsh), `hook-prompt-two-builds.sh` and `dispatch-broker.sh` unset them before their own calls.
+[`check-states-publish.sh`](#check-states-publishsh), [`dispatch-served-addresses.sh`](#dispatch-served-addressessh) and [`dispatch-live-stop.sh`](#dispatch-live-stopsh) drop the three in their sweep of the environment, before their own calls.
 The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, drops the three in the sweep of the environment it does not inherit, before its own calls in `services_up` and `own_dispatch`.
 
 `loopback-dsn.py NAME WHAT` reads the DSN from the environment variable NAME, never from the command line, so no process list holds its password.
@@ -5031,13 +5139,16 @@ There is no second, weaker check to fall back on.
 the DSN a run is given, `localhost` and `::1`, a `host=` parameter, a host name inside the user name, an empty `hostaddr=`, the two forms with a `?` inside the user name, a second `@` inside the authority, a `?` right before the `@`, a password of bytes that are no UTF-8 text, a `%68ost=` key, a Unix-socket directory, a newline before an `&host=`, a percent-encoded newline, a percent-encoded escape sequence and a percent-encoded C1 control in the host, two hosts, a `hostaddr`, a `service`, a remote host, a DSN with no host, a DSN libpq cannot parse, and an unset variable.
 It drives `run_database_url` over seven DSNs — a `?` in the user name, a host name in the user name, a DSN whose text ends in a `?`, the DSN a run is given, the two a WHATWG `URL` reads another host from, and one whose query sets `dbname` — and pins the string the rewrite answers with, which libpq has read back inside the helper.
 Two more cases pin a refusal of that mode: a password of bytes libpq reads as no UTF-8 text, and a percent-encoded newline in a password.
+With `LEGION_TEST_PG_DSN` set, one more case makes a database of its own on that loopback server and runs `empty_public_schema` twice.
+It checks that a standalone sequence and a table-owned sequence are removed, the extensions stay, and the next migration can create the same sequence again.
+Without that service variable the case skips and names it; with it, missing `psql` or `python3` fails the case.
 
 ## lib/loopback-dsn.sh
 
 The two helpers a proof that writes a PostgreSQL server reads its caller's DSN with, and the one copy of why they ask libpq.
 Both answers come from [`lib/loopback-dsn.py`](#libloopback-dsnpy), which this file addresses beside itself, so it needs nothing of its caller's.
 A third helper, `empty_public_schema`, empties the database a run was given, so that a server migrates it from nothing, and a fourth, `psql_env`, runs `psql` on the DSN a variable holds.
-[`lib/rig.sh`](#librigsh) sources this file, which is how eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`).
+[`lib/rig.sh`](#librigsh) sources this file, which is how ten of the twenty call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts have it: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)), the twelfth (pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`), the sixteenth ([`check-states-publish.sh`](#check-states-publishsh)) and the nineteenth ([`dispatch-live-stop.sh`](#dispatch-live-stopsh)).
 The sixth, [`envoy-session-delivery.sh`](#envoy-session-deliverysh), sources it on its own, since that proof keeps an `await_port_file` and a `keep_port` of its own and sources no rig.
 The ninth, [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), sources it on its own too, and calls `require_loopback_env` in `prerequisites` for each proof that makes its run.
 The tenth, [`busy-relaunch-delivery.sh`](#busy-relaunch-deliverysh), has it through that file, and calls `require_loopback_env` itself once more, for its negative control.
@@ -5045,6 +5156,9 @@ The eleventh, [`approved-version-news.sh`](#approved-version-newssh), has it thr
 The thirteenth, `hook-prompt-two-builds.sh`, sources it on its own, and calls `require_loopback_env` in its `prerequisites` check, before it takes the base commit's tree.
 The fourteenth, [`left-session-claims.sh`](#left-session-claimssh), has it through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), and calls `require_loopback_env` itself once more, for its negative control, as the tenth does.
 The fifteenth, [`merger-queued-conflict.sh`](#merger-queued-conflictsh), has it through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), and calls `require_loopback_env` in its own `arguments` check as well, before it builds or extracts anything, as the eleventh does.
+The seventeenth, [`dispatch-served-addresses.sh`](#dispatch-served-addressessh), sources it on its own, and calls `require_loopback_dsn` in its `prerequisites` check, before it builds anything.
+The eighteenth, `dispatch-broker.sh`, sources it on its own, and calls `require_loopback_dsn` before anything builds or starts.
+The twentieth, [`production-check-look-id.sh`](#production-check-look-idsh), has it through [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh), and calls `require_loopback_env` itself once more, for its negative control, as the tenth does.
 
 ```sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"     # sourced, never run
@@ -5068,26 +5182,27 @@ The fifteenth, [`merger-queued-conflict.sh`](#merger-queued-conflictsh), has it 
   For a DSN the helper refuses it assigns VAR that refusal line and returns 1, the contract `require_loopback_dsn` has, so the caller chooses how the run ends.
   [`lib/loopback-dsn.py`](#libloopback-dsnpy) rebuilds that string from the keywords libpq reads and reads it back before it prints it, and NAME, the variable the caller read DSN from, starts the refusal a DSN it will not take earns.
   WHAT is what the run does on that server, in a few words.
-  This mode refuses every DSN the guard refuses, and a value the rebuilt string cannot carry as well, so [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) call it in their setup step as their one read of the DSN, before any build or service
+  This mode refuses every DSN the guard refuses, and a value the rebuilt string cannot carry as well, so [`envoy-session-delivery.sh`](#envoy-session-deliverysh), [`dispatch-session-settings.sh`](#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](#dispatch-live-stopsh) call it in their setup step as their one read of the DSN, before any build or service
 
 - `run_database_url_env VAR NAME DATABASE WHAT`
 
   is `run_database_url` on the DSN the variable NAME holds, read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
-  [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) call it, and so does the skill-scenario rig's `services_up`, for the placeholder database it checks a batch's URL against.
+  [`envoy-session-delivery.sh`](#envoy-session-deliverysh), [`dispatch-session-settings.sh`](#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](#dispatch-live-stopsh) call it, and so does the skill-scenario rig's `services_up`, for the placeholder database it checks a batch's URL against.
 
 - `psql_env NAME ARG…`
 
   runs `psql` on the DSN the variable NAME holds, with ARG… after it, and returns `psql`'s status; the DSN is read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
-  [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) create and drop their run's database through it.
+  [`envoy-session-delivery.sh`](#envoy-session-deliverysh), [`dispatch-session-settings.sh`](#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](#dispatch-live-stopsh) create and drop their run's database through it.
 
 - `empty_public_schema URL`
 
-  drops every table, view, routine and type of the `public` schema of the database URL names, and keeps the extensions that schema holds.
+  drops every table, view, sequence, routine and type of the `public` schema of the database URL names, and keeps the extensions that schema holds.
+  A sequence no column owns, such as `merge_window_queue_requests` of `20261129073743_pull_request_window_facts.up.sql`, outlives the tables, and a migration that creates it again on a database emptied without it would fail on it.
   It returns the status of its `psql`, so the caller ends the run in its own words (`|| fail "could not empty the database's public schema"`).
   The cluster's master role installs `vector` (`0072_embeddings_core.up.sql` takes it as given with `create extension if not exists`), and the role a run connects as need not be that role.
   A `drop schema public cascade` would remove `vector` with the schema and leave a database no build can migrate.
   A Legion pod's test server is one such case: every database made from its `template1` holds `vector`, and its login may not create it again.
-  [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh) and [`lib/two-builds.sh`](#libtwo-buildssh)'s `two_builds_reset_database` call it
+  [`verification-results.sh`](#verification-resultssh), [`dispatch-claimant-delivery.sh`](#dispatch-claimant-deliverysh), [`check-states-publish.sh`](#check-states-publishsh) and [`lib/two-builds.sh`](#libtwo-buildssh)'s `two_builds_reset_database` call it
 
 `require_loopback_dsn` and `run_database_url` share one call to `lib/loopback-dsn.py`, which takes the DSN from the environment of a command substitution's own subshell, so no process list holds the password.
 Every helper here turns the shell's xtrace off for itself (`local -`), so a run under `bash -x` traces no DSN and no connection string from inside one.
@@ -5569,7 +5684,7 @@ a file it can open takes both, which still reach the reader, and a file whose di
 A proof's last line, and the mark it rests on: the one rule for every script here whose `EXIT` trap prints PASS.
 Sourced by each of them, never run.
 Every other `EXIT` trap here that prints a verdict prints FAIL only, from a mark of its own, and its script does not source the lib.
-[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and `tar-pin.sh` source it themselves.
+[`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) and [`lib/two-builds.sh`](#libtwo-buildssh) source it for the proofs that make their runs, and `burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `check-states-publish.sh`, `plan-pointer-drive.sh`, `dispatch-session-settings.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `hook-prompt-two-builds.sh` and `tar-pin.sh` source it themselves.
 
 ```sh
 . "$root/scripts/e2e/lib/run-verdict.sh"     # sourced, never run
@@ -5594,8 +5709,8 @@ A run a signal ends never reaches that statement, so the mark alone keeps it fro
 The lib sets no signal trap, and a script needs none for this rule.
 bash runs a trapped signal's handler only once the foreground command returns, and a proof runs its driver in the foreground for up to an hour, so a trap would make a killed proof wait for its driver:
 measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a 6 s `sleep`, against 1217 ms with no trap.
-`dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `plan-pointer-drive.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
-`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other seven trap each to their teardown with it.
+`dispatch-claimant-delivery.sh`, `dispatch-served-addresses.sh`, `verification-results.sh`, `check-states-publish.sh`, `plan-pointer-drive.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh` and [`lib/two-builds.sh`](#libtwo-buildssh) trap `INT` and `TERM` for their own teardown, and pass the signal's status (130, 143) to `run_verdict`:
+`dispatch-session-settings.sh` traps each to an `exit` with that status, which its `EXIT` trap reads, and the other eight trap each to their teardown with it.
 A `HUP`, which none of them traps, reaches their `EXIT` trap as status 0 and reads FAIL by the mark.
 
 Each item below names a function, then what it does.
@@ -5668,13 +5783,15 @@ LOG reaches awk on stdin, never as an operand: awk reads an operand of `-` as it
 
 The host-side helpers a stage proof sources for its rig: bounded waits, ports, the processes the run starts, and their teardown.
 Stage 1 and the Claude Code backend proof source it, as do the docs site's broker and operator-walkthrough recorders and pi-legion's skill-scenario rig.
-Eight of the fifteen call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)) and the twelfth, pi-legion's skill-scenario rig.
+Ten of the twenty call sites [`lib/loopback-dsn.py`](#libloopback-dsnpy) counts source it too, for [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s two helpers, which this file sources for them: six of the first seven, the eighth ([`lib/two-builds.sh`](#libtwo-buildssh)), the twelfth, pi-legion's skill-scenario rig, the sixteenth, `check-states-publish.sh`, and the nineteenth, `dispatch-live-stop.sh`.
 `envoy-session-delivery.sh` is the sixth: it sources `lib/loopback-dsn.sh` and [`lib/port-file.sh`](#libport-filesh) on its own, and keeps an `await_port_file` and a `keep_port` of its own.
 [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) is the ninth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 `busy-relaunch-delivery.sh` is the tenth and `approved-version-news.sh` the eleventh: each has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
 `hook-prompt-two-builds.sh` is the thirteenth: it sources `lib/loopback-dsn.sh` on its own, and sources no rig.
 `left-session-claims.sh` is the fourteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
 `merger-queued-conflict.sh` is the fifteenth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
+`dispatch-served-addresses.sh` is the seventeenth and `dispatch-broker.sh` the eighteenth: each sources `lib/loopback-dsn.sh` on its own, and sources no rig.
+`production-check-look-id.sh` is the twentieth: it has those helpers through `lib/live-daemon-proof.sh`, which it sources, and sources no rig.
 
 ```sh
 . "$root/scripts/e2e/lib/rig.sh"     # sourced, never run

@@ -8,7 +8,9 @@
 // writes), so a missed `pull_request` event reaches the row at that pull request's next event
 // (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
 // handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
-// Intake.deliver, headWriteMaxDeliveries). The intake also
+// Intake.deliver, headWriteMaxDeliveries), and so is a settlement of a pull request's checks whose
+// mark of the check states of the issues holding it did not land (errCheckStatesNotMarked): no
+// table stores a CI run, so nothing else marks them. The intake also
 // hands a push of a branch to the architecture importer (PushImports), so a component source's
 // branch is imported when it moves rather than at the importer's next five-minute pass; a hand-off
 // that fails is logged and the message acked too, and that five-minute pass is its catch-up.
@@ -78,6 +80,10 @@ type Intake struct {
 	// handed to (readCIResultsRun): newIntake builds it on the intake's pool, its App client and
 	// the attributor's rename pairs.
 	ciResults *CIResults
+	// records is the CI record watch this intake runs while it holds its durable's hold
+	// (heldRecordWatch), which marks the issues of a pull request whose record a write changed with
+	// no settlement (recordWatch): each take-over that binds the durable starts it.
+	records heldRecordWatch
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
 	heldDurable
@@ -86,7 +92,9 @@ type Intake struct {
 // newIntake builds an Intake on natsClient, a connected client StartIntakes opens for it alone,
 // holding its durable and taking it over under a hold and a lease it takes on leases, routing by
 // settings, and attributing each pull request by attributor, timed by tuning (intakeTuning):
-// production's values, which StartIntakes passes, or a test's.
+// production's values, which StartIntakes passes, or a test's. Each take-over first marks every
+// issue with an open head owed (markOpenHeadsOwed), and once it has bound the durable starts the CI
+// record watch on natsClient's connection under the hold it took (heldRecordWatch).
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github, attributor.renames)}
 	// The key reads the window's repositories when each message arrives: StartIntakes sets them
@@ -94,6 +102,9 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		return intakeKey(msg, in.windowRepos)
 	}, in.deliver)
+	in.records.watch = &recordWatch{nats: natsClient, pool: pool, renames: attributor.renames, tuning: tuning}
+	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
+	in.heldDurable.bound = func() { in.records.start(in.hold) }
 	return in
 }
 
@@ -148,18 +159,25 @@ type PushImports interface {
 // (contracts.CIResultsPath, contracts.CIResultsPushPath) whatever pull requests it names, so each
 // such run arrives here, and route hands a completed one to the reader of CI-results runs
 // (readCIResultsRun).
+//
+// While it holds the durable's hold it also runs the CI record watch (heldRecordWatch), which each
+// take-over starts and which stops with the hold or with ctx; Run returns once that watch has
+// stopped, so the caller's stop closes neither the client nor the pool under it.
 func (in *Intake) Run(ctx context.Context) {
 	select {
 	case <-in.settings.Read():
 	case <-ctx.Done():
 		return
 	}
+	in.records.ctx = ctx
 	in.run(ctx)
+	in.records.running.Wait()
 }
 
 // route dispatches one envelope payload by its kind field: a pull request to
 // handlePullRequestEnvelope, a workflow run to routeWorkflowEnvelope, a push to
-// handlePushEnvelope, and no other kind to a handler of the delivery timeline. It is the whole
+// handlePushEnvelope, a settlement of a pull request's checks to handleChecksEnvelope, and no
+// other kind to a handler of the delivery timeline. It is the whole
 // filter: the durable is handed every GitHub notification on the bus (githubIntakeSubject), CI
 // settlements and comments among them, and an envelope with no payload, which a NATS user granted
 // the lane can still put there (the listener's publish route refuses GitHub's lane by name). The
@@ -176,8 +194,10 @@ func (in *Intake) Run(ctx context.Context) {
 // repository's run as well; with no settings it is false, since the event freshness is a column
 // of the delivery_settings row (RecordEventAt). A push is no delivery fact: route hands it to its
 // handler and answers it not handled, with the handler's error, so it records no issue.deployed and
-// does not move the Delivery page's event freshness. A payload that is not a JSON object, and a
-// kind that is not a string, are errMalformedPayload.
+// does not move the Delivery page's event freshness. A settlement is none either: its handler marks
+// the issues holding the pull request, with or without settings, and route answers it not handled,
+// with the handler's error. A payload that is not a JSON object, and a kind that is not a string,
+// are errMalformedPayload.
 //
 // Every envelope is then handed to the merge window (recordWindowFields), which records a pull
 // request's, a push's, a review's, a checks settlement's and a merge group's facts for its
@@ -214,7 +234,9 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, raw str
 		handle = in.routeWorkflowEnvelope
 	case "push":
 		err = in.handlePushEnvelope(ctx, payload)
-	case "review", "checks", "merge_group":
+	case "checks":
+		err = in.handleChecksEnvelope(ctx, payload)
+	case "review", "merge_group":
 	default:
 		return false, nil
 	}
@@ -509,19 +531,27 @@ func consumerGenerationMetadata() map[string]string {
 // passed (intakeDelivery.handBack), as the stop's own hand-backs are, and the message is then
 // the next holder's take-over to hand over.
 //
-// The other message it does not acknowledge, for as many deliveries as the bound below allows,
-// is one whose pull request's head row could not be stored at all (ErrHeadNotStored,
-// handlePullRequestEnvelope): no reconcile pass catches that up, because the passes read only the
-// rows a write left unread (ListStalePullRequestHeads), so an acknowledged envelope loses that
-// pull request's head, or the move of it, until its next event, and with it every `before_merge`
-// result measured against it. It is
-// handed back with a delay (intakeDelivery.handBackOwn), and handed back now rather than at the
-// stop: this message wants redelivering to this same process, which still holds the durable's
-// hold and still routes that key to the one goroutine it is on. The delay is what keeps a
-// failure that repeats from spinning: the write is the same write each time, so asking again
-// within the second would buy nothing. The write is idempotent (both its statements are `on
-// conflict … do update`), so a redelivery of an envelope whose write had in fact landed writes
-// the same pair again.
+// The other messages it does not acknowledge, for as many deliveries as the bound below allows,
+// are two whose write nothing else makes. One is a pull request's envelope whose head row could
+// not be stored at all (ErrHeadNotStored, handlePullRequestEnvelope): no reconcile pass catches
+// that up, because the passes read only the rows a write left unread (ListStalePullRequestHeads),
+// so an acknowledged envelope loses that pull request's head, or the move of it, until its next
+// event, and with it every `before_merge` result measured against it. The write claims the
+// envelope's delivery in its own transaction before it writes anything (claimEffect,
+// effectPullRequestHead), so a redelivery of an envelope whose write had in fact landed writes
+// nothing, and one whose write did not land writes it whole. The other is a settlement of a pull
+// request's checks whose issues could not be marked owed (errCheckStatesNotMarked,
+// handleChecksEnvelope): no table stores a CI run, so no other write marks the issues when a run
+// concludes, and an acknowledged settlement leaves the state of a check CI proves as it was while
+// its run went on, until some other write of the issue marks it. A redelivery of a settlement
+// whose mark had in fact landed marks the issues a second time, which costs one settle that
+// publishes nothing. Each is handed back with a delay (intakeDelivery.handBackOwn), and handed
+// back now rather than at the stop: this message wants redelivering to this same process, which
+// still holds the durable's hold and still routes that key to the one goroutine it is on. The
+// delay is what keeps a failure that repeats from spinning: the write is the same write each time,
+// so asking again within the second would buy nothing. The same delay and the same bound serve
+// both (headWriteRedeliverAfter, headWriteMaxDeliveries): a mark is one statement, as a head write
+// is.
 //
 // That hand-back is this process's own answer to the durable, and it is made only while the
 // hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
@@ -540,23 +570,23 @@ func consumerGenerationMetadata() map[string]string {
 // (Msg.Metadata, NumDelivered), so it is the count of this envelope's deliveries and not of
 // this process's attempts at it. A message carrying no such metadata is not a JetStream
 // message, so no count can cap it; it is handed back rather than acknowledged, since the
-// whole argument of this path is that nothing else writes that row, and a hand-back the ack
+// whole argument of this path is that nothing else makes that write, and a hand-back the ack
 // wait bounds is the safer of the two answers.
 //
 // handling is read from the delivery, which is also what says whether that hand-back may be
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// headNotStored is set by the one route error NATS must redeliver, which the deferred answer
-	// below reads: every other path acknowledges.
-	headNotStored := false
+	// handOwnBack is set by the route errors NATS must redeliver, which the deferred answer below
+	// reads: every other path acknowledges.
+	handOwnBack := false
 	defer func() {
 		if handling.Err() != nil {
 			in.tuning.log.Warn("dispatch delivery: the intake stopped before the event's handling finished; handing it back", "subject", msg.Subject)
 			d.handBack(msg)
 			return
 		}
-		if headNotStored {
+		if handOwnBack {
 			d.handBackOwn(msg, headWriteRedeliverAfter)
 			return
 		}
@@ -582,16 +612,14 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
-		delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
-		if spent {
-			in.tuning.log.Error("dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
-				"subject", msg.Subject, "deliveries", delivered, "error", err)
-			return
-		}
-		in.tuning.log.Warn("dispatch delivery: a pull request's head row was not stored; handing the envelope back",
-			"subject", msg.Subject, "delivery", delivered, "deliveries_allowed", in.tuning.headWriteMaxDeliveries,
-			"redeliver_after", headWriteRedeliverAfter, "error", err)
-		headNotStored = true
+		handOwnBack = in.ownHandBackAllowed(msg, err,
+			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, or the read-through a recorded result makes, writes one",
+			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
+		return
+	case errors.Is(err, errCheckStatesNotMarked):
+		handOwnBack = in.ownHandBackAllowed(msg, err,
+			"dispatch delivery: a settlement of a pull request's checks could not mark its issues in the deliveries allowed; acknowledging the envelope, whose issues' check states wait for their next mark",
+			"dispatch delivery: a settlement of a pull request's checks marked no issue; handing the envelope back")
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -658,34 +686,124 @@ const headWriteRedeliverAfter = 10 * time.Second
 // test should spend.
 const headWriteMaxDeliveries uint64 = 30
 
-// headWriteDeliveriesSpent reports how many times the server has delivered msg and whether
-// that is every delivery the intake allows a head write to fail in (allowed, its
-// headWriteMaxDeliveries), writing a metadata read that fails to logger, the intake's.
+// ownHandBackAllowed reports whether deliver hands msg back for err, the failure of a write
+// nothing else makes (a head row, or a settlement's mark): while the server has delivered msg
+// fewer times than the intake's headWriteMaxDeliveries (intakeTuning) allows, it logs handingBack
+// at WARN, with the delivery and the delay, and answers true; at the last of them it logs spent at
+// ERROR, with the deliveries msg spent, and answers false, so deliver acknowledges it. Both go to
+// the intake's logger.
+func (in *Intake) ownHandBackAllowed(msg *natsgo.Msg, err error, spent, handingBack string) bool {
+	allowed := in.tuning.headWriteMaxDeliveries
+	delivered, allSpent := ownHandBacksSpent(in.tuning.log, msg, allowed)
+	if allSpent {
+		in.tuning.log.Error(spent, "subject", msg.Subject, "deliveries", delivered, "error", err)
+		return false
+	}
+	in.tuning.log.Warn(handingBack, "subject", msg.Subject, "delivery", delivered, "deliveries_allowed", allowed,
+		"redeliver_after", headWriteRedeliverAfter, "error", err)
+	return true
+}
+
+// ownHandBacksSpent reports how many times the server has delivered msg and whether that is
+// every delivery the intake allows its write to fail in (allowed, its headWriteMaxDeliveries),
+// writing a metadata read that fails to logger, the intake's.
 //
 // A message whose metadata cannot be read is not a JetStream message at all (Msg.Metadata
 // answers an error for one with no JetStream reply subject). No count can be read from it and
 // so no cap can be applied, and the answer is "not spent": the caller hands it back, which is
-// the answer that keeps the head row's one chance of being written, and the ack wait bounds a
+// the answer that keeps the write's one chance of being made, and the ack wait bounds a
 // hand-back the server never takes.
-func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint64) (delivered uint64, spent bool) {
+func ownHandBacksSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint64) (delivered uint64, spent bool) {
 	meta, err := msg.Metadata()
 	if err != nil {
-		logger.Error("dispatch delivery: read how often the envelope whose head row was not stored has been delivered",
+		logger.Error("dispatch delivery: read how often the envelope to hand back has been delivered",
 			"subject", msg.Subject, "error", err)
 		return 0, false
 	}
 	return meta.NumDelivered, meta.NumDelivered >= allowed
 }
 
+// errCheckStatesNotMarked marks a settlement of a pull request's checks whose issues could not be
+// marked owed (handleChecksEnvelope). No table stores a CI run, so a run that concluded changes no
+// row a trigger marks, and the settlement's mark is the only write that tells the check states
+// settler to read the record again: deliver hands such an envelope back for redelivery rather
+// than acknowledge it, as it hands back one whose head row was not stored.
+var errCheckStatesNotMarked = errors.New("the check states of the issues holding the settled pull request were not marked owed")
+
+// handleChecksEnvelope processes one `kind:"checks"` envelope: the settlement the listener's CI
+// summary loop publishes once every check run of a commit of a pull request has finished
+// (cistore). It marks the check states owed of every issue that holds the pull request open --
+// the issue its head row is attributed to, and each issue whose link names it --
+// (check_states_owe_pull_request), in a statement of its own, whose commit wakes the check states
+// settler, which reads the listener's record of each head again and publishes each state that
+// changed. The settlement's own fields decide nothing past the pull request it names, since any
+// caller of the listener's publish route can put an envelope here, and a mark only asks for a
+// computation Dispatch makes from the record.
+//
+// The pull request is named by the repository's canonical name (refs.Renames.Canonical, over the
+// rename pairs the boot read), and check_states_owe_pull_request reads the one row of the pull
+// request that wins across the repository's spellings: a pull request whose winning row is not
+// open, or that no issue holds, has no state to change, and nothing is marked. A failure of the
+// mark is errCheckStatesNotMarked, which deliver hands back; a number that does not parse is not,
+// since every delivery of the envelope carries it. It reads no setting, so it marks with no
+// settings saved as well, and it makes no call to GitHub.
+func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]string) error {
+	number, err := strconv.Atoi(payload["number"])
+	if err != nil {
+		return fmt.Errorf("checks envelope: malformed number %q: %w", payload["number"], err)
+	}
+	repo := in.attributor.canonical(payload["repo"])
+	if _, err := in.pool.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, repo, number); err != nil {
+		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
+	}
+	return nil
+}
+
+// markOpenHeadsOwed marks owed the check states of every issue that holds an open pull request,
+// attributed (its head row's issue) or linked (a link of the issue names it, in any spelling of
+// its repository the rename pairs give), once each, in one statement: the backfill migration's
+// (20261206090025_check_states_backfill). Each take-over of the delivery durable runs it before it
+// changes the durable (heldDurable.beforeTakeOver), and the CI record watch at each attach, after
+// its watch has started (recordWatch.watch). Either covers the writes of the CI record no watch
+// and no intake of this process read: a settlement a holder before acknowledged with no mark, as a
+// build before these marks does, and a write of the record made while no watch ran. Its cost is
+// one settle of each such issue; a settle that finds a state unchanged publishes nothing.
+func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
+	if _, err := pool.Exec(ctx, `
+		select check_states_owe(owed.issue_key)
+		from (
+		  select h.issue_key from pull_request_heads h
+		  where h.state = 'open' and h.issue_key is not null
+		  union
+		  select l.issue_key
+		  from (
+		    select issue_key, regexp_match(url, '`+pullRequestURLPattern+`') as part
+		    from issue_external_links
+		  ) l
+		  join pull_request_heads h
+		    on lower(h.repo) = any(check_states_repo_spellings(lower(l.part[1] || '/' || l.part[2])))
+		   and h.number = l.part[3]::integer and h.state = 'open'
+		  where l.part is not null and l.part[2] not in ('.', '..')
+		) owed
+		order by owed.issue_key`); err != nil {
+		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
+	}
+	return nil
+}
+
 // handlePullRequestEnvelope processes one `kind:"pr"` envelope. Every action — opened,
 // synchronize, reopened, edited and closed — records the pull request's head first
 // (recordPullRequestHead, pull_request_heads.go), for any author and any repository, since a
-// check result is measured against that head. A head write that could not be made at all is
+// check result is measured against that head. A `synchronize` also records the head its push
+// replaced, and a `reopened` starts a new open lifetime of the pull request (envelopeHeadMove).
+// A head write that could not be made at all is
 // the one failure this hands the envelope back for (delivery.ErrHeadNotStored): nothing else
 // repairs a head row that write did not reach, since the reconcile's passes read only the rows a
-// write left unread, and both statements behind that write are `on conflict … do update`, so the
-// redelivery writes the same pair. That covers the write itself and the read of Postgres before
-// it, the attribution; the repository's canonical name is no read.
+// write left unread, and the write claims the envelope's delivery in its own transaction before it
+// writes anything (claimEffect, effectPullRequestHead), so the redelivery writes the head whole
+// where the failed attempt wrote nothing, and nothing where that attempt had in fact landed. That
+// covers the write itself and the read of Postgres before it, the attribution; the repository's
+// canonical name is no read.
 // One other failure of it is logged here and the merge handling goes on from it: a repository
 // name that is not `owner/repo` is malformed in the envelope itself, so the same envelope
 // delivered again fails on the same name. A read of GitHub the App refused, a rate limit
@@ -778,6 +896,24 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, err
 	}
 	return true, nil
+}
+
+// envelopeHeadMove is what a `pull_request` envelope's payload says of how the pull request
+// reached the head it carries, for its head write (PullRequestHead.Before, Reopened): before is
+// the head a `synchronize` push replaced, the envelope's `before`, which the listener copies from
+// the webhook on that action alone (contracts' githubPayload); and reopened is whether the action
+// is `reopened`. Every other action says neither, and so does a `synchronize` whose `before` is no
+// whole commit, or GitHub's zero commit, which names no head.
+func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
+	switch payload["action"] {
+	case "synchronize":
+		if given := payload["before"]; isCommit(given) && given != deletedRef {
+			return given, false
+		}
+	case "reopened":
+		return "", true
+	}
+	return "", false
 }
 
 // completePullRequest finishes writing one merged pull request's complete row -- session

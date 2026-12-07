@@ -88,6 +88,25 @@ func (r Renames) Canonical(repo string) string {
 	return repo
 }
 
+// RepoAliases is every other name of owner/repo under the pairs, compared without case: the old
+// name of each pair whose new name it is, and the new name of the pair whose old name it is, as
+// the pairs hold them (lower case). A name of no pair has none. A reader keyed by a repository's
+// name reads each alias beside the name it was asked, since a record stored before a rename
+// stays under the old name (cistore.WithSettlerLookup).
+func (r Renames) RepoAliases(owner, repo string) []string {
+	full := owner + "/" + repo
+	var aliases []string
+	for _, pair := range r.pairs {
+		switch {
+		case strings.EqualFold(pair.To, full):
+			aliases = append(aliases, pair.From)
+		case strings.EqualFold(pair.From, full):
+			aliases = append(aliases, pair.To)
+		}
+	}
+	return aliases
+}
+
 // CanonicalURL is url under the canonical name of the repository it names: url rewritten to the
 // new name of the pair whose old name it names, by the URL rule (store.RepoURLRule), else url as
 // it is given. So a write that stores a GitHub URL never stores an old name, and a URL that names

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  CHECK_STATES_UNSETTLED,
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   retriesUnderKey,
@@ -30,14 +31,17 @@ test("a failed request may have reached the server after every 5xx and a 408, an
 });
 
 // A keyed write asks again after exactly the outages, and after `409 KEY_IN_FLIGHT` besides,
-// which is Dispatch's keyed-write layer rather than an outage: so that answer under that code is
-// the one place, at any status and any code, where the two rules part.
-test("retriesUnderKey reads every status from 100 to 599 as outage does, but a 409 KEY_IN_FLIGHT", () => {
+// which is Dispatch's keyed-write layer rather than an outage, but not after
+// `503 CHECK_STATES_UNSETTLED`, a test handoff's wait that ran out, which Dispatch stores under the
+// key as its verdict: so those two answers under those codes are the only places, at any status
+// and any code, where the two rules part.
+test("retriesUnderKey parts from outage on 409 KEY_IN_FLIGHT and 503 CHECK_STATES_UNSETTLED", () => {
   const codes = [
     undefined,
     IDEMPOTENCY_KEY_IN_FLIGHT,
     IDEMPOTENCY_KEY_COMMITTED,
     IDEMPOTENCY_KEY_REUSED,
+    CHECK_STATES_UNSETTLED,
     "UNAVAILABLE",
   ];
   const parts = STATUSES.flatMap((status) =>
@@ -45,7 +49,7 @@ test("retriesUnderKey reads every status from 100 to 599 as outage does, but a 4
       .filter((code) => retriesUnderKey(status, code) !== outage(status))
       .map((code) => `${status} ${code}`)
   );
-  expect(parts).toEqual([`409 ${IDEMPOTENCY_KEY_IN_FLIGHT}`]);
+  expect(parts).toEqual([`409 ${IDEMPOTENCY_KEY_IN_FLIGHT}`, `503 ${CHECK_STATES_UNSETTLED}`]);
 });
 
 // `Retry-After` is delay-seconds or an HTTP-date (RFC 9110 section 10.2.3); anything else, or no

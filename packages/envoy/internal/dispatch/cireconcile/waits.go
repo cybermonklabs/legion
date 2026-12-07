@@ -47,9 +47,8 @@ import "time"
 // only an overflowed record is stamped so. Its record then carries it on: it settles, or the
 // listener holds it and asks Dispatch to read it on the listener's own doubling wait (cistore's
 // read requests) until the run ends or is approved. A head the pass gives up, for a failure no
-// later read mends, is stamped too: beside a listener that marks records no pass takes it up again
-// at that commit, and beside the older listener, where the process knows which listener ran in the
-// last hour, the round reads it again once a round, after every head read before it. So the waits
+// later read mends, is stamped too, and marked given up (ci_gave_up_sha): no pass takes it up again
+// at that commit, beside either listener, the older listener's round included. So the waits
 // here stand only for a head whose record carries nothing, and a restart that forgets them reads
 // each such head once more at once, since the next pass finds its record carrying nothing still.
 //

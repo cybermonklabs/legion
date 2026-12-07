@@ -248,7 +248,7 @@ func TestStateUnmarshalJSONKeepsChecksWithoutRunIDs(t *testing.T) {
 	if state.Generation != 3 || state.EmittedCount != 1 || !state.SettledEmitted || state.SHA == "" {
 		t.Fatalf("other fields lost on decode: %+v", state)
 	}
-	if settlementReady(state) {
+	if SettlementReady(state) {
 		t.Fatalf("all-legacy terminal state is ready: %+v", state)
 	}
 	encoded, err := json.Marshal(state)
@@ -276,7 +276,7 @@ func TestStateUnmarshalJSONMapsLegacyCheckUpdatedAtToObservedAt(t *testing.T) {
 		state.Checks["lint"].ObservedAt != "2026-09-07T03:01:00Z" {
 		t.Fatalf("legacy timestamps were not mapped to observed_at: %+v", state.Checks)
 	}
-	if !settlementReady(state) {
+	if !SettlementReady(state) {
 		t.Fatalf("legacy terminal state is not ready: %+v", state)
 	}
 }
@@ -736,7 +736,7 @@ func TestClaimSettlementRefusesWhenHashMoved(t *testing.T) {
 	initial := getState(t, s, owner, repo, pr, sha)
 	// Claimable on its own merits, so the refusal below can only come from the
 	// hash having moved.
-	if !settlementReady(initial) {
+	if !SettlementReady(initial) {
 		t.Fatalf("fixture is not settlement-ready: %+v", initial)
 	}
 	if err := recordCheck(s, owner, repo, pr, sha, "build", "802", "https://example.test/802", "completed", "failure", "2026-09-07T03:01:00Z"); err != nil {

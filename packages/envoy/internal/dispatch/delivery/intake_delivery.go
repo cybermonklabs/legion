@@ -460,7 +460,7 @@ func (d *intakeDelivery) handBack(msg *natsgo.Msg) {
 }
 
 // handBackOwn publishes msg's hand-back after after, the answer a handler makes of its own
-// (Intake.deliver's ErrHeadNotStored case, and legion.Intake's owed read through
+// (Intake.deliver's ErrHeadNotStored and errCheckStatesNotMarked cases, and legion.Intake's owed read through
 // HeldMessage.HandBackAfter): only while this delivery may answer the durable
 // (mayAnswer), which needs !stopping. So the connected read in mayHandBack can withhold only
 // when a stop begins between the two checks. A handler makes it before or after any stop
@@ -680,7 +680,7 @@ func (d *intakeDelivery) holdCovers() bool {
 
 // mayAnswer reports whether this delivery may answer the durable with a hand-back of its own,
 // which is the one answer no stop of this intake makes for it (handBackOwn, for
-// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored case). Two things have to hold,
+// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored and errCheckStatesNotMarked cases). Two things have to hold,
 // and both are the hold's:
 //
 //   - the hold has not passed its loss deadline (holdCovers), so no other process can hold the
@@ -715,17 +715,21 @@ func (d *intakeDelivery) mayAnswer() bool {
 
 // intakeKey reads from a message's subject, notifications.github.<owner>.<repo>.<kind>..., and
 // from its envelope, whether the intake wants it and the key its handler runs under. Only these
-// shapes can carry a kind route handles: a pull request's own subject, pr.<n>; a workflow run's,
-// workflow.<file>.<action>; a push of a branch's, push.branch.<branch>, whose branch is one
-// segment however many dots or slashes it holds (contracts.GithubPushSubject); and, for a
-// repository of windowRepos (DISPATCH_MERGE_WINDOW_REPOS) alone, the merge window's: a pull
-// request's review and checks settlement, pr.<n>.review and pr.<n>.checks, keyed with the pull
-// request, so one pull request's events are handled in order, and a merge group's, merge_group,
-// keyed by its repository. Every other subject -- comments and mentions (pr.<n>.comment and
-// pr.<n>.mention carry other kinds, contracts' githubTopic), issues, a push of a tag
-// (push.tag.<tag>), job events, and the window's subjects of any other repository or with the
-// window off -- is not wanted, and is decided with no decode at all, so it holds none of the
-// intake's in-flight slots (intakeMaxAckPending).
+// shapes can carry a kind route handles: a pull request's own subject, pr.<n>; the settlement of
+// a pull request's CI runs at one commit, pr.<n>.checks, which the listener's CI summary loop
+// publishes (cistore) and which marks the issues holding the pull request (handleChecksEnvelope),
+// of every repository; a workflow run's, workflow.<file>.<action>; a push of a branch's,
+// push.branch.<branch>, whose branch is one segment however many dots or slashes it holds
+// (contracts.GithubPushSubject); and, for a repository of windowRepos (DISPATCH_MERGE_WINDOW_REPOS)
+// alone, the merge window's: a pull request's review, pr.<n>.review, and a merge group's,
+// merge_group, keyed by its repository. A settlement and a review are keyed with the pull request,
+// so one pull request's events are handled in order: the settlement's mark reads the head row the
+// pull request's own envelopes write, so it runs after the ones that arrived before it and never
+// beside them. Every other subject -- comments and mentions (pr.<n>.comment and pr.<n>.mention
+// carry other kinds, contracts' githubTopic), issues, a push of a tag (push.tag.<tag>), job
+// events, and the window's subjects of any other repository or with the window off -- is not
+// wanted, and is decided with no decode at all, so it holds none of the intake's in-flight slots
+// (intakeMaxAckPending).
 //
 // Every wanted message is decoded, and one whose subject names a repository other than the one
 // its payload names is not wanted. That message is the second copy the listener publishes of a
@@ -764,7 +768,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *con
 		return "", nil, false
 	}
 	window := slices.ContainsFunc(windowRepos, func(repo string) bool { return subjectNamesRepo(tokens, repo) })
-	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || window && len(tokens) == 7 && (tokens[6] == "review" || tokens[6] == "checks"))
+	pullRequest := tokens[4] == "pr" && (len(tokens) == 6 || len(tokens) == 7 && (tokens[6] == "checks" || window && tokens[6] == "review"))
 	mergeGroup := window && tokens[4] == "merge_group" && len(tokens) == 5
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"

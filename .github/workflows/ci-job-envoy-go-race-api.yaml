@@ -60,7 +60,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1023 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -98,7 +98,9 @@ jobs:
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
       # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
-      # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and fails without it.
+      # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and the check states tests
+      # parse stored events with @legion/contracts' schema through bun
+      # (internal/dispatch/api/check_states_publish_test.go): each fails without it.
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       # The settings the service's command: line asks for, read back from the server; why each one

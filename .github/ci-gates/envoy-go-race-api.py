@@ -10,6 +10,8 @@ ENVOY_GO_RACE_API_FILE = job_file("envoy-go-race-api")
 # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun, so
 # the legs job installs Bun and the workspace, and reads bin/dispatch.ts and its imports:
 # envoy-client's sources, broker-client's and contracts' with them, which are reads here.
+# The check states tests parse each stored check.state_changed payload with contracts' schema
+# through bun (internal/dispatch/api/check_states_publish_test.go), under the same install.
 # ci_ts_programs.py's BUNDLES builds that entry for this filter too, which holds the filter to
 # every file the bundle loads. No LISTED row lists the contracts modules it loads: the package's
 # no_reach_test.go reads contracts' dispatch-api modules (its //ci:reads line), and a listed
@@ -32,7 +34,9 @@ GATE = gate("envoy_go_race_api", "envoy-go-race-api", workflow=CI, runs=[ceiling
      f"{ENVOY}/internal/dispatch/api/decision_entries_test.go's runDispatchCLI runs "
      "`bun ../../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command"),
     (CONTRACTS_SRC, "packages/envoy-client/bin/dispatch.ts, which "
-     f"{ENVOY}/internal/dispatch/api/decision_entries_test.go's runDispatchCLI runs, imports @legion/contracts"),
+     f"{ENVOY}/internal/dispatch/api/decision_entries_test.go's runDispatchCLI runs, imports @legion/contracts, "
+     f"and {at(RACE_API_LEGS_JOB, RACE_API.step, ENVOY_GO_RACE_API_FILE)}'s check states tests import "
+     "packages/contracts/src/index.ts through bun to parse each stored check.state_changed payload"),
 ) + CI_SELF + job_self("envoy-go-race-api") + envoy_client_dep(f"packages/envoy-client/bin/dispatch.ts, which {ENVOY}/internal/dispatch/api/decision_entries_test.go's "
                      "runDispatchCLI runs, imports src/dispatch-cli.ts")
   + ceiling_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE) + service_settings_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)

@@ -4,9 +4,11 @@
 # that host. lib/loopback-dsn.py answers both, and this file addresses it beside itself, so it
 # needs nothing of its caller's. A third helper, empty_public_schema, empties the database a run
 # was given, so that a server migrates it from nothing, and a fourth, psql_env, runs psql on the
-# DSN a variable holds. lib/rig.sh sources this file, and so does
-# scripts/e2e/envoy-session-delivery.sh, which sources no rig: that proof keeps an await_port_file
-# and a keep_port of its own, written for its own pid map.
+# DSN a variable holds. lib/rig.sh sources this file, and so do lib/live-daemon-proof.sh and four
+# proofs that source no rig: scripts/e2e/envoy-session-delivery.sh, which keeps an
+# await_port_file and a keep_port of its own, written for its own pid map,
+# hook-prompt-two-builds.sh, dispatch-served-addresses.sh and dispatch-broker.sh.
+# lib/loopback-dsn.test.ts sources it to drive its helpers.
 # Sourced, never run.
 #
 # Every function here that holds a DSN or a connection string turns the shell's xtrace off for
@@ -29,8 +31,8 @@
 # NAME is the environment variable the caller read DSN from, and it starts that line. WHAT is
 # what the run does on that server, in a few words.
 #
-# Fifteen call sites read a DSN with this guard before they start anything, because the server
-# must be this machine's. Seven are proofs of their own: plan-pointer-drive.sh,
+# Twenty call sites read a DSN with this guard before they start anything, because the server
+# must be this machine's. The first seven are proofs of their own: plan-pointer-drive.sh,
 # verification-results.sh, dispatch-claimant-delivery.sh, clean-session-stop-tmux.sh,
 # envoy-session-states.sh, envoy-session-delivery.sh and dispatch-session-settings.sh. The
 # eighth is lib/two-builds.sh, the harness the two two-builds proofs share, which reads
@@ -51,10 +53,21 @@
 # it takes the base commit's tree, through the copy lib/live-daemon-proof.sh sources, as the
 # tenth does. The fifteenth is merger-queued-conflict.sh's arguments check, which reads
 # LEGION_TEST_PG_DSN with this guard before it builds or extracts anything, through that same
-# copy, as the eleventh does. Thirteen of the fifteen call sites call this function.
-# envoy-session-delivery.sh and dispatch-session-settings.sh read their DSN with run_database_url
-# alone, through run_database_url_env, which begins with this guard's own check. Every proof that
-# writes a server its caller's DSN names reads that DSN with this guard before it starts anything.
+# copy, as the eleventh does. The sixteenth is check-states-publish.sh, a proof of its own that
+# reads DATABASE_URL with this function through the copy lib/rig.sh sources. The seventeenth is
+# dispatch-served-addresses.sh, a proof of its own that sources this file itself and reads
+# LEGION_TEST_PG_DSN with this function in its prerequisites check, before it builds anything.
+# The eighteenth is dispatch-broker.sh, a proof of its own that sources this file itself and
+# reads LEGION_TEST_PG_DSN with this function before anything builds or starts. The nineteenth is
+# dispatch-live-stop.sh, a proof of its own that reads LEGION_TEST_PG_DSN with
+# run_database_url_env in its setup step, through the copy lib/rig.sh sources. The twentieth is
+# production-check-look-id.sh's negative control, which reads LEGION_TEST_PG_DSN with this guard
+# before it takes the base commit's tree, through the copy lib/live-daemon-proof.sh sources, as
+# the tenth does. Seventeen of the twenty call sites call this function.
+# envoy-session-delivery.sh, dispatch-session-settings.sh and dispatch-live-stop.sh read their DSN
+# with run_database_url alone, through run_database_url_env, which begins with this guard's own
+# check. Every proof that writes a server its caller's DSN names reads that DSN with this guard
+# before it starts anything.
 #
 # libpq's own parser answers which host the DSN names, because libpq and a URL parser read
 # different text as the host. libpq ends the user name at the first `@` and starts no query
@@ -67,18 +80,18 @@
 #
 # So the client the run connects with must be this one. A proof that reads the DSN with a second
 # parser decides the host twice, and the host it connects to is the second answer. Each of the
-# nine proofs those eight call sites serve reaches that server with psql, which is libpq. Five
-# of them give every server
+# ten proofs those first eight call sites and the sixteenth serve reaches that server with psql,
+# which is libpq. Five of them give every server
 # they start the connection string run_database_url below rebuilds, which libpq read back inside
 # the helper.
 #
-# The other four read the DSN a second time, with pgx. lib/two-builds.sh:284, which starts both
+# The other five read the DSN a second time, with pgx. lib/two-builds.sh:284, which starts both
 # servers of dispatch-two-builds.sh and of dispatch-search-two-builds.sh,
-# verification-results.sh:252 and dispatch-claimant-delivery.sh:169 give Dispatch the caller's
-# raw DSN, and Dispatch opens its pool from that text with pgxpool.ParseConfig
-# (packages/envoy/internal/dispatch/store/store.go:58). Two facts keep those four safe. The
+# verification-results.sh:252, dispatch-claimant-delivery.sh:169 and check-states-publish.sh give
+# Dispatch the caller's raw DSN, and Dispatch opens its pool from that text with pgxpool.ParseConfig
+# (packages/envoy/internal/dispatch/store/store.go:58). Two facts keep those five safe. The
 # pinned pgx reads these shapes as libpq does, because pgx v5.11.0's own pgconn/parse_url.go is
-# written to match libpq's URI parser and says so in its first comment. And all four run
+# written to match libpq's URI parser and says so in its first comment. And all five run
 # Dispatch with DISPATCH_DEV_SIGNIN=1, whose boot reads the host again with pgx and refuses one
 # that is not loopback (loopbackDatabase, packages/envoy/cmd/dispatch/main.go:1270-1284).
 #
@@ -89,7 +102,7 @@
 # version is in use. dispatch://INFRA-2338 tracks that gap. A raise is a deliberate edit of those
 # files, and this comment is the one text that says what such a raise moves:
 # scripts/e2e/README.md and packages/daemon/internal/testpg/testdb/testdb_test.go point here
-# rather than write it again. Whoever raises pgx moves the safety of those four proofs, and of
+# rather than write it again. Whoever raises pgx moves the safety of those five proofs, and of
 # the rewrite check the next paragraph names, and must drive this guard's own cases
 # (lib/loopback-dsn.test.ts) and that check's own cases
 # (packages/daemon/internal/testpg/testdb/testdb_test.go) again.
@@ -116,8 +129,11 @@ require_loopback_dsn() {
 # read here rather than at the call: a caller's `require_loopback_dsn VAR NAME "$NAME" WHAT` line
 # carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries
 # the variable's name alone. lib/live-daemon-proof.sh's prerequisites, the arguments checks of
-# approved-version-news.sh and merger-queued-conflict.sh, and the negative controls of
-# busy-relaunch-delivery.sh and left-session-claims.sh read LEGION_TEST_PG_DSN through it.
+# approved-version-news.sh and merger-queued-conflict.sh, hook-prompt-two-builds.sh's
+# prerequisites check, and the negative controls of busy-relaunch-delivery.sh,
+# left-session-claims.sh and production-check-look-id.sh read LEGION_TEST_PG_DSN through it, and
+# packages/pi-legion/scripts/skill-scenarios/rig.sh's services_up reads a batch's
+# SKILL_SCENARIOS_POSTGRES_URL through it.
 require_loopback_env() {
   local -
   set +x
@@ -137,11 +153,12 @@ require_loopback_env() {
 # what the run does on that server, in a few words.
 #
 # This mode refuses every DSN the guard refuses, and a value the rebuilt string cannot carry as
-# well. envoy-session-delivery.sh and dispatch-session-settings.sh therefore call it in their
-# setup step as their one read of the DSN, before the builds, the services and the `create
-# database`, so a refused input ends the run where the run's other refusals are. The database's
-# name is only the shell's pid and random bytes, so each has it that early. The four other
-# callers name a database per run or per attempt, and call this where that name is made.
+# well. envoy-session-delivery.sh, dispatch-session-settings.sh and dispatch-live-stop.sh
+# therefore call it in their setup step as their one read of the DSN, before the builds, the
+# services and the `create database`, so a refused input ends the run where the run's other
+# refusals are. The database's name is only the shell's pid and random bytes, so each has it that
+# early. The four other callers name a database per run or per attempt, and call this where that
+# name is made.
 #
 # lib/loopback-dsn.py does the work: it rebuilds the connection string from the keywords libpq
 # reads of DSN, rather than appending a `?dbname=` to the DSN's own text. Its docstring and
@@ -161,7 +178,11 @@ run_database_url() {
 
 # run_database_url_env VAR NAME DATABASE WHAT is run_database_url on the DSN the variable NAME
 # holds, read here rather than at the call, for the reason require_loopback_env above gives.
-# envoy-session-delivery.sh and dispatch-session-settings.sh read LEGION_TEST_PG_DSN through it.
+# envoy-session-delivery.sh, dispatch-session-settings.sh and dispatch-live-stop.sh read
+# LEGION_TEST_PG_DSN through it, and packages/pi-legion/scripts/skill-scenarios/rig.sh's
+# services_up reads a batch's SKILL_SCENARIOS_POSTGRES_URL through it, for a placeholder database,
+# so a value the connection string each run's Dispatch gets cannot carry is refused before
+# anything starts.
 run_database_url_env() {
   local -
   set +x
@@ -170,8 +191,8 @@ run_database_url_env() {
 
 # psql_env NAME ARG… runs psql on the DSN the variable NAME holds, with ARG… after it, and
 # returns psql's status. The DSN is read here rather than at the call, for the reason
-# require_loopback_env above gives. envoy-session-delivery.sh and dispatch-session-settings.sh
-# create and drop their run's database through it.
+# require_loopback_env above gives. envoy-session-delivery.sh, dispatch-session-settings.sh and
+# dispatch-live-stop.sh create and drop their run's database through it.
 psql_env() {
   local -
   set +x
@@ -183,13 +204,16 @@ psql_env() {
 #
 #   empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 #
-# Every table, view, routine and type of the public schema goes, and the extensions it holds stay.
+# Every table, view, sequence, routine and type of the public schema goes, and the extensions it
+# holds stay. A sequence no column owns, such as 20261129073743_pull_request_window_facts.up.sql's
+# merge_window_queue_requests, goes with the tables: it outlives them, and a migration that creates
+# it again on a database this emptied would fail on it.
 # `vector` is installed by the cluster's master role (0072_embeddings_core.up.sql says so, and
 # takes it as given with `create extension if not exists`), which the role a run connects as need
 # not be, so dropping the schema would leave a database no build can migrate. A Legion pod's test
 # server is one such case: every database made from its template1 holds `vector`, and its login
-# may not create it again. Three callers run it: lib/two-builds.sh's two_builds_reset_database,
-# verification-results.sh and dispatch-claimant-delivery.sh.
+# may not create it again. Four callers run it: lib/two-builds.sh's two_builds_reset_database,
+# verification-results.sh, dispatch-claimant-delivery.sh and check-states-publish.sh.
 empty_public_schema() {
   local -
   set +x
@@ -202,6 +226,13 @@ begin
     else
       execute format('drop table if exists public.%I cascade', object.table_name);
     end if;
+  end loop;
+  for object in
+    select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relkind = 'S'
+      and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')
+  loop
+    execute format('drop sequence if exists public.%I cascade', object.relname);
   end loop;
   for object in
     select p.oid::regprocedure as signature from pg_proc p join pg_namespace n on n.oid = p.pronamespace

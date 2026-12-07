@@ -753,6 +753,14 @@ const IdempotencyKeyCommitted = "KEY_COMMITTED"
 const IdempotencyKeyInvalid = "KEY_INVALID"
 const IdempotencyAnswerNotKept = "ANSWER_NOT_KEPT"
 
+// CheckStatesUnsettled is the code of the 503 a test handoff answers when the check states its
+// issue's results changed are not all published within its wait: nothing is recorded. The keyed
+// layer stores it under the request's Idempotency-Key, the one 5xx it stores, so a repeat under
+// that key is answered it again and never writes the handoff after a later settle. Generated from
+// CHECK_STATES_UNSETTLED in packages/contracts so the server's code and the clients' reading of it
+// cannot drift apart.
+const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
+
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
 // IDEMPOTENCY_KEY_TTL_MS and IDEMPOTENCY_LEASE_MS in packages/contracts so the server's windows and

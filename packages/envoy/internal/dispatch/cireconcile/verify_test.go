@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -662,14 +665,21 @@ func TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits(t *testing.T) {
 // waits out, so the test writes it as the loop does.
 func (h *harness) writeReadRequest(pull fakePull) {
 	h.t.Helper()
+	h.writeReadRequestOf(contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: fmt.Sprint(pull.number), SHA: pull.sha})
+}
+
+// writeReadRequestOf is writeReadRequest for a head of any repository, under the name the request
+// names it by: a listener's record written before a rename, or in another case than Dispatch's row,
+// asks under its own name.
+func (h *harness) writeReadRequestOf(head contracts.CIHead) {
+	h.t.Helper()
 	kv, err := h.bus.JS().KeyValue(bus.CIStateBucket)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)
 	}
-	number := fmt.Sprint(pull.number)
-	value := fmt.Sprintf(`{"kind":"read","owner":%q,"repo":%q,"number":%q,"sha":%q}`, gitHubOwner, gitHubName, number, pull.sha)
-	if _, err := kv.Create("read."+cistore.Key(gitHubOwner, gitHubName, number, pull.sha), []byte(value)); err != nil {
-		h.t.Fatalf("write the read request of #%d: %v", pull.number, err)
+	value := fmt.Sprintf(`{"kind":"read","owner":%q,"repo":%q,"number":%q,"sha":%q}`, head.Owner, head.Repo, head.Number, head.SHA)
+	if _, err := kv.Create("read."+cistore.Key(head.Owner, head.Repo, head.Number, head.SHA), []byte(value)); err != nil {
+		h.t.Fatalf("write the read request of %s/%s#%s: %v", head.Owner, head.Repo, head.Number, err)
 	}
 }
 
@@ -901,4 +911,418 @@ func TestTheVerifyLoopListsTheReadRequestsAtMostOnceAMinute(t *testing.T) {
 	if listed := h.readRequests(); len(listed) != 0 {
 		t.Fatalf("read requests are left after the listing a minute on: %+v", listed)
 	}
+}
+
+// storeRow stores repository's pull request number open at sha, its event at eventAt, held by
+// issue ("" for none), written straight to the table, so no writer's own spelling rule moves it:
+// a row under an old name the boot's rename pass has not rewritten is stored as it lies.
+func (h *harness) storeRow(repository string, number int64, sha string, eventAt time.Time, issue string) {
+	h.t.Helper()
+	h.exec(`
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, issue_key)
+		values ($1, $2, $3, 'topic', 'main', 'open', $4, now(), nullif($5, ''))
+	`, repository, number, sha, eventAt, issue)
+}
+
+// storeFormer stores sha as a former head of repository's pull request number, as a `synchronize`
+// push that replaced it records one.
+func (h *harness) storeFormer(repository string, number int64, sha string) {
+	h.t.Helper()
+	h.exec(`insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, now())`, repository, number, sha)
+}
+
+// requestVerify writes a verify request of head, as a listener holding the head's settlement
+// writes one, and answers it as the verify loop lists it.
+func (h *harness) requestVerify(head contracts.CIHead) contracts.CIVerifyRequest {
+	h.t.Helper()
+	return h.waitListed(head, h.mustPutVerifyRequest(h.ciBucket(), head, 1))
+}
+
+// requireNoVerifyRequest fails the test while the verify loop's listing still holds a request of
+// head: an answered or given-up request is deleted, and the listing lets it go at once.
+func (h *harness) requireNoVerifyRequest(head contracts.CIHead, why string) {
+	h.t.Helper()
+	if got := h.listing(); got.Err != nil || got.holdsHead(head) {
+		h.t.Fatalf("%s: the verify requests listed are %+v (error %v), want none of %+v", why, got.Requests, got.Err, head)
+	}
+}
+
+// Neither a read request nor a verify request of a former head of an open pull request -- a head a
+// `synchronize` push replaced -- is read from GitHub, nor is anything of it written: a request of a
+// head already replaced is deleted unread, and a verify request marks the issue that holds the
+// pull request first, so the check states settler publishes what the record holds there. A push
+// while GitHub answers writes nothing, the final check being made under the lock of the pull
+// request's head, and a push that comes while that lock is held waits until the record and the
+// answer are written. A permanent refusal at a current head marks the issue before the request is
+// deleted, and a verification that is answered marks nothing, its settlement being the listener's.
+// The controls are a verify loop that reads every request's head, under which the first row reads
+// H1; one that writes with no final check, under which the second and third rows write H1's
+// record; and one that marks on every answer, under which the last row is marked.
+func TestVerifySkipsFormerHeadReadAndMarksHoldingIssues(t *testing.T) {
+	t.Parallel()
+	pull, pushed := head(51), head(5151)
+	asked := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "51", SHA: pull.sha}
+	arrange := func(t *testing.T) (*harness, string) {
+		t.Helper()
+		h := newHarness(t, verdictAppID)
+		h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+		h.seedHead(gitHubRepository, pull.number, pull.sha, "open", longAgo)
+		issue := h.issueInRepository(gitHubRepository, pull.number)
+		h.github.setCheckRuns(gitHubRepository, pull.sha,
+			runAt(pull, 1, "lint", "completed", "success", "2026-11-05T03:01:00Z"),
+			runAt(pull, 2, "test", "completed", "success", "2026-11-05T03:02:00Z"))
+		return h, issue
+	}
+	// lint is the record a webhook wrote, which a verify request is the answer to.
+	lint := runAt(pull, 1, "lint", "completed", "success", "2026-11-05T03:01:00Z")
+
+	t.Run("the requests of a head a push already replaced are not read", func(t *testing.T) {
+		t.Parallel()
+		h, issue := arrange(t)
+		h.push(gitHubRepository, pull.number, pull.sha, pushed.sha)
+		h.writeReadRequest(pull)
+		h.requestVerify(asked)
+		mark, sent := h.lastMark(), h.github.count()
+
+		h.verifyPass()
+
+		if requests := h.requestedAt(sent, pull.sha); len(requests) != 0 {
+			t.Fatalf("the verify loop read the former head from GitHub: %+v", requests)
+		}
+		if listed := h.readRequests(); len(listed) != 0 {
+			t.Fatalf("the read request of the former head is left in the bucket: %+v", listed)
+		}
+		h.requireNoVerifyRequest(asked, "after the verify pass")
+		h.requireMarks(mark, map[string]int{issue: 1}, "the verify request of the former head")
+		if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state != nil {
+			t.Fatalf("the verify loop wrote a record of the former head: %+v", state)
+		}
+	})
+
+	t.Run("a push while GitHub answers a read request writes nothing of the head", func(t *testing.T) {
+		t.Parallel()
+		h, _ := arrange(t)
+		h.post("check_run", webhookFor("check_run", unfinished(runAt(pull, 2, "test", "in_progress", "", "2026-11-05T03:01:30Z")), pull.number), "d1")
+		h.writeReadRequest(pull)
+		h.github.onRequest(runsOf(pull), func() {
+			if err := h.pushTo(gitHubRepository, pull.number, pull.sha, pushed.sha); err != nil {
+				t.Errorf("push #%d on while GitHub answers: %v", pull.number, err)
+			}
+		})
+
+		h.verifyPass()
+
+		if requests := h.github.sincePath(0, runsOf(pull)); len(requests) != 1 {
+			t.Fatalf("the verify loop read the head %d times, want once", len(requests))
+		}
+		h.requireFormerHead(gitHubRepository, pull.number, pull.sha)
+		if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.Checks["test"].Status != "in_progress" {
+			t.Fatalf("the former head's record is %+v, want test still in progress: nothing GitHub answered is written", state)
+		}
+		if listed := h.readRequests(); len(listed) != 0 {
+			t.Fatalf("the read request is left in the bucket: %+v", listed)
+		}
+		if !h.logged("ci verify wrote nothing of a held head it read: its pull request moved on while GitHub answered") {
+			t.Fatalf("the verify loop did not say it wrote nothing of the head:\n%s", h.logs.String())
+		}
+	})
+
+	t.Run("a push while GitHub answers a verify request writes no record and no answer and marks the issue", func(t *testing.T) {
+		t.Parallel()
+		h, issue := arrange(t)
+		h.post("check_run", webhookFor("check_run", lint, pull.number), "d1")
+		h.requestVerify(asked)
+		// The newest mark once the push has committed, which the stand-in's goroutine reads.
+		var moved atomic.Int64
+		h.github.onRequest(runsOf(pull), func() {
+			if err := h.pushTo(gitHubRepository, pull.number, pull.sha, pushed.sha); err != nil {
+				t.Errorf("push #%d on while GitHub answers: %v", pull.number, err)
+			}
+			var newest int64
+			if err := h.pool.QueryRow(h.ctx, `select coalesce(max(id), 0) from check_states_owed`).Scan(&newest); err != nil {
+				t.Errorf("read the newest mark: %v", err)
+			}
+			moved.Store(newest)
+		})
+
+		h.verifyPass()
+
+		h.requireFormerHead(gitHubRepository, pull.number, pull.sha)
+		state := h.stateAt(gitHubRepository, pull.number, pull.sha)
+		if state == nil {
+			t.Fatal("the former head's record is gone")
+		}
+		if _, written := state.Checks["test"]; written || state.VerifiedRev != 0 {
+			t.Fatalf("the former head's record is %+v, want neither the missed test nor an answer written", state)
+		}
+		h.requireMarks(moved.Load(), map[string]int{issue: 1}, "the verify request whose head became a former head")
+		h.requireNoVerifyRequest(asked, "after the verify pass")
+	})
+
+	t.Run("a push that waits on the lock until the record and the answer are written", func(t *testing.T) {
+		t.Parallel()
+		h, _ := arrange(t)
+		h.post("check_run", webhookFor("check_run", lint, pull.number), "d1")
+		request := h.requestVerify(asked)
+		var done <-chan error
+		early := false
+		h.reconciler.hooks = &passHooks{headLocked: func(_ string, number int, sha string) {
+			if sha == pull.sha {
+				early, done = h.pushWhileLocked(gitHubRepository, int64(number), pull.sha, pushed.sha)
+			}
+		}}
+
+		h.verifyPass()
+
+		if done == nil {
+			t.Fatal("the verify loop wrote the head's record holding no lock of the pull request's head")
+		}
+		if early {
+			t.Fatal("the push committed while the verify loop held the lock of the pull request's head")
+		}
+		if err := testwait.Receive(t, "the push that waited on the lock", done); err != nil {
+			t.Fatalf("the push after the answer: %v", err)
+		}
+		h.requireFormerHead(gitHubRepository, pull.number, pull.sha)
+		state := h.stateAt(gitHubRepository, pull.number, pull.sha)
+		if state == nil || state.Checks["test"].Conclusion != "success" || state.VerifiedRev < request.Revision {
+			t.Fatalf("the head's record is %+v, want the missed test and the answer at revision %d, written before the push", state, request.Revision)
+		}
+	})
+
+	t.Run("a refusal for good at a current head marks the issue before the request is deleted", func(t *testing.T) {
+		t.Parallel()
+		h, issue := arrange(t)
+		h.post("check_run", webhookFor("check_run", lint, pull.number), "d1")
+		h.requestVerify(asked)
+		h.github.answerStatus(runsOf(pull), http.StatusNotFound)
+		mark := h.lastMark()
+
+		h.verifyPass()
+
+		if lines := h.lines(verifyGaveUp); len(lines) != 1 {
+			t.Fatalf("a read GitHub answered 404 logged %d give-ups, want 1", len(lines))
+		}
+		h.requireMarks(mark, map[string]int{issue: 1}, "the refused verification")
+		h.requireNoVerifyRequest(asked, "after the give-up")
+		if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.VerifiedRev != 0 {
+			t.Fatalf("the head's record is %+v, want no answer written", state)
+		}
+	})
+
+	t.Run("an answered verification marks nothing", func(t *testing.T) {
+		t.Parallel()
+		h, _ := arrange(t)
+		h.post("check_run", webhookFor("check_run", lint, pull.number), "d1")
+		request := h.requestVerify(asked)
+		mark := h.lastMark()
+
+		h.verifyPass()
+
+		state := h.stateAt(gitHubRepository, pull.number, pull.sha)
+		if state == nil || state.Checks["test"].Conclusion != "success" || state.VerifiedRev < request.Revision {
+			t.Fatalf("the head's record is %+v, want the missed test and the answer at revision %d", state, request.Revision)
+		}
+		h.requireMarks(mark, map[string]int{}, "the answered verification")
+		h.requireNoVerifyRequest(asked, "after the answer")
+	})
+}
+
+// formerRequestNames is every name a request or a row of the rename tests below spells the
+// repository by, each of which the stand-in answers a read of the former head under, so a read
+// under any of them is one the tests count.
+var formerRequestNames = []string{"acme/widgets", "acme/tools", "Acme/Tools", "acme/a", "acme/b"}
+
+// A read request and a verify request of a former head written under another name than the pull
+// request's row -- an old name of a renamed repository, or another case of it -- are judged by the
+// row that wins across every name of the repository (authoritativeHead), read before anything of
+// it is tested: after the boot's rename pass rewrote the rows, before it did, with a stale row
+// under the old name beside the row under the new, with two old names of one new name and no row
+// under it, and in another case with no rename at all. In each, neither the verify loop nor a pass
+// reads the former head from GitHub or writes anything of it, both requests are deleted, and the
+// verify request marks the issue that holds the pull request before it goes. Where two old names
+// map to one new name, every read bounded by a LIMIT takes the winning row alone. The controls are
+// a match of lower(repo) against names kept in their own case, which reads the former head in the
+// last row; a test of the first row matched rather than of the winning one, which reads it in the
+// third; and a comparison of the rows' own names rather than their canonical ones, which takes
+// both old-name rows in the fourth.
+func TestAnOldNameRequestForAFormerHeadIsNotReadFromGitHub(t *testing.T) {
+	t.Parallel()
+	const number = 70
+	former, current := head(7001), head(7002)
+	for _, state := range []struct {
+		name string
+		// arrange stores the rows and the rename pairs of the state, and answers the owner and
+		// the name the requests are written under and the issue that holds the pull request.
+		arrange func(h *harness) (owner, repo, issue string)
+		// winner is, where it is set, the one row of the pull request a read bounded by a LIMIT
+		// of one takes, of the heads to take up and of the heads whose deadline has passed.
+		winner string
+	}{
+		{"after the rename pass rewrote the rows", func(h *harness) (string, string, string) {
+			issue := h.newIssue()
+			h.storeRow("acme/tools", number, current.sha, longAgo, issue)
+			h.storeFormer("acme/tools", number, former.sha)
+			h.rename("acme/widgets", "acme/tools")
+			return "acme", "widgets", issue
+		}, ""},
+		{"before the rename pass rewrote the rows", func(h *harness) (string, string, string) {
+			issue := h.newIssue()
+			h.storeRow("acme/widgets", number, current.sha, longAgo, issue)
+			h.storeFormer("acme/widgets", number, former.sha)
+			h.rename("acme/widgets", "acme/tools")
+			return "acme", "widgets", issue
+		}, ""},
+		{"with a stale row under the old name beside the row under the new", func(h *harness) (string, string, string) {
+			issue := h.newIssue()
+			h.storeRow("acme/widgets", number, former.sha, longAgo, "")
+			h.storeRow("acme/tools", number, current.sha, longAgo, issue)
+			h.storeFormer("acme/tools", number, former.sha)
+			h.rename("acme/widgets", "acme/tools")
+			return "acme", "widgets", issue
+		}, ""},
+		{"with two old names of one new name and no row under it", func(h *harness) (string, string, string) {
+			issue := h.newIssue()
+			h.storeRow("acme/b", number, former.sha, longAgo, "")
+			h.storeRow("acme/a", number, current.sha, longAgo.Add(time.Hour), issue)
+			h.storeFormer("acme/a", number, former.sha)
+			h.rename("acme/a", "acme/tools")
+			h.rename("acme/b", "acme/tools")
+			// Both rows are due, the second old name's first.
+			h.exec(`update pull_request_heads set ci_record_expires_at = now() - interval '2 minutes' where repo = 'acme/b'`)
+			h.exec(`update pull_request_heads set ci_record_expires_at = now() - interval '1 minute' where repo = 'acme/a'`)
+			return "acme", "b", issue
+		}, "acme/a"},
+		{"in another case than the row's, with no rename", func(h *harness) (string, string, string) {
+			issue := h.newIssue()
+			h.storeRow("acme/tools", number, current.sha, longAgo, issue)
+			h.storeFormer("acme/tools", number, former.sha)
+			return "Acme", "Tools", issue
+		}, ""},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			owner, repo, issue := state.arrange(h)
+			for _, name := range formerRequestNames {
+				h.github.setRepository(name, name, repositoryID)
+				h.github.setCheckRuns(name, former.sha, atHead(name, former.sha, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+			}
+			asked := contracts.CIHead{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: former.sha}
+			h.writeReadRequestOf(asked)
+			h.requestVerify(asked)
+			if state.winner != "" {
+				listed, _, err := h.reconciler.unreadHeads(h.ctx, UnreadGrace, 1, time.Now(), true, false)
+				if err != nil || len(listed) != 1 || listed[0].repo != state.winner {
+					t.Fatalf("the first head to take up is %+v (error %v), want the row under %s alone", listed, err, state.winner)
+				}
+				due, err := h.reconciler.dueHeads(h.ctx, 1)
+				if err != nil || len(due) != 1 || due[0].repo != state.winner {
+					t.Fatalf("the first head whose deadline passed is %+v (error %v), want the row under %s alone", due, err, state.winner)
+				}
+			}
+			mark := h.lastMark()
+
+			h.verifyPass()
+
+			if requests := h.requestedAt(0, former.sha); len(requests) != 0 {
+				t.Fatalf("the verify loop read the former head from GitHub: %+v", requests)
+			}
+			if listed := h.readRequests(); len(listed) != 0 {
+				t.Fatalf("the read request is left in the bucket: %+v", listed)
+			}
+			h.requireNoVerifyRequest(asked, "after the verify pass")
+			h.requireMarks(mark, map[string]int{issue: 1}, "the verify request of the former head")
+
+			h.pass()
+
+			if requests := h.requestedAt(0, former.sha); len(requests) != 0 {
+				t.Fatalf("the pass read the former head from GitHub: %+v", requests)
+			}
+			for _, name := range formerRequestNames {
+				if record := h.stateAt(name, number, former.sha); record != nil {
+					t.Fatalf("a record of the former head was written under %s: %+v", name, record)
+				}
+			}
+		})
+	}
+}
+
+// A read request and a verify request written under a repository's old name for a head still
+// current under the new one are read from GitHub under the new name, since GitHub answers 404 for
+// the installation of a repository renamed away, while what GitHub answered is written into the
+// listener's record under the name the request carries, the record that asked: the missed result
+// lands there, the verify answer stamps it, and each request is deleted. The control is a read
+// under the request's own name, which GitHub refuses, under which the result stays missed.
+func TestAnOldNameRequestForAStillCurrentHeadIsReadFromTheCanonicalRepository(t *testing.T) {
+	t.Parallel()
+	current := head(7003)
+	asked := contracts.CIHead{Owner: "acme", Repo: "widgets", Number: "70", SHA: current.sha}
+	arrange := func(t *testing.T, waiting object) *harness {
+		t.Helper()
+		h := newHarness(t, verdictAppID)
+		h.rename("acme/widgets", "acme/tools")
+		h.storeRow("acme/tools", 70, current.sha, longAgo, h.newIssue())
+		// GitHub knows the repository by its new name alone: no installation answers the old one.
+		h.github.setRepository("acme/tools", "acme/tools", repositoryID)
+		h.github.answerStatus("/repos/acme/widgets/commits/"+current.sha+"/check-runs", http.StatusNotFound)
+		h.github.setCheckRuns("acme/tools", current.sha,
+			atHead("acme/tools", current.sha, checkRun(1, "lint", "completed", "success", otherApp, "2026-11-05T03:05:00Z")),
+			atHead("acme/tools", current.sha, checkRun(2, "test", "completed", "success", otherApp, "2026-11-05T03:06:00Z")))
+		// The listener's record of the head, which its webhooks wrote under the old name.
+		observation, ok := contracts.GithubCIObservation("check_run", atHead("acme/widgets", current.sha, waiting), "acme", "widgets", "70")
+		if !ok {
+			t.Fatalf("the waiting run %+v maps to no observation", waiting)
+		}
+		if err := h.listener.Record(h.ctx, observation); err != nil {
+			t.Fatalf("record the waiting run under the old name: %v", err)
+		}
+		return h
+	}
+	requireReadUnderTheNewName := func(t *testing.T, h *harness) {
+		t.Helper()
+		var underNew int
+		for _, request := range h.github.received() {
+			if strings.HasPrefix(request.url, "/repos/acme/widgets") {
+				t.Fatalf("the verify loop asked GitHub under the old name: %s %s", request.method, request.url)
+			}
+			if strings.HasPrefix(request.url, "/repos/acme/tools/commits/"+current.sha) {
+				underNew++
+			}
+		}
+		if underNew == 0 {
+			t.Fatal("the verify loop read the head under the new name not at all")
+		}
+	}
+
+	t.Run("a read request", func(t *testing.T) {
+		t.Parallel()
+		h := arrange(t, unfinished(checkRun(1, "lint", "in_progress", "", otherApp, "2026-11-05T03:04:00Z")))
+		h.writeReadRequestOf(asked)
+
+		h.verifyPass()
+
+		requireReadUnderTheNewName(t, h)
+		if state := h.stateAt("acme/widgets", 70, current.sha); state == nil || state.Checks["lint"].Conclusion != "success" {
+			t.Fatalf("the listener's record under the old name is %+v, want lint's end the read brought", state)
+		}
+		if listed := h.readRequests(); len(listed) != 0 {
+			t.Fatalf("the read request is left in the bucket: %+v", listed)
+		}
+	})
+
+	t.Run("a verify request", func(t *testing.T) {
+		t.Parallel()
+		h := arrange(t, checkRun(1, "lint", "completed", "success", otherApp, "2026-11-05T03:05:00Z"))
+		request := h.requestVerify(asked)
+
+		h.verifyPass()
+
+		requireReadUnderTheNewName(t, h)
+		state := h.stateAt("acme/widgets", 70, current.sha)
+		if state == nil || state.Checks["test"].Conclusion != "success" || state.VerifiedRev < request.Revision {
+			t.Fatalf("the listener's record under the old name is %+v, want the missed test and the answer at revision %d", state, request.Revision)
+		}
+		h.requireNoVerifyRequest(asked, "after the answer")
+	})
 }

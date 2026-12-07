@@ -96,10 +96,12 @@ func (r *registeredInstance) get() string {
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at
 // the shutdown (endCIVerifyWatch).
 //
-// renames is the rename pairs the boot read. After its heads, each pass reads the CI-results runs
-// an event missed with a reader of CI-results runs (delivery.NewCIResults) built here on the
-// pass's own App client, which reads each project's default repository under those pairs; the
-// pass lists the runs under the same pairs, which it reads from that reader.
+// renames is the rename pairs the boot read. The pass and the verify loop read a pull request's
+// rows under every name of its repository and read GitHub under the canonical one
+// (cireconcile.Reconciler.Renames). After its heads, each pass reads the CI-results runs an event
+// missed with a reader of CI-results runs (delivery.NewCIResults) built here on the pass's own App
+// client, which reads each project's default repository under those pairs; the pass lists the
+// runs under the same pairs, which it reads from that reader.
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch, renames refs.Renames) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
@@ -139,19 +141,38 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		PassTimeout:  interval,
 		Instance:     instance.get,
 		CIResults:    delivery.NewCIResults(database.Pool, github, renames),
+		Renames:      renames,
 	}, nil
 }
 
-// windowCIRecords is the merge window reconcile's read of the listener's CI record bucket
-// (delivery.CIRecords), bound as ciReconciler's writer is: through the client's own connection
-// and JetStream context, so a read after a reconnect binds the connection the client now holds.
-// It binds once per connection rather than once per read. A bus that is down answers an error,
-// which marks the head's checks unread, and does not stop the boot.
+// windowCIRecords is a read of the listener's CI record bucket (delivery.CIRecords), bound as
+// ciReconciler's writer is: through the client's own connection and JetStream context, so a read
+// after a reconnect binds the connection the client now holds. It binds once per connection rather
+// than once per read, with opts (cistore.OpenReader). A bus that is down answers an error, which
+// the merge window reads as the head's checks unread and the check states settler as a failed
+// read, and does not stop the boot.
 type windowCIRecords struct {
 	client *bus.Client
+	opts   []cistore.ReaderOption
 	mu     sync.Mutex
 	conn   *nats.Conn
 	reader *cistore.Reader
+}
+
+// newCIRecords is a reader of the CI record bucket over client, opened with opts.
+func newCIRecords(client *bus.Client, opts ...cistore.ReaderOption) *windowCIRecords {
+	return &windowCIRecords{client: client, opts: opts}
+}
+
+// ciRecordReaders is the process's two readers of the listener's CI record bucket over client,
+// one each, so neither's lookup reaches the other. window is the merge window reconcile's
+// (delivery.NewWindowReconcile): it reads the one key a head's identity builds, as it always has.
+// settler is the check states settler's (api.Deps.CIRecords): it reads every key of the head under
+// any case of the repository's name and under each name renames gives the repository
+// (cistore.WithSettlerLookup, refs.Renames.RepoAliases), since the listener keys a record by the
+// name as each webhook spells it and keeps a record written before a rename under the old name.
+func ciRecordReaders(client *bus.Client, renames refs.Renames) (window, settler *windowCIRecords) {
+	return newCIRecords(client), newCIRecords(client, cistore.WithSettlerLookup(renames.RepoAliases))
 }
 
 func (r *windowCIRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
@@ -171,7 +192,7 @@ func (r *windowCIRecords) bind() (*cistore.Reader, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.reader == nil || r.conn != conn {
-		reader, err := cistore.OpenReader(conn, js)
+		reader, err := cistore.OpenReader(conn, js, r.opts...)
 		if err != nil {
 			return nil, err
 		}

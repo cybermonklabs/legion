@@ -140,7 +140,7 @@ func verifyBackoffAfter(stops int) time.Duration {
 // GitHub gives the repository, which is what the record is keyed by, and the settlement episode it
 // asks for, the generation of the claim it was written for. Kind names it, so a value read alone
 // says what it is; a listener of an earlier release decodes it as a record stored under another
-// key than its own, and keeps none of it (decodeState).
+// key than its own, and keeps none of it (DecodeState).
 type verifyRequest struct {
 	Kind       string `json:"kind"`
 	Owner      string `json:"owner"`

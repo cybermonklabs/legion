@@ -945,18 +945,22 @@ func main() {
 	//     shared listener below says their work may have changed, or when a due time their last
 	//     pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the reference
 	//     excerpts (docs.ExcerptsOwedChannel), the edit notices (docs.EditNoticesChannel), the
-	//     suggestion outcomes (api.EventsChannel), the delivery settings both delivery intakes
-	//     route by (delivery.SettingsChannel), the Legion settings, on whose every write the Legion
-	//     state intake checks each project's starting point (legion.SettingsChannel), and the
-	//     Legion facts (legionfacts.Run, whose due times are a pass legionfacts.PassRetry after one
-	//     that failed and one soon after one whose safe horizon held an event back). The facts
-	//     consumer holds no pass a change woke: it starts as soon as the pass running when the
-	//     change came ends. The three leased ones, reference-excerpts, edit-notices and
-	//     legion-facts, take their lease with no period (duty.RunWoken): a process that finds it
-	//     held retries until a pass of its own runs, since the other process's pass may have read
-	//     before the change that woke this one. The suggestion-outcome loop takes none: each of its
-	//     pages runs in a transaction holding the suggestion_outcome_cursor row for update, which
-	//     serialises two processes woken by one commit, the first pass on a database included
+	//     suggestion outcomes (api.EventsChannel), the check states (api.CheckStatesOwedChannel),
+	//     the delivery settings both delivery intakes route by (delivery.SettingsChannel), the
+	//     Legion settings, on whose every write the Legion state intake checks each project's
+	//     starting point (legion.SettingsChannel), and the Legion facts (legionfacts.Run, whose due
+	//     times are a pass legionfacts.PassRetry after one that failed and one soon after one whose
+	//     safe horizon held an event back). The facts consumer holds no pass a change woke: it
+	//     starts as soon as the pass running when the change came ends. The check states settler
+	//     (Background.RunCheckStates) takes no lease of the loop: each settle takes its issue's own
+	//     lease, and a pass at most a second after the one before it settles a mark whose
+	//     notification no process received (api/check_states.go). The three leased ones,
+	//     reference-excerpts, edit-notices and legion-facts, take their lease with no period
+	//     (duty.RunWoken): a process that finds it held retries until a pass of its own runs, since
+	//     the other process's pass may have read before the change that woke this one. The
+	//     suggestion-outcome loop takes none: each of its pages runs in a transaction holding the
+	//     suggestion_outcome_cursor row for update, which serialises two processes woken by one
+	//     commit, the first pass on a database included
 	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
 	//     own below, because no wake announces either: a death commits nothing.
@@ -1117,6 +1121,9 @@ func main() {
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	textTreeFillLeases := reserve("text tree fill")
+	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
+	// this connection while it computes through the shared pool, so it reserves one like a loop.
+	checkStatesLeases := reserve("check states")
 	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, below): it
 	// takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is reserved here so that this
 	// process's count is the same with the setting off.
@@ -1183,6 +1190,45 @@ func main() {
 	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
+	}
+	// The CI reconcile pass is built here, before the app context, and started with the loops
+	// below: whether it runs decides how the check states settler treats the record of a current
+	// head (api.Deps.CheckStatesCurrentHeadExpiry).
+	ciReconcileInterval := cireconcile.Interval
+	if boot.CIReconcileInterval > 0 {
+		ciReconcileInterval = boot.CIReconcileInterval
+	}
+	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
+	// bound with the heads it did not reach still unread for the next, so the loop's lease is
+	// free when the next pass is due. ciInstance is filled in once this process is registered,
+	// below, and each pass records its counts in ci_reconcile_passes under the id it then holds.
+	ciInstance := &registeredInstance{}
+	// The CI reconciler's writers share one verify requests watch for the process's life.
+	ciVerifyWatch := newCIVerifyWatch()
+	var exitDeadline time.Time
+	// Defer the watch end and both NATS closes in main so a boot return also cleans up what it
+	// opened. End the watch while its publisher can still delete the consumer, then close the
+	// agent-stream connection, then the publisher.
+	// The closure reads exitDeadline when main returns, after serveUntilStopped sets it on the
+	// serving path. Passing it as a defer argument would capture zero during boot.
+	defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, renames)
+	if err != nil {
+		slog.Error("dispatch: open the CI reconcile pass", "error", err)
+		os.Exit(1)
+	}
+	// The process's two readers of the listener's CI record bucket (ciRecordReaders), one each:
+	// the merge window reconcile's, below, which reads the one key a head's identity builds, and
+	// the check states settler's, which the API's dependencies carry (api.Deps.CIRecords) and
+	// which reads a head under every spelling and every old name of its repository. With NATS off
+	// the settler has no reader, and each check a CI job proves reads unknown for read_failed.
+	windowRecords, settlerRecords := ciRecordReaders(natsClient, renames)
+	if natsClient != nil {
+		built.CIRecords = settlerRecords
+		// With NATS on and no CI reconcile pass (no App private key), no pass reads a current
+		// head again once its record expires, so the settler wakes itself at that expiry and
+		// publishes the head's state from what the bucket then holds.
+		built.CheckStatesCurrentHeadExpiry = reconciler == nil
 	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
@@ -1282,6 +1328,7 @@ func main() {
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
+	checkStatesWake := listenerHub.Wake(api.CheckStatesOwedChannel)
 	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
 	// the events it recomputes an issue from, the Legion state intake's records of a daemon's
 	// state (each batch of state events it applied and each whole read, legion.StateChannel), and
@@ -1546,29 +1593,6 @@ func main() {
 	// report after a re-run (cireconcile.CIResultsSweepReach), and reads each completed run whose
 	// latest attempt no read is recorded of, at most 100 a pass (cireconcile's readCIResultsRuns),
 	// with the reader ciReconciler builds on the pass's own client and the rename pairs read above.
-	ciReconcileInterval := cireconcile.Interval
-	if boot.CIReconcileInterval > 0 {
-		ciReconcileInterval = boot.CIReconcileInterval
-	}
-	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
-	// bound with the heads it did not reach still unread for the next, so the loop's lease is
-	// free when the next pass is due. ciInstance is filled in once this process is registered,
-	// below, and each pass records its counts in ci_reconcile_passes under the id it then holds.
-	ciInstance := &registeredInstance{}
-	// The CI reconciler's writers share one verify requests watch for the process's life.
-	ciVerifyWatch := newCIVerifyWatch()
-	var exitDeadline time.Time
-	// Defer the watch end and both NATS closes in main so a boot return also cleans up what it
-	// opened. End the watch while its publisher can still delete the consumer, then close the
-	// agent-stream connection, then the publisher.
-	// The closure reads exitDeadline when main returns, after serveUntilStopped sets it on the
-	// serving path. Passing it as a defer argument would capture zero during boot.
-	defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, renames)
-	if err != nil {
-		slog.Error("dispatch: open the CI reconcile pass", "error", err)
-		os.Exit(1)
-	}
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
 		if boot.VerdictAppID == "" {
@@ -1600,7 +1624,7 @@ func main() {
 	}
 	switch {
 	case len(mergeWindow) > 0:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), windowRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
@@ -1836,6 +1860,13 @@ func main() {
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
 	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	// Each change of the state of a `before_merge` check at an open pull request head, or at a
+	// head an open pull request left, is one check.state_changed event: the triggers of the tables
+	// a state is computed from mark the issue owed and notify api.CheckStatesOwedChannel at the
+	// writer's commit, and this process's settler publishes the change under the issue's lease,
+	// with a pass at start and one at most a second after the one before it for a mark no
+	// notification reached. It reads CI from the listener's record alone, never from GitHub.
+	go background.RunCheckStates(ctx, checkStatesLeases, checkStatesWake)
 	// dispatch://INFRA-2915: the per-issue Legion facts, computed once and stored as rows of
 	// issue_facts, so the board reads rows and computes nothing but the close of each open part
 	// at its own clock. The consumer recomputes an issue when one of its five inputs moves - the
