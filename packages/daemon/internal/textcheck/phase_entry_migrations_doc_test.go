@@ -121,6 +121,126 @@ func TestTheGuideRefusesLinesBetweenTheRollbackPointerAndPhaseIdentifier(t *test
 	}
 }
 
+// A migration a rollback file names only inside an HTML comment is one the operator never reads:
+// the rendered page shows nothing of it. So the page's reader (readRollbackFile) counts no name a
+// comment holds, whether the comment fills a line, follows an entry or spans lines, and still
+// counts every name of an entry the reader sees. A comment never closed, opened on a line of its
+// own after the entry, hides the rest of the page, so the entry ends where it opens: the page is
+// read, and the name the comment hides counts for nothing. The cases of a comment before, around
+// or closed before the sentence that opened the guide's list, and of a "<!--" in a fenced block
+// before that list, read a list the guide no longer holds (readMigrationGuide), so none stands
+// here. Each case is a rollback file named for its first migration (rollbackFile), its text the
+// entry and the lines after it.
+func TestTheListCountsNoMigrationNamedOnlyInAnHTMLComment(t *testing.T) {
+	for _, tc := range []struct {
+		shape, text string
+		want        []string
+	}{
+		{"a comment on a line of its own",
+			"20990101000001_seen adds a column.\n<!-- 20990101000002_hidden adds a table. -->",
+			[]string{"20990101000001_seen"}},
+		{"a comment after an entry",
+			"20990101000001_seen adds a column. <!-- 20990101000002_hidden adds a table. -->",
+			[]string{"20990101000001_seen"}},
+		{"a comment across lines",
+			"20990101000001_seen adds a column.\n<!--\n20990101000002_hidden adds a table.\n-->",
+			[]string{"20990101000001_seen"}},
+		{"a comment never closed",
+			"20990101000001_seen adds a column.\n<!-- 20990101000002_hidden adds a table.",
+			[]string{"20990101000001_seen"}},
+		{"one visible entry for two migrations",
+			"20990101000001_seen and 20990101000003_seen_with_it touch none of the six.",
+			[]string{"20990101000001_seen", "20990101000003_seen_with_it"}},
+	} {
+		listing, err := readRollbackFile(rollbackFile(tc.want[0]), tc.text+"\n")
+		if err != nil {
+			t.Errorf("%s: reading the page answers the error %v, want none: %q", tc.shape, err, tc.text)
+			continue
+		}
+		if !slices.Equal(listing.described, tc.want) || !slices.Equal(listing.named, tc.want) {
+			t.Errorf("%s: the page describes %v and names %v, want %v for both: %q", tc.shape,
+				listing.described, listing.named, tc.want, tc.text)
+		}
+	}
+}
+
+// A migration counts as described only where an entry says what the block does to it: in the
+// subjects the entry opens on, one migration or several joined by "and", each perhaps followed by
+// the ", of <reference>," of the change it came with. A name anywhere else in an entry is a
+// mention in passing, which tells the operator nothing of what the block does to that migration,
+// so it describes nothing, while the entry still names it and the other test still holds that name
+// to the embedded set: a name after the entry's predicate, one after ", and" in a later clause or
+// in parentheses, and a name that stands as another's reference. The cases are the shapes the
+// entries take, and those mentions in passing, each the first line of a rollback file named for
+// its first migration (readRollbackFile). Each case also runs the guide tests' two checks over a
+// list of that one page: where an entry names a migration only in passing, the forward check finds
+// that migration undescribed among every name the entry carries, and the reverse check finds it
+// outside the described ones, so a check that read the other's names fails here. A subject after
+// the first has a file of its own, which a list of one page lacks, so the forward check finds it
+// undescribed too, and then finds the page describing it, as it refuses a file with two entry
+// subjects in TestTheMigrationPagesRequireOneRollbackFilePerMigration.
+func TestTheListDescribesOnlyTheMigrationsThatOpenAnEntry(t *testing.T) {
+	for _, tc := range []struct {
+		shape, entry        string
+		described, mentions []string
+	}{
+		{"one migration opening its entry",
+			"20990101000001_alone adds a column and touches none of the six.",
+			[]string{"20990101000001_alone"}, nil},
+		{"one migration and the change it came with",
+			"20990101000001_alone, of owner/repo#1, adds a column and touches none of the six.",
+			[]string{"20990101000001_alone"}, nil},
+		{"several migrations joined by and",
+			"20990101000001_first and 20990101000002_second, of owner/repo#2, and 20990101000003_third, " +
+				"of owner/repo#3, touch none of the six either.",
+			[]string{"20990101000001_first", "20990101000002_second", "20990101000003_third"}, nil},
+		{"a mention opening a later clause after \", and\"",
+			"20990101000001_first writes into three of the six, and 20990101000002_passing adds the table " +
+				"it marks, so the block above reverses both first.",
+			[]string{"20990101000001_first"}, []string{"20990101000002_passing"}},
+		{"a mention in parentheses",
+			"20990101000001_alone adds a column. (The same release also includes 20990101000002_passing.)",
+			[]string{"20990101000001_alone"}, []string{"20990101000002_passing"}},
+		{"a mention after \", and\" in parentheses",
+			"20990101000001_alone adds a column. (The same release also includes an outbox check, and " +
+				"20990101000002_passing.)",
+			[]string{"20990101000001_alone"}, []string{"20990101000002_passing"}},
+		{"a mention after and inside a clause",
+			"20990101000001_alone adds a column and 20990101000002_passing reads it.",
+			[]string{"20990101000001_alone"}, []string{"20990101000002_passing"}},
+		{"a mention as the reference of another's change",
+			"20990101000001_alone, of 20990101000002_passing, adds a column.",
+			[]string{"20990101000001_alone"}, []string{"20990101000002_passing"}},
+	} {
+		listing, err := readRollbackFile(rollbackFile(tc.described[0]), tc.entry+"\n")
+		if err != nil {
+			t.Errorf("%s: %v", tc.shape, err)
+			continue
+		}
+		want := append(slices.Clone(tc.described), tc.mentions...)
+		if !slices.Equal(listing.described, tc.described) || !slices.Equal(listing.named, want) {
+			t.Errorf("%s: the page describes %v and names %v, want %v described and %v named: %q", tc.shape,
+				listing.described, listing.named, tc.described, want, tc.entry)
+		}
+		// The forward check's faults in its order: each name of want but the page's own undescribed,
+		// then each subject after the first described on this page, never a mention.
+		refused := slices.Concat(tc.described[1:], tc.mentions, tc.described[1:])
+		faults := migrationList{pages: map[string]phaseEntryListing{listing.page: listing}}.forwardCheck(want)
+		matched := len(faults) == len(refused)
+		for i := 0; matched && i < len(refused); i++ {
+			matched = strings.Contains(faults[i], refused[i])
+		}
+		if !matched {
+			t.Errorf("%s: the forward check over %v answers %q, want one fault about each of %v in turn: %q",
+				tc.shape, want, faults, refused, tc.entry)
+		}
+		if strays := listing.strays(tc.described); !slices.Equal(strays, tc.mentions) {
+			t.Errorf("%s: the reverse check finds %v outside %v, want %v: %q", tc.shape, strays,
+				tc.described, tc.mentions, tc.entry)
+		}
+	}
+}
+
 // Exercise the canonical migration-page layout with missing, misplaced and hidden entries.
 func TestTheMigrationPagesRequireOneRollbackFilePerMigration(t *testing.T) {
 	const (

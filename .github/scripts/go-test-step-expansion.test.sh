@@ -383,8 +383,10 @@ with tempfile.TemporaryDirectory() as directory:
 # The go_test_step_expansion_test filter, which the changes job computes from this harness's gate
 # (.github/ci-gates/test.go_test_step_expansion_test.py), names each audited script, so this case
 # runs on that pull request. It also holds each audited script, and each workflow the step reader
-# reads, to the reads that gate declares, so a new AUDITED_SCRIPTS entry or called workflow fails
-# here until its file selects this harness. Both lists are read into variables first: a failed
+# reads, to the reads that gate declares. The gate builds its reads of the audited scripts from
+# AUDITED_SCRIPTS, so a new entry selects this harness by itself, and the check of the scripts
+# catches an edit of the gate file that drops those reads; a new called workflow fails here until
+# its file selects this harness. Both lists are read into variables first: a failed
 # read then stops the harness under `set -e`, where a process substitution's failure would leave
 # the loop with nothing to check.
 echo "case: each script AUDITED_SCRIPTS reads still has the text its entry was read from"

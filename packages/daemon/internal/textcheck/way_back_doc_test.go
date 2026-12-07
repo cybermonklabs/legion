@@ -218,15 +218,17 @@ func wayBackBlockAmong(pages map[string]string, heading, mark string) (block, pa
 	return block, page, err
 }
 
-// shippedPages reads the guide, migration files and section-only pages, but not the rollback README.
+// shippedPages is each page of the repository that an entry of a migration recorded above the
+// phase entry, or a rollback section, stands on, by its path from the repository root, each read
+// by shippedText: the guide, every `.md` file of rollbackDir but its README, which holds neither,
+// and every `.md` file of rollbackSectionsDir, the section-only pages. The README always stands in
+// rollbackDir, and the guide links to the section-only pages, so a directory it cannot read,
+// missing or not, stops the test.
 func shippedPages(t *testing.T) map[string]string {
 	t.Helper()
 	pages := map[string]string{wayBackGuide: shippedText(t, wayBackGuide)}
 	for _, dir := range []string{rollbackDir, rollbackSectionsDir} {
 		files, err := os.ReadDir(filepath.Join("..", "..", "..", "..", filepath.FromSlash(dir)))
-		if errors.Is(err, os.ErrNotExist) && dir == rollbackSectionsDir {
-			continue
-		}
 		if err != nil {
 			t.Fatalf("read %s: %v", dir, err)
 		}
