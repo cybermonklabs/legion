@@ -46,7 +46,8 @@ name: CI job plugin-pack
 # That job starts no database, no tmux, no uv and no container image.
 #
 # What the step-models-chain job runs is the two e2e-tagged tests of the same package, which
-# STEP_MODELS_CHAIN_TESTS names. What it holds is below its own `if:`.
+# STEP_MODELS_CHAIN_TESTS names, and after them part two's NATS setup test, SESSIONS_NATS_TEST of
+# .github/ci-gates/step-models-chain.py. What it holds is below its own `if:`.
 #
 # Each job's last step reports ci-ok for its caller. On a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -168,10 +169,10 @@ jobs:
   #   * A Postgres service, the daemon's store. Its command line allows the Dispatch processes the
   #     test starts, and a step checks it, as every lane that starts one checks its own.
   #
-  # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
-  # -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the race
-  # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
-  # daemon-go (the TAG_RUNS entry of .github/ci-gates/step-models-chain.py)
+  # Both go test steps run the daemon's e2e tag, which no other job of ci.yaml runs, and select
+  # with -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the
+  # race detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through
+  # ci.yaml's daemon-go (the TAG_RUNS entries of .github/ci-gates/step-models-chain.py)
   # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
   step-models-chain:
     if: inputs.job == 'step-models-chain'
@@ -179,9 +180,10 @@ jobs:
     # (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs,
     # "Runners").
     runs-on: ubuntu-24.04
-    # The step's own -timeout is 40 minutes. So a hung chain prints the goroutine dump that names
-    # the pane it waited for before the runner cancels the job. Around it are the Bun install, the
-    # two harness installs, the image pull and the Go build of internal/daemon's test binary. The
+    # The chain step's own -timeout is 40 minutes. So a hung chain prints the goroutine dump that
+    # names the pane it waited for before the runner cancels the job. The NATS setup step after it
+    # has 5 minutes, for the natsd build and one dial. Around them are the Bun install, the two
+    # harness installs, the image pull and the Go build of internal/daemon's test binary. The
     # cache restore makes that build incremental. 60 minutes leaves that setup room on a slow
     # runner and still fails inside the hour.
     timeout-minutes: 60
@@ -298,6 +300,22 @@ jobs:
       # than reporting a green job that proved nothing.
       - name: Fail where the step-models chain did not pass
         run: test -s "$RUNNER_TEMP/step-models-evidence/passed.txt"
+
+      # Part two's NATS setup (startSessionsNATS) hands the listener, the scratch Dispatch and the
+      # daemon the URL of the natsd it starts. The test dials that URL and reads natsd's INFO line,
+      # and on Linux refuses a 127.0.0.1 host: natsd with no -a claims a loopback address of its
+      # own, a 127.a.b.c it records in a file under /tmp
+      # (`packages/envoy/internal/testport/claim.go#ClaimDir`). It builds natsd itself and uses no
+      # service of this job. It runs here because this job already compiles internal/daemon's test
+      # binary under -tags e2e, so it reuses that compile through Go's build cache. The test has no
+      # skip, so a pass is the test's own and no evidence file stands behind it as the chain's
+      # does. go test passes a -run that matches nothing, so a rename of the test that this step
+      # does not follow passes too; the -v log then says "no tests to run" where it names the
+      # test's PASS. .github/ci-gates/step-models-chain.py builds this text from SESSIONS_NATS_TEST
+      # and holds the step to it.
+      - name: Test that part two's NATS setup hands out natsd's own address
+        run: go test -tags e2e -count=1 -timeout 5m -v -run '^(TestSessionsNATSURLNamesNatsdsOwnAddress)$' ./internal/daemon/
+        working-directory: packages/daemon
 
       # Whatever the result: both issues' records, the daemon's JSON log, the four claims'
       # transcripts, the stand-ins' served lists, the comparator's whole output and the captures.

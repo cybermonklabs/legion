@@ -2,6 +2,10 @@
 
 package daemon
 
+// What the test starts outside its own package, which no import of this file carries: natsd, built
+// from the checkout's envoy module.
+//ci:builds packages/envoy ./internal/testnats/cmd/natsd TestSessionsNATSURLNamesNatsdsOwnAddress runs startSessionsNATS, which starts the natsd testbuild.EnvoyBinary builds, which runs go build ./internal/testnats/cmd/natsd in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
+
 import (
 	"bufio"
 	"fmt"
@@ -20,8 +24,9 @@ import (
 // address of its own, so a URL built on 127.0.0.1 reaches nothing on Linux, or another stack's
 // server that holds the port; on Linux the host is also checked to be no 127.0.0.1, after the dial.
 // The dial and the read have no span of their own: testwait.Receive bounds them by the binary's
-// deadline. No job or script runs this test (approved-version-news.sh runs only
-// TestRealSessionsTellAndAnswerANewVersionLive): it is run by hand, with -tags e2e and -run.
+// deadline. CI runs this test in the step-models-chain job, in its step "Test that part two's NATS
+// setup hands out natsd's own address" (.github/workflows/ci-job-plugin-pack.yaml), with -tags e2e
+// and -run; approved-version-news.sh runs only TestRealSessionsTellAndAnswerANewVersionLive.
 func TestSessionsNATSURLNamesNatsdsOwnAddress(t *testing.T) {
 	t.Parallel()
 	raw := startSessionsNATS(t, t.TempDir())

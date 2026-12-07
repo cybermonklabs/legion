@@ -2123,20 +2123,26 @@ suite (dispatch://INFRA-1413, A4).
 The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
 own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two tests need Oh My
 Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs together.
-It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
-merge queue runs it on the tree the change lands as. Its steps are in
+After them the job runs a third test of that tag, TestSessionsNATSURLNamesNatsdsOwnAddress, which
+holds that the URL part two's NATS setup of the approved-version-news proof hands out reaches the
+natsd it started. That test needs none of those four: it builds natsd itself, and it runs here
+because this job already compiles internal/daemon's test binary under the tag, so its step reuses
+that compile through Go's build cache.
+The job is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request):
+the merge queue runs it on the tree the change lands as. Its steps are in
 .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no
 more reusable workflows, and that file is the nearest one. Both jobs run named tests of
 internal/daemon on the real Oh My Pi, off the go-daemon cache family
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of internal/daemon's
-untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of the package untagged
-is that matrix's step "Test the concurrent packages under the race detector", whose legs ci-ok
-reads through ci.yaml's daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
-The `TAG_RUNS` entry of `.github/ci-gates/step-models-chain.py` holds `daemon_go_tests` to every
-file this job's step reads. That entry selects no job: ci.yaml's own label terms turn each
-output on. So a pull
+Each of the job's two go test steps joins `-tags e2e` with `-run`: the chain's step runs those two
+tests, the other runs TestSessionsNATSURLNamesNatsdsOwnAddress alone, and neither runs any of
+internal/daemon's untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of the
+package untagged is that matrix's step "Test the concurrent packages under the race detector", whose
+legs ci-ok reads through ci.yaml's daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
+The `TAG_RUNS` entries of `.github/ci-gates/step-models-chain.py`, one for each step, hold
+`daemon_go_tests` to every file this job's steps read. Those entries select no job: ci.yaml's own
+label terms turn each output on. So a pull
 request that needs this job's result at its head carries `lane:step_models_chain` and
 `lane:daemon_go_tests` together. `lane:step_models_chain` alone runs the tagged
 job while its companion stays off. Such a run is not the paired result
