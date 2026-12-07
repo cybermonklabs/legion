@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -203,7 +203,7 @@ var settings = []setting{
 		Description: "Nkey seed of the NATS user Dispatch connects as; unset, it connects with no credential. A set but unusable seed refuses startup." +
 			" The seed file takes precedence. Dispatch trims its contents. If NATS does not answer at startup or " +
 			"rejects the credential, Dispatch still serves. Its NATS clients connect in the background and keep " +
-			"retrying. " + fmt.Sprintf("Each client logs a rejected credential at ERROR at most once per %g-minute interval. ", bus.ReconnectErrorInterval.Minutes()) +
+			"retrying. " + fmt.Sprintf("Each client logs a rejected credential at ERROR at most once per %g-minute interval. ", natsconn.ReconnectErrorInterval.Minutes()) +
 			"Dispatch refuses an empty " +
 			"path, a file it cannot read, and a file that contains no valid user seed. For a read error it " +
 			"reports the variable and the reason, not the path. For an invalid file it has read, it also gives " +
@@ -426,7 +426,7 @@ var settings = []setting{
 			"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
 			"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
 	{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
-		Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported. The browser never receives the override."},
+		Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported: Dispatch then sends the batches to this origin instead of Datadog, and the browser still posts them to Dispatch's `/api/v2/rum/forward` and never receives the override. Ordinary cookie mode, OIDC included, refuses the setting at boot."},
 	{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",
 		Description: "Document settlement delay for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_MARK_WAIT", Default: "`1s`", Required: "no",

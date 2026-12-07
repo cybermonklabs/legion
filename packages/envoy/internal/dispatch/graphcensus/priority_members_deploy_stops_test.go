@@ -19,7 +19,7 @@ import (
 
 // The stops of the deploy of the stored fields of priority_members and of the lock's order. The
 // runner commits each migration in its own transaction, in version order, and the release before
-// serves the whole time (cmd/dispatch/README.md, "Database migrations"), so the schema after each
+// serves the whole time (store/migrations/20261206010103_issues_in_flight.up.sql, the writer lock order), so the schema after each
 // migration's commit is one that writes run on until the next migration commits. No such stop may
 // let two transactions of one session deadlock on priority_members_lock and the session's title
 // row.

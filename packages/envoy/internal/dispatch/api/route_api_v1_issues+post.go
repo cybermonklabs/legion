@@ -44,7 +44,7 @@ var _ = declareRoute(routeDecl{
 		"by one bullet list. An invalid ask block returns 400 INVALID_ASK_BLOCK. Markdown above %[4]s "+
 		"weighted elements returns 413 CAP_EXCEEDED with the line where it exceeds the limit. The stored "+
 		"Markdown must fit within %[5]d MiB and %[4]s weighted elements. If it does not, the route returns 413 "+
-		"CAP_EXCEEDED. A check block that does not satisfy its ci_check rules returns 400 INVALID_CI_CHECK. "+
+		"CAP_EXCEEDED. A check block that does not satisfy its ci_check or ci_repo rules returns 400 INVALID_CI_CHECK. "+
 		"With the parent status rule on, creation under a parent and closing that parent both lock the parent "+
 		"row. The operation that reaches the row second is refused. No server setting selects the project for "+
 		"an import.",

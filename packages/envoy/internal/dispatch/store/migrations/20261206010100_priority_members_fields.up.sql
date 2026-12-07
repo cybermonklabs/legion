@@ -1,4 +1,5 @@
 -- 20261206010100_priority_members_fields.up.sql — the issue fields that GET /api/v1/priorities
+-- replaces: 20261206010100_priority_members_fields.up.sql sha256:49c0357769b88ff54be7c31a1e10d6a6d84eb56023c212dba6f8183acb8741c0
 -- counts, narrows to a project and climbs from, and the newest-event pair it dates each priority
 -- by, stored on each row of `priority_members` (20261203101732), and the recompute that writes
 -- them with the row.
@@ -34,8 +35,7 @@
 -- migration a trigger calls is the recompute, which takes the lock exclusive as 20261203101732's
 -- did, so no writer takes it shared. What each trigger writes, which mode of the lock each writer
 -- takes and why no deadlock forms, at any stop of the deploy, is written once, in
--- cmd/dispatch/README.md, "Database migrations", the paragraphs of 20261206010100 to
--- 20261206010103, of 20261206010000 and of the lock of priority_members.
+-- the header of 20261206010103_issues_in_flight.up.sql.
 --
 -- The release before names its own columns of `priority_members` in every statement it sends, and
 -- writes no row of it, so it serves beside these columns. A rollback to it leaves them, and its

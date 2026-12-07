@@ -16,7 +16,7 @@ var _ = declareRoute(routeDecl{
 		" The id must be a UUID. An edit returns 400 INVALID_ASK_BLOCK if it adds or changes an ask that " +
 		"lacks the required paragraphs or that settlement cannot read. An ask must have one or more " +
 		"paragraphs followed by at most one bullet list. An unchanged ask does not cause this refusal. An " +
-		"added or changed check block that breaks a ci_check rule returns 400 INVALID_CI_CHECK. If a " +
+		"added or changed check block that breaks a ci_check or ci_repo rule returns 400 INVALID_CI_CHECK. If a " +
 		"concurrent browser deletion removes the edit before Dispatch renders the version, the whole batch " +
 		"returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. If Dispatch detects the loss after " +
 		"commit when it publishes the edit, the batch returns 200 with the lost operation indexes in " +

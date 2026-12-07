@@ -17,7 +17,7 @@ var _ = declareRoute(routeDecl{
 		"bound.\n\n" +
 		"An ask block must have one or more paragraphs followed by at most one final bullet list. A new " +
 		"version checks the asks it creates or changes. An invalid ask block gives 400 INVALID_ASK_BLOCK. A " +
-		"check block that breaks a ci_check rule gives 400 INVALID_CI_CHECK.\n\n" +
+		"check block that breaks a ci_check or ci_repo rule gives 400 INVALID_CI_CHECK.\n\n" +
 		artifactUploadLimitsDescription +
 		"If a process may hold an open room, Dispatch instead gives 413 CAP_EXCEEDED and gives the cause and " +
 		"next step. Close the document in all browsers and wait two minutes if a room is open. Wait two " +

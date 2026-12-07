@@ -27,7 +27,7 @@ var _ = declareRoute(routeDecl{
 		"CAP_EXCEEDED. " +
 		routeDescriptionNumbers.Sprintf("Dispatch allows at most %d weighted elements in the supplied and stored Markdown. The stored Markdown can be at most %d MiB. ",
 			pmdoc.MaxDocumentElements, pmdoc.MaxDocumentBytes>>20) +
-		"An invalid ci_check gives 400 INVALID_CI_CHECK. The latest saved version is not " +
+		"An invalid ci_check or ci_repo gives 400 INVALID_CI_CHECK. The latest saved version is not " +
 		"subject to new-document size or element limits. From either source, more than " +
 		routeDescriptionNumbers.Sprintf("%d", docs.MaxUpdateItems()) + " items in one " +
 		"update gives 413 CAP_EXCEEDED with the item count.\n\n" +

@@ -1,6 +1,6 @@
 package store
 
-import "github.com/sjawhar/envoy/internal/oplimit"
+import "github.com/sjawhar/envoy/oplimit"
 
 var _ = oplimit.Declare(
 	oplimit.Count("sharedPoolSize", sharedPoolSize, "Maximum number of connections one Dispatch process opens in the shared Postgres pool that serves requests."),

@@ -1,4 +1,5 @@
 -- 20261204124950_issue_sessions.up.sql
+-- replaces: 20261204124950_issue_sessions.up.sql sha256:1736b5b9b31a42115e149ba7363096911db698eb43d91a2d6aec9d322507b1c4
 --
 -- Each (issue, session) pair that a session event has named, with the earliest created_at among
 -- the session's events on that issue (dispatch://INFRA-7766). legion's narrow readSessionIssues
@@ -17,7 +18,7 @@
 --
 -- One new table with no foreign key, so the pre-deploy census sizes no other table and answers 0.
 -- The release before this one neither reads nor writes it, so the two builds run over it together
--- (cmd/dispatch/README.md, "Database migrations"), and rolling back past it is an image rollback
+-- (internal/dispatch/store/README.md, "Rolling releases"), and rolling back past it is an image rollback
 -- alone.
 create table issue_sessions (
     issue_key text not null,

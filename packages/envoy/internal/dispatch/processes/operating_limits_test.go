@@ -3,7 +3,7 @@ package processes
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/oplimit"
+	"github.com/sjawhar/envoy/oplimit"
 )
 
 func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {

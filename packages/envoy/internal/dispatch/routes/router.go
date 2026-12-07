@@ -483,7 +483,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
 	authLogoutPath.HandleFunc(mux, accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout))
 	authWhoamiPath.HandleFunc(mux, accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami))
-	rumForwardMount.HandleFunc(mux, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
+	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
 	githubRESTPath.HandleFunc(mux, accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)

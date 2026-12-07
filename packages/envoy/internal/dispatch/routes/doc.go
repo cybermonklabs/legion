@@ -68,7 +68,8 @@
 // A code over the limit gives "the callback's code is longer than 2048 bytes".
 //
 // The callback returns 503 SIGNIN_UNAVAILABLE before issuer discovery succeeds. It also returns
-// this code for a token exchange with status 5xx, 408 or 429, an incomplete body, or no response.
+// this code for a token exchange with status 5xx, 408 or 429, an incomplete body, or no response,
+// and when the issuer's key set cannot be read to check the ID token.
 //
 // Other failed exchanges return 502 SIGNIN_FAILED. Examples are other 4xx responses, a 2xx with an
 // OAuth error or no token, and a 3xx response.
@@ -187,6 +188,14 @@
 // The dashboard HTML and browser-route shell carry Cache-Control: no-cache and an ETag of their
 // bytes. They omit Last-Modified so the browser validates the page by its contents. Hashed assets
 // use the long-lived public, immutable policy in assetCacheControl.
+//
+// The web build writes a hidden source map of each chunk into dist/source-maps, which the static
+// handler never serves: /source-maps and every path below it answer 404 STATIC_NOT_FOUND to every
+// caller before any file is looked for (sourceMapRoots). So does every other path whose last
+// element ends in .map, in any case, before any file or the asset store is looked at: a map left
+// in dist/assets would otherwise be published with the build's assets and served to anyone. A page
+// of the app is still the app's page, since a person's login is an email whose domain can be
+// .map (isBrowserRoute). A signed-in caller reads a map at GET /api/v2/source-maps/{file}.
 //
 // The catch-all at / serves the dashboard outside the reserved server paths.
 //

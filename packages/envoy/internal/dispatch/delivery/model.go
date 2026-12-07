@@ -254,13 +254,10 @@ type DeliveryRunJob struct {
 	ApplyStepConclusion *DeliveryJobConclusion `json:"apply_step_conclusion"`
 }
 
-// DeployedStatus is a population pull request's deploy state (ComputeDeployedStatus):
-// "not_tracked" for a PR of a repository that is neither the configured deploy repository nor one
-// that has a deploy (nothing is watching it -- never "waiting", which would inflate a count that
-// should only ever shrink to zero as deploys catch up); "deployed" for a PR with an attributed
-// deploy (pull_request_deploys); "waiting" otherwise. A branded type (not a bare string), matching
-// the contract's own closed union (`packages/contracts/src/dispatch-api.ts`'s `DeployedStatus`
-// literal type).
+// DeployedStatus is a population pull request's deploy state (ComputeDeployedStatus). The API
+// sends it as the deployed_status string. It is "not_tracked" for a pull request of a repository
+// that is neither the configured deploy repository nor one that has a deploy, "deployed" for one
+// with an attributed deploy (pull_request_deploys), and "waiting" otherwise.
 type DeployedStatus string
 
 const (

@@ -1,4 +1,5 @@
 -- 20261206010101_priority_members_fields_trigger.up.sql — the three deferred constraint triggers on
+-- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:d94c2f9e701db84ac90696cdf32c315f5eed7a89f33fe1b58a2fdb4e6b9012ef
 -- `issues` that keep the values 20261206010100 stores on `priority_members` equal to its issue's,
 -- and keep no row of an issue that is gone, the immediate twins of the four deferred triggers
 -- 20261203101732 and 20261205103100 put on `issues`, whose recomputes take the table's lock
@@ -33,8 +34,7 @@
 -- 20261206010001's, which sort before this migration, so from this commit on every trigger that
 -- takes the lock exclusive has its twin, and every stop of the deploy keeps the lock's order. What
 -- each writes, under which mode of `priority_members_lock`, and why no deadlock forms is written
--- once, in cmd/dispatch/README.md, "Database migrations", the paragraphs of 20261206010100 to
--- 20261206010103, of 20261206010000 and 20261206010001 and of the lock of priority_members.
+-- once, in the header of 20261206010103_issues_in_flight.up.sql.
 --
 -- Locks and pre-deploy census: every statement here is a `set`, `create trigger` or
 -- `create function`, so the pre-deploy census exempts this migration from

@@ -27,8 +27,8 @@ func TestADeclarationRecordsItsCallersPackage(t *testing.T) {
 	var limits table
 	limits.declare(0, Count("from-caller", 1, "The caller's row."))
 	rows := limits.all()
-	if len(rows) != 1 || rows[0].Package != "internal/oplimit" {
-		t.Fatalf("declared rows = %+v, want one row from internal/oplimit", rows)
+	if len(rows) != 1 || rows[0].Package != "oplimit" {
+		t.Fatalf("declared rows = %+v, want one row from oplimit", rows)
 	}
 }
 
@@ -62,8 +62,8 @@ func assertPanicsNamingRow(t *testing.T, name string, declare func()) {
 	t.Helper()
 	defer func() {
 		got := recover()
-		if text := fmt.Sprint(got); !strings.Contains(text, "internal/oplimit") || !strings.Contains(text, name) {
-			t.Errorf("declaration panic = %v, want it to name internal/oplimit and %q", got, name)
+		if text := fmt.Sprint(got); !strings.Contains(text, "oplimit/"+name) {
+			t.Errorf("declaration panic = %v, want it to name oplimit/%s", got, name)
 		}
 	}()
 	declare()

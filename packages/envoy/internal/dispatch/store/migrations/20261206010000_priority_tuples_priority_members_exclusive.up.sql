@@ -1,4 +1,5 @@
 -- 20261206010000_priority_tuples_priority_members_exclusive.up.sql — the immediate twin of
+-- replaces: 20261206010000_priority_tuples_priority_members_exclusive.up.sql sha256:d60b0c518b211e23b19d02bcb8df98e487c5f063bba1b42e8ed341eac1257285
 -- `priority_tuples_priority_members` (20261203101733), whose recompute takes
 -- `priority_members_lock` exclusive, and `priority_members_mark_exclusive`, the function of every
 -- such twin.
@@ -18,8 +19,7 @@
 -- release before serves between two migrations, lets a commit raise a shared hold to exclusive or
 -- hold a session's title row while it waits for the lock. Until 20261206010100 defines
 -- `priority_members_lock_shared`, nothing reads the setting this twin writes. Why each rule is
--- needed is written once, in cmd/dispatch/README.md, "Database migrations", the paragraphs of
--- 20261206010100 to 20261206010103, of 20261206010000 and of the lock of priority_members.
+-- needed is written once, in the header of 20261206010103_issues_in_flight.up.sql.
 --
 -- Locks and pre-deploy census: every statement here is a `set`, `create function` or
 -- `create trigger`, so the pre-deploy census exempts this migration from
