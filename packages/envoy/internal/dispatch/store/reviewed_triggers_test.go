@@ -363,11 +363,9 @@ var reviewedTriggerTables = []string{"graph_nodes", "graph_tuples"}
 // graph_tuples, in the test's own database, as a later migration could, and the same comparison
 // must then name them.
 func TestTheReviewedTriggersAreTheOnesTheStoreHolds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openMigratedTestStore(t, latestVersion)
 	for _, table := range reviewedTriggerTables {
 		reviewed := pgmigrate.ReviewedTriggerNames(table)
 		if len(reviewed) == 0 {

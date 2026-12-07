@@ -125,6 +125,10 @@ export function dispatchListenersFor({
   }
   const sharedKey = randomBytes(32).toString("base64url");
   const bTestEnv = parseProcessBEnv(bEnv);
+  // Fixture RUM settings only while both servers are this tree's: a release's server named by
+  // DISPATCH_E2E_BINARY_B may not take the intake override with dev sign-in, and the OIDC test
+  // uses the production cookie mode, which must refuse it. B's web dist may still be a release's.
+  const rumInputs = { DISPATCH_E2E_RUM_FIXTURE: signIn === "dev" && !binaryForB ? "1" : "0" };
   const heldAhead = {
     keeperEnv: "DISPATCH_E2E_LISTEN_FROM",
     portEnv: "DISPATCH_E2E_SERVER_PORT",
@@ -147,6 +151,7 @@ export function dispatchListenersFor({
     serverTestEnv: readonly string[]
   ) => ({
     ...signInInputs,
+    ...rumInputs,
     DISPATCH_E2E_SERVER_TEST_ENV: serverTestEnv.join("\n"),
     ...(webDist ? { DISPATCH_E2E_SERVER_WEB_DIST: webDist } : {}),
     ...(binary ? { DISPATCH_E2E_SERVER_BIN: binary } : {}),
@@ -172,6 +177,7 @@ export function dispatchListenersFor({
       argv: ["bun", script("round-robin-proxy.ts")],
       bootMs: listenerBootMs,
       deployed: false,
+      env: rumInputs,
       id: "round-robin-proxy",
       key: "dispatch",
       name: "the round-robin proxy",

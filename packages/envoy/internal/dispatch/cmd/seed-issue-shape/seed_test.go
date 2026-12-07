@@ -136,7 +136,7 @@ func migrateThroughVersion(value string) (int, bool, error) {
 	return version, true, nil
 }
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 // TestSeedIssueShape seeds the database ISSUE_SHAPE_DATABASE_URL names with the shape
 // ISSUE_SHAPE_FILE holds where both are set (seedNamedDatabase), and checks the seed where
