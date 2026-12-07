@@ -274,3 +274,34 @@ test("colouring a code block leaves the focus on a control outside it", () => {
     root.remove();
   }
 });
+
+test("a selection from a paragraph into a code block keeps both its ends as the colours arrive", () => {
+  const root = body("const x = 1");
+  const source = root.firstElementChild as HTMLElement;
+  const paragraph = root.insertBefore(document.createElement("p"), source);
+  paragraph.textContent = "Read this";
+  const said = paragraph.firstChild as Text;
+  const code = source.firstElementChild?.firstChild as Text;
+  document.body.append(root);
+  const selection = document.getSelection() as Selection;
+  const cancel = drawCodeHighlights(root);
+  try {
+    selection.setBaseAndExtent(said, 5, code, 5);
+    const selected = selection.toString();
+    expect(selected).toBe("thisconst");
+    const worker = FakeWorker.created[0];
+    worker.reply({ ready: true });
+    succeed(worker, 0);
+    const colored = root.lastElementChild as HTMLElement;
+    expect(colored).not.toBe(source);
+    expect(colours(root)).toEqual(["const x = 1"]);
+    expect(selection.anchorNode).toBe(said);
+    expect(selection.anchorOffset).toBe(5);
+    expect(colored.contains(selection.focusNode)).toBe(true);
+    expect(selection.toString()).toBe(selected);
+  } finally {
+    selection.removeAllRanges();
+    cancel();
+    root.remove();
+  }
+});
