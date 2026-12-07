@@ -412,8 +412,9 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 // passes (its sentAgain), and reads a refusal only on a connection a bus.Client owns, so a user
 // whose grant does not carry the bucket would cost an attempt that whole wait rather than one
 // send; the one request costs a denied attempt what it costs, the wait, and a granted one an
-// answer. Each send of the create step also waits openWait, as that request does
-// (bus.WithResentWriteWait): 2 s in every deployed build. The server answers a replicated bucket's
+// answer. Each send of the create step waits the bus's resentWriteWait, the shorter of openWait
+// (bus.WithResentWriteWait) and bus.RequestTimeout: 2 s in every deployed build, and 10 s in a
+// test build whose openWait is longer than RequestTimeout. The server answers a replicated bucket's
 // create only after the bucket elects its first leader. If the election lasts longer than a few
 // of these sends, the bus keeps sending the create on this attempt rather than leaving the store
 // to wait for another attempt.

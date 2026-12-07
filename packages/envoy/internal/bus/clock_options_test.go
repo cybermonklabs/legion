@@ -781,8 +781,10 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 // give-up, where the row's own wait fails naming what it waited for, and a start whose server never
 // answers ends there too, with the guard's error naming what it waited for, on the real clock or on
 // a fake that movedAtTheGiveUp wraps: on a fake or held client clock (WithClock) the guard fires
-// only when that clock moves, so such a client also takes movedAtTheGiveUp, and other rows of the
-// package that pass a raw fake still run such a start to the binary's -timeout. The span is read
+// only when that clock moves, so such a client also takes movedAtTheGiveUp. A row of the package
+// that passes a raw fake still runs such a start to the binary's -timeout when the start's context
+// does not end with the row; a start on t.Context() that the row waits for through testwait ends
+// at the give-up, where that wait fails the row and t.Context() ends with it. The span is read
 // once, here: nats.go gives it to every request of the client, and each step a start makes on the
 // client's connection, or its keeper's passes make, arms it on the client's clock (WithClock) as
 // the step begins, so a request or a step made later can run past the give-up by that much, where

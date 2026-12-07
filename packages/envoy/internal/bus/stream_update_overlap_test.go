@@ -96,7 +96,7 @@ func raisedToThree(current *nats.StreamInfo) (nats.StreamConfig, bool) {
 // above, between this update's sends.
 const otherWriterMaxBytes = 7 << 20
 
-// An update the server never answers is sent again, each send waiting the caller's JetStream wait,
+// An update the server never answers is sent again, each send waiting resentWriteWait,
 // until ctx ends, and the step then ends naming the update and ctx's cause: only the caller's
 // context, which every caller bounds by a hang guard, ends it, and no send's own wait does. The
 // caller's context here is a deadline on a clocktest.Fake that the row moves past once the update
@@ -297,8 +297,8 @@ func TestConcurrentUpdatesOfOneStreamEndWithTheStreamHoldingThem(t *testing.T) {
 	for _, url := range cluster.URLs() {
 		// The rounds run updateStream under a context with no deadline and no hang guard
 		// (countedReads of t.Context()), so each send's wait, the bus's RequestTimeout
-		// (clusterStartJetStream), is the only bound on that send.
-		_, memberJS := clusterStartJetStream(t, url)
+		// (resentWriteWait), is the only bound on that send.
+		_, memberJS := setUpJetStream(t, url)
 		members = append(members, memberJS)
 	}
 

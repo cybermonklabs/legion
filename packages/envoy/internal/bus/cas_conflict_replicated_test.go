@@ -236,15 +236,17 @@ func checkCursorWriteLosesIsCursorMoved(t *testing.T, cluster *testnats.Cluster)
 // not the 10071 a stream of one copy answers, and a lost race is a lost race whichever it answers.
 // The row writes through the member that leads the stream rather than moving the leader, since a
 // move is a step-down and an election, and a missed election waits out nats-server's election
-// timeout.
+// timeout. Both clients take a held publish acknowledgement clock
+// (WithPublishAcknowledgementClock), so publishBound cannot end either write before the leader
+// answers, and the writes run under testwait.Context, which ends at the test's give-up.
 func checkTakeoverRecordWriteLosesIsMoved(t *testing.T, cluster *testnats.Cluster) {
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3))...)
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
 	if leader := leadingMember(t, cluster, client.JS(), Stream); leader != 0 {
-		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, answered(t, WithReplicas(3))...)
+		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))...)
 		if err != nil {
 			t.Fatalf("start on leader %s: %v", cluster.Name(leader), err)
 		}

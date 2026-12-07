@@ -75,7 +75,9 @@ func namedRequest(request string, err error) error {
 // own context (Client.install), and legionagents.Open (openTimeout). The known-session bucket's
 // open uses 2 s (internal/session/known.go, knownBucketOpenWait). Each send of the create step
 // and of a raise waits resentWriteWait, the shorter of the caller's WithResentWriteWait and
-// RequestTimeout. The known-session bucket's open sets that caller wait to knownBucketOpenWait.
+// RequestTimeout. The known-session bucket's open sets that caller wait to openWait
+// (openKnownBucket's parameter, from WithKnownSessionOpenWait), which is knownBucketOpenWait in a
+// deployed build.
 // The wait bounds one send, not one step of this call: a step is sent again until it is answered,
 // ctx ends or the guard passes, and a send in flight then is abandoned with its answer dropped
 // (Bounded). So where the server answers nothing at all, the call costs its hang guard and ends

@@ -146,10 +146,11 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 
 // answeredSends is the context the row calls createBucketStream under. Each send of the create
 // step waits the bus's RequestTimeout on the start's clock (resentWriteWait); here that clock is a
-// fake nothing moves, so each send ends only with its answer or at the test's give-up
+// fake whose Now stands still (clocktest.New), moved only at the test's give-up
+// (movedAtTheGiveUp), so each send ends only with its answer or at that give-up
 // (testwait.Context): the row calls the step once and needs every send answered.
 func answeredSends(t *testing.T) context.Context {
-	return withWaitClock(testwait.Context(t), clocktest.Held())
+	return withWaitClock(testwait.Context(t), movedAtTheGiveUp(t, clocktest.New(time.Now())))
 }
 
 // The stream configuration of a bucket takes DiscardNew only from a server that reports 2.7.2 or

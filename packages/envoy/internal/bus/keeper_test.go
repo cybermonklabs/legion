@@ -196,16 +196,16 @@ func TestTheKeeperEndsTheMixedSettingsRaceAtThreeCopiesTheByteLimitAndTheID(t *t
 	}
 	hookBegan := make(chan struct{})
 	setting := make(chan settingStart, 1)
-	// The default program's start sends through a JetStream context of its own whose wait is the
-	// bus's RequestTimeout, for the reason clusterStartJetStream gives. The row's count of the
-	// start's update sends is one whatever the wait: the read after a lost send finds the setting
-	// program's three copies and byte limit, which a start never lowers, or the stale write itself
-	// once it landed, and either holds what the start asks for.
-	_, defaultJS := clusterStartJetStream(t, cluster.URL())
+	// The default program's start sends through a connection of its own (setUpJetStream), whose
+	// requests wait to the test's give-up; each send of its update waits resentWriteWait. The row's
+	// count of the start's update sends is one whatever the wait: the read after a lost send finds
+	// the setting program's three copies and byte limit, which a start never lowers, or the stale
+	// write itself once it landed, and either holds what the start asks for.
+	_, defaultJS := setUpJetStream(t, cluster.URL())
 	defaultStart := &interleavedJetStream{JetStreamContext: defaultJS, beforeUpdate: func() {
 		close(hookBegan)
 		var started settingStart
-		started.client, started.err = ConnectOwningStream(cluster.URLs(), clusterStart(t, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))...)
+		started.client, started.err = ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))...)
 		if started.err == nil {
 			started.left = readOf(js, Stream)
 		}
