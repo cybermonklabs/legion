@@ -82,10 +82,6 @@ When the merger reports:
   the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
   The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
 
-- a squash into a base other than the default branch:
-  tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
-  Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).
-
 ## A conflicting head
 
 A head that conflicts with its base keeps its issue's phase.
