@@ -108,8 +108,9 @@ slot is never a reason for the controller to take an issue: it takes only what a
 and the clear defects Legion's agents report.
 
 No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
-defect with a clear fix itself, in a separate pull request of its tree, from `main`, in
-whichever repository the defect is. When its token does not reach the repository, the controller
+defect with a clear fix itself, in a separate pull request of its tree, from the repository's
+default branch, in whichever repository the defect is.
+When its token does not reach the repository, the controller
 files the issue with the `legion` label, so Legion works it without
 asking you; the controller passes no message from one agent to another. A problem that needs a
 decision of yours goes into a Dispatch ask instead, naming the
@@ -392,6 +393,10 @@ Under board rank alone, the line has one band.
 Within each band, the issues whose work came back stand first, oldest first.
 Dispatch orders the new starts in that band by delivery rank, not by the board rank of their tree roots.
 If the decision is not current, the daemon lists the waiting issues but starts none of them from the line.
+The one exception is a Dispatch that serves no delivery-rank route, a release before the reader release: the daemon then starts the line in the order it used before that release.
+That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.
+Within each priority, the issues whose work came back stand first, oldest first, then the new starts by the board rank of their tree root and then their own.
+The daemon goes on asking Dispatch for a decision, and once Dispatch serves the route, its decision orders the line again.
 A P0 start needs no free regular slot.
 Delivery rank takes no slot back from work that runs.
 The daemon passes over an issue while it waits on another issue.

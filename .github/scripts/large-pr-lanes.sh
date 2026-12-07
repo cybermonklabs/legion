@@ -7,7 +7,7 @@
 # behind it. A large pull request is where that costs most, so its slow suites run once more
 # before the queue: at the head a reviewer approves. That run is
 # .github/workflows/large-pr-lanes.yaml, which calls ci.yaml on the approval's pull_request_review
-# event; on that event every `changes` output a pull request holds back takes its paths filter's
+# event; on that event every `changes` output a pull request holds back takes Bazel's selection
 # verdict, as on a merge group.
 #
 #   label  large-pr-label.yaml's job on a pull request: reads the pull request's size and puts the
@@ -148,7 +148,7 @@ label() {
         echo "::error::GitHub refused the label $LABEL on #$number at every attempt gh-read.sh made, so an approval of it would run no slow suite before the merge queue; it has $size"
         exit 1
       fi
-      echo "#$number is large, $size: labelled $LABEL, so an approval runs the slow suites its paths select"
+      echo "#$number is large, $size: labelled $LABEL, so an approval runs the slow suites Bazel's selection picks for it"
       ;;
     false/true)
       # A label left on costs one approval-time run and blocks nothing, so a refusal only warns.
@@ -287,7 +287,7 @@ hold_caller() {
       IFS=$'\t' read -r _ status conclusion attempt url <<<"$verdict"
       if [ "$status" = completed ] &&
         { [ "$attempt" = "$GITHUB_RUN_ATTEMPT" ] || [ "$(caller_rows "$jobs" "\$4 == $GITHUB_RUN_ATTEMPT")" -eq 0 ]; }; then
-        conclude "$want" "$conclusion" "$url" "which ran every fast job and every slow suite this change's paths select"
+        conclude "$want" "$conclusion" "$url" "which ran every job Bazel's selection picked for this change, its slow suites among them"
         return
       fi
     fi

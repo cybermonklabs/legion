@@ -1,9 +1,5 @@
 package textcheck
 
-//ci:reads docs/kubernetes.md TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it under ../../../.. (shippedText)
-//ci:reads packages/daemon/internal/runtime/sandbox/eviction_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../runtime/sandbox/eviction_doc_extract.txt, the committed copy it holds the guide's regions to (readExtract)
-//ci:reads packages/daemon/internal/launcher/testpg_disk_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../launcher/testpg_disk_doc_extract.txt, the committed copy it holds the guide's region to (readExtract)
-
 import (
 	"errors"
 	"fmt"
@@ -22,13 +18,11 @@ import (
 // its two readings, the cluster's reasons and the reason that needs the condition — and to which
 // ends are continued uncharged; and internal/launcher's testpg_disk_doc_test.go holds the line a
 // reset of the test database writes, and the command that shows it, to the program's name. That
-// comparison is in two halves, because a test that reads the guide puts the guide in its job's
-// filter — a declared read applies to every compiled source file of a run — and a
-// documentation-only edit would then start the whole daemon Go lane. The product halves read a
-// copy of their regions committed beside each of the two packages (eviction_doc_extract.txt in
-// internal/runtime/sandbox, and testpg_disk_doc_extract.txt in internal/launcher) through
-// internal/testdoc; this half holds each region of every copy to the guide itself. Neither half
-// alone is the guarantee: together they hold each region to the guide and to the code.
+// comparison is in two halves. The product halves read a copy of their regions committed beside
+// each of the two packages (eviction_doc_extract.txt in internal/runtime/sandbox, and
+// testpg_disk_doc_extract.txt in internal/launcher) through internal/testdoc; this half reads
+// docs/kubernetes.md and those two copies and holds each region to the guide itself.
+// Neither half alone is the guarantee: together they hold each region to the guide and to the code.
 //
 // What it proves: each region of any copy is the run of the guide's lines, byte for byte, that the
 // region's own two markers bound, and those are the markers its product test reads it by, since

@@ -1,7 +1,5 @@
 package ghrename
 
-//ci:reads packages/envoy/scripts/fixtures/github/workflow-run-default-branch-schedule.json TestPublisherRewritesTheDefaultBranchWorkflowCopy publishes the envelopes of its run
-
 import (
 	"bytes"
 	"context"

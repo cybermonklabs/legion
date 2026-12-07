@@ -6,12 +6,12 @@
 # header carries none of the four itself, on purpose, so that no line can be found in the words
 # about the copy rather than in the guide's own.
 #
-# The check is in two halves, because a test that reads the guide puts the guide in its job's
-# filter - a declared read applies to every compiled source file of a run - and a documentation
-# edit would then start the whole daemon Go lane. The product half is that test, which builds
-# each line from the state the guide describes; packages/daemon/internal/textcheck's
-# TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock holds each passage below to the guide
-# itself, in the job whose subject is a file's words (INFRA-1413). Neither half alone is the
+# The check is in two halves, because a test that reads the guide needs the guide in its Bazel
+# target's data, and a documentation edit would then rerun every test of that target. The
+# product half is that test, which builds each line from the state the guide describes;
+# packages/daemon/internal/textcheck's TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock
+# holds each passage below to the guide itself, in textcheck_test, whose data holds this copy
+# and the guide. Neither half alone is the
 # guarantee: a sample corrected in the guide alone fails the text-check half, and a renderer that
 # stopped printing one of the four lines fails the product half.
 #

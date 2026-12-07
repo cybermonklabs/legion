@@ -1,0 +1,73 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_test(
+    name = "bazel-cache_test",
+    srcs = [
+        "artifacts_test.go",
+        "bundle_test.go",
+        "daily_test.go",
+        "harness_test.go",
+        "job_test.go",
+        "main_test.go",
+        "ran_diff_test.go",
+        "ran_test.go",
+        "state_test.go",
+        "untrusted_test.go",
+        "upload_test.go",
+        "zip_test.go",
+    ],
+    data = [
+        # GitHub's captured answers (testdata/github), the captured artifacts and uploads
+        # (testdata/artifacts, testdata/uploads), Bazel's captured outputs (testdata/bazel) and the
+        # Playwright reports (testdata/playwright, testdata/playwright-projects).
+        "//tools:bazelci_testdata",  # keep
+    ],
+    embed = [":bazel-cache_lib"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/bucket",
+        "//tools/bazelci/bucket/bucketfake",
+        "//tools/bazelci/bytehours",
+        "//tools/bazelci/execlog",
+        "//tools/bazelci/github",
+        "//tools/bazelci/s3record",
+        "//tools/internal/testcheckout",
+        "@com_github_klauspost_compress//zstd",
+        "@org_golang_google_protobuf//encoding/protowire",
+    ],
+)
+
+go_library(
+    name = "bazel-cache_lib",
+    srcs = [
+        "artifacts.go",
+        "bundle.go",
+        "credentials.go",
+        "daily.go",
+        "index.go",
+        "invocation.go",
+        "main.go",
+        "playwright.go",
+        "ran.go",
+        "ran_diff.go",
+        "upload.go",
+        "zip.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-cache",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/bucket",
+        "//tools/bazelci/execlog",
+        "//tools/bazelci/github",
+        "//tools/bazelci/s3record",
+        "@com_github_spf13_cobra//:cobra",
+        "@org_golang_x_sync//errgroup",
+    ],
+)
+
+go_binary(
+    name = "bazel-cache",
+    embed = [":bazel-cache_lib"],
+    visibility = ["//visibility:public"],
+)

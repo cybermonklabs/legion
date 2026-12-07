@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "blockers",
+    srcs = [
+        "admission.go",
+        "blockers.go",
+        "mirror.go",
+        "slots.go",
+        "waited_on.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/blockers",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/supervise",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "blockers_test",
+    srcs = [
+        "admission_rank_test.go",
+        "blockers_test.go",
+        "claim_mirror_test.go",
+        "main_test.go",
+        "mirror_test.go",
+        "slots_test.go",
+        "waited_on_test.go",
+    ],
+    data = [
+        "//packages/daemon/internal/intake:all_files",  # keep
+    ],
+    embed = [":blockers"],
+    deps = [
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/treelifecycle",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

@@ -1,0 +1,120 @@
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "go_vet_darwin")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
+filegroup(
+    name = "context_files",
+    srcs = glob(
+        ["**"],
+        exclude = CONTEXT_EXCLUDED,
+    ),
+    visibility = ["//visibility:public"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "README.md",
+        "docs/nats-hub.md",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/bus/kvrecords:__pkg__",
+        "//packages/envoy/internal/holdrecord:__pkg__",
+    ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/envoy/infra/aws:all_files",
+        "//packages/envoy/infra/aws/rendering:all_files",
+        "//packages/envoy/infra/cmd/envoy-infra:all_files",
+        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
+        "//packages/envoy/infra/core:all_files",
+        "//packages/envoy/infra/gcp:all_files",
+        "//packages/envoy/infra/host:all_files",
+        "//packages/envoy/infra/host/heldportwrapper:all_files",
+        "//packages/envoy/infra/internal/natschart:all_files",
+        "//packages/envoy/infra/internal/providers:all_files",
+        "//packages/envoy/infra/internal/pulumitest:all_files",
+        "//packages/envoy/infra/internal/textcheck:all_files",
+        "//packages/envoy/infra/nats:all_files",
+        "//packages/envoy/infra/provider:all_files",
+        "//packages/envoy/infra/render:all_files",
+        "//packages/envoy/infra/routes:all_files",
+        "//packages/envoy/infra/scripts:all_files",
+        "//packages/envoy/infra/seed:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The module files a host go reads, for //:go_work (bazel/go/srcs.bzl), and which the steps of the
+# envoy-infra jobs read (setup-go, a cache key), for their step targets (//.github/ci/jobs).
+# keep
+exports_files(
+    [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = [
+        "//:__pkg__",
+        "//.github/ci/jobs:__pkg__",
+    ],
+)
+
+# Job envoy-infra-build (unit envoy-infra-build/envoy-infra-build,
+# .github/workflows/ci-job-envoy-infra-go.yaml): the vet of envoy-infra, its live-test tags
+# included, a go vet with its analyzers in the checkout: no compile-only build stands in for it,
+# and no nogo, which would run in every Go compile of every job. The host go reads this module
+# and, through the root go.work (//:go_work), the envoy module, with the module cache. Exclusive,
+# as is go_vet_darwin below: each vet compiles the module's whole dependency graph with the host
+# go, one compile per CPU (pulumi-gcp's compute package alone is 20.8 MiB of Go), which Bazel
+# counts as one CPU of its own; beside the unit's race build of the same SDKs, the runner (4 CPUs,
+# 16 GB) stops finishing actions. The tag runs each alone, after the build and the other tests,
+# in the unit's one Bazel step.
+# keep
+step_test(
+    name = "go_vet_live",
+    timeout = "long",
+    command = [
+        "go",
+        "vet",
+        "-tags",
+        "pulumilive,natslive",
+        "./...",
+    ],
+    data = [
+        ":tree",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    directory = "packages/envoy/infra",
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job envoy-infra-build (unit envoy-infra-build/envoy-infra-build): the darwin vet of
+# envoy-infra, its live-test tags included (bazel/go/defs.bzl, go_vet_darwin).
+# keep
+go_vet_darwin(
+    name = "go_vet_darwin",
+    data = ["//packages/envoy:tree"],
+    tags = ["exclusive"],
+)

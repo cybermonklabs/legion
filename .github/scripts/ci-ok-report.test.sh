@@ -112,8 +112,9 @@ chmod +x "$work/bin/gh"
 
 # The jobs' `if:`s say each job's class, as ci.yaml's do (ci-ok-classes.jq): typecheck,
 # envoy-client and docs by an output of changes each, worker-image by its output on a merge
-# group's first attempt only, dispatch-browser-pr by its output on a pull request only, changes
-# and lint on every run, and ci-ok outside the accounting.
+# group's first attempt only, dispatch-browser-pr by its output on a run that selects as a pull
+# request only (changes' pull_request output), changes and lint on every run, and ci-ok outside the
+# accounting.
 cat > "$work/ci.yaml" <<'YAML'
 env:
   CI_OK_EXEMPT: '["ci-ok"]'
@@ -131,15 +132,16 @@ jobs:
   docs:
     if: needs.changes.outputs.docs == 'true'
   dispatch-browser-pr:
-    if: github.event_name == 'pull_request' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
   ci-ok:
     if: ${{ always() }}
 YAML
 
 # What `changes` gave the reporting job on a merge group: typecheck and envoy-client selected,
-# and worker-image, docs and the pull-request-only dispatch-browser-pr not, their paths unmatched.
+# and worker-image, docs and the pull-request-only dispatch-browser-pr not, the tool reaching none of
+# their targets.
 selects='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "false", "docs": "false", "dispatch_browser_pr": "false"}}'
-# The same with worker-image's paths matched: the merge group runs it.
+# The same with the tool reaching the worker image's target: the merge group runs it.
 image_selects='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "false", "dispatch_browser_pr": "false"}}'
 
 # jobs <name>=<status>[/<conclusion>]...: the run's jobs as the jobs route lists them, one JSON
@@ -254,8 +256,8 @@ check "reads the tip of the queue's branch once, which is the group's base: the 
 
 echo "case: a merge_group run whose merge-group-only job failed posts without waiting"
 # worker-image's if: admits only a merge group's first attempt, as ci.yaml's worker-image job's
-# does, so a merge group whose change its paths select is the one run that builds it, and its
-# failure there decides the group as any selected job's does.
+# does, so a merge group whose change reaches the image's target is the one run that builds it, and
+# its failure there decides the group as any selected job's does.
 jobs worker-image=in_progress typecheck=completed/success lint=completed/success envoy-client=completed/success
 job=worker-image run_report "$image_selects" merge_group failure
 check "exits 0" "$(is "$status" 0)"
@@ -424,6 +426,33 @@ check "failing" "$(is "$(field .conclusion)" failure)"
 check "says the cancelled changes decided it" \
   "$(contains "$(field .output.summary)" 'reporting after changes was cancelled, which decides this merge-group run')"
 
+echo "case: a merge_group run whose changes wrote selector_failed=true"
+# changes could not answer which targets the change reaches, so it started every job whole,
+# and no run passes such a changes (ci-ok.sh): the group is decided, as by a failed changes, and
+# the posted verdict names the output.
+jobs typecheck=in_progress lint=in_progress envoy-client=queued
+failed_select='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "true", "selector_failed": "true"}}'
+run_report "$failed_select" merge_group success
+check "posts although this job and changes succeeded" "$(is "$(posted)" 1)"
+check "failing" "$(is "$(field .conclusion)" failure)"
+check "titled with changes, the job whose output decided the run" \
+  "$(contains "$(field .output.title)" '^changes decided this merge-group run: ')"
+check "says selector_failed decided it" \
+  "$(contains "$(field .output.summary)" 'reporting after changes wrote selector_failed=true: it could not answer which targets this change reaches')"
+check "and carries ci-ok.sh's error for it" \
+  "$(contains "$(field .output.summary)" 'needs.changes.outputs.selector_failed is true')"
+
+echo "case: the same selector_failed in a group behind the front of the queue"
+jobs typecheck=in_progress lint=in_progress
+behind
+run_report "$failed_select" merge_group success
+check "posts nothing, and leaves the verdict to the ci-ok job" "$(is "$(posted)" 0)"
+
+echo "case: the same selector_failed on a pull_request run"
+jobs typecheck=in_progress
+run_report "$failed_select" pull_request success
+check "posts nothing" "$(is "$(posted)" 0)"
+
 echo "case: a merge_group run this job decides nothing of"
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
 run_report "$selects" merge_group success
@@ -536,27 +565,23 @@ check "leaves the exempt job out of every class" \
   "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[], .merge_group_only[]] | index("ci-ok")' <<<"$classes")" null)"
 check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 
-echo "case: a test that an output is not 'true' counts, and the list of matched filters selects no job"
-# dispatch-references' shape: its own output selects it, and the browser suite's output, tested for
-# not 'true', skips it on a run that selects that output, where ci-ok would fail that skip; so the
-# job is in no class, as it is in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
-# 'true' alone is skipped on exactly the runs that output selects, so it is in no class either. The
-# list gates steps, and no job is selected by it.
+echo "case: a test that an output is not 'true' counts"
+# A job shaped so: its own output selects it, and another output, tested for not 'true', skips it
+# on a run that selects that one, where ci-ok would fail that skip; so the job is in no class, and
+# belongs in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
+# 'true' alone is skipped on exactly the runs that output selects, so it is in no class either.
 cat > "$work/classes.yaml" <<'YAML'
 jobs:
   beside:
     if: needs.changes.outputs.preview == 'true' && needs.changes.outputs.full != 'TRUE'
   alone:
     if: needs.changes.outputs.preview != 'true'
-  steps-only:
-    if: contains(needs.changes.outputs.matched_filters, 'x')
   two:
     if: needs.changes.outputs.a == 'true' || needs.changes.outputs.b == 'true'
 YAML
 classes=$("$script_dir/ci-ok-classes.sh" "$work/classes.yaml")
 check "no output selects a job whose if: tests a second one, or tests its one for not 'true'" \
   "$(is "$(jq -c .selected_by <<<"$classes")" '{}')"
-check "the list selects nothing, so the job runs on every change" "$(is "$(jq -c .always_run <<<"$classes")" '["steps-only"]')"
 check "a job two outputs gate, or one tested for not 'true', is in no class, its outputs named" \
   "$(is "$(jq -c .unclassified <<<"$classes")" '{"beside":["full","preview"],"alone":["preview"],"two":["a","b"]}')"
 

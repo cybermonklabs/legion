@@ -1,14 +1,13 @@
 name: CI caches (changes job)
 
-# Fills, on every push to main, the two cache entries ci.yaml's changes job restores: changes-git,
-# this commit's `.git` one commit deep, which the job's checkout fetches only its own commit's
-# additions to, and ci-filters, this commit's filters, which its generation reads in place of
-# generating the base tree when a run is measured against this commit. A workflow of its own, beside
-# ci-caches.yaml, so that each commit's entries land about 40 s after a runner picks the fill up:
-# ci-caches.yaml runs one at a time and a newer push replaces its waiting run, so an entry there
-# would wait for the Go fills of the push before it and a replaced commit would never get one. Rule 11 of
-# check-ci-filters.sh holds this file's saves to ci.yaml's restores as it holds ci-caches.yaml's.
-# why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
+# Fills, on every push to main, the cache entry ci.yaml's changes job restores: changes-git, this
+# commit's `.git` one commit deep, which the job's checkout fetches only its own commit's additions
+# to. A workflow of its own, beside ci-caches.yaml, so that each commit's entry lands about 40 s
+# after a runner picks the fill up: ci-caches.yaml runs one at a time and a newer push replaces its
+# waiting run, so an entry there would wait for the Go and Bazel fills of the push before it and a
+# replaced commit would never get one. Rule 14 of check-workflow-files.sh holds this file's save to
+# ci.yaml's restore as it holds ci-caches.yaml's.
+# why: .github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores
 on:
   push:
     branches: [main]
@@ -25,11 +24,9 @@ permissions:
   contents: read
 
 jobs:
-  # On ubuntu-24.04-arm, the changes job's runner: go list answers for the machine's own platform,
-  # and the keys carry the architecture. changes-git is kept under refs/ci-cache/main, a ref
-  # actions/checkout leaves, so the reader's fetch offers this commit and is sent only what its own
-  # adds. ci-filters' lookup key is the changes job's restore key word for word, its base step here
-  # naming this commit as the base step there names a run's base.
+  # On ubuntu-24.04-arm, the changes job's runner: the key carries the architecture. changes-git is
+  # kept under refs/ci-cache/main, a ref actions/checkout leaves, so the reader's fetch offers this
+  # commit and is sent only what its own adds.
   fill:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -48,32 +45,6 @@ jobs:
         env:
           KEY: changes-git-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
-      - id: base
-        run: echo "sha=$GITHUB_SHA" >>"$GITHUB_OUTPUT"
-      - id: ci-filters
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-filters-base
-          key: ci-filters-${{ runner.os }}-${{ runner.arch }}-${{ steps.base.outputs.sha }}
-          lookup-only: true
-      - if: steps.ci-filters.outputs.cache-hit != 'true'
-        timeout-minutes: 3
-        run: .github/scripts/go-install-archive.sh packages/daemon/go.mod
-      - if: steps.ci-filters.outputs.cache-hit != 'true'
-        uses: ./.github/actions/setup-bun
-      - if: steps.ci-filters.outputs.cache-hit != 'true'
-        run: bun install --frozen-lockfile
-      - if: steps.ci-filters.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/ci-filters-base"
-          .github/scripts/check-ci-filters.sh generate "$RUNNER_TEMP/ci-filters-base/ci-filters.yaml"
-          rm "$RUNNER_TEMP/ci-filters-base/ci-filters.yaml.inputs"
-          git rev-parse --verify "HEAD^{commit}" >"$RUNNER_TEMP/ci-filters-base/commit"
-      - if: steps.ci-filters.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ci-filters-base
-          key: ${{ steps.ci-filters.outputs.cache-primary-key }}
 
   # The changes-git entries of this ref created before the one the fill saved, deleted once it has
   # saved, so one 96 MB entry stays. Runs of two commits can overlap here, so the entry that stays is

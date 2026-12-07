@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Origin is the script's commit graph, served with partial-clone support, and the environment
@@ -24,7 +26,7 @@ func NewOrigin(t testing.TB) *Origin {
 	t.Helper()
 	root := t.TempDir()
 	_, source, _, _ := runtime.Caller(0)
-	cmd := exec.Command("bash", filepath.Join(filepath.Dir(source), "..", "testdata", "origin.sh"), root)
+	cmd := exec.Command("bash", filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "..", "testdata", "origin.sh"), root)
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	if err != nil {
