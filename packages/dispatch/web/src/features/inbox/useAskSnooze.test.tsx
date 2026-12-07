@@ -13,7 +13,12 @@ import { MemoryRouter } from "react-router-dom";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerAskSnoozes, answerAskUnsnoozes } from "../../__tests__/send-answers";
 import {
   ApiError,
@@ -21,7 +26,6 @@ import {
   askSnoozeRequest,
   askUnsnoozeRequest,
   NetworkError,
-  type WriteRequest,
 } from "../../api/client";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
@@ -29,7 +33,7 @@ import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { plainWrite, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/write-store";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { SnoozeControl } from "./SnoozeControl";
@@ -1138,32 +1142,9 @@ test("a kept snooze's refused own Retry is the control's one alert, in Dispatch'
   }
 });
 
-/** What the tab keeps of a save of ask-1's snooze made from `request`, as the control makes one
- *  (`snooze:ask-1`), once its request went out and while Dispatch has not answered it: the test
- *  answers its route with an answer that never comes. */
-async function keptSave(
-  request: WriteRequest
-): Promise<{ readonly key: string; readonly kept: Record<string, unknown> }> {
-  const writes = writesOf(signedInClient());
-  try {
-    void writes
-      .run({
-        detail: null,
-        kind: plainWrite,
-        label: "Ask snoozed",
-        made: "saved",
-        presentation: "indicator",
-        request,
-        subject: "snooze:ask-1",
-      })
-      .catch(() => {});
-    await waitFor(() => expect(writes.rows()[0]?.sent).toBe(true));
-    const key = writes.rows()[0]?.key ?? "";
-    return { key, kept: keptWriteOf(key) };
-  } finally {
-    writes.clear();
-  }
-}
+/** A save of ask-1's snooze as the control makes one (`snooze:ask-1`), for page 1 of a reload
+ *  (`keptBeforeReload`), which the test gives the save's request. */
+const SNOOZE_SAVE = { label: "Ask snoozed", subject: "snooze:ask-1" } as const;
 
 /** `useAskSnooze` of ask-1 over `client`, as the row's control draws it, under the Inbox's snooze
  *  writes (`SnoozeWrites`). */
@@ -1182,7 +1163,10 @@ function renderSnoozeOver(client: QueryClient) {
 // brings the row back (`null`), so the control says Un-snoozing…, not Snoozing….
 test("a kept un-snooze a reload made again on its own is an un-snooze while it is out", async () => {
   const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));
-  const { key, kept } = await keptSave(askUnsnoozeRequest("ask-1"));
+  const { key, kept } = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askUnsnoozeRequest("ask-1"),
+  });
   const resent = Promise.withResolvers<void>();
   unsnoozed.mockImplementation(() => resent.promise);
   window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
@@ -1208,7 +1192,10 @@ test("a kept un-snooze a reload made again on its own is an un-snooze while it i
 // all the same while it is out: the control reads its direction from the write's own request.
 test("a kept un-snooze Pending changes' Retry made again is an un-snooze while it is out", async () => {
   const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));
-  const { key, kept } = await keptSave(askUnsnoozeRequest("ask-1"));
+  const { key, kept } = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askUnsnoozeRequest("ask-1"),
+  });
   const { client, writes } = reloadWith(key, kept);
   const hook = renderSnoozeOver(client);
   try {
@@ -1231,8 +1218,14 @@ test("a kept un-snooze Pending changes' Retry made again is an un-snooze while i
 test("a kept snooze made again after a kept un-snooze is a snooze to its own moment while it is out", async () => {
   const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
   const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));
-  const snooze = await keptSave(askSnoozeRequest("ask-1", UNTIL));
-  const unsnooze = await keptSave(askUnsnoozeRequest("ask-1"));
+  const snooze = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askSnoozeRequest("ask-1", UNTIL),
+  });
+  const unsnooze = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askUnsnoozeRequest("ask-1"),
+  });
   // Page 2 of a reload: both pressed longer ago than KEPT_SEND_RESUME_MS, the un-snooze last, so
   // the control shows it first.
   for (const [index, { key, kept }] of [snooze, unsnooze].entries()) {

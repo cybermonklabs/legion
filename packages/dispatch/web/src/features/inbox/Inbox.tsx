@@ -103,7 +103,7 @@ import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shel
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
-import { refusedRetryNote } from "../writes/useKeyedWrite";
+import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
@@ -551,22 +551,24 @@ function ShortRowFrame({
 
 /** What a short row says of a write the column made for its row - an answer, a decline, a
  *  question back, a reply: why it was refused, or that the reader stopped it (`refusal`), as an
- *  `alert` where the row is the one place that announces it (`alert`) and as plain text where
- *  that was said before (a refusal the Inbox holds of a Retry, `HeldRetryRefusal.alert`), else
- *  that it is out (`out`), else nothing. */
+ *  `alert`; else Dispatch's refusal of the column's own Retry of a kept write of the row, which
+ *  the Inbox holds with the ask (`held`), in Dispatch's words (`refusedRetryNote`), as the row's
+ *  one `alert` where the hold announces it there (`HeldRetryRefusal.alert`) and as plain text
+ *  otherwise; else that it is out (`out`); else nothing. */
 function RowWriteNote({
-  alert,
+  held,
   out,
   refusal,
 }: {
-  alert: boolean;
+  held?: HeldRetryRefusal;
   out: string | undefined;
   refusal: string | undefined;
 }): ReactNode {
-  if (refusal !== undefined) {
+  const message = refusal ?? (held === undefined ? undefined : refusedRetryNote(held.refused));
+  if (message !== undefined) {
     return (
       <div className="pl-6">
-        <QueryError alert={alert} message={refusal} />
+        <QueryError alert={refusal !== undefined || held?.alert === "row"} message={message} />
       </div>
     );
   }
@@ -700,31 +702,22 @@ function AskShortRow({
       {selected ? null : (
         <>
           <RowWriteNote
-            alert={answer.error !== null || answerRefused?.alert === "row"}
+            held={answerRefused}
             out={answer.isPending ? "Answering…" : undefined}
             refusal={
-              answer.error !== null
-                ? answerFailure({ error: answer.error, method: answer.method }).message
-                : answerRefused === undefined
-                  ? undefined
-                  : answerFailure({ error: answerRefused.refused, method: undefined }).message
+              answer.error === null
+                ? undefined
+                : answerFailure({ error: answer.error, method: answer.method }).message
             }
           />
           <RowWriteNote
-            alert
             out={decline.isPending ? "Declining…" : undefined}
             refusal={decline.error === null ? undefined : declineRefusal(decline.error)}
           />
           <RowWriteNote
-            alert={clarification.error !== null || clarificationRefused?.alert === "row"}
+            held={clarificationRefused}
             out={clarification.isPending ? "Asking back…" : undefined}
-            refusal={
-              clarification.error !== null
-                ? clarificationFailure(clarification)
-                : clarificationRefused === undefined
-                  ? undefined
-                  : refusedRetryNote(clarificationRefused.refused)
-            }
+            refusal={clarification.error === null ? undefined : clarificationFailure(clarification)}
           />
         </>
       )}
@@ -807,15 +800,9 @@ function ThreadShortRow({
     >
       {selected || thread.kind !== "ask" ? null : (
         <RowWriteNote
-          alert={reply.error !== null || replyRefused?.alert === "row"}
+          held={replyRefused}
           out={reply.isPending ? "Replying…" : undefined}
-          refusal={
-            reply.error !== null
-              ? replyRefusal(reply)
-              : replyRefused === undefined
-                ? undefined
-                : refusedRetryNote(replyRefused.refused)
-          }
+          refusal={reply.error === null ? undefined : replyRefusal(reply)}
         />
       )}
     </ShortRowFrame>
@@ -3837,31 +3824,31 @@ function InboxBody({
       section,
     };
     if (mode !== "cards") {
-      // Every control a short row draws for its ask is drawn in the row (`InAskRowContext`): a
-      // refusal the Inbox holds of a Retry the column pressed is the row's to announce where the
-      // column no longer drew the surface that pressed it when the refusal came.
-      return (
+      // Every control a question's short row draws for its ask is drawn in the row
+      // (`InAskRowContext`): a refusal the Inbox holds of a Retry the column pressed is the row's
+      // to announce where the column no longer drew the surface that pressed it when the refusal
+      // came.
+      return row.kind === "ask" ? (
         <InAskRowContext key={id} value>
-          {row.kind === "ask" ? (
-            <AskShortRow
-              {...shared}
-              ask={row.ask}
-              onSelect={openRow}
-              phone={phonePage}
-              selected={id === paneSelection.id}
-              viewer={viewer}
-            />
-          ) : (
-            <ThreadShortRow
-              {...shared}
-              onSelect={openRow}
-              phone={phonePage}
-              selected={id === paneSelection.id}
-              thread={row.thread}
-              titleOpensRow={mode !== "columns"}
-            />
-          )}
+          <AskShortRow
+            {...shared}
+            ask={row.ask}
+            onSelect={openRow}
+            phone={phonePage}
+            selected={id === paneSelection.id}
+            viewer={viewer}
+          />
         </InAskRowContext>
+      ) : (
+        <ThreadShortRow
+          {...shared}
+          key={id}
+          onSelect={openRow}
+          phone={phonePage}
+          selected={id === paneSelection.id}
+          thread={row.thread}
+          titleOpensRow={mode !== "columns"}
+        />
       );
     }
     return row.kind === "ask" ? (

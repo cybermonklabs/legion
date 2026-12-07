@@ -1630,7 +1630,9 @@ test("a surface that retried a kept write still receives onKeptSuccess and onKep
       latest = useKeyedWrite({
         ...ANSWER_OF_ASK_1,
         drawnFor,
-        onKeptError: (error) => errors.push(error),
+        onKeptError: (error) => {
+          errors.push(error);
+        },
         onKeptSuccess: (data) => successes.push(data),
         subject: () => drawnFor,
       });

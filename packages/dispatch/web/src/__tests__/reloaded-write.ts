@@ -1,7 +1,10 @@
+import { expect } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
+import { waitFor } from "@testing-library/react";
 
+import type { WriteRequest } from "../api/client";
 import { KEPT_SEND_RESUME_MS } from "../features/writes/write-storage";
-import { type Writes, writesOf } from "../features/writes/write-store";
+import { plainWrite, type Writes, writesOf } from "../features/writes/write-store";
 
 /**
  * A reload of a page that kept a write, as a surface's rows of `nothing went out` and `unknown
@@ -24,6 +27,42 @@ export function keptWriteOf(key: string): Record<string, unknown> {
   const raw = window.sessionStorage.getItem(`dispatch.write:${key}`);
   if (raw === null) throw new Error(`the tab keeps no write under ${key}`);
   return JSON.parse(raw) as Record<string, unknown>;
+}
+
+/**
+ * Page 1 of a reload for a write a surface makes from its request alone: `request`, of `subject`,
+ * named `label` in Pending changes, made in a page of its own until its request went out, and
+ * what the tab keeps of it then (`keptWriteOf`). The test answers its route with an answer that
+ * never comes, so the write is still out when page 1 lets go of it.
+ */
+export async function keptBeforeReload({
+  label,
+  request,
+  subject,
+}: {
+  readonly label: string;
+  readonly request: WriteRequest;
+  readonly subject: string;
+}): Promise<{ readonly key: string; readonly kept: Record<string, unknown> }> {
+  const writes = writesOf(signedInClient());
+  try {
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label,
+        made: "saved",
+        presentation: "indicator",
+        request,
+        subject,
+      })
+      .catch(() => {});
+    await waitFor(() => expect(writes.rows()[0]?.sent).toBe(true));
+    const key = writes.rows()[0]?.key ?? "";
+    return { key, kept: keptWriteOf(key) };
+  } finally {
+    writes.clear();
+  }
 }
 
 /**

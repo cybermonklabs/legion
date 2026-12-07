@@ -60,6 +60,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   /** Called when a kept write this hook retried via `kept.retry()` is refused by Dispatch
    *  (`KeyedWriteOptions.onKeptError`): `true` where the surface keeps that refusal in a store of
    *  its own that outlives it, which the Inbox then holds nothing of. */
+  // biome-ignore lint/suspicious/noConfusingVoidType: a surface that keeps no refusal in a store of its own hands a callback that answers nothing, which stays valid and reads as no `true`
   readonly onKeptError?: (error: Error, write: Write) => boolean | void;
   /** Called when a kept write of `drawnFor` that this hook instance did not press lands, with the
    *  body of the request `kept.retry()` made again (`KeyedWriteOptions.onKeptSuccess`). */

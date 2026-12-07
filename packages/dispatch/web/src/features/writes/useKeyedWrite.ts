@@ -121,6 +121,7 @@ export interface SubjectWriteOptions<TData> {
    *  `setFormRefusal`): the hold then holds nothing of it, and the store lets the write go as it
    *  does outside a hold. A surface that names no `onKeptError` says the refusal in its kept note
    *  instead (`KeptSurfaceWrite.refused`), and the row stays in Pending changes. */
+  // biome-ignore lint/suspicious/noConfusingVoidType: a surface that keeps no refusal in a store of its own hands a callback that answers nothing, which stays valid and reads as no `true`
   readonly onKeptError?: (error: Error, write: Write) => boolean | void;
 }
 

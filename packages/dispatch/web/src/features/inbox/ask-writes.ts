@@ -197,10 +197,10 @@ export function useAskWrites<TData, P, TContext = unknown>(
   }, [again, askIdOf, forgetLanded, mutate, newest, owns, retries, stopped]);
 }
 
-/** Whether the surfaces drawn under it are drawn in an ask's short row beside the reading column
- *  (`AskShortRow`, `ThreadShortRow`) rather than in the column or in a card of the list: the row
- *  of an ask says a refusal the Inbox holds for it as an `alert` where the hold announces it
- *  there (`AskRetryRefusals`). */
+/** Whether the surfaces drawn under it are drawn in a question's short row beside the reading
+ *  column (`AskShortRow`) rather than in the column or in a card of the list: the row of an ask
+ *  says a refusal the Inbox holds for it as an `alert` where the hold announces it there
+ *  (`AskRetryRefusals`). */
 export const InAskRowContext = createContext(false);
 
 /** A refusal one kind of the Inbox's ask writes holds (`AskRetryRefusals`), with its ask. */
