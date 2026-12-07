@@ -33,8 +33,9 @@ body: |-
     stopped, a rollback first runs `20261203182606_release_suspends_claims`, which writes each suspended
     set back as roles and drops `pod_releases.claims`, then `20261203182604_pod_resume_claim`, which
     drops `pod_resumes.claim`, then `20261203131223_step_suspension_and_delivery_agent`.
-    Release holds, claim start, cap prompt and the older releases' ways back follow in the guide's
-    order. Newest means the newest to reach main, not the largest migration stamp
+    `20261205212853_claim_launch_failure_times`, release holds, claim start, cap prompt and the older
+    releases' ways back follow in the guide's order. Newest means the newest to reach main, not the
+    largest migration stamp
     (`docs/rollbacks/20261203182606_release_suspends_claims.md`,
     `docs/rollbacks/20261203182604_pod_resume_claim.md`).
 time: 2026-12-03T18:30:00.000000000Z

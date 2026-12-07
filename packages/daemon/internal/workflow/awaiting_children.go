@@ -642,7 +642,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		hold.Task, hold.Cause = task(issue, at, report, pr, ""), "the head the step before accepting passed waited in accepting for the architect's sign-off"
 	} else {
 		hold.Task = entryWork(issue, entry, at)
-		if hold.Readmission, err = e.queuedReadmission(ctx, tx, issue, role); err != nil {
+		if hold.Readmission, err = e.queuedReadmission(ctx, tx, issue, s, role); err != nil {
 			return false, err
 		}
 		if undeliveredStart(issue, role, owed) {
@@ -688,19 +688,22 @@ func (e *Engine) StopPromotedWorker(ctx context.Context, tx pgx.Tx, issue record
 
 // queuedReadmission is the person's re-admission that the newest queued start of issue's role for
 // the phase issue stands in names (record.SuperviseRequest.Readmission), nil for none or where the
-// role's key makes no claim token: the start the admission pass's stop holds for open children
-// (StopForChildren), which keeps the re-admission for the return's start. A start the outbox ran
-// is no longer queued, and the claim took its re-admission when it ran.
-func (e *Engine) queuedReadmission(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (*record.Readmission, error) {
-	project, err := claim.ProjectToken(e.cfg.Project)
+// issue's key makes no claim token (recordsSteps): the start the admission pass's stop holds for
+// open children (StopForChildren), which keeps the re-admission for the return's start. The start
+// is read as the claim of the worker on role's step of s, issue's standing scope (scopeWorkerOf),
+// the rule the start was queued under (started's scopeWorkerNamed, StartPromotedWorker's
+// ScopeWorker), so the held start of a second agent of the role, which names its own claim, keeps
+// its re-admission too. A start the outbox ran is no longer queued, and the claim took its
+// re-admission when it ran.
+func (e *Engine) queuedReadmission(ctx context.Context, tx pgx.Tx, issue record.Issue, s TaskScope, role claim.Role) (*record.Readmission, error) {
+	if !recordsSteps(issue) {
+		return nil, nil
+	}
+	worker, err := e.scopeWorkerOf(ctx, tx, s, role, nil)
 	if err != nil {
 		return nil, err
 	}
-	token, err := claim.NewToken(project, issue.Key, role)
-	if err != nil {
-		return nil, nil
-	}
-	run, err := e.store.RoleRun(ctx, tx, token, issue, role)
+	run, err := e.store.RoleRun(ctx, tx, worker, issue, role)
 	if err != nil {
 		return nil, err
 	}

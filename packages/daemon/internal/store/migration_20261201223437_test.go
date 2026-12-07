@@ -447,8 +447,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	// The store holds every migration, and seeded runs the ways back of those above this one first,
 	// newest release first, as the guide orders them: the three whose releases reached main last
-	// first of all (runTheClaimTokenWaysBack), then the release holds', the claim start's and the
-	// stacked merge snapshots', then those from the tree run's down to the task copies'
+	// first of all (runTheClaimTokenWaysBack), then the claim launch failure times'
+	// (claimLaunchFailureTimesVersion), the release holds', the claim start's and the stacked merge
+	// snapshots', then those from the tree run's down to the task copies'
 	// (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), then the merged new work's. It runs no way
 	// back of the cap prompt, which the guide runs between the claim start's and the stacked merge
 	// snapshots'. This test compares the store only with itself before block B.
