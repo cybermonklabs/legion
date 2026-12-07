@@ -715,6 +715,16 @@ func listItem(spread bool, children ...*Node) *Node {
 	return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(spread)}}, Children: children}
 }
 
+// taskItem is a tight list item whose checked is checked: a task item for true or false, and a
+// plain item for nil.
+func taskItem(checked any, children ...*Node) *Node {
+	state := Null[bool]()
+	if value, ok := checked.(bool); ok {
+		state = Some(value)
+	}
+	return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: state, Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: children}
+}
+
 func footnoteDefinition(label string, children ...*Node) *Node {
 	return &Node{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}, Children: children}
 }
