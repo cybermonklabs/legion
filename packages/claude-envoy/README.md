@@ -893,10 +893,11 @@ If the receipt fails after the Envoy frame was acknowledged, startup and heartbe
 This evidence survives the bounded handled-attempt and row histories until Dispatch confirms the write or answers authoritatively with a stored reply or refusal.
 Delivery and append observation share one pending confirmation and never repeat a successful confirmation.
 Legacy or null receipt metadata keeps the legacy delivery behavior.
-A Send that a Stop withdrew before Claude Code took it confirms no write.
+A Send that a Stop withdrew before Claude Code took it, at the bridge or while it still waited in this server's queue, confirms no write.
 No recovery pass hands it to Claude Code.
-The session's turn record keeps the withdrawal, so it survives a restart.
-A redelivered frame of its attempt that Dispatch has not settled answers the same withdrawal again, and is not written.
+The session's turn state records the withdrawal, also across a restart.
+A redelivered frame of its attempt answers the withdrawal again until Dispatch holds it, and is not written.
+Where the bridge withdrew the Send, that frame posts the bridge's reason as the refusal.
 
 On resume, the plugin retries a missing command reply without running the command again.
 An interrupted command whose result was lost reports an unknown result.

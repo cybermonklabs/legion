@@ -100,6 +100,7 @@ function personSends(
     readonly mode?: "aside" | "steer" | "btw"
     readonly attempt?: number
     readonly eventId?: string
+    readonly messageId?: string
   } = {},
 ): string {
   return JSON.stringify({
@@ -107,7 +108,7 @@ function personSends(
     source: "dispatch",
     source_event_id: "src-send",
     topic: DIRECT,
-    dedupe_key: `agent.${SESSION}.${MESSAGE}:${overrides.mode ?? "steer"}`,
+    dedupe_key: `agent.${SESSION}.${overrides.messageId ?? MESSAGE}:${overrides.mode ?? "steer"}`,
     issued_at: 1_760_000_000_000,
     payload_summary: body,
     payload: JSON.stringify({
@@ -119,7 +120,7 @@ function personSends(
           body,
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
-          id: MESSAGE,
+          id: overrides.messageId ?? MESSAGE,
           in_reply_to: null,
           issue_key: null,
           target: `session:${SESSION}`,
@@ -1930,6 +1931,8 @@ for (const [dispatchHolds, recovered] of [
     const first = await harness(input)
     const channel = channelOf(first)
     expect(await send(channel)).toBe("refused")
+    // The bridge's withdrawal is on disk before the frame settles.
+    expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, WITHDRAWN_BY_STOP]])
     expect(lines).toHaveLength(1)
     expect(refusals).toEqual([WITHDRAWAL_REFUSAL])
     // The recovery pass.
@@ -1951,6 +1954,113 @@ for (const [dispatchHolds, recovered] of [
     expect(requests).toEqual(["accept", "recover", "recover", "recover"])
     expect(resumed.state.nativeWritten(key)).toBe(false)
     expect(resumed.state.receiptAttempts()).toEqual(dispatchHolds === "the withdrawal" ? [] : [key])
+  })
+}
+
+// A Stop that comes before an accepted Send's handoff withdraws it: the Send still waits in this
+// server's queue behind an earlier Send the bridge has not taken yet, or its write waits behind
+// its picture read and the Stop holds it back (`markWaitingPersonMessages`). The Stop records the
+// withdrawal before it settles the frame, so a frame of the same attempt redelivered after a lost
+// settlement and a restart, while Dispatch holds no outcome yet, answers the withdrawal again in
+// silence and is not written.
+for (const held of [
+  "while it waited in the queue behind another",
+  "while its write waited for its picture",
+] as const) {
+  test(`a Send a Stop withdrew ${held} is recorded before its frame settles and is not written by a frame redelivered after a restart`, async () => {
+    const queued = held === "while it waited in the queue behind another"
+    const earlierId = "44444444-4444-4444-8444-444444444444"
+    const key = `${MESSAGE}#1`
+    const accepts: string[] = []
+    const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+    const refusals: (string | undefined)[] = []
+    const earlierTaken = Promise.withResolvers<void>()
+    const pictureRead = Promise.withResolvers<void>()
+    const pictureHeld = Promise.withResolvers<void>()
+    const directory = receiptDirectories()
+    const stored = (id: string) => ({
+      message_id: id,
+      body: queued || id !== MESSAGE ? `stored ${id}` : `look at this ![blue](${PICTURE})`,
+      delivery: "steer",
+      write_receipt: "pending",
+    })
+    const client = {
+      acceptMessageDelivery: async (id: string) => {
+        accepts.push(id)
+        return stored(id)
+      },
+      recoverMessageDelivery: async (id: string) => stored(id),
+      confirmMessageDeliveryWritten: async (id: string) => ({
+        ...stored(id),
+        write_receipt: "written",
+      }),
+      getAgentArtifact: async () => {
+        pictureRead.resolve()
+        await pictureHeld.promise
+        return {
+          id: "pic-1",
+          name: "blue.png",
+          kind: "image",
+          versions: [{ number: 1, mime: "image/png", size: PNG.length }],
+        }
+      },
+      fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
+    } as unknown as DispatchClient
+    const inbox: UserTurnRouterOptions["inbox"] = async (line) => {
+      lines.push(line)
+      if (line.messageId === earlierId) await earlierTaken.promise
+      return "taken"
+    }
+    const input = { directory, link: fakeMod({}).link, dispatch: async () => client, inbox }
+    const channelOf = (session: Harness) =>
+      createChannelDelivery({
+        identity: new SessionIdentity(SESSION, directory),
+        notifier: { notification: async () => "taken" },
+        reply: async (_delivery, result) => {
+          refusals.push(result.error)
+        },
+        routing: () => ({ router: session.nativeRouter, state: session.state }),
+        bridgeQueue: true,
+        stderr: (line) => session.warnings.push(line),
+      })
+    const send = (channel: ChannelDelivery, messageId?: string) =>
+      channel.enqueue(
+        {
+          subject: DIRECT,
+          raw: personSends(`words of ${messageId ?? MESSAGE}`, {
+            ...(messageId === undefined ? {} : { messageId, eventId: `evt-${messageId}` }),
+          }),
+        },
+        openDelivery,
+      )
+
+    const first = await harness(input)
+    const channel = channelOf(first)
+    const earlier = queued ? send(channel, earlierId) : undefined
+    if (queued) await waitFor(async () => lines.length === 1, "the earlier Send at the bridge")
+    const withdrawnSend = send(channel)
+    await waitFor(async () => accepts.includes(MESSAGE), "the Send's accept")
+    if (queued) await settled()
+    else await pictureRead.promise
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([MESSAGE])
+    expect(stop.finish([MESSAGE])).toEqual([MESSAGE])
+    expect(await withdrawnSend).toBe("withdrawn")
+    // The Stop's withdrawal is on disk before the frame settles.
+    expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
+    earlierTaken.resolve()
+    pictureHeld.resolve()
+    if (earlier !== undefined) expect(await earlier).toBe(true)
+    // A notice queued now runs once the withdrawn Send's turn in the queue has ended.
+    await channel.notice("the queue has drained")
+    await first.state.idle()
+
+    const resumed = await harness(input)
+    const redelivered = await send(channelOf(resumed))
+    expect(lines.map((line) => line.messageId)).toEqual(queued ? [earlierId] : [])
+    expect(redelivered).toBe("withdrawn")
+    expect(refusals).toEqual([])
+    expect(accepts).toEqual(queued ? [earlierId, MESSAGE] : [MESSAGE])
   })
 }
 

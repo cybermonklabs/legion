@@ -290,6 +290,10 @@ export type PreparedUserTurn =
   | {
       readonly acceptedKind?: "plain"
       readonly unconfirmedWrite?: boolean
+      /** Records that a Stop withdrew this accepted Send before Claude Code took it: still
+       *  queued, or with its write held back. The channel's Stop awaits it before it settles the
+       *  frame (`markWaitingPersonMessages`). It never rejects: a failed record is a warning. */
+      readonly withdrawn?: () => Promise<void>
       readonly handoff: () => void | Promise<void> | Promise<PersonWriteOutcome>
     }
 
@@ -393,6 +397,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
     })
   }
+
+  /** Records that a Stop withdrew the write of the attempt `key` names, for a frame of it that
+   *  comes back (`prepare`). A failed record is a warning: the Stop withdrew the Send either way. */
+  const recordWithdrawal = (messageId: string, key: string, reason: string): Promise<void> =>
+    state.withdraw(key, reason).catch((error: unknown) => {
+      warn(`could not record that a Stop withdrew message ${messageId} — ${messageFor(error)}`)
+    })
 
   const accepted = (
     rendered: RenderInboundResult,
@@ -509,21 +520,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       for (const address of pictures.shown) shownPictures.add(address)
       return "taken"
     }
-    const outcome = await (guardWrite === undefined ? write() : guardWrite(write))
-    if (outcome === "withdrawn" || typeof outcome === "object") {
-      // On disk before the frame settles, so a frame redelivered after a restart finds it too.
-      await state
-        .withdraw(
-          handledAttemptKey(delivery.id, delivery.attempt),
-          outcome === "withdrawn" ? "" : outcome.reason,
-        )
-        .catch((error: unknown) => {
-          warn(
-            `could not record that a Stop withdrew message ${delivery.id} — ${messageFor(error)}`,
-          )
-        })
-    }
-    return outcome
+    return guardWrite === undefined ? write() : guardWrite(write)
   }
 
   /**
@@ -722,20 +719,26 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         await settleReservation(state, key, accept)
         return { handoff: startHandoff }
       }
+      const plain = (handoff: () => Promise<PersonWriteOutcome>): PreparedUserTurn => ({
+        acceptedKind: "plain",
+        ...(accept.receipt === "unwritten" ? { unconfirmedWrite: true } : {}),
+        // The Stop writes this before it settles the frame (`markWaitingPersonMessages`), also for
+        // a write it held back. A replayed withdrawal keeps its first reason.
+        withdrawn: async () => {
+          if (state.withdrawal(key) === undefined) await recordWithdrawal(delivery.id, key, "")
+        },
+        handoff,
+      })
       const withdrawal = state.withdrawal(key)
       if (withdrawal !== undefined) {
         // A Stop withdrew this attempt's write, in this process or before its restart, and
-        // Dispatch's answer does not settle it: its record of the withdrawal is missing or not
-        // made yet. The frame answers the same withdrawal again, which the channel settles as it
-        // settled the first, so the Send is never written after its Stop.
-        return {
-          acceptedKind: "plain",
-          ...(accept.receipt === "unwritten" ? { unconfirmedWrite: true } : {}),
-          handoff: async (): Promise<PersonWriteOutcome> => {
-            startHandoff()
-            return withdrawal === "" ? "withdrawn" : { outcome: "withdrawn", reason: withdrawal }
-          },
-        }
+        // Dispatch's answer does not settle it yet. The frame answers the withdrawal again, so the
+        // Send is never written after its Stop: a write the Stop held back settles in silence, and
+        // a bridge's withdrawal posts its reason as the refusal (`bridgeWithdrew`).
+        return plain(async () => {
+          startHandoff()
+          return withdrawal === "" ? "withdrawn" : { outcome: "withdrawn", reason: withdrawal }
+        })
       }
       if (turn.body.startsWith("/")) {
         // The command starts in order but does not hold the queue until its reply.
@@ -756,12 +759,23 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         await written?.()
         return { handoff: startHandoff }
       }
-      return {
-        acceptedKind: "plain",
-        ...(accept.receipt === "unwritten" ? { unconfirmedWrite: true } : {}),
-        handoff: () =>
-          inject(delivery, turn, rendered.envelope?.event_id, startHandoff, guardWrite, written),
-      }
+      return plain(async () => {
+        const outcome = await inject(
+          delivery,
+          turn,
+          rendered.envelope?.event_id,
+          startHandoff,
+          guardWrite,
+          written,
+        )
+        if (typeof outcome === "object") {
+          // A bridge's withdrawal is recorded before this handoff answers, so before the relay
+          // settles the frame. A write the Stop held back answers "withdrawn": the Stop records
+          // it (`withdrawn`) before it settles that frame.
+          await recordWithdrawal(delivery.id, key, outcome.reason)
+        }
+        return outcome
+      })
     },
     observe(event) {
       // The Claude Code session was handed this event before the router was (`startAgentStream`,

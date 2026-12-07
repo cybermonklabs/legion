@@ -326,7 +326,10 @@ type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
   | { readonly settlement: Promise<RelaySettlement> }
 type PreparedChannelHandoff =
-  | { readonly handoff: PreparedUserTurn["handoff"] }
+  | {
+      readonly handoff: PreparedUserTurn["handoff"]
+      readonly withdrawn?: () => Promise<void>
+    }
   | { readonly settle: ReplyOnClose }
 
 interface UserTurnRouting {
@@ -732,6 +735,11 @@ interface WaitingPersonDelivery {
   admitted: boolean
   marks?: Set<Promise<void>>
   withdrawn: boolean
+  /** The frame's prepare, set as the frame is queued: an accepted Send's answer carries the
+   *  record of its withdrawal (`PreparedUserTurn.withdrawn`), which a Stop writes (`finish`).
+   *  `prepareAnswered` says that answer is in. */
+  prepared?: Promise<PreparedChannelHandoff | undefined>
+  prepareAnswered: boolean
 }
 
 /**
@@ -1062,6 +1070,7 @@ export function createChannelDelivery(input: {
           result: Promise.withResolvers<ChannelDeliveryResult>(),
           admitted: input.unreadPersonMessages === undefined,
           withdrawn: false,
+          prepareAnswered: false,
         }
         waiting.add(entry)
         reservations.add(entry)
@@ -1176,12 +1185,21 @@ export function createChannelDelivery(input: {
           () => undefined,
         )
       }
+      if (entry !== undefined && prepared !== undefined) {
+        const reserved = entry
+        reserved.prepared = prepared
+        const answered = (): void => {
+          reserved.prepareAnswered = true
+        }
+        void prepared.then(answered, answered)
+      }
       const run = queued<ChannelDeliveryResult>(async () => {
         const write = prepared === undefined ? undefined : await prepared
         if (entry?.admission !== undefined) {
           const outcome = await entry.admission
           if (outcome !== undefined) return outcome
         }
+        // The Stop withdrew this Send before its handoff, and settles its frame (`finish`).
         if (entry?.withdrawn) return "withdrawn"
         if (write !== undefined && "settle" in write) return { settlement: write.settle() }
         checkRecipient()
@@ -1210,16 +1228,17 @@ export function createChannelDelivery(input: {
       })
       if (entry === undefined) return run
       const reservedEntry = entry
+      // A withdrawn Send's frame is the Stop's to settle (`finish`), once its record is written.
       void run.then(
         (outcome) => {
           waiting.delete(reservedEntry)
           releaseSlot(reservedEntry)
-          reservedEntry.result.resolve(outcome)
+          if (!reservedEntry.withdrawn) reservedEntry.result.resolve(outcome)
         },
         (error: unknown) => {
           waiting.delete(reservedEntry)
           releaseSlot(reservedEntry)
-          reservedEntry.result.reject(error)
+          if (!reservedEntry.withdrawn) reservedEntry.result.reject(error)
         },
       )
       return reservedEntry.result.promise
@@ -1259,7 +1278,20 @@ export function createChannelDelivery(input: {
             waiting.delete(entry)
             releaseSlot(entry)
             entry.lifetime.started()
-            entry.result.resolve("withdrawn")
+            // An accepted Send's withdrawal is on disk before its frame settles, so a frame of
+            // its attempt that comes back, also after a lost settlement and a restart, answers
+            // the withdrawal again. A Send whose accept is still open settles at once, as it
+            // did: Dispatch has not said yet whether it is this session's turn, and the record
+            // follows that answer. A Send Dispatch did not accept has no record to write.
+            const settle = (): void => entry.result.resolve("withdrawn")
+            const record = Promise.resolve(entry.prepared).then((write) =>
+              write !== undefined && "handoff" in write ? write.withdrawn?.() : undefined,
+            )
+            if (entry.prepareAnswered) void record.then(settle, settle)
+            else {
+              settle()
+              void record.catch(() => undefined)
+            }
             withdrawn.push(entry.messageId)
           }
           // A stop names at most the person's messages this session holds at the bridge, which
