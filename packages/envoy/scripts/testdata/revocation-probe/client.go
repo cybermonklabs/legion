@@ -696,7 +696,7 @@ func (b *broker) approveOnPage(ctx context.Context, recordID string) error {
 	page := b.base + "/approve/" + url.PathEscape(recordID)
 	start, _, err := get(page, "")
 	if err != nil {
-		return err
+		return fmt.Errorf("the approval page: %w", err)
 	}
 	signin := cookieOf(start, "__Host-broker-signin")
 	authorize, _, err := get(start.Header.Get("Location"), "")
@@ -713,7 +713,7 @@ func (b *broker) approveOnPage(ctx context.Context, recordID string) error {
 	}
 	shown, pageHTML, err := get(page, session)
 	if err != nil {
-		return err
+		return fmt.Errorf("the signed-in page: %w", err)
 	}
 	if shown.StatusCode != http.StatusOK {
 		return fmt.Errorf("the signed-in page answered %d", shown.StatusCode)

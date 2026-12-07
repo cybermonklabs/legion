@@ -23,12 +23,17 @@
 # runs no package test. Tokens mode also runs two scalar holders, cmd/cipherd/testdata/
 # released-scalar-client built from this checkout and from the baseline's own source.
 #
-# A run: refuse any input that is wrong, before anything is created; build; create one database per
-# broker role; start the probe, which writes each role's settings (broker-<role>.env) and a ready
-# mark into its directory; start each role's broker with those settings, on loopback ports of the
-# kernel's choice, and name them to the probe in brokers.json; wait for the probe, bounded; then stop
-# every process, drop every database and remove the builds. The work directory is removed after a
-# run that passed and kept, with every process's log, after one that did not.
+# Before it builds the probe, in every mode, the script runs the probe's own unit tests from
+# packages/envoy: go test -count=1 ./scripts/testdata/revocation-probe, which starts no broker and
+# opens no database. A failure ends the run with exit 1 and a line that names each failed test.
+#
+# A run: refuse any input that is wrong, before anything is created; run the probe's own tests;
+# build; create one database per broker role; start the probe, which writes each role's settings
+# (broker-<role>.env) and a ready mark into its directory; start each role's broker with those
+# settings, on loopback ports of the kernel's choice, and name them to the probe in brokers.json;
+# wait for the probe, bounded; then stop every process, drop every database and remove the builds.
+# The work directory is removed after a run that passed and kept, with every process's log, after
+# one that did not.
 #
 # Tokens mode also gives its candidate broker the broker's edge (BROKER_EDGE_LISTEN_ADDR on a
 # loopback port of the kernel's choice, BROKER_EDGE_URL http://edge.broker.example and
@@ -65,15 +70,16 @@
 #   REVOCATION_CHECK_CONTROL   optional: the negative control to run instead of the check (below).
 #   REVOCATION_CHECK_RUN_SECONDS
 #                              optional: the bound on the probe's run; tokens 2400, airlock 1500,
-#                              tenfold 3600 by default.
+#                              tenfold 3600, production 900 and production-proof 1200 by default.
 #   TMPDIR                     where the work directory is made.
 #
-# Production requires CIPHER_CHECK_API_URL, CIPHER_CHECK_PROXY_URL, CIPHER_CHECK_SESSION_DIR
-# (key.pem and enrollment of a dedicated, empty test enrollment), CIPHER_CHECK_SECRET (an
-# automatically permitted GitHub-read profile), CIPHER_MONITORING_PROJECT and
-# CIPHER_MONITORING_FILTER (the deployed resource selectors). Each missing input is refused with
-# exit 2 and its name. It also requires REVOCATION_CHECK_SUMMARY and TMPDIR, but no broker binary
-# or database login. It starts no server and opens no database.
+# Production requires CIPHER_CHECK_API_URL, CIPHER_CHECK_PROXY_URL (the proxy's http:// origin,
+# with its port), CIPHER_CHECK_SESSION_DIR (key.pem and enrollment of a dedicated, empty test
+# enrollment), CIPHER_CHECK_SECRET (an automatically permitted GitHub-read profile),
+# CIPHER_MONITORING_PROJECT and CIPHER_MONITORING_FILTER (the deployed resource selectors). Each
+# missing input, and a proxy URL that names no port, is refused with exit 2 and its name. It also
+# requires REVOCATION_CHECK_SUMMARY and TMPDIR, but no broker binary or database login. It starts
+# no server and opens no database.
 # CIPHER_CHECK_TARGET optionally narrows the profile to a GitHub account or repositories.
 # CIPHER_CHECK_GITHUB_HOST and CIPHER_CHECK_GITHUB_PATH default to api.github.com and /rate_limit.
 # Cloud Monitoring uses Google application default credentials. CIPHER_MONITORING_API_URL is an
@@ -82,8 +88,9 @@
 # Before merge, run production-proof in an isolated build Job with the same inputs as airlock
 # mode. It starts that stack, then invokes this script's production mode with all inputs explicit
 # and a local paginated Monitoring stand-in that reads the isolated broker's actual numeric
-# samples. It also checks every missing-input refusal. Expected exit: 0. With the baseline
-# control and its binary inputs, expected exit: 1. See scripts/README.md for exact commands.
+# samples. It also checks every missing-input refusal, and copies the production run's rows into
+# its own summary. Expected exit: 0. With the baseline control and its binary inputs, expected
+# exit: 1. See scripts/README.md for exact commands.
 #
 # The controls, each a run that must fail the rows named:
 #   tokens   receipt-validity  the probe built with controls/receipt-validity.patch over
@@ -142,12 +149,17 @@
 #
 # Output: each row is one JSON object on a line of REVOCATION_CHECK_SUMMARY, {mode, row, pass,
 # expected, observed, control (when one runs), at, detail (when there is any)}, and one PASS or FAIL
-# line on standard output. This script writes <mode>.identity, <mode>.run-bound,
-# <mode>.brokers-lived and <mode>.verdict, and <mode>.stack when the stack cannot be set up; the
-# probe writes the rest, and a FAIL for each of its rows it never reached. It exits 0 when every row
-# passed, 1 when one did not, and 2 when an input is refused. No line it or the probe writes holds a
-# credential: tokens, proofs and stand-in secrets stay in files under the work directory, readable
-# by their owner alone, and in the probe's memory.
+# line on standard output. In tokens, airlock, tenfold and production-proof mode this script writes
+# <mode>.probe-tests, <mode>.identity, <mode>.run-bound, <mode>.brokers-lived and <mode>.verdict,
+# and <mode>.stack when the stack cannot be set up; the probe writes the rest, and a FAIL for each of
+# its rows it never reached. Production-proof's summary also holds the rows of the production run
+# it starts, whose mode is production. In production mode this script writes no row: the probe
+# writes every one (its production.* rows, production.setup when it stops early, and a FAIL for
+# each row it never reached), and the work directory is removed after every run. It exits 0 when
+# every row passed, 1 when one did not or the probe's own tests failed, and 2 when an input is
+# refused; production mode exits 124 when its bound runs out. No line it or the probe writes holds
+# a credential: tokens, proofs and stand-in secrets stay in files under the work directory,
+# readable by their owner alone, and in the probe's memory.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -169,6 +181,19 @@ refuse() {
   exit 2
 }
 
+# probe_tests LOG runs the probe's own unit tests from packages/envoy, which start no broker and
+# open no database, with their output in LOG. When they fail it answers 1 and sets FAILED_TESTS to
+# the names of the tests that failed, or to why it names none.
+probe_tests() {
+  local status=0
+  FAILED_TESTS=""
+  (cd "$ENVOY_DIR" && go test -count=1 ./scripts/testdata/revocation-probe) >"$1" 2>&1 || status=$?
+  [ "$status" -ne 0 ] || return 0
+  FAILED_TESTS="$(sed -n 's/^[[:space:]]*--- FAIL: \([^[:space:]]*\).*/\1/p' "$1" | paste -sd, -)"
+  [ -n "$FAILED_TESTS" ] || FAILED_TESTS="none named: go test exited $status, so the package did not build or its test binary did not finish"
+  return 1
+}
+
 # Production is a client-only path, separate from local database and server setup.
 production() {
   local name work status=0 bound="${REVOCATION_CHECK_RUN_SECONDS:-900}"
@@ -187,6 +212,12 @@ production() {
   work="$(mktemp -d "$TMPDIR/revocation-production.XXXXXX")"
   chmod 700 "$work"
   trap 'rm -rf -- "$work"' EXIT
+  echo "revocation-check: running the probe's own tests..." >&2
+  if ! probe_tests "$work/probe-tests.log"; then
+    cat -- "$work/probe-tests.log" >&2
+    echo "revocation-check: the probe's own tests failed: $FAILED_TESTS" >&2
+    exit 1
+  fi
   (cd "$ENVOY_DIR" && go build -p=1 -o "$work/revocation-probe" ./scripts/testdata/revocation-probe) || exit 1
   timeout --signal=TERM --kill-after=30s "$bound" "$work/revocation-probe" production \
     --dir "$work" --summary "$REVOCATION_CHECK_SUMMARY" || status=$?
@@ -430,7 +461,18 @@ stack_failed() {
   exit 1
 }
 
-# --- The builds: the probe, the holders and a control's broker. ---
+# --- The probe's own tests, then the builds: the probe, the holders and a control's broker. ---
+# The probe's tests run on this checkout as it is, with no control's patch: they hold the probe's
+# own predicates, which a control's run relies on as much as the check does.
+echo "revocation-check: running the probe's own tests..." >&2
+probe_tests_expected="the probe's own unit tests pass: go test -count=1 ./scripts/testdata/revocation-probe, from packages/envoy"
+if probe_tests "$WORK/probe-tests.log"; then
+  row "$MODE.probe-tests" true "$probe_tests_expected" "$(tail -n 1 "$WORK/probe-tests.log")"
+else
+  row "$MODE.probe-tests" false "$probe_tests_expected" "failed: $FAILED_TESTS; their output is in $WORK/probe-tests.log"
+  exit 1
+fi
+
 # control_overlay NAME writes controls/NAME.patch's overlay under SRC/NAME (patch_overlay, as
 # approve-check.sh builds its controls), so the checkout is never written, and answers non-zero
 # when the patch does not apply or names no file, which would leave the control's build unchanged.

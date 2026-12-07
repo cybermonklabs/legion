@@ -833,8 +833,8 @@ func (w *airlockWorld) revokePhased(ctx context.Context, p pod, s phasedSocket) 
 		return r
 	}
 	r.sent = time.Now()
-	if late := r.sent.Sub(r.intended); late < 0 || late > revokeTolerance {
-		r.err = fmt.Errorf("revocation not sent: setup or scheduling missed its intended phase by %s; allowed 0 through %s", late, revokeTolerance)
+	if !(revocation{intended: r.intended, sent: r.sent}).onPhase() {
+		r.err = fmt.Errorf("revocation not sent: setup or scheduling missed its intended phase by %s; allowed 0 through %s", r.sent.Sub(r.intended), revokeTolerance)
 		r.answered = r.sent
 		return r
 	}
@@ -905,8 +905,8 @@ func endOf(err error) socketEnd {
 }
 
 // cut is whether the proxy ended the socket: a read that ended before its deadline with no close
-// frame of any code. A close frame is the upstream's or the proxy's own close, never the cut R11
-// asks for.
+// frame of any code. A close frame is the upstream's or the proxy's own close, never the cut the
+// socket rows require.
 func (e socketEnd) cut() bool {
 	if e.err == nil || e.timedOut || e.closeCode != 0 {
 		return false
@@ -1281,7 +1281,7 @@ func (w *airlockWorld) failedReadRow(ctx context.Context) {
 	detail := w.phase(s, revoked)
 	detail["cancelled_reads"], detail["ended_after_revocation_seconds"] = cancelled, seconds(end.at.Sub(revoked.sent))
 	detail["ended_after_next_read_seconds"] = []float64{seconds(end.at.Sub(nextLatest)), seconds(end.at.Sub(nextEarliest))}
-	ok := revoked.onPhase() && err == nil && cancelled > 0 && errAfter == nil && end.cut() &&
+	ok := err == nil && cancelled > 0 && errAfter == nil && end.cut() &&
 		!end.at.Before(nextEarliest) && !end.at.After(nextLatest.Add(readBudget))
 	words := fmt.Sprintf("%s; the lock: %s", w.phaseWords(s, revoked), errText(err))
 	if hold != nil && err == nil {

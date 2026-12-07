@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -94,10 +94,10 @@ func runProductionProof(ctx context.Context, w *airlockWorld) error {
 		environment = append(environment, setting)
 	}
 	environment = append(environment,
-		"CIPHER_CHECK_API_URL="+w.b.base, "CIPHER_CHECK_PROXY_URL=http://"+w.b.proxy,
-		"CIPHER_CHECK_SESSION_DIR="+dir, "CIPHER_CHECK_SECRET=GITHUB_READ",
-		"CIPHER_MONITORING_PROJECT="+project, "CIPHER_MONITORING_FILTER="+filter,
-		"CIPHER_MONITORING_API_URL="+monitoring.URL, "CIPHER_CHECK_GITHUB_HOST="+githubHost, "CIPHER_CHECK_GITHUB_PATH="+etagPath)
+		inputAPIURL+"="+w.b.base, inputProxyURL+"=http://"+w.b.proxy,
+		inputSessionDir+"="+dir, inputSecret+"=GITHUB_READ",
+		inputProject+"="+project, inputFilter+"="+filter,
+		inputMonitoringURL+"="+monitoring.URL, inputGitHubHost+"="+githubHost, inputGitHubPath+"="+etagPath)
 	script := os.Getenv("REVOCATION_PROBE_SCRIPT")
 	if script == "" {
 		return fmt.Errorf("REVOCATION_PROBE_SCRIPT is required for the production proof")
@@ -118,6 +118,8 @@ func runProductionProof(ctx context.Context, w *airlockWorld) error {
 			"production mode refuses the absent input with exit 2 and its name, without local fallback",
 			fmt.Sprintf("without %s: exit %d; names missing input %t", absent, exit, strings.Contains(string(output), absent)), nil)
 	}
+	// The child's summary is in the work directory, which the script removes after a run that
+	// passed; its rows are copied into this run's summary once it ends.
 	childSummary := filepath.Join(w.o.dir, "production.jsonl")
 	child := exec.CommandContext(ctx, "bash", script, "production")
 	child.Env = append(environment, "REVOCATION_CHECK_SUMMARY="+childSummary)
@@ -130,9 +132,10 @@ func runProductionProof(ctx context.Context, w *airlockWorld) error {
 			exit = e.ExitCode()
 		}
 	}
-	w.rep.check("production-proof.client", err == nil,
-		"the production shell command passes against the isolated compiled broker, with every production input explicit",
-		"production command exited "+strconv.Itoa(exit), nil)
+	carried, errCarried := w.rep.carry(childSummary)
+	w.rep.check("production-proof.client", err == nil && errCarried == nil,
+		"the production shell command passes against the isolated compiled broker, with every production input explicit, and its rows are copied into this summary",
+		fmt.Sprintf("production command exited %d; %d of its rows copied into this summary: %s", exit, carried, errText(errCarried)), nil)
 	mu.Lock()
 	allPaged := !badRead
 	for _, metric := range productionMetrics {
@@ -143,4 +146,31 @@ func runProductionProof(ctx context.Context, w *airlockWorld) error {
 		"all four typed metric queries follow pagination for the initial and later point reads, carry the explicit selector and send no credential to the stand-in",
 		fmt.Sprintf("every metric paged at least twice %t; invalid read %t", allPaged, badRead), nil)
 	return nil
+}
+
+// carry appends each row of the summary at path to this run's summary, as that run wrote it, and
+// answers how many it appended. A line that is no row, as a run cut off while it wrote can leave,
+// is left out, so this summary stays one row a line.
+func (r *report) carry(path string) (int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	var rows bytes.Buffer
+	carried := 0
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var result row
+		if json.Unmarshal(line, &result) != nil || result.Row == "" {
+			continue
+		}
+		rows.Write(line)
+		rows.WriteByte('\n')
+		carried++
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.file.Write(rows.Bytes()); err != nil {
+		return 0, err
+	}
+	return carried, nil
 }

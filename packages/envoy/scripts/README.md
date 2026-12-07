@@ -1946,6 +1946,9 @@ Postgres. The `production` mode is client-only; `production-proof` proves that c
 the isolated airlock stack.
 Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
 pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes.
+In every mode, before it builds the probe, it runs the probe's own unit tests from `packages/envoy`:
+`go test -count=1 ./scripts/testdata/revocation-probe`, which starts no broker and opens no database.
+A failure ends the run with exit 1 and a line that names each failed test.
 
 ```sh
 CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" \
@@ -1973,7 +1976,7 @@ creates anything.
 | `BROKER_TEST_DATABASE_URL` | A dedicated test Postgres server, `postgres://<user>[:<password>]@<host>:<port>/<database>`, whose login may create and drop databases. It is never passed as an argument (`lib/pg-url.sh`). |
 | `REVOCATION_CHECK_SUMMARY` | Where the JSON-lines summary is written: a path that does not exist yet, or an empty file. |
 | `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check (below). |
-| `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock and 3600 for tenfold. |
+| `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold, 900 for production and 1200 for production-proof. |
 | `TMPDIR` | Where the work directory is made. |
 
 It needs `go`, `git`, `jq`, `psql` and `curl` on `PATH`, `tar` in tokens mode, and `patch` for the
@@ -1983,13 +1986,14 @@ It needs `go`, `git`, `jq`, `psql` and `curl` on `PATH`, `tar` in tokens mode, a
 ### Production check and isolated proof
 
 From `packages/envoy`, run `bash scripts/revocation-check.sh production` with these required
-inputs. An absent input is refused with exit 2 and its variable name. None has a private default.
+inputs. An absent input, and a `CIPHER_CHECK_PROXY_URL` that names no port, is refused with exit 2
+and its variable name. None has a private default.
 Production mode starts no server, opens no database, and never selects a local mode as a fallback.
 
 | Variable | Required value |
 | --- | --- |
 | `CIPHER_CHECK_API_URL` | The deployed broker's HTTP or HTTPS origin, without credentials or a query. |
-| `CIPHER_CHECK_PROXY_URL` | Its HTTP CONNECT proxy origin, without credentials. The probe adds only its test grant's password in memory. |
+| `CIPHER_CHECK_PROXY_URL` | Its HTTP CONNECT proxy origin, `http://<host>:<port>` with the port written out, without credentials. The probe dials the proxy at that address, and adds only its test grant's password in memory. |
 | `CIPHER_CHECK_SESSION_DIR` | A dedicated test enrollment's directory containing `key.pem` (PKCS#8 ECDSA PEM) and `enrollment`. Its live-grant list must be empty. Use no live worker's enrollment. |
 | `CIPHER_CHECK_SECRET` | An automatically permitted GitHub-read profile behind the airlock. |
 | `CIPHER_MONITORING_PROJECT` | The actual deployed project's id. |
@@ -2018,8 +2022,9 @@ scope. Each fully paginated query combines the supplied selectors with
 `broker_airlock_carried_grants` and `broker_airlock_value_entries`, or
 `prometheus.googleapis.com/broker_airlock_github_calls_total/counter`. It checks the returned
 metric kind and numeric points, and waits up to six minutes for a point newer than its initial
-reading. A later gauge point is metric evidence only, never the eviction timestamp. Missing
-observations fail. No response body, token, proof, placeholder or proxy password is printed.
+reading. A later gauge point is metric evidence only, never the eviction timestamp. Each
+monitoring row's observation names the base URL its reads went to. Missing observations fail.
+No response body, token, proof, placeholder or proxy password is printed.
 
 Before merge, prove the production command in an isolated build Job:
 
@@ -2033,6 +2038,8 @@ CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" \
 This mode uses the same stand-ins and compiled-broker stack as airlock mode. It gives the
 production child a dedicated empty enrollment and every required input. It runs the shell
 entry point once per missing input, requiring exit 2, then runs the complete production command.
+When that command ends, the proof copies its rows, whose mode is `production`, into the proof's own
+summary, so they are kept after the work directory is removed.
 An explicit `CIPHER_MONITORING_API_URL` points that child at a local Monitoring stand-in which
 reads numeric samples from the isolated broker, returns the typed Cloud Monitoring wire shape,
 and makes every query follow an empty first page. The proof requires all four metrics to be read
@@ -2062,8 +2069,8 @@ Tokens mode also runs two scalar holders, `cmd/cipherd/testdata/released-scalar-
 from this checkout, and one built on the baseline commit's own module, as
 `build-released-scalar-client.sh` builds a release's.
 
-1. The script checks every input, makes a work directory under `TMPDIR`, and builds the probe, the
-   holders and a control's broker.
+1. The script checks every input, makes a work directory under `TMPDIR`, runs the probe's own
+   tests, and builds the probe, the holders and a control's broker.
 2. It creates one database for each broker role: tokens has a candidate and a baseline database,
    airlock one, and tenfold one that its two candidate processes share.
 3. It starts the probe. The probe writes each role's settings (`broker-<role>.env`, `BROKER_` lines
@@ -2097,12 +2104,23 @@ Each row is one JSON object on one line of `REVOCATION_CHECK_SUMMARY`:
 `control` is present only under a control, and `detail` only when the row has numbers to report.
 Each row is also one `PASS <row>: <observed>` or `FAIL <row>: <observed> (expected: <expected>)`
 line on standard output.
-The script writes `<mode>.identity` (the head, the baseline, the control, each role's binary,
-commit, database and clock file, and the Go version), `<mode>.run-bound`, `<mode>.brokers-lived` and
-`<mode>.verdict`. It writes `<mode>.stack` when the stack cannot be set up.
+In tokens, airlock, tenfold and production-proof mode the script writes `<mode>.probe-tests` (the
+last line of the probe's own tests' output, or the tests that failed), `<mode>.identity` (the head,
+the baseline, the control, each role's binary, commit, database and clock file, and the Go
+version), `<mode>.run-bound`, `<mode>.brokers-lived` and `<mode>.verdict`. It writes `<mode>.stack`
+when the stack cannot be set up.
 The probe writes the rows below. It writes `<mode>.setup` when it stops early, and a FAIL for each
 of its rows that it never reached, so a run that was cut off never reads as a pass.
-The script exits 0 when every row passed, 1 when any row failed, and 2 when it refused an input.
+A production-proof summary also holds the rows of the production run it starts, whose mode is
+`production`.
+In production mode the script writes no row. The probe writes every one: `production.grants`,
+`production.warm`, `production.eviction`, `production.unaffected`,
+`production.unknown-placeholder` and a `production.monitoring.<metric>` for each of the four
+metrics; `production.setup` when it stops early, `production.cleanup` when it cannot revoke one of
+its grants at teardown, and a FAIL for each row it never reached. Production mode removes its work
+directory after every run.
+The script exits 0 when every row passed, 1 when any row failed or the probe's own tests failed,
+and 2 when it refused an input. Production mode exits 124 when its bound runs out.
 No line holds a credential. Tokens, proofs and stand-in secrets stay in files under the work
 directory that only their owner can read, and in the probe's memory.
 
@@ -2267,7 +2285,8 @@ by no live answer at the run's end.
 ### Negative controls
 
 `REVOCATION_CHECK_CONTROL` selects one. A control run must exit 1 with the rows named here failing.
-A build, setup or transport failure (`<mode>.stack`, `<mode>.setup`) is not the negative witness.
+A failed probe test, or a build, setup or transport failure (`<mode>.probe-tests`, `<mode>.stack`,
+`<mode>.setup`), is not the negative witness.
 
 | Mode | `REVOCATION_CHECK_CONTROL` | What changes | Rows that must fail |
 | --- | --- | --- | --- |

@@ -26,10 +26,22 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-var productionRequired = []string{
-	"CIPHER_CHECK_API_URL", "CIPHER_CHECK_PROXY_URL", "CIPHER_CHECK_SESSION_DIR", "CIPHER_CHECK_SECRET",
-	"CIPHER_MONITORING_PROJECT", "CIPHER_MONITORING_FILTER",
-}
+// The variables production mode reads, each by its name.
+const (
+	inputAPIURL        = "CIPHER_CHECK_API_URL"
+	inputProxyURL      = "CIPHER_CHECK_PROXY_URL"
+	inputSessionDir    = "CIPHER_CHECK_SESSION_DIR"
+	inputSecret        = "CIPHER_CHECK_SECRET"
+	inputProject       = "CIPHER_MONITORING_PROJECT"
+	inputFilter        = "CIPHER_MONITORING_FILTER"
+	inputMonitoringURL = "CIPHER_MONITORING_API_URL"
+	inputGitHubHost    = "CIPHER_CHECK_GITHUB_HOST"
+	inputGitHubPath    = "CIPHER_CHECK_GITHUB_PATH"
+	inputTarget        = "CIPHER_CHECK_TARGET"
+)
+
+// productionRequired is every input production mode refuses to run without.
+var productionRequired = []string{inputAPIURL, inputProxyURL, inputSessionDir, inputSecret, inputProject, inputFilter}
 
 var productionMetrics = []struct{ name, suffix, kind string }{
 	{carriedCallsMetric, "gauge", "GAUGE"},
@@ -56,21 +68,25 @@ func productionEnvironment() (productionInputs, error) {
 			return productionInputs{}, fmt.Errorf("%s is required", name)
 		}
 	}
-	p := productionInputs{api: os.Getenv(productionRequired[0]), proxy: os.Getenv(productionRequired[1]),
-		session: os.Getenv(productionRequired[2]), secret: os.Getenv(productionRequired[3]),
-		project: os.Getenv(productionRequired[4]), filter: os.Getenv(productionRequired[5]),
-		monitoring: os.Getenv("CIPHER_MONITORING_API_URL"), host: os.Getenv("CIPHER_CHECK_GITHUB_HOST"), path: os.Getenv("CIPHER_CHECK_GITHUB_PATH")}
-	for name, value := range map[string]string{"CIPHER_CHECK_API_URL": p.api, "CIPHER_CHECK_PROXY_URL": p.proxy} {
+	p := productionInputs{api: os.Getenv(inputAPIURL), proxy: os.Getenv(inputProxyURL),
+		session: os.Getenv(inputSessionDir), secret: os.Getenv(inputSecret),
+		project: os.Getenv(inputProject), filter: os.Getenv(inputFilter),
+		monitoring: os.Getenv(inputMonitoringURL), host: os.Getenv(inputGitHubHost), path: os.Getenv(inputGitHubPath)}
+	for name, value := range map[string]string{inputAPIURL: p.api, inputProxyURL: p.proxy} {
 		u, err := url.Parse(value)
 		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") ||
-			(u.Scheme != "http" && u.Scheme != "https") || (name == "CIPHER_CHECK_PROXY_URL" && u.Scheme != "http") {
+			(u.Scheme != "http" && u.Scheme != "https") || (name == inputProxyURL && u.Scheme != "http") {
 			return p, fmt.Errorf("%s must name an HTTP origin with no credentials, query or fragment (the proxy uses http)", name)
+		}
+		// The probe dials the proxy at the address its URL names, so that address carries the port.
+		if name == inputProxyURL && u.Port() == "" {
+			return p, fmt.Errorf("%s must name its port, http://<host>:<port>", name)
 		}
 	}
 	if p.monitoring != "" {
 		u, err := url.Parse(p.monitoring)
 		if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return p, errors.New("CIPHER_MONITORING_API_URL must name an HTTP origin with no credentials, query or fragment")
+			return p, fmt.Errorf("%s must name an HTTP origin with no credentials, query or fragment", inputMonitoringURL)
 		}
 	}
 	if p.host == "" {
@@ -80,7 +96,7 @@ func productionEnvironment() (productionInputs, error) {
 		p.path = "/rate_limit"
 	}
 	if strings.ContainsAny(p.host, "/@?#:") || !strings.HasPrefix(p.path, "/") || strings.ContainsAny(p.path, "?#\r\n") {
-		return p, errors.New("CIPHER_CHECK_GITHUB_HOST must be a host name and CIPHER_CHECK_GITHUB_PATH an absolute path without a query or fragment")
+		return p, fmt.Errorf("%s must be a host name and %s an absolute path without a query or fragment", inputGitHubHost, inputGitHubPath)
 	}
 	return p, nil
 }
@@ -126,10 +142,10 @@ func runProduction(ctx context.Context, rep *report, o options) error {
 	if err != nil {
 		return err
 	}
-	targets := strings.Fields(os.Getenv("CIPHER_CHECK_TARGET"))
+	targets := strings.Fields(os.Getenv(inputTarget))
 	session.locations, err = record.TargetLocations([]string{p.secret}, targets)
 	if err != nil {
-		return fmt.Errorf("CIPHER_CHECK_TARGET: %w", err)
+		return fmt.Errorf("%s: %w", inputTarget, err)
 	}
 	proxyURL, _ := url.Parse(p.proxy)
 	w := &airlockWorld{b: newBroker(brokerRole{URL: p.api, Proxy: proxyURL.Host}), rep: rep}
@@ -210,7 +226,7 @@ func runProduction(ctx context.Context, rep *report, o options) error {
 	for i, metric := range productionMetrics {
 		before, err := monitor.read(ctx, i)
 		if err != nil {
-			rep.add("production.monitoring."+metric.name, false, "the typed metric is readable through every page", errText(err), nil)
+			rep.add("production.monitoring."+metric.name, false, "the typed metric is readable through every page", "read from "+monitor.base+": "+errText(err), nil)
 			continue
 		}
 		var after monitoringRead
@@ -221,9 +237,9 @@ func runProduction(ctx context.Context, rep *report, o options) error {
 		})
 		rep.check("production.monitoring."+metric.name, found && readErr == nil && after.points > 0 && after.newest.After(before.newest),
 			"a fully paginated Cloud Monitoring read contains a later point of the deployed metric; this is metric evidence, not the eviction timestamp",
-			fmt.Sprintf("%s/%s: %d series, %d points, %d pages; newest %s, preceding newest %s: %s", metric.name, metric.suffix,
+			fmt.Sprintf("%s/%s read from %s: %d series, %d points, %d pages; newest %s, preceding newest %s: %s", metric.name, metric.suffix, monitor.base,
 				after.series, after.points, after.pages, after.newest.UTC().Format(time.RFC3339Nano), before.newest.UTC().Format(time.RFC3339Nano), errText(readErr)),
-			map[string]any{"metric_type": "prometheus.googleapis.com/" + metric.name + "/" + metric.suffix, "series": after.series, "points": after.points, "pages": after.pages, "samples": after.samples})
+			map[string]any{"metric_type": "prometheus.googleapis.com/" + metric.name + "/" + metric.suffix, "base": monitor.base, "series": after.series, "points": after.points, "pages": after.pages, "samples": after.samples})
 	}
 	return nil
 }

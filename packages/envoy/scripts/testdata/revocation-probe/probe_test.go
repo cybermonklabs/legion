@@ -78,9 +78,12 @@ func TestSocketCloseFramesAreNotCuts(t *testing.T) {
 	}
 }
 
+// TestSocketWatchRecordsEarlyEnd holds the watch to reading the socket from the moment it is made:
+// the server's close lands, the revocation's send is taken after it, and only then is the watch
+// awaited. A reader that reads the socket only inside await sees the end after that send.
 func TestSocketWatchRecordsEarlyEnd(t *testing.T) {
 	t.Parallel()
-	cut := make(chan struct{})
+	cut, closed := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
@@ -88,6 +91,7 @@ func TestSocketWatchRecordsEarlyEnd(t *testing.T) {
 		}
 		<-cut
 		conn.Close()
+		close(closed)
 	}))
 	defer server.Close()
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
@@ -97,10 +101,14 @@ func TestSocketWatchRecordsEarlyEnd(t *testing.T) {
 	defer conn.Close()
 	watch := watchSocket(conn)
 	close(cut)
-	end := watch.await(time.Now().Add(time.Second))
+	<-closed
+	// The watch's read returns a moment after the close lands, and the watch records the end then;
+	// a watch that reads only inside await records nothing here, and the wait runs out.
+	until(context.Background(), 5*time.Second, time.Millisecond, func() bool { return len(watch.ended) > 0 })
 	sent := time.Now()
+	end := watch.await(sent.Add(time.Second))
 	if !end.cut() || !end.at.Before(sent) {
-		t.Fatalf("early end not observed before send: %s", end)
+		t.Fatalf("early end not observed before send: %s, read %s after the send", end, end.at.Sub(sent))
 	}
 	if endedOnTime(revocation{sent: sent, intended: sent}, end) {
 		t.Fatal("early end passed the row")
@@ -109,11 +117,17 @@ func TestSocketWatchRecordsEarlyEnd(t *testing.T) {
 
 func TestBaselineRefusalRequiresActiveAnswerWithoutValidity(t *testing.T) {
 	t.Parallel()
-	for _, row := range []directAnswer{
-		{status: 401}, {status: 429}, {status: 503}, {}, {status: 200}, {status: 200, active: true, validFor: true},
+	for _, row := range []struct {
+		direct  directAnswer
+		outcome string
+	}{
+		{directAnswer{status: 401}, "broker_unreachable"}, {directAnswer{status: 429}, "broker_unreachable"},
+		{directAnswer{status: 503}, "broker_unreachable"}, {directAnswer{}, "broker_unreachable"},
+		{directAnswer{status: 200}, "broker_unreachable"}, {directAnswer{status: 200, active: true, validFor: true}, "broker_unreachable"},
+		{directAnswer{status: 200, active: true}, "verified"},
 	} {
-		if baselineRefused(row, "broker_unreachable") {
-			t.Errorf("baseline answer %+v accepted as missing-validity witness", row)
+		if baselineRefused(row.direct, row.outcome) {
+			t.Errorf("baseline answer %+v with holder outcome %q accepted as missing-validity witness", row.direct, row.outcome)
 		}
 	}
 	if !baselineRefused(directAnswer{status: 200, active: true}, "broker_unreachable") {
@@ -123,9 +137,6 @@ func TestBaselineRefusalRequiresActiveAnswerWithoutValidity(t *testing.T) {
 
 func TestBucketControlsRequireSuccessStatuses(t *testing.T) {
 	t.Parallel()
-	if introspectionBurst != 22400 {
-		t.Fatalf("burst %d, want literal 22400", introspectionBurst)
-	}
 	for _, statuses := range [][3]int{{401, 200, 302}, {200, 403, 302}, {200, 404, 302}, {200, 200, 404}, {200, 200, 429}} {
 		if approvalControlsAnswered(statuses[0], statuses[1], statuses[2]) {
 			t.Errorf("failed control statuses %v accepted", statuses)
@@ -165,6 +176,9 @@ func TestApprovalRedirectErrorsContainNoCredentials(t *testing.T) {
 			if err == nil {
 				t.Fatal("transport failure did not return an error")
 			}
+			if want := "the sign-in's " + failAt; !strings.HasPrefix(err.Error(), want) {
+				t.Fatalf("the error does not start with %q, so another request failed: %v", want, err)
+			}
 			path := filepath.Join(t.TempDir(), "rows.jsonl")
 			rep, errOpen := newReport("airlock", "", path)
 			if errOpen != nil {
@@ -188,25 +202,42 @@ func TestApprovalRedirectErrorsContainNoCredentials(t *testing.T) {
 
 func TestProductionMonitoringFollowsEveryPage(t *testing.T) {
 	t.Parallel()
-	for i, metric := range productionMetrics {
-		t.Run(metric.name, func(t *testing.T) {
+	wants := []struct{ metricType, kind string }{
+		{"prometheus.googleapis.com/broker_airlock_carried_calls/gauge", "GAUGE"},
+		{"prometheus.googleapis.com/broker_airlock_carried_grants/gauge", "GAUGE"},
+		{"prometheus.googleapis.com/broker_airlock_value_entries/gauge", "GAUGE"},
+		{"prometheus.googleapis.com/broker_airlock_github_calls_total/counter", "CUMULATIVE"},
+	}
+	if len(productionMetrics) != len(wants) {
+		t.Fatalf("production mode reads %d metrics, want the %d named here", len(productionMetrics), len(wants))
+	}
+	const filter = `resource.type="prometheus_target"`
+	for i, want := range wants {
+		t.Run(strings.Split(want.metricType, "/")[1], func(t *testing.T) {
 			pages := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				pages++
 				if r.Header.Get("Authorization") != "" {
 					t.Error("stand-in received a credential")
 				}
-				if want := fmt.Sprintf("metric.type=%q AND (resource.type=\"prometheus_target\")", "prometheus.googleapis.com/"+metric.name+"/"+metric.suffix); r.URL.Query().Get("filter") != want {
-					t.Error("incorrect typed metric filter")
+				if r.URL.Path != "/v3/projects/test/timeSeries" {
+					t.Errorf("read %s, want the project's timeSeries", r.URL.Path)
+				}
+				if got := r.URL.Query().Get("filter"); got != `metric.type="`+want.metricType+`" AND (`+filter+`)` {
+					t.Errorf("filter %q, want the typed metric %s", got, want.metricType)
 				}
 				if r.URL.Query().Get("pageToken") == "" {
 					fmt.Fprint(w, `{"nextPageToken":"second"}`)
 					return
 				}
-				fmt.Fprintf(w, `{"timeSeries":[{"metric":{"type":%q},"metricKind":%q,"points":[{"interval":{"endTime":"2026-12-01T12:00:00Z"},"value":{"int64Value":"7"}}]}]}`, "prometheus.googleapis.com/"+metric.name+"/"+metric.suffix, metric.kind)
+				fmt.Fprintf(w, `{"timeSeries":[{"metric":{"type":%q},"metricKind":%q,"points":[{"interval":{"endTime":"2026-12-01T12:00:00Z"},"value":{"int64Value":"7"}}]}]}`, want.metricType, want.kind)
 			}))
 			defer server.Close()
-			m := &productionMonitoring{base: server.URL, project: "test", filter: `resource.type="prometheus_target"`, client: server.Client()}
+			m, err := newProductionMonitoring(context.Background(), productionInputs{monitoring: server.URL, project: "test", filter: filter})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.client.CloseIdleConnections()
 			got, err := m.read(context.Background(), i)
 			if err != nil || got.points != 1 || pages != 2 || got.pages != 2 {
 				t.Fatalf("read %+v after %d pages: %v", got, pages, err)
@@ -227,6 +258,46 @@ func TestProductionRequiresEveryInput(t *testing.T) {
 				t.Fatalf("missing %s: %v", absent, err)
 			}
 		})
+	}
+}
+
+// TestProductionRequiresTheProxysPort refuses, at the input check and with exit 2, a
+// CIPHER_CHECK_PROXY_URL that names no port: the probe dials the proxy at the address the URL
+// names, as written.
+func TestProductionRequiresTheProxysPort(t *testing.T) {
+	for _, row := range []struct {
+		proxy   string
+		refused bool
+	}{
+		{"http://proxy.example", true}, {"http://proxy.example:", true}, {"http://proxy.example/", true},
+		{"http://proxy.example:3128", false}, {"http://127.0.0.1:8080/", false}, {"http://[::1]:8080", false},
+	} {
+		for name, value := range map[string]string{
+			"CIPHER_CHECK_API_URL": "https://broker.example", "CIPHER_CHECK_PROXY_URL": row.proxy,
+			"CIPHER_CHECK_SESSION_DIR": t.TempDir(), "CIPHER_CHECK_SECRET": "GITHUB_READ",
+			"CIPHER_MONITORING_PROJECT": "test", "CIPHER_MONITORING_FILTER": `resource.type="prometheus_target"`,
+			"CIPHER_MONITORING_API_URL": "", "CIPHER_CHECK_GITHUB_HOST": "", "CIPHER_CHECK_GITHUB_PATH": "",
+		} {
+			t.Setenv(name, value)
+		}
+		p, err := productionEnvironment()
+		if !row.refused {
+			if err != nil || p.proxy != row.proxy {
+				t.Errorf("proxy %s refused: %v", row.proxy, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "CIPHER_CHECK_PROXY_URL") {
+			t.Errorf("proxy %s with no port accepted at the input check: %v", row.proxy, err)
+			continue
+		}
+		summary := filepath.Join(t.TempDir(), "production.jsonl")
+		if exit := run([]string{"production", "--dir", t.TempDir(), "--summary", summary}); exit != 2 {
+			t.Errorf("proxy %s with no port: exit %d, want 2", row.proxy, exit)
+		}
+		if _, err := os.Stat(summary); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("proxy %s with no port: the refusal wrote a summary (%v)", row.proxy, err)
+		}
 	}
 }
 

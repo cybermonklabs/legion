@@ -1331,7 +1331,7 @@ func (w *tokensWorld) cacheExpiryRow(ctx context.Context) {
 
 // --- Introspection's own bucket ------------------------------------------------------------------
 
-// introspectionBurst is spec R2's burst of the introspection bucket of one source address, 22,400
+// introspectionBurst is the burst of the introspection bucket of one source address, 22,400
 // requests. It is written here, not read from the code under test (api.DefaultIntrospectionLimit),
 // so a broker whose limit changed fails tokens.bucket.drained.
 const introspectionBurst = 22400
@@ -1473,7 +1473,7 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 	drainSent, drainFirst429, drainFailures := sent, first429, failures
 	mu.Unlock()
 	w.rep.check("tokens.bucket.drained", drainFirst429 >= floor,
-		fmt.Sprintf("introspections from one source address run their own bucket dry (429) only past spec R2's burst of %d: the first 429 answers request %d or later (the burst less the %d concurrent senders)", introspectionBurst, floor, drainWorkers),
+		fmt.Sprintf("introspections from one source address run their own bucket dry (429) only past the literal burst of %d: the first 429 answers request %d or later (the burst less the %d concurrent senders)", introspectionBurst, floor, drainWorkers),
 		fmt.Sprintf("%d introspections from %s in %.1f s, until the controls had been answered; the first 429 answered request %d, %.1f s in; %d failed to send", drainSent, drainAddress, time.Since(started).Seconds(), drainFirst429, drained.Seconds(), drainFailures),
 		map[string]any{"sent": drainSent, "first_429": drainFirst429, "burst": introspectionBurst, "floor": floor})
 
