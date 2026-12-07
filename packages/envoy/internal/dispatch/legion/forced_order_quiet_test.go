@@ -23,12 +23,8 @@ import (
 
 // TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted: the rig is not quiet while
 // the stream holds a message of the rig's that it acknowledged and has not signalled the intake's
-// durable of (signalHeld). Seed 29 of the read rule
-// (TestAnySequenceOfInputsAppliesNoOtherStoreCatchesUpHoldsNoMessageLongAndReadsOnceAMinute)
-// failed in CI at its first message, the stream's first delivery: settle found the rig quiet, and
-// checkIdleCursor then found that message delivered, not acknowledged and in the intake's hands.
-// Seed 7 failed the same way at its first delivery, after refused reads, a write of the setting and
-// a redeploy's boot. In that window every count quiet read but rigState.received says quiet.
+// durable of (signalHeld). In that window every count quiet reads but rigState.received says
+// quiet.
 //
 // With the signal held it checks that quiet answers false, once, and then lets the step settle
 // (signalHeld's finish). With rigState.received taken out of rigState.idle, quiet answers true
@@ -46,11 +42,8 @@ func TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted(t *testin
 
 // TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted: judgedOrWaiting
 // does not answer that every message is judged or waiting while the stream holds a message of the
-// rig's that it acknowledged and has not signalled the intake's durable of (signalHeld).
-// TestEventsPastTheCapDuringAnOwedGapReadAreAppliedOnceTheProjectGoesQuiet failed in CI at
-// hold_takeover_test.go:1504: its wait for nothing pending passed while the messages past the cap
-// were stored and not yet counted by the durable, judgedOrWaiting then answered with the 16
-// messages on INFRA's runner alone, and the first message past the cap had not gone back yet.
+// rig's that it acknowledged and has not signalled the intake's durable of (signalHeld). In that
+// window nothing is pending, nothing waits for an ack and nothing waits on the runner.
 //
 // With the signal held it checks that judgedOrWaiting answers false, once, and then lets the step
 // settle (signalHeld's finish). With its delivered stream sequence's condition taken out,
