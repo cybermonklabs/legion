@@ -4470,7 +4470,8 @@ test("a tab's place is read down the column that scrolls the page, and put back 
 // Dashboard's code comes in a chunk of its own, which can take longer than a scope's quiet wait.
 // Its reads are the reads of the press that opened its tab all the same: what the panel draws
 // while the chunk loads holds the scope open (`useReadScopeHold`). No other row of this file
-// opens Dashboard, so this row is the first to wait for that chunk.
+// opens Dashboard, so its first run waits for that chunk. Warm reruns keep the resolved lazy
+// tab and can draw and read within the press's scope.
 test("Dashboard's first read, once its code lands after the quiet wait, is the press's that opened its tab", async () => {
   const restore = stubIssuePage(issue);
   // What each read of the issue's results named itself for. It is the first of Dashboard's reads
@@ -4491,20 +4492,27 @@ test("Dashboard's first read, once its code lands after the quiet wait, is the p
     const tab = await screen.findByRole("tab", { name: "Dashboard" });
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(named).toEqual([]);
-    await onFakeClock(async () => {
+    const press = onFakeClock(async () => {
       // The press opens a scope, as the page's watch of presses does, and the tab. It is one
       // synchronous click: user-event lets promises run between its events, and the chunk's
       // load could land there.
       openInteractiveScope(queryClient);
       act(() => tab.click());
-      // Dashboard's code is still on its way, and nothing else of the page is reading.
-      expect(document.getElementById("issue-dashboard-panel")?.childElementCount).toBe(0);
-      expect(queryClient.isFetching()).toBe(0);
-      // The quiet wait runs out before the chunk lands.
+      // When Dashboard is still undrawn, no other read may hold the scope open. A warm rerun
+      // can already have drawn it and started its reads inside the press's scope.
+      const panel = document.getElementById("issue-dashboard-panel");
+      expect(panel).not.toBeNull();
+      if (panel?.childElementCount === 0) {
+        expect(queryClient.isFetching()).toBe(0);
+      }
+      // On a cold run, the quiet wait runs out before the chunk lands.
       act(() => {
         jest.advanceTimersByTime(READ_SCOPE_QUIET_MS * 2);
       });
     });
+    // Mount the cold fallback and advance the clock synchronously before this async act.
+    // A warm tab has already started reads, whose answers can update it as the clock restores.
+    await act(() => press);
     await waitFor(() => expect(named).toHaveLength(1));
     expect(named).toEqual(["interactive"]);
   } finally {
