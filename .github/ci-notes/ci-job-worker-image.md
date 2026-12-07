@@ -1,6 +1,6 @@
 # Notes for the worker-image job
 
-ci.yaml has no worker-image job: the targets it ran, the image target `//packages/daemon:worker_image` and the job's step files `//.github/ci/jobs:worker-image_steps`, are the pattern set `worker-image/worker-image` of `.github/ci/configurations.json#x86-64-worker-image`, which a `shard` job of `.github/workflows/ci.yaml` runs where the run's plan requests it.
+ci.yaml has no worker-image job: the targets it ran, the image target `//packages/daemon:worker_image` and the job's step files `//.github/ci/jobs:worker-image_steps`, are the pattern set of `.github/ci/configurations.json` from worker-image, which a `shard` job of `.github/workflows/ci.yaml` runs where the run's plan requests it.
 This file holds the derivations and the history of those targets, of steps of `.github/workflows/worker-image.yaml`, and of the `.github/workflows/e2e.yaml#head-worker-image` job, which dispatches that workflow.
 Each `# why:` line that points into this file names the section below that holds the derivation or the record its job, step or line rests on.
 worker-image.yaml keeps the derivations of its other jobs and steps in its own comments.

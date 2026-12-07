@@ -827,8 +827,8 @@ jobs:
   # plan has no target, so shard, browser, lint and browser-report skip on such a dispatch.
   # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
   formal-models-deep:
-    needs: changes
     if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && inputs.formal-models-deep }}
+    needs: changes
     permissions:
       contents: read
       actions: read # the ci-ok-report step reads this run's jobs

@@ -133,7 +133,7 @@ Each value is the same string in every run of an architecture, so a variable tha
 
 ## The router: every check a pull request or the merge queue runs
 
-The router starts the jobs of `ci.yaml` subject to the plan's membership policy, and no target is selected by what the change touched; each job's note, `.github/ci-notes/ci-job-<job>.md`, gives its jobs started, its runner and what it does.
+The router starts each job of `ci.yaml` but formal-models-deep, which a formal-models-deep dispatch alone starts (#a-dispatch-can-run-the-formal-models-at-deep-depth), subject to the plan's membership policy, and no target is selected by what the change touched; each job's note, `.github/ci-notes/ci-job-<job>.md`, gives its jobs started, its runner and what it does.
 
 So a pull request's run starts at most 21 jobs and a merge group's at most 22, within the 24 of R11 of dispatch://INFRA-7803/spec.
 
@@ -323,8 +323,8 @@ Dispatch `ci.yaml` with `formal-models-deep=true`, on main or on any other branc
 is read only with `formal-models-deep`.
 Such a run runs the formal models alone, at the depth deep.
 `bazel-shards plan` reads the input off the event's payload (`--event-path`) and plans no target
-(`tools/bazelci/cmd/bazel-shards/policy.go#readDispatchPolicy`), so the plan's jobs, shard,
-browser, lint and browser-report, whose `if:` holds `!inputs.formal-models-deep`, skip.
+(`tools/bazelci/cmd/bazel-shards/policy.go#readDispatchPolicy`), so the plan's jobs,
+whose `if:` holds `!inputs.formal-models-deep`, skip.
 The jobs that run on every run still run: changes, priority-conflicts, pr-title and ci-ok.
 The job `formal-models-deep`, whose `if:` holds `inputs.formal-models-deep`, runs on such a
 dispatch alone, and every other run skips it: it calls .github/workflows/ci-job-formal-models.yaml
@@ -332,8 +332,8 @@ with the named models (ci-job-formal-models-deep.md#what-formal-models-runs).
 It runs no Bazel, so it reads and writes no Bazel cache entry. Its legs restore the fuzz corpus,
 and on main save it (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
 ci-ok judges it: ci-ok-classes.jq reads the input off each job's `if:`
-(#ci-oks-classes-are-read-off-each-jobs-if), and on such a dispatch ci-ok holds changes,
-priority-conflicts and formal-models-deep to success and the plan's jobs to a skip; on every other
+(#ci-oks-classes-are-read-off-each-jobs-if), and on such a dispatch ci-ok holds the jobs of the list
+`deep_run` to success and the plan's jobs to a skip; on every other
 run it holds the plan's jobs to success and formal-models-deep to a skip.
 Such a run reports `ci-ok (dispatch)` on every branch, main included, and sets no other `ci-ok`
 check (#why-a-dispatched-run-off-main-reports-under-names-of-its-own).

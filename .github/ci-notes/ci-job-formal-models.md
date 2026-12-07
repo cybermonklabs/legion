@@ -19,7 +19,9 @@ formal-models job that ran on main:
   `//tests/models:fixture_sim_test`, the fixture's simulation as a pod runs it
   (`models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`), with
   `//.github/ci/jobs:formal-models_steps`, the step files of the deep job;
+
 - `formal-models/fixture`: `//tests/models:fixture_ci_test`, the fixture's leg at the depth ci;
+
 - `formal-models/airlock`: `//tests/models:airlock_ci_test`, the airlock's leg at the depth ci.
 Each runs the models command from the checkout through tests/models/models.sh, and its data is
 what the command reads, which the comment above the targets in tests/models/BUILD.bazel lists:

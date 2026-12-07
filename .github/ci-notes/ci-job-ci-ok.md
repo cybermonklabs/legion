@@ -18,7 +18,7 @@ Jobs started: 1
 Runner: arm64
 What it does: the verdict (#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router)
 
-`ci-ok` fails when a job it holds to success did not succeed: `changes` and every job of `ci.yaml` but the ones outside its accounting (.github/ci-notes/ci.md#the-jobs-that-run-on-every-change).
+`ci-ok` fails when a job it holds to success did not succeed: the jobs of the list `always_run`, or of `deep_run` on a formal-models-deep dispatch (.github/ci-notes/ci.md#the-jobs-that-run-on-every-change).
 
 ## The daily run: every job a merge group can run, at main's tip
 
