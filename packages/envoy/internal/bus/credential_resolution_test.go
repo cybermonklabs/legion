@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -56,7 +57,7 @@ func TestCredentialResolution(t *testing.T) {
 			option, err := credential(func(name string) (string, bool) {
 				value, set := row.env[name]
 				return value, set
-			})
+			}, clock.Real())
 			if len(row.refuses) > 0 {
 				require.Error(t, err)
 				for _, name := range row.refuses {

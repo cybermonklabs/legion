@@ -12,8 +12,11 @@ import (
 // takes a context per call only (nats.Context; one given to JetStream() itself is not read by
 // these calls), so each call here adds it. A reconnect hook gives it the run's context
 // (whileConnected), so a request sent on a connection that then drops ends with the connection
-// rather than at its MaxWait. A caller must not pass nats.MaxWait to these methods: nats.go refuses
-// a context and a wait together. Every other method is js's own and is not bounded by ctx.
+// rather than at its MaxWait. A call that already carries a context of its own keeps it: such a
+// call is a write the ensure sends again after a send with no answer (resentWriteWait), whose
+// context derives from ctx and so ends with it too. A caller must not pass nats.MaxWait to these
+// methods: nats.go refuses a context and a wait together. Every other method is js's own and is
+// not bounded by ctx.
 func requestsUnder(ctx context.Context, js nats.JetStreamContext) nats.JetStreamContext {
 	return contextRequests{JetStreamContext: js, ctx: ctx}
 }
@@ -24,7 +27,12 @@ type contextRequests struct {
 }
 
 func (r contextRequests) with(opts []nats.JSOpt) []nats.JSOpt {
-	return append(slices.Clone(opts), nats.Context(r.ctx))
+	for _, opt := range opts {
+		if _, ok := opt.(nats.ContextOpt); ok {
+			return opts
+		}
+	}
+	return slices.Concat(opts, []nats.JSOpt{nats.Context(r.ctx)})
 }
 
 func (r contextRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

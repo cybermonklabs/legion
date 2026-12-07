@@ -454,26 +454,27 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // of each step of the keeper's passes (hangGuard), whose reads keep their limits on the wall clock;
 // the RequestTimeout deadlines of the bucket calls made on the client's connection (a handle's
 // open, ReadStreamState, GetFromLeader, and the read of a bucket's largest value behind an
-// ErrTooLarge); the bound of a publish that names no deadline (PublishReportingDuplicate, Publish),
-// through clock.WithShownTimeout, so nats.go still sees a deadline; the bound of a core publish
+// ErrTooLarge); the wait of each send of a write the bus sends again (resentWriteWait); the bound
+// of a publish that names no deadline (PublishReportingDuplicate, Publish), through
+// clock.WithShownTimeout, so nats.go still sees a deadline; the bound of a core publish
 // (PublishCoreContext) and the window of a forward (StartRequestStoredTo), each armed by windowOn;
 // the forward's Wait for the stream's acknowledgement, which ends at the window's deadline on c
 // (PendingForward.Wait); the back-off between two attempts of a recovery (recoverUntilHealthy);
 // the re-read of a connection a send waits for (reconnectRecheck); Drain's deadline and its
 // deliveries' share of it; the period of the client's reads of the deployed stream's subjects
 // (followDeployedSubjects: streamSubjectsRefresh, or WithStreamSubjectsRefresh's); the period of
-// each connection's life check (lifeCheckEvery); and, with WithConnectInBackground, the second
-// between two reads of the first connection's refusals of the credential
-// (reportRefusalsUntilConnected), in the constructor's client and in Dial. The wait between a
-// connect's tries runs on WithDialClock's clock, so a test that holds this one still keeps no
-// connect from trying again; a stored publish (publishStoredEnvelope, publishStoredRaw) keeps its
-// bound on WithPublishAcknowledgementClock's clock, the credential wait's own waits stay on
-// WithStartClock's, the keeper's period on WithKeepClock's and a publish window's on
-// WithWindowClock's. nil keeps clock.Real. A test hands it a clocktest.Fake, which reports each
-// wait the client arms (Armed, AwaitArmedAt), and moves the fake past a wait once the code has
-// armed it, rather than wait it out. It is exported for the tests of the programs that connect
-// through this package, as WithKeepInterval is: no deployment sets it, and no caller outside a
-// test may.
+// each connection's life check (lifeCheckEvery); renewal of a service credential's token by its
+// keeper (natscred.WithClock); and, with WithConnectInBackground, the second between two reads of
+// the first connection's refusals of the credential (reportRefusalsUntilConnected), in the
+// constructor's client and in Dial. The wait between a connect's tries runs on WithDialClock's
+// clock, so a test that holds this one still keeps no connect from trying again; a stored publish
+// (publishStoredEnvelope, publishStoredRaw) keeps its bound on WithPublishAcknowledgementClock's
+// clock, the credential wait's own waits stay on WithStartClock's, the stream keeper's period on
+// WithKeepClock's and a publish window's on WithWindowClock's. nil keeps clock.Real. A test hands
+// it a clocktest.Fake, which reports each wait the client arms (Armed, AwaitArmedAt), and moves the
+// fake past a wait once the code has armed it, rather than wait it out. It is exported for the
+// tests of the programs that connect through this package, as WithKeepInterval is: no deployment
+// sets it, and no caller outside a test may.
 func WithClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.clock = c }
 }
@@ -966,7 +967,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err := refuseRemoteNATS(urls, environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(environment)
+	credential, err := credential(environment, opts.clock)
 	if err != nil {
 		return nil, err
 	}
@@ -1054,7 +1055,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(opts.environment)
+	credential, err := credential(opts.environment, opts.clock)
 	if err != nil {
 		return nil, err
 	}

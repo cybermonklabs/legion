@@ -24,9 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// createdBucketSendWait is the JetStream wait of the row below: the known-session bucket's, the
-// shortest a production caller opens a bucket with (internal/session/known.go,
-// knownBucketOpenWait).
+// createdBucketSendWait is the wait of each send of the create step in the row below.
+// openKnownBucket passes the same wait for the known-session bucket
+// (internal/session/known.go, knownBucketOpenWait).
 const createdBucketSendWait = 2 * time.Second
 
 // A start creates a three-copy bucket however long the bucket's first leader election takes. The
@@ -46,7 +46,7 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket = "envoy_create_test"
-	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
+	if _, err := EnsureKeyValue(WithResentWriteWait(t.Context(), createdBucketSendWait), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
 	// The put needs an answer, so it does not go through the start's 2 s context, whose wait is for

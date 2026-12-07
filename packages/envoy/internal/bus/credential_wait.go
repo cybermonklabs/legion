@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // The waits of a start that waits out a refusal of its credential (WithCredentialWait): a second
@@ -148,7 +150,7 @@ func withLastRefusal(err, refusal error) error {
 // or a token: nats.Nkey keeps the public key in the options it sets, which is all this reads of
 // the seed's option.
 func CredentialName(environment func(string) (string, bool)) string {
-	option, err := credential(environment)
+	option, err := credential(environment, clock.Real())
 	switch {
 	case err != nil:
 		return "an unusable credential (" + err.Error() + ")"

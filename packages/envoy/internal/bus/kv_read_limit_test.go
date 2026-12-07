@@ -20,9 +20,15 @@ import (
 
 // countedReads is ctx with the first read limit at the caller's whole wait (firstReadLimitKey),
 // for a row that counts a start's requests: a read a loaded machine answers past firstReadLimit is
-// then waited for rather than abandoned and read again, so the count is the requests' own.
+// then waited for rather than abandoned and read again, so the count is the requests' own. The
+// caller's whole wait is the time left to ctx's deadline, the test's give-up for testwait.Context,
+// and RequestTimeout for a ctx with no deadline.
 func countedReads(ctx context.Context) context.Context {
-	return context.WithValue(ctx, firstReadLimitKey{}, RequestTimeout)
+	wait := RequestTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = time.Until(deadline)
+	}
+	return context.WithValue(ctx, firstReadLimitKey{}, wait)
 }
 
 // clockedJetStream is a connection to url, a client's whose own timers run on fake (WithClock),
