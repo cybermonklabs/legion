@@ -33,19 +33,19 @@ import {
 } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
+import { inboxThreadsQuery } from "../../api/queries";
 import type {
   Agent,
   AskRead,
   Comment,
-  InboxRow,
   IssueCollaborators,
   IssueReferenceSummary,
   ItemBlock,
   ItemBlocks,
   Message,
+  MyRepliesResponse,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
-import { inboxQuery } from "../inbox/inbox-query";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
@@ -5593,17 +5593,25 @@ test("an already-landed Inbox Send releases its read hold at the write deadline"
   const user = userOnFakeClock();
   const landing = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValue(landing.promise);
-  const read = Promise.withResolvers<InboxRow[]>();
+  const read = Promise.withResolvers<MyRepliesResponse>();
   const mutationKey = threadSendKey("comment-thread");
   const { queryClient, rerender, view } = renderComposer({ mutationKey });
   const reason = `The Inbox has not refreshed. ${requestTimeoutMessage(REQUEST_DEADLINE_MS)}.`;
-  const asks = new QueryObserver(queryClient, {
-    queryKey: inboxQuery().queryKey,
-    initialData: [],
+  // A composer's Send on a thread is held through the Inbox's threads read (`readInboxAfterSend`).
+  const noThreads: MyRepliesResponse = {
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [],
+    total: 0,
+  };
+  const threads = new QueryObserver(queryClient, {
+    queryKey: inboxThreadsQuery().queryKey,
+    initialData: noThreads,
     queryFn: () => read.promise,
     staleTime: Infinity,
   });
-  const stop = asks.subscribe(() => {});
+  const stop = threads.subscribe(() => {});
 
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
@@ -5640,7 +5648,7 @@ test("an already-landed Inbox Send releases its read hold at the write deadline"
     await user.paste("A second message");
     expect(heldNotDisabled(send, "Send")).toBe(false);
     expect(screen.queryByText("Your message is sent.")).not.toBeInTheDocument();
-    await act(async () => read.resolve([]));
+    await act(async () => read.resolve(noThreads));
     await tick(20);
     expect(screen.queryByText(reason)).not.toBeInTheDocument();
     expect(field).toHaveValue("A second message");

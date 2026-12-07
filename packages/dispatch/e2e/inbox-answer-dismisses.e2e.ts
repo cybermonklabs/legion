@@ -2,7 +2,7 @@
  *  Dispatch dismisses stored threads on the reader's own writes and lists them again, unread,
  *  after someone else replies. The page re-reads those writes and moves focus after its held
  *  Send completes. */
-import type { InboxRow, MyRepliesResponse } from "../web/src/api/types";
+import type { MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -196,7 +196,8 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(3);
 
     // The answer, in the reading pane. Once the page has read its Inbox again after the answer
-    // landed, no row of that ask stays, neither the ask's nor its thread's: at the parent of R1's
+    // landed - its threads read, and the frame of the Inbox's view that takes the answered ask
+    // out - no row of that ask stays, neither the ask's nor its thread's: at the parent of R1's
     // commit the thread's row is drawn there then, read. The thread stands in the Dismissed view.
     await selectRow(page, ask);
     const pane = inboxPane(page);
@@ -209,6 +210,7 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
     const refreshed = inboxReadAfter(page, answered);
     await pane.getByRole("button", { exact: true, name: "Answer" }).click();
     await refreshed;
+    await expect(row(page, ask)).toHaveCount(0);
     await frameAndTask(page);
     const standing = await inboxList(page)
       .locator(`[data-inbox-row="${ask}"], [data-inbox-row="${replyRowId(ask)}"]`)
@@ -411,20 +413,11 @@ test("the focus after an own Send goes to the column's own stop", async ({ brows
     const send = pane.getByRole("button", { name: /^Answer(ing…)?$/ });
     await tabWalk(page, 40)(send, "Tab reaches the answer's Send");
     const scrollBefore = await scrollPositions(page);
-    const withoutAsk = page.waitForResponse(async (response) => {
-      if (
-        response.request().method() !== "GET" ||
-        new URL(response.url()).pathname !== "/api/v1/inbox" ||
-        !response.ok()
-      ) {
-        return false;
-      }
-      return !((await response.json()) as InboxRow[]).some((row) => row.id === first);
-    });
     await page.keyboard.press("Enter");
     await expectHeldWithTheFocus(page, send, "the answer's Send");
     expect(await answer.committed).toBe(true);
-    await withoutAsk;
+    // The frame of the Inbox's view that Dispatch sends for the committed answer takes the ask's
+    // row out of the list while the answer's response is still held.
     await expect(row(page, first)).toHaveCount(0);
     await expectHeldWithTheFocus(page, send, "the answer's Send after the live read");
     // The answer's response is held for these two seconds: Send must stay held, with the focus on

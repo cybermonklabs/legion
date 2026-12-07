@@ -192,7 +192,10 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
     await user.click(await within(view).findByRole("radio", { name: "Ship" }));
     await user.click(within(view).getByRole("button", { name: "Answer" }));
 
-    // As the column does: the answered row leaves and the next one is read in its place.
+    // As the column does: the answered row leaves, with the view's frame for the answer, and the
+    // next one is read in its place.
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await mocks.views.inbox.send();
     await waitFor(() => expect(address()).toBe("/?item=ask-b"));
     expect(rowIds()).toEqual(["ask-b"]);
     const next = screen.getByTestId("inbox-reading-view");
@@ -202,6 +205,8 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
     await user.click(within(next).getByRole("button", { name: "Answer" }));
 
     // With nothing left to read, the list, which says so.
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    await mocks.views.inbox.send();
     await waitFor(() => expect(address()).toBe("/"));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(await screen.findByText("Nothing needs you")).toBeTruthy();

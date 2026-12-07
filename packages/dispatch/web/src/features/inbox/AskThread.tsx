@@ -48,7 +48,7 @@ import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
-import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
+import { INBOX_NOT_REFRESHED, noteInboxSendPress, readInboxAfterSend } from "./inbox-read-back";
 import {
   AskReplyWritesContext,
   type OutstandingAnswerWrite,
@@ -347,8 +347,10 @@ export function AskReplyComposer({
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
   // host draws this composer for by then. A reply leaves the ask's row in the Inbox's read: an
-  // Inbox Send's landing reads the Inbox again (`readInboxAfterSend`), and the Inbox keeps the
-  // ask's rows until that read (`useInboxOwnSend`).
+  // Inbox Send notes that row at its press, and its landing waits for the Inbox's threads read
+  // and for the frame of the Inbox's view that moves the row of an open ask, its last reply
+  // (`readInboxAfterSend`); an answered ask has no row there to wait on. The Inbox keeps the
+  // ask's rows until then (`useInboxOwnSend`).
   const options: OutstandingAnswerWriteOptions<Comment, ReplyPress> = {
     // The question goes in as its plain-text projection, the words the card draws: the reading
     // list's `write-label` (`DISPATCH_READING_SURFACES`) says why. Each press carries the line as
@@ -361,6 +363,7 @@ export function AskReplyComposer({
     write: (press, bounds) => postAskComment(press.ask, press.text, bounds, reply),
     onPress: (press) => {
       if (!press.inboxSend) return;
+      noteInboxSendPress(queryClient, press);
       inboxHost?.onAskSendStart(press);
     },
     onError: (_error, press) => {
@@ -372,7 +375,7 @@ export function AskReplyComposer({
       const readBack = holdReadThrough(
         queryClient,
         askSendReadKey("reply", press.ask.id),
-        readInboxAfterSend(queryClient),
+        readInboxAfterSend(queryClient, press),
         focus
       );
       inboxHost?.onAskSendLanded(press, readBack);

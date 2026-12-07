@@ -57,7 +57,7 @@ import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
-import { readInboxAfterSend } from "./inbox-read-back";
+import { noteInboxSendPress, readInboxAfterSend } from "./inbox-read-back";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -426,12 +426,15 @@ export function useAskAnswerForm({
       return answer(press.ask.id, press.input, bounds);
     },
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
-    // no open row there to take out. An Inbox Send leaves its row for the read of the Inbox after
-    // it, since Dispatch dismisses the thread for its writer as it records the answer.
+    // no open row there to take out. An Inbox Send leaves its row for the frame of the Inbox's
+    // view that takes it out (`readInboxAfterSend`), since Dispatch dismisses the thread for its
+    // writer as it records the answer, and closes the ask. The row is noted at the press, as the
+    // read holds it then: that frame can land before the write's answer does.
     removesRow: (press) => !changesAnswer(press) && !press.inboxSend,
     refreshesUnanswered: (press) => press.inboxSend,
     onPress: (press) => {
       if (!press.inboxSend) return;
+      noteInboxSendPress(queryClient, press);
       if (!changesAnswer(press)) inboxHost?.onAskSendStart(press);
     },
     onError: (error, press) => {
@@ -521,10 +524,13 @@ export function useAskAnswerForm({
         keys.push(["ask-thread", press.ask.id], ["me", "answers"]);
       }
       for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+      // The form stays held until the Inbox's read shows the answer: its threads read again, and
+      // the ask's row moved from the one the press saw (`readInboxAfterSend`), bounded by
+      // `holdReadThrough`.
       const readBack = holdReadThrough(
         queryClient,
         askSendReadKey("answer", press.ask.id),
-        readInboxAfterSend(queryClient),
+        readInboxAfterSend(queryClient, press),
         focus
       );
       if (!changed) {

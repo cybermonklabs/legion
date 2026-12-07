@@ -165,7 +165,9 @@ export type HeldSendOutcome =
   | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
 /** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
- * caches it is named by its own request. An Inbox reply shares the completion with its host. */
+ * caches it is named by its own request. An Inbox reply shares the completion with its host, which
+ * holds it through the Inbox's threads read (`readInboxAfterSend`): a send on a thread moves no
+ * ask's row in the Inbox, so it waits on no frame of the Inbox's view. */
 function refreshAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>
@@ -193,8 +195,7 @@ function refreshAfter(
   }
   for (const queryKey of keys) void client.invalidateQueries({ queryKey });
   if (inInbox) {
-    const read = readInboxAfterSend(client, owner.kind !== "session");
-    return holdReadThrough(client, mutationKey, read, focus ?? null);
+    return holdReadThrough(client, mutationKey, readInboxAfterSend(client), focus ?? null);
   }
 }
 

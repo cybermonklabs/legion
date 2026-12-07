@@ -191,11 +191,11 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     await user.click(within(card).getByRole("button", { name: "Answer" }));
 
+    // The view's frame for the answer takes the answered row away.
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await mocks.views.inbox.send();
     await waitFor(() => expect(within(dialog).queryByTestId("ask-ask-a")).not.toBeInTheDocument());
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    // The view's frame that takes the answered row away keeps it gone.
-    await mocks.views.inbox.send();
-    expect(within(dialog).queryByTestId("ask-ask-a")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     answerAsk.mockRestore();
