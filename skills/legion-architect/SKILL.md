@@ -45,7 +45,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
    Before you stop a task or change a plan Legion runs, read `skill://legion-architect/references/plan-changes.md`.
 
 6. File every child before `dispatch request-approval` (or `register_gate` where your line gates no step):
-   the gate's opening starts the root's own first phase, and a later child runs beside it.
+   an open child prevents the parent's phase from starting and stops a phase already running.
 
 - Mark each requirement as a `requirement` block and write `verification.md` beside the spec:
   one `check` block per thing to prove, with `serves`, `surface` (`browser`, `cli` or `api`), `run`, `when` (`before_merge`, `after_merge` or `default_branch`) and `negative_control`.
@@ -57,7 +57,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 ## 2. Children in flight
 
 - A root releases no child until every gated step is open:
-  `design-approved`, and under more than one step `gatedSteps` in `read_record` showing each `approved`.
+  `design-approved`, and under more than one step `gatedSteps` in `read_record` showing each `approved` or `open_on_basis`.
 
 - Set a child's dependencies as `skill://legion-architect/references/decomposition.md`, "Recording a wait on other work", says.
 
@@ -70,12 +70,14 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 ## 3. Children complete
 
-A parent's own first phase waits while Dispatch shows an open child under it (`children-first`).
+An open child prevents each parent phase from starting.
+It stops a running phase in `awaiting_children`.
+The daemon resumes the parent when no open child remains.
 
 ## 4. Integration verification
 
-- Prove every criterion of your issue in its own pull request, from the evidence its task's steps give (`skill://legion-architect/references/acceptance.md`, "Accepting"), never in a child; never downgrade one.
-  A parent signs off only after its last round (`skill://legion-architect/references/acceptance.md`, "The last round").
+- Prove every criterion against the goal, using the task's evidence and completed children's serving checks.
+  Before accepting a parent, read "A parent's head" in `skill://legion-architect/references/acceptance.md`.
 
 - While the work is built, a role runs the application from the issue's branch and uses it as its user would:
   a passing check does not show that a person can do their job with it.

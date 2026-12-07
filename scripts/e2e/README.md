@@ -3553,6 +3553,22 @@ In the check the controller's every request goes to the model gateway at `ANTHRO
 `PRIORITY_ACTION_PREBUILT` names a build Job's directory as `CONTROLLER_SCRATCH_PREBUILT` does, `PRIORITY_ACTION_MINUTES` the controller's time (45 for the check, 10 otherwise), and `PRIORITY_ACTION_EVIDENCE_DIR` the evidence directory, which also keeps the GitHub stand-in's calls (`github-calls.json`) and the controller's session.
 In an issue pod at cybermonklabs/legion#7332's head 51d5ca33, with a build Job's binaries, the check passed in 469 s on `claude-opus-5-5`: the controller's start turn took 171 s and its work after the person's change 250 s, 67 model requests in all; the rehearsal and each control take 3 to 4 minutes once the driver is built.
 
+## review-text-fixes.sh
+
+```sh
+LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
+  [REVIEW_TEXT_FIXES_CASES='<case> …'] bash scripts/e2e/review-text-fixes.sh     # → "review-text-fixes[model]: PASS (model) in <n>s; evidence <dir>", exit 0
+LEGION_OMP_PATH=… … bash scripts/e2e/review-text-fixes.sh --rehearse
+LEGION_OMP_PATH=… … bash scripts/e2e/review-text-fixes.sh --control <name>
+```
+
+The rebuilt roles' carry of dispatch://INFRA-764's approved R1 to R3, which dispatch://INFRA-6331's `c-existing-instructions` maps: a reviewer fixes text findings in one commit of its own and requests changes only for another finding, the implementer answers that commit once in no phase, and the reviewer approves the head the answer leaves; the architect holds its sign-off for that answer, and only the base's own rule holds a merge for an open thread.
+The daemon launches each role on the rig ([`lib/role-scratch.sh`](#librole-scratchsh)) for one issue of each case, a pull request that adds `greet.py --shout` to a scratch repository: `behavioural`, `text-accept`, `text-correct`, `invalidated-pass`, `missing-answer`, `thread-gate`, `last-push` and `classic-protection`.
+The implementer of `text-accept`, `text-correct` and `invalidated-pass` is a persisted launch with no task, which the daemon's boot relaunches as it relaunches an implementer whose step ended; its session claims its role topic at the bound, and the Envoy listener hands it the reviewer's message, which each implementer step reads in its transcript.
+The GitHub stand-in reports no last-push rule, thread rule or classic protection, so the driver serves it through an overlay that answers those rules for three bases. While a thread of the thread-gate pull request is open, each read of that pull request's merge state answers `BLOCKED` and its merge is refused; once each thread is resolved, the stand-in's own state stands. Each pull request's record names the base it targets.
+The driver is `TestTextFindingsReachTheMergeThroughTheImplementersLastChanceLive` (`internal/daemon/review_text_fixes_live_test.go`, `-tags e2e`), whose header names each step's reads; `report.json` records each step's round (1 where it rests on `roles/core/`, 3 where it rests only on text the rebuilt profile alone sends) under `rounds`.
+Each of the sixteen controls plays one role of one case on the stand-in doing one act wrong, and the script's `expected` names the line each must fail at; a control needs its case among `REVIEW_TEXT_FIXES_CASES`.
+
 ## handoff-records.sh
 
 ```sh

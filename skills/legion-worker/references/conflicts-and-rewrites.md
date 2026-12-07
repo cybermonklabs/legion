@@ -4,10 +4,10 @@ Read it when GitHub reports the pull request `CONFLICTING`, the daemon's merge-f
 
 ## Reintegrating the base
 
-A merge of the base, its conflict resolution included, keeps the issue in its phase, starts no tester or reviewer step, moves no work back and takes no entry out of the merge queue.
+A merge of the base, its conflict resolution included, keeps the issue in its phase, starts no tester or reviewer step, moves no work back and makes no `dequeuePullRequest`: where its push takes a queued entry out, the merger enqueues the new head once its required reviews and checks pass.
 Push a merge of the base only for one of these triggers:
 
-- A conflict that `git merge-tree` of the head onto the base's tip shows, or that two `DIRTY` reads a minute apart show, as the daemon's merge-forward message does (`skill://legion-worker/references/conflicts-and-rewrites-steps.md#confirming-a-conflict`).
+- A conflict that `git merge-tree` of the head onto the base's tip shows. For a head that is not in the merge queue, two `DIRTY` reads a minute apart show it too, as the daemon's merge-forward message does (`skill://legion-worker/references/conflicts-and-rewrites-steps.md#confirming-a-conflict`).
 
 - A named check that needs the base's newer code and cannot pass on a scratch merge (`skill://legion-worker/references/conflicts-and-rewrites-steps.md#a-scratch-merge`).
 

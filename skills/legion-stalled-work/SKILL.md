@@ -37,7 +37,7 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 
 A `pr-blocked` notice means that the counted review rounds reached the cap. Requests for changes count, and conflict rounds do not. Weigh what every counted round found, and suggest one of three choices:
 
-- **Narrow:** the change is sound, but each round finds more around it. Name the findings that the next round must answer, and drop no requirement. A correctness finding, or a clear fix in a file that the change touches, stays in this pull request.
+- **Narrow:** the change is sound, but each round finds more around it. Name the findings that the next round must answer, and drop no requirement.
 - **Split:** part of the work cannot settle here. Move that part to another pull request of the same team. It stays a requirement until a spec version that the person approves says otherwise.
 - **Accept the rounds:** each round found less than the one before, and the last found no defect in the change.
 

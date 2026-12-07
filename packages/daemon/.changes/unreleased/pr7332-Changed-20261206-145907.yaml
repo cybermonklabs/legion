@@ -8,8 +8,8 @@ body: |-
   `skill://legion-stalled-work`; the design-approved notice of a root, and the resume task that
   stands for it, tell its architect that it now owns the work and that its goal is to deliver as
   fast as it can without compromising the spec's goals. A project with no setting keeps its texts.
-  A repository's `.legion/roles/<role>.md`
-  is read at the commit its default branch stands at, which the daemon reads from GitHub first, and
+  A repository's `.legion/roles/<role>.md` is read at the commit its default branch stands at,
+  which the daemon reads from GitHub first, and
   each launch logs one line naming the repository, the role, the path and that commit; the copy a
   failed read falls back to keeps, and logs, the commit it was read at. A rollback to a release
   before this one deletes the unsent `architect-escalation` and `stall-stopped` controller notices,

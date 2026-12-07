@@ -42,7 +42,7 @@ After the third review round that sends work back, agree a revised plan with the
   - Its `parent` is `dispatch://<issue>/artifact/plan-md#b-<task>`, exactly. `<task>` is the id of your `Task:` line, or `default`.
   - Keep the owner's task block unchanged. Where your task is `default` and `plan.md` has no `default` block, first write `:::plan_task{#default}` with no `steps`. Give it the start task's text.
   - Legion refuses a block under a task that names `steps`, `owner` or `merges`, so give none of your blocks those.
-  - Give a block a `size` only when a person asked for an estimate. A `size` is expected work time in minutes or hours (`45m` or `2h`), never days. A change of `size` alone changes no task.
+  - When a person asks for an estimate, put expected work time in the task's text, in minutes or hours.
 - **An open question to the architect.** While it is open, end each turn with a `WAITING` line. The line names the decision, the architect and the time you sent it.
 - **A repeated review finding,** or `No progress` from `plan-reviewer`, goes to the architect on your task's thread, with both rounds.
 

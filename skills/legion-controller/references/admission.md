@@ -31,7 +31,8 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   `issues.<KEY>.waitingLine` says where one stands (`priority`, `part`, `kind`, `holdsSlot`, `reason`): quote its `reason` before you call an order wrong.
 
 - `admission.blocked`: issues waiting on an unfinished `blocked_by` issue, or a parent waiting for its open children.
-  A started issue here gave its slot back and takes one again by itself; nothing of its work stops.
+  A started issue releases its slot and takes one again automatically.
+  An open child also stops its parent's phase in `awaiting_children` until no child remains open.
 
 - `phase: awaiting_person` with `waitingOn`: a root waiting on a person's answer or review keeps its slot and is in no line.
   `waitingOn.answeredAt` puts the root in `admission.waiting`, within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, until the pass that resumes it.

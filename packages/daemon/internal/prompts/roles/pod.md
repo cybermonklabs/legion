@@ -26,7 +26,7 @@ Legion runs each role of an issue in one pod. The roles share its memory, its `$
   - On Oh My Pi, read a community skill by the name in your skill list: `writing-plans` for `superpowers:writing-plans`.
   - **Your human partner** is the person behind the issue. Reach them through Dispatch. A question on a plan task is a comment on its thread, for the architect.
   - **A spec or a plan under `docs/superpowers/`** is the issue's spec or `plan.md` on Dispatch. Commit neither to the repository.
-  - **A worktree** is the jj workspace that Legion made for your role. Make its commits and pushes with jj.
+  - **A worktree** is the jj workspace that Legion made for your role. Prefer jj in it. After a git write there, run `jj git import`.
   - **Finishing a development branch** is your handoff. The merger takes the work to its base.
 - **Scratch under `mktemp -d`, on the issue's volume.** Keep scratch and caches under `$TMPDIR`, because jj records each file of the workspace. Your home and `/tmp` are on the node's small disk. Delete only the paths that you made, each by its exact path.
 - **Commands in the workspace that you mean.** The shell's directory can be another role's. Give jj the workspace with `-R`, and give every other command an absolute path.

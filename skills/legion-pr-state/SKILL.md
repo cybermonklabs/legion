@@ -52,27 +52,19 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 ## 3. A refused merge or a queue entry
 
 - **A refused merge:** GitHub's refusal text can name the wrong cause. Read the merge state, the review decision and the base's rules, and take the row of part 1.
-- **A queue entry:** read its state, its position and the head of its merge group. Read only a removal after the newest entry, because an older one belongs to an entry that no longer stands.
-  - `merge_conflict`: the head conflicts with its base, or with an entry ahead of it. Test it: have `git merge-tree` write git's merge of the head and the exact base. A conflict: merge the base. A clean tree: the conflict is with another entry. Wait until that group leaves or merges, and enqueue the same head once more.
-  - `failed_checks`: read the merge group's log. A failure outside the repository allows one more enqueue of the same head.
-  - `manual`: follow the recorded cause, or ask the architect.
-  - `UNMERGEABLE` while queued: read every check of its merge group's head against the base's required checks, as part 2 says. Leave the entry in the queue, and report its state and cause to the architect.
+- **An open conversation:** only the base's rule `required_review_thread_resolution` holds a merge for an open review thread. Legion reads no thread. Merge nothing, and send GitHub's refusal to the reviewer and the architect: the reviewer resolves its threads. A repository that wants this gate sets the rule, with `dismiss_stale_reviews_on_push` and `require_last_push_approval` off.
+- **A queue entry:** read `skill://legion-pr-state/references/merge-queue.md` when the pull request is queued, the queue removed it, or its merge group failed.
 
 ## 4. Merge the base
 
 A merge keeps each pushed commit that reviews, CI runs and stacked branches name. Merge the base only for one of these triggers:
 
-- a conflict that `git merge-tree` of the head and the base's tip shows, or that two `DIRTY` reads a minute apart show
+- a conflict that `git merge-tree` of the head and the base's tip shows. For a head that is not queued, two `DIRTY` reads a minute apart show it too.
 - a named check that needs the base's newer code and cannot pass on an unpushed merge in a scratch worktree
 - a `BEHIND` head on a strict base with no merge queue, once the head is approved
 
-The daemon's merge-forward message confirms a conflict too. A `BEHIND` state, a retarget, the branch's age or a time window alone starts no merge. Merge nothing into a queued head that merges cleanly. A merge of the base keeps the issue in its phase, starts no tester or reviewer step and moves no work back.
+For a head that is not queued, the daemon's merge-forward message confirms a conflict too. A `BEHIND` state, a retarget, the branch's age or a time window alone starts no merge. Merge nothing into a queued head that merges cleanly. A merge of the base keeps the issue in its phase, starts no tester or reviewer step and moves no work back.
 
-1. **Use the issue's bookmark, not `@`,** which may hold another role's edits.
-2. **Follow the repository's own procedure** where one applies, such as one across a structural move. Else fetch only the pull request's base branch, by its exact name. Make the merge with `jj new` from the issue's bookmark and the base at `origin`. Quote the base's name as a string in the revset. Write the merge's message in the repository's commit convention.
-3. **Resolve in the merge commit.** Keep the intent of both sides. Where the base changed code that the change uses, make the change fit it, also where no text conflict shows. Restore a generated file from the base, and run the repository's generator on the merged source.
-4. **Check the merged tree, not each side.** Build with each build tag that CI uses. Run by name each test that the base added and each test of the files that the merge changed. Read each reader of a record or schema that either side changed. Compare your resolution with git's own merge of the two parents (`git merge-tree`). Each line that your resolution drops or restores is on purpose.
-5. **Post a comment, then push the checked merge.** The comment names the conflict's files, the two reads or the check, and the base's SHA.
-6. **Record the results at the new head yourself.** Run again each check that the merge can reach. Record each other check again with the old head, why the merge cannot reach it, and its earlier negative control. Read CI's checks from CI. Ask no other role for a result or a round.
+Read `skill://legion-pr-state/references/merge-the-base.md` when you make the merge, check it and record its results.
 
 An approval carries to the new head only where the merge adds nothing of its own. That is so where one parent is the approved head, the other is on the base, and the remerge diff is empty. Else the role that holds the phase reads the remerge diff at the new head. That read is its approval, not a new round.

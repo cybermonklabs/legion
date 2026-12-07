@@ -2129,5 +2129,7 @@ skills/legion-architect/references/release-refusals.md	no
 skills/legion-fast-feedback/SKILL.md	no
 skills/legion-plan-review/SKILL.md	no
 skills/legion-pr-state/SKILL.md	no
+skills/legion-pr-state/references/merge-queue.md	no
+skills/legion-pr-state/references/merge-the-base.md	no
 skills/legion-stalled-work/SKILL.md	no
 skills/using-dispatch/SKILL.md	no

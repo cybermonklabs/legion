@@ -30,7 +30,10 @@ Read, against the goal, every check and every requirement:
 
 - A `catch-up` naming an issue waiting for your acceptance, or its `owner-step`, is its wake: the `phase-finished` may never have reached you.
 
-- `SIGNOFF_CHILD_IN_WORKFLOW` names each issue beneath in the workflow, `verifying` aside: run each to done, then sign off.
+- `SIGNOFF_CHILD_IN_WORKFLOW` names unfinished issues below the parent.
+  Complete those issues.
+  The daemon resumes an unmerged parent itself.
+  Sign off again yourself only if the parent's pull request already merged.
 
 - A finding ask holds the acceptance: one a worker sent you, or one `dispatch read` lists under `Open asks:` whose question opens `Finding from ` or `Clear defect from `.
   Follow it (`dispatch follow --ask <id>`) and publish its reference to the controller topic.
@@ -39,24 +42,23 @@ Read, against the goal, every check and every requirement:
 
 - No `after_merge` result is asked here; the production check records it after the merge.
 
-## The last round
+## A parent's head
 
-A parent has a last round only where its task names `acceptance:owner`.
-Sign it off only on a head at which its checks pass.
-Each check needs a pass at that head; one in another repository needs a pass standing since the close of each child it needs, at a commit on the branch that issue's pull request merged into or on its default branch;
-a `default_branch` check needs the default branch.
-A criterion proven on a deployed system is proven after that child's deploy, as the repository's deploy skill says.
-A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
-Nothing builds on the parent's merge, which comes last.
-Until those children close, leave it in `accepting`.
-Then start the last round: `request_backward_move` to `testing`, or to `implementing` where no tester step comes before your acceptance, its reason naming the children that closed and the checks of the parent that need their code.
-The tester sizes that round like any other; with no tester step before your acceptance, the implementer's evidence for those checks at its head is the round.
-The last round runs those checks on the head merged with the base tip, on a scratch merge that it pushes nowhere.
-A pushed merge of the base needs a trigger of `skill://legion-worker/references/conflicts-and-rewrites.md#reintegrating-the-base`.
+Accept a parent at its own head.
+Each check a role runs needs evidence naming a base commit that contains its required child merges.
+Read CI checks at that head.
+A check in another repository needs a pass after its needed children close, on their target branch or default branch.
+A `default_branch` check needs the default branch.
+A deployed criterion needs that child's deployment.
+A child's serving check proves its requirement, not a check of the parent.
 
-A child's merge while the parent waits needs no move of its own:
-the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
-If the pull request merged before its last round, move nothing back. Once the children close:
+For evidence without the needed base commit, return to `testing`, or `implementing` if no tester precedes acceptance.
+Name the missing child merges in the reason.
+The worker tests the head merged with the base tip in its own scratch checkout, without pushing that merge.
+A child closing alone starts no extra round or forward merge.
+
+If the parent's pull request already merged, move nothing back.
+Once its children close:
 
 1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
 2. Read each `ci_check` result in `dispatch results`.

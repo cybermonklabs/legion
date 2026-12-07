@@ -12,7 +12,7 @@ A child's own architect runs no gate.
   Each point the person decides is an ask block.
 
 - Upload `verification.md` beside it (`--force` from its second version).
-  Each clause of a check's `negative_control` names the test row or run that drives it.
+  Each check needs a negative control that fails when its claimed property breaks.
   A requirement over every member of a class iterates the class's list, never a sample.
 
 - When your `Production check` line names a role, write one `after_merge` check in the Verification document, with the spec, while the issue is open:
