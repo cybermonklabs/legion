@@ -47,6 +47,7 @@ import {
   type LiveListBody,
   type LiveListViewReport,
   type LiveSocket,
+  type LiveSocketPill,
   type LiveSocketState,
   liveFeedUp,
   liveSocketFor,
@@ -592,6 +593,7 @@ test("state is open with the last change time, reconnecting since <t>, or closed
     state: "closed",
     since: null,
     stuck: false,
+    resuming: false,
     changedAt: null,
     verdict: null,
   });
@@ -603,6 +605,7 @@ test("state is open with the last change time, reconnecting since <t>, or closed
     state: "open",
     since: null,
     stuck: false,
+    resuming: false,
     changedAt: "2026-10-12T09:58:00Z",
     verdict: null,
   });
@@ -2309,6 +2312,36 @@ async function deliver(socket: FakeLiveSocket, ...frames: LiveServerFrame[]): Pr
   }
 }
 
+/** The shell's connection pill over `queryClient`'s one socket, drawn. */
+function renderPill() {
+  return renderHook(() => useLiveSocketPill(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
+}
+
+/** Opens the socket the held credential and inbox views ride, lands a snapshot of each, and has
+ *  Dispatch restart under it, with `pill` drawn throughout. Answers the next socket, made but not
+ *  yet open, and each view's sub, which the next socket resumes it under. */
+async function snapshotsThenLoss(pill: { readonly result: { readonly current: LiveSocketPill } }) {
+  await act(async () => settle());
+  const first = sockets.latest();
+  act(() => first.open());
+  const credentialSub = first.subscribed("credential_requests").sub;
+  const inboxSub = first.subscribed("inbox").sub;
+  await act(async () =>
+    deliver(
+      first,
+      { ...credentialSnapshotFrame, sub: credentialSub },
+      { ...inboxSnapshotFrame, sub: inboxSub }
+    )
+  );
+  expect(pill.result.current, "the pill while the first socket carries both views").toBe("none");
+  act(() => restart(first));
+  expect(pill.result.current, "the pill once the first socket is lost").toBe("reconnecting");
+  return { next: sockets.latest(), credentialSub, inboxSub };
+}
+
 test("a list snapshot is written to its body key and projected into the read it replaces", async () => {
   const { list } = credentialTestList();
   const stop = holdList(list);
@@ -2417,6 +2450,188 @@ test("a dropped socket resumes each list view with its seq and revs, and reads n
   } finally {
     random.mockRestore();
     letListsGo(stop);
+  }
+});
+
+// A handshake answers no read. After a lost socket, the rows a list view holds are not known to be
+// current until its resume is answered on the next socket, so the pill stays through the open: a
+// frame of another subscription - the event feed's start, another list's delta - answers none of
+// it, and the list's own frame does.
+test("after a lost socket the pill stays through the next open until each list view that held rows has a frame there", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [
+    holdList(credentials.list),
+    holdList(inbox.list),
+    liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers),
+  ];
+  const pill = renderPill();
+  try {
+    const { next, credentialSub, inboxSub } = await snapshotsThenLoss(pill);
+    act(() => next.open());
+    expect(liveSocketFor(queryClient).state().state).toBe("open");
+    expect(pill.result.current, "the pill once the next socket opens").toBe("reconnecting");
+
+    await act(async () => {
+      startFeed(next);
+      await deliver(next, { ...inboxDeltaFrame, sub: inboxSub });
+    });
+    expect(pill.result.current, "the pill after the feed's start and the inbox's delta").toBe(
+      "reconnecting"
+    );
+
+    await act(async () => deliver(next, { ...credentialDeltaFrame, sub: credentialSub }));
+    expect(pill.result.current, "the pill once both views have a frame").toBe("none");
+    expect(queryClient.getQueryData<CredentialRead>(credentials.list.readQuery.queryKey)).toEqual({
+      pending: credentialAfter.pending,
+    });
+  } finally {
+    pill.unmount();
+    letListsGo(...stops);
+  }
+});
+
+// A refusal answers a resumed view too: its read fails, which marks its rows not current, so the
+// pill has nothing left to mark.
+test("after a lost socket a refusal of a list view that held rows ends the pill's wait for it", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [
+    holdList(credentials.list),
+    holdList(inbox.list),
+    liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers),
+  ];
+  const pill = renderPill();
+  try {
+    const { next, credentialSub, inboxSub } = await snapshotsThenLoss(pill);
+    act(() => next.open());
+    await act(async () => deliver(next, { ...inboxDeltaFrame, sub: inboxSub }));
+    expect(pill.result.current, "the pill while the credential view waits").toBe("reconnecting");
+
+    await act(async () =>
+      deliver(
+        next,
+        errorFrame(
+          credentialSub,
+          "INTERNAL_ERROR",
+          "the viewer of the socket's credential could not be read"
+        )
+      )
+    );
+    expect(pill.result.current, "the pill once the credential view is refused").toBe("none");
+    expect(queryClient.getQueryState(credentials.list.readQuery.queryKey)?.status).toBe("error");
+  } finally {
+    pill.unmount();
+    letListsGo(...stops);
+  }
+});
+
+// A view first subscribed while the socket is lost holds no rows of an earlier socket, so it waits
+// for no resume: once the view that held rows has its frame, the pill goes, before the new view's
+// snapshot comes.
+test("a list view first subscribed while the socket is lost does not hold the pill once the next socket opens", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [
+    holdList(credentials.list),
+    liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers),
+  ];
+  const pill = renderPill();
+  try {
+    await act(async () => settle());
+    const first = sockets.latest();
+    act(() => first.open());
+    const credentialSub = first.subscribed("credential_requests").sub;
+    await act(async () => deliver(first, { ...credentialSnapshotFrame, sub: credentialSub }));
+    act(() => restart(first));
+    expect(pill.result.current).toBe("reconnecting");
+
+    stops.push(holdList(inbox.list));
+    await act(async () => settle());
+    const next = sockets.latest();
+    act(() => next.open());
+    const inboxSubscribe = next.subscribed("inbox");
+    expect(inboxSubscribe).not.toHaveProperty("resume");
+    expect(pill.result.current, "the pill while the credential view waits").toBe("reconnecting");
+
+    await act(async () => deliver(next, { ...credentialDeltaFrame, sub: credentialSub }));
+    expect(pill.result.current, "the pill before the new inbox view's snapshot").toBe("none");
+    await act(async () => deliver(next, { ...inboxSnapshotFrame, sub: inboxSubscribe.sub }));
+    expect(pill.result.current).toBe("none");
+  } finally {
+    pill.unmount();
+    letListsGo(...stops);
+  }
+});
+
+// A view whose last reader leaves while its resume waits holds no rows anyone reads: the pill goes,
+// with the socket still open for the event feed and the other view.
+test("after a lost socket a list view that held rows and is let go ends the pill's wait for it", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stopCredentials = holdList(credentials.list);
+  const stops = [
+    holdList(inbox.list),
+    liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers),
+  ];
+  const pill = renderPill();
+  try {
+    const { next, inboxSub } = await snapshotsThenLoss(pill);
+    act(() => next.open());
+    await act(async () => deliver(next, { ...inboxDeltaFrame, sub: inboxSub }));
+    expect(pill.result.current, "the pill while the credential view waits").toBe("reconnecting");
+
+    await act(async () => {
+      stopCredentials();
+      await settle();
+    });
+    expect(next.unsubscribes()).toHaveLength(1);
+    expect(pill.result.current, "the pill once the credential view is let go").toBe("none");
+    expect(liveSocketFor(queryClient).state().state).toBe("open");
+  } finally {
+    pill.unmount();
+    letListsGo(stopCredentials, ...stops);
+  }
+});
+
+// A socket lost again before the views' resumes are answered answers none of them: the next open
+// waits for each view again, the one whose delta landed on the socket since lost among them.
+test("a socket lost again before the list views answer starts the pill's wait again at the next open", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [
+    holdList(credentials.list),
+    holdList(inbox.list),
+    liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers),
+  ];
+  const pill = renderPill();
+  try {
+    const { next, credentialSub, inboxSub } = await snapshotsThenLoss(pill);
+    act(() => next.open());
+    await act(async () => deliver(next, { ...inboxDeltaFrame, sub: inboxSub }));
+    act(() => restart(next));
+    const third = sockets.latest();
+    act(() => third.open());
+    expect(third.subscribed("inbox")).toMatchObject({ sub: inboxSub, resume: { seq: "2" } });
+    expect(pill.result.current, "the pill once the third socket opens").toBe("reconnecting");
+
+    await act(async () => deliver(third, { ...credentialDeltaFrame, sub: credentialSub }));
+    expect(pill.result.current, "the pill while the inbox view waits again").toBe("reconnecting");
+    await act(async () =>
+      deliver(
+        third,
+        listDeltaFrame(inboxSub, "3", "asks", { remove: ["7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d"] })
+      )
+    );
+    expect(pill.result.current, "the pill once both views have a frame there").toBe("none");
+  } finally {
+    pill.unmount();
+    letListsGo(...stops);
   }
 });
 

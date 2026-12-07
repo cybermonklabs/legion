@@ -157,6 +157,15 @@ export interface LiveSocketState {
   /** True once the state has been `reconnecting` for `LIVE_SOCKET_STUCK_MS`; false again at the
    *  next open. */
   readonly stuck: boolean;
+  /** True from the open of a socket that follows a loss (`reconnecting`) until each list
+   *  subscription that holds rows from before the loss has, on a socket opened since, its first
+   *  frame or a refusal, or is let go: dropped, or let go by the hidden tab. A handshake answers no
+   *  read, so until then those rows are not known to be current. A list that had not answered
+   *  before the loss waits for nothing, nor does the tab's resume of a view it let go while hidden;
+   *  one that takes over a cursor from before the loss that no answer has come for waits in its
+   *  place (`rowsUnconfirmed`). The pill reads it beside `state` (`useLiveSocketPill`); false
+   *  unless `state` is `open`. */
+  readonly resuming: boolean;
   /** When the newest change the page applied was recorded (a snapshot's or delta's `changed_at`);
    *  null before any, or while Dispatch's change log is empty. */
   readonly changedAt: string | null;
@@ -397,16 +406,24 @@ interface ListSubscription {
    *  which its resume's delta applies to before its key holds a body of its own; undefined once
    *  that delta lands, or where it resumed nothing. */
   resumeBody: DeliveryLiveBody | undefined;
+  /** How many sockets had opened after a lost one (`reopens`) when a frame or a refusal of it last
+   *  came, or when the tab woke it; before either, the count of the cursor it took over
+   *  (`ParkedList`), or the count at its subscribe where it took none. Below the socket's count,
+   *  the rows of its cursor are from before the latest loss, and no answer has come for them since
+   *  (`rowsUnconfirmed`). */
+  answeredIn: number;
 }
 
 /** What a slot's list subscription held when it was let go, or taken over by the slot's next
  *  subscription (`subscribeList`): the seq of its last frame, its revisions and the body they
- *  describe, which the slot's next subscription resumes from, and the hash of the read that body
- *  is projected into, whose removal from the cache (a sign-out, a clear) drops it. */
+ *  describe, which the slot's next subscription resumes from, with the count of reopens at its last
+ *  answer (`ListSubscription.answeredIn`), and the hash of the read that body is projected into,
+ *  whose removal from the cache (a sign-out, a clear) drops it. */
 interface ParkedList {
   readonly seq: string;
   readonly revs: DeliveryLiveRevs;
   readonly body: DeliveryLiveBody;
+  readonly answeredIn: number;
   readonly readHash: string;
 }
 
@@ -461,6 +478,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     state: "closed",
     since: null,
     stuck: false,
+    resuming: false,
     changedAt: null,
     verdict: null,
   };
@@ -482,6 +500,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   let cancelListSleep: (() => void) | undefined;
   // Set once the tab has let its list views go, until it shows.
   let listsAsleep = false;
+  // How many sockets have opened after a lost one (`reconnecting`): a list subscription last
+  // answered before the latest such open holds rows from before the loss that no answer has come
+  // for since (`rowsUnconfirmed`).
+  let reopens = 0;
   // The list views Dispatch refused for a scope the credential lacks, by the view's hash, with the
   // refusal: no socket carries one again, and a later subscribe of it fails at once.
   const scopeRefused = new Map<string, LiveError>();
@@ -502,6 +524,29 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const update = (next: Partial<LiveSocketState>) => {
     current = { ...current, ...next };
     for (const listener of listeners) listener(current);
+  };
+
+  /** Whether a list subscription holds rows from before the socket was lost that no answer has
+   *  come for since. Such a one holds a cursor, the seq and revisions its resume is sent with
+   *  (`viewResume`), which only a frame gives it - its own, or one of the subscription whose cursor
+   *  it took over - so the rows its read holds came from that frame; and no frame or refusal of it
+   *  has come since the latest open that followed a loss (`answeredIn`). One with no cursor has
+   *  taken no frame, so its read holds no rows of its own yet; one the hidden tab let go is not
+   *  sent, so nothing answers it until the tab shows. */
+  const rowsUnconfirmed = (): boolean => {
+    for (const sub of subs.values()) {
+      if (sub.kind !== "list" || sub.asleep || sub.seq === null || sub.revs === null) continue;
+      if (sub.answeredIn < reopens) return true;
+    }
+    return false;
+  };
+
+  /** Moves `resuming` to whether the state is `open` and `rowsUnconfirmed`: called after each frame
+   *  or refusal of a list and each list let go, which can end the wait, and each list added, which
+   *  can bring a cursor from before the loss. */
+  const noteResuming = () => {
+    const resuming = current.state === "open" && rowsUnconfirmed();
+    if (resuming !== current.resuming) update({ resuming });
   };
 
   const send = (frame: LiveClientFrame) => {
@@ -614,9 +659,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   /** A snapshot or delta, landed (`applyViewFrame`), then each kind's own steps. A delivery view's
    *  moves the change time, and a run it changed whose drill-down is open reads again. A list
    *  view's is handed to its kind's projection: Dispatch took the subscription, so a run of
-   *  refusals of it is over, and it moves no change time, since a list view reads no change log
-   *  and its `seq` counts its own frames. A frame of a list subscription the hidden tab let go,
-   *  and one of a subscription the page dropped, was in flight when it did. */
+   *  refusals of it is over, its rows are answered on this socket (`answeredIn`), and it moves no
+   *  change time, since a list view reads no change log and its `seq` counts its own frames. A
+   *  frame of a list subscription the hidden tab let go, and one of a subscription the page
+   *  dropped, was in flight when it did. */
   const onViewFrame = (frame: DeliveryLiveSnapshot | DeliveryLiveDelta) => {
     const sub = subs.get(frame.sub);
     if (sub === undefined) return;
@@ -637,8 +683,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         sub.resumeBody = undefined;
         sub.refused = false;
         sub.refusedOn = null;
+        sub.answeredIn = reopens;
         sub.handlers.onFrame(frame);
         reportListViews();
+        noteResuming();
         return;
       default:
         console.error(
@@ -747,13 +795,16 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
           // of refusals in a row, whatever their codes, and the rows stay failed, not current,
           // until a frame serves the view again and ends the run (`onRefused`, told first so that
           // the body's failure is the refusal's and answers no hold of its own). A later refusal
-          // in the run reads nothing.
+          // in the run reads nothing. Each refusal answers the rows it holds on this socket
+          // (`answeredIn`): its read fails, which marks them not current.
           if (frame.code === "INVALID_FRAME") sub.refusedOn = socket;
           if (!sub.refused) {
             sub.refused = true;
             sub.handlers.onRefused(refusal(frame));
             failView(sub, frame);
           }
+          sub.answeredIn = reopens;
+          noteResuming();
         }
         break;
       case "agent":
@@ -855,7 +906,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
 
   const reconnecting = () => {
     if (current.state === "reconnecting") return;
-    update({ since: Date.now(), state: "reconnecting" });
+    update({ since: Date.now(), state: "reconnecting", resuming: false });
     cancelStuck = after(LIVE_SOCKET_STUCK_MS, () => update({ stuck: true }));
   };
 
@@ -892,7 +943,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
 
   /** The tab has been hidden `LIST_HIDDEN_MS`: each list subscription is let go, keeping its seq,
    *  revs and body, and one made while the tab stays hidden starts let go. Delivery views, the
-   *  event feed and agent views stay. */
+   *  event feed and agent views stay. A list let go waits for no resume's answer (`resuming`). */
   const sleepLists = () => {
     cancelListSleep = undefined;
     listsAsleep = true;
@@ -901,6 +952,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       sub.asleep = true;
       send({ type: "unsubscribe", sub: sub.id });
     }
+    noteResuming();
   };
 
   /** The tab shows: a wait to let the list subscriptions go stops, and each one let go is
@@ -916,6 +968,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       subs.delete(sub.id);
       sub.id = newId();
       sub.asleep = false;
+      // The page let the view go itself, which is no lost socket, so its resume holds no pill
+      // (`rowsUnconfirmed`); a socket that opens after a loss before Dispatch answers it holds the
+      // pill for it as for any list.
+      sub.answeredIn = reopens;
       subs.set(sub.id, sub);
       sendSubscribe(sub);
     }
@@ -970,7 +1026,12 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       lastFrameAt = Date.now();
       cancelStuck?.();
       cancelStuck = undefined;
-      update({ since: null, state: "open", stuck: false });
+      // A handshake answers no read. After a loss, each list that holds rows from before it holds
+      // the pill (`resuming`) until a frame or a refusal of it comes on this socket, or it is let
+      // go; one that held no rows holds none, nor does one the tab wakes later (`wakeLists`). A
+      // rotation (4001) is no loss, and a list still waiting since an earlier loss waits on.
+      if (current.state === "reconnecting") reopens += 1;
+      update({ since: null, state: "open", stuck: false, resuming: rowsUnconfirmed() });
       // Dispatch is reachable again, if the socket had been lost: a write waiting out its backoff
       // starts it over and is asked again now (`reachability.ts`).
       reachable("socket");
@@ -1039,7 +1100,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     window.removeEventListener("offline", onOffline);
     window.removeEventListener("online", onOnline);
     detach()?.close(1000);
-    update({ since: null, state: "closed", stuck: false });
+    update({ since: null, state: "closed", stuck: false, resuming: false });
   };
 
   /**
@@ -1091,12 +1152,13 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   /** A list subscription was added or dropped: the reads they are projected into are noted again,
-   *  and the list views reported. */
+   *  the list views reported, and `resuming` set again (`noteResuming`). */
   const listsChanged = () => {
     projectedReads.clear();
     for (const sub of subs.values())
       if (sub.kind === "list") projectedReads.add(sub.handlers.readHash);
     reportListViews();
+    noteResuming();
   };
 
   const add = (sub: Subscription) => {
@@ -1125,7 +1187,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
 
   /** Keeps the cursor `sub` holds as its slot's, for the slot's next subscription, where it is the
    *  slot's subscription still: its last frame's seq, its revisions and the body they describe,
-   *  with the read that body is projected into. One with no snapshot yet leaves none. */
+   *  with the count of reopens at its last answer and the read that body is projected into. One
+   *  with no snapshot yet leaves none. */
   const park = (sub: ListSubscription) => {
     if (sub.slot === undefined || slots.get(sub.slot) !== sub) return;
     const body = heldBody(sub);
@@ -1137,6 +1200,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       seq: sub.seq,
       revs: sub.revs,
       body,
+      answeredIn: sub.answeredIn,
       readHash: sub.handlers.readHash,
     });
   };
@@ -1273,6 +1337,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         refused: false,
         refusedOn: null,
         resumeBody: kept?.body,
+        // Rows of the cursor from before a loss that no answer has come for since hold the pill
+        // until this one's resume is answered (`rowsUnconfirmed`).
+        answeredIn: kept?.answeredIn ?? reopens,
         revs: kept?.revs ?? null,
         seq: kept?.seq ?? null,
         slot,
@@ -1390,13 +1457,18 @@ export function useLiveSocketState(): LiveSocketState {
 /** What the shell's connection pill shows. */
 export type LiveSocketPill = "none" | "reconnecting" | "stuck";
 
-/** The connection pill's one value of the socket's state. The shell reads it rather than the
- *  whole state, so a change time that moves with every delivery delta re-renders nothing there. */
+/** The connection pill's one value of the socket's state: `stuck` once reconnecting has gone on
+ *  for `LIVE_SOCKET_STUCK_MS`; `reconnecting` while the socket is lost, and after the next one
+ *  opens until each list view that holds rows from before the loss has, on a socket opened since,
+ *  its first frame or a refusal, or is let go (`resuming`), since a handshake answers no read and
+ *  until then those rows are not known to be current; `none` otherwise. The shell reads it rather
+ *  than the whole state, so a change time that moves with every delivery delta re-renders nothing
+ *  there. */
 export function useLiveSocketPill(): LiveSocketPill {
   const live = liveSocketFor(useQueryClient());
   return useSyncExternalStore(live.onState, () => {
-    const { stuck, state } = live.state();
+    const { resuming, stuck, state } = live.state();
     if (stuck) return "stuck";
-    return state === "reconnecting" ? "reconnecting" : "none";
+    return state === "reconnecting" || resuming ? "reconnecting" : "none";
   });
 }

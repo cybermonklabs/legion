@@ -1035,9 +1035,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             stands 1rem above the banner layer's property, which the hook chooses so the corner
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
-            takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            takes the pointer. The connection pill shows while the live socket is lost, and after
+            the next one opens until each list view that held rows before the loss has a frame or a
+            refusal of its resume, or is let go (`useLiveSocketPill`). A socket Dispatch refuses
+            carries no status the page can read, so nothing in the pill is terminal: once
+            reconnecting has gone on for two minutes it offers a reload, and the page keeps trying
+            underneath. */}
         <div
           className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
