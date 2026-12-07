@@ -343,6 +343,7 @@ packages/envoy:
       - internal/dispatch/routefile
       - internal/dispatch/graphcensus           # 24 s
       - internal/dispatch/redeliver             # 22 s
+      - internal/intake/sweep
       - internal/dispatch/identity              # 14 s
       - internal/dispatch/prclose              # 12 s (local Postgres run)
       - internal/dispatch/texttreefill          # 9 s
@@ -408,6 +409,18 @@ packages/envoy:
       - internal/bus/kvrecords                  # 4 s
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
+      - internal/intake/delivery
+      - internal/intake/handover
+      - internal/intake/held
+      - internal/intake/hooks
+      - internal/intake/importtest
+      - internal/intake/intaketest
+      - internal/intake/lease
+      - internal/intake/processor
+      - internal/intake/receiver
+      - internal/intake/stores
+      - cmd/intake-receiver
+      - cmd/intake-processor
       - cmd/natsprobe                           # 2 s
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s
