@@ -389,6 +389,7 @@ place decl selectThreadPage sites=1 writes=
 place decl specWriterOfIssueSQL sites=1 writes=
 place decl specWriterOfRowSQL sites=1 writes=
 place decl startSuggestionCursor sites=1 writes=
+place decl stopPressTimeQuery sites=1 writes=
 place decl storeRouteRosterQuery sites=1 writes=route_roster
 place decl storedGoneQuery sites=1 writes=
 place decl summaryLatestVersion sites=1 writes=
@@ -780,6 +781,7 @@ place func server.readMyReplyRows sites=1 writes=
 place func server.readOwnerEventsV2 sites=1 writes=
 place func server.readPersonNodes sites=2 writes=
 place func server.readPostMarks sites=1 writes=
+place func server.readPressTime sites=1 writes=
 place func server.readPriorities sites=2 writes=
 place func server.readProjectsV2 sites=1 writes=
 place func server.readReferences sites=1 writes=

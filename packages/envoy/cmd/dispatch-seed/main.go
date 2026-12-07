@@ -10,16 +10,17 @@
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
 // the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue)
-// and the keyword fill's cursor (settleKeywordFill, which runs the server's own fill,
-// textversions.FillToHorizon, to the newest seeded event). The document search trigger writes
-// document_search as the seed writes each version. A Dispatch server that rewrote this data at
-// boot would make the two sides of a before-and-after measurement read different data. Each asks
-// and ask_followers row names its ask's node, and no issue holds an ask api.RepairIssueAsks would
-// withdraw or restore, so a server's boot runs neither the decisions step's first phase
-// (graphcensus.BackfillAsks) nor that repair over a seeded row. No block ask names its issue's
-// spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
-// and /healthz answers decisions_step_owed 0. The first boot still starts passes the seed does
-// not settle, including the text tree fill, the refs forms index and the first coverage recount.
+// and the keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own
+// fill with no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event).
+// The document search trigger writes document_search as the seed writes each version. A Dispatch
+// server that rewrote this data at boot would make the two sides of a before-and-after
+// measurement read different data. Each asks and ask_followers row names its ask's node, and no
+// issue holds an ask api.RepairIssueAsks would withdraw or restore, so a server's boot runs
+// neither the decisions step's first phase (graphcensus.BackfillAsks) nor that repair over a
+// seeded row. No block ask names its issue's spec (planAsks), so the step's ticks find no work for
+// its restore (graphcensus.ReadRestoreWork) and /healthz answers decisions_step_owed 0. The first
+// boot still starts passes the seed does not settle, including the text tree fill, the refs forms
+// index and the first coverage recount.
 //
 // Usage:
 //
