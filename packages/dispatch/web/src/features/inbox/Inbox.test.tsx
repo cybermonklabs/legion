@@ -2210,9 +2210,10 @@ type OwnSendSize = "one row" | "two rows";
  *  `layout` is where it is sent from: the reading column beside the list from 1280 px (`column`),
  *  or the reading view a pick of X opens in the list's place below that width (`view`). The case
  *  puts up its own `getInbox` and `listMyReplies` from what Dispatch lists at first (`asks`,
- *  `threads`) before `render`; `withoutX` is what Dispatch lists once X has left. `pickAndSend`
- *  waits for the rows in the list, picks X and sends from its column or view, and answers the rows
- *  listed before that pick. `restore` unmounts the Inbox first. */
+ *  `threads`) before `render`, which draws the Inbox, inside the page's `main` where `main` says
+ *  (`renderInbox`); `withoutX` is what Dispatch lists once X has left. `pickAndSend` waits for the
+ *  rows in the list, picks X and sends from its column or view, and answers the rows listed before
+ *  that pick. `restore` unmounts the Inbox first. */
 function heldOwnSend(
   send: "Answer" | "Reply",
   layout: "column" | "view" = "column",
@@ -2285,8 +2286,8 @@ function heldOwnSend(
       }
       return listed;
     },
-    render: () => {
-      const rendered = renderInbox();
+    render: ({ main = false }: { main?: boolean } = {}) => {
+      const rendered = renderInbox("/", { main });
       unmount = rendered.unmount;
       return rendered.queryClient;
     },
@@ -2375,7 +2376,8 @@ function readDropsX(step: OwnSendStep): boolean {
 }
 
 /** What the rules say a step of an order leaves (`ownSendListing`), for a way back to X what the
- *  reader does at it, and for a read taken in after a press where that press goes down. */
+ *  reader does at it, for a read taken in after a press where that press goes down, and whether
+ *  the reader's hand is where their own press between the rows put it. */
 interface OwnSendAfter {
   /** Whether the list holds X, or `"either"` where the rules allow both: X the only row, under the
    *  reader's hand at a read once the write has answered (`ownSendListing`). */
@@ -2387,10 +2389,13 @@ interface OwnSendAfter {
    *  other step. */
   readonly back?: "taken" | "nothing" | "no input";
   /** For a read the list takes in after a press (`after a press`), where the press goes down
-   *  (`pressOverList`): `"on a row"`, on the row that holds the focus, which keeps it;
-   *  `"between rows"`, on the rows' root, which moves the focus onto the body. Absent for every
-   *  step with no press. */
+   *  (`pressOverList`): `"on a row"`, on the row that holds the focus; `"between rows"`, on the
+   *  rows' root. Absent for every step with no press. */
   readonly press?: "on a row" | "between rows";
+  /** Whether the reader's hand is on the press's own spot, where their own press between the rows
+   *  put the focus (`pressOverList`), and no step of theirs has moved it since: a pick, or a way
+   *  back to X's row. */
+  readonly atPress: boolean;
 }
 
 /** What the rules say each step of `order` leaves with the list of `size`, sent from X's reading
@@ -2409,22 +2414,23 @@ interface OwnSendAfter {
  *  with the row gone and the write out, the column still shows X (`ownSendHeld`), and Escape finds
  *  no row to go back to. Elsewhere Escape is no way back to X, so the reader presses nothing: with
  *  the write answered and the row gone the column shows Y, whose row Escape would come back to,
- *  with the hand on Y's row Escape would clear the focus, and from the body it has no row or
- *  column to go back from. Back comes before every read that leaves X out, so the list holds X
- *  then: it closes the view, which then shows nothing, and the return to the list puts the
- *  reader's hand on X's row. After a press (`after a press`), the list takes in every read but the
- *  answer whose read-back it holds (`answer`) after a press of the reader's, made while the list is
- *  in sight, beside the column or once Back has closed the view, and holds a row (`press`): on the
- *  row the hand is on, Y's, or X's while the list holds it, where the hand stays; else between the
- *  rows, which takes the hand off the pane, or off wherever the focus went as X's row left, and
- *  puts it on the body. */
+ *  with the hand on Y's row Escape would clear the focus, and from the spot a press between the
+ *  rows put the hand on, it has no row or column to go back from. Back comes before every read
+ *  that leaves X out, so the list holds X then: it closes the view, which then shows nothing, and
+ *  the return to the list puts the reader's hand on X's row. After a press (`after a press`), the
+ *  list takes in every read but the answer whose read-back it holds (`answer`) after a press of
+ *  the reader's, made while the list is in sight, beside the column or once Back has closed the
+ *  view, and holds a row (`press`): on the row the hand is on, Y's, or X's while the list holds
+ *  it, where the hand stays; else between the rows, which takes the hand off the pane, or off
+ *  wherever the focus went as X's row left, and puts it on the press's own spot, where
+ *  `pressOverList` says that press puts the focus (`atPress`). */
 function ownSendListing(
   order: readonly OwnSendStep[],
   size: OwnSendSize,
   layout: "column" | "view",
   timing: OwnSendTiming
 ): OwnSendAfter[] | null {
-  let hand: "pane" | "X" | "Y" | "body" = "pane";
+  let hand: "pane" | "X" | "Y" | "press's spot" = "pane";
   let shown: "X" | "Y" | undefined = "X";
   let inSight = layout === "column";
   let read = false;
@@ -2444,7 +2450,7 @@ function ownSendListing(
       (size === "two rows" || listed() === true)
     ) {
       press = hand === "Y" || (hand === "X" && listed() === true) ? "on a row" : "between rows";
-      if (press === "between rows") hand = "body";
+      if (press === "between rows") hand = "press's spot";
     }
     if (step === "pick Y") {
       hand = "Y";
@@ -2476,6 +2482,7 @@ function ownSendListing(
       shown = "X";
     }
     after.push({
+      atPress: hand === "press's spot",
       listed: listed(),
       ...(back === undefined ? {} : { back }),
       ...(press === undefined ? {} : { press }),
@@ -2500,10 +2507,8 @@ const OWN_SEND_SIZES = ["one row", "two rows"] as const satisfies readonly OwnSe
  *  after it settled, the pointer travelling over the list meanwhile, the motion hold keeping the
  *  old rows until the pointer leaves (`later`, `travelOverList`); or by a commit a task after the
  *  reader lets go of a press they made on the list during that travel and held until the read
- *  settled, the hold keeping the old rows through the press (`after a press`, `pressOverList`).
- *  That press moves the focus as a mouse press does: on the row, or the control in a row, that
- *  holds the focus, it leaves the focus there; anywhere else it goes down between the rows and
- *  moves the focus onto the body. */
+ *  settled, the hold keeping the old rows through the press (`after a press`, `pressOverList`,
+ *  which says where that press goes down and where it puts the focus). */
 type OwnSendTiming = "at once" | "later" | "after a press";
 
 /** Every timing of the list's reads (`OwnSendTiming`). */
@@ -2549,10 +2554,9 @@ function ownSendCase(
  *  of `OWN_SEND_TIMINGS`: each read adopted as it settles (`at once`); adopted by a commit after it
  *  settled (`later`), the motion hold keeping the old rows meanwhile; and adopted a task after the
  *  reader lets go of a press they made on the list during that travel (`after a press`), the hold
- *  keeping the old rows through the press. That press goes down where the travelling pointer is,
- *  on the list (`OwnSendAfter.press`): on the row the reader's focus is on, which keeps it, else
- *  between the rows, which moves the focus off the column, or off wherever X's leaving put it,
- *  onto the body, where it stays until the reader's next step moves it (`ownSendThrough`). */
+ *  keeping the old rows through the press. That press goes down, and puts the focus, where
+ *  `pressOverList` says (`OwnSendAfter.press`), and the focus stays there until the reader's next
+ *  step moves it (`ownSendThrough`). */
 const ownSendOrders = (["Answer", "Reply"] as const).flatMap((send) =>
   OWN_SEND_SIZES.flatMap((size) =>
     OWN_SEND_TIMINGS.flatMap((timing) =>
@@ -2629,26 +2633,25 @@ async function travelOverList(): Promise<() => Promise<void>> {
  *  returned call lets it go. A press made while the pointer travels keeps the list's read until
  *  after `pointerup` (`useMotionHold`): the hold keeps the rows it drew while the press is held,
  *  however long, and takes in the read it kept a task after the window's `pointerup`. The press
- *  goes down where the travelling pointer is, on the list, and moves the focus as an engine's
- *  press does (`pressFor100ms`). Where the focus is on a row or on a control in one, inside the
+ *  goes down where the travelling pointer is, on the list, and moves the focus as a mouse press
+ *  does (`pressDown`): onto the element it goes down on, or the nearest one around it, that takes
+ *  the focus (`PRESS_FOCUSABLE`). Where the focus is on a row or on a control in one, inside the
  *  rows' own root (`rowsRoot`), it goes down on that element, and the focus stays on it. Anywhere
- *  else, in the reading column, the reading view or on the body, it goes down on that root,
- *  between the rows, a spot with no focusable target, so the focus moves off what holds it onto
- *  the body: the list takes no focus while it holds rows. It selects nothing and opens nothing:
- *  the pointer moves on before it lets go, so the returned call lets go with the window's
- *  `pointerup` and no click, waits for the hold's task and for the reads to settle
- *  (`queryClient`), and then leaves the list. Like any press of the reader's off the control of a
- *  press still armed, it ends that press (`focus-place.ts`); a press on that control, an own Send
- *  that holds the focus, keeps it live. */
+ *  else, in the reading column, the reading view or the page around the list, it goes down on
+ *  that root, between the rows, a spot that takes no focus, so the focus moves onto the list
+ *  where a hand-off has given the list a stop of its own (`focusOwnStop`), else onto the page's
+ *  `main`, which the app draws around the Inbox (`renderInbox`'s `main`), and onto the body only
+ *  where neither takes it. It selects nothing and opens nothing: the pointer moves on before it
+ *  lets go, so the returned call lets go with the window's `pointerup` and no click, waits for
+ *  the hold's task and for the reads to settle (`queryClient`), and then leaves the list. Like any
+ *  press of the reader's off the control of a press still armed, it ends that press
+ *  (`focus-place.ts`); a press on that control, an own Send that holds the focus, keeps it live. */
 async function pressOverList(queryClient: QueryClient): Promise<() => Promise<void>> {
   const leave = await travelOverList();
   const root = rowsRoot();
   const focused = document.activeElement;
   const pressed = focused !== null && root.contains(focused) ? focused : root;
-  act(() => {
-    pressed.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    if (pressed === root && focused instanceof HTMLElement) focused.blur();
-  });
+  pressDown(pressed, pressed.closest<HTMLElement>(PRESS_FOCUSABLE));
   return async () => {
     await act(async () => {
       window.dispatchEvent(new PointerEvent("pointerup"));
@@ -2671,19 +2674,20 @@ function readerLoss(order: readonly OwnSendStep[], at: number): boolean {
 }
 
 /** Runs `order` after an own `send` from X's reading column or view (`heldOwnSend` in `layout`,
- *  with the list of `size`), with each read adopted at once, later or after a press
- *  (`OwnSendTiming`), and holds the page after every step to the rules: the list holds X exactly
- *  where `expected` says (`ownSendListing`), and each press goes down where it says
- *  (`OwnSendAfter.press`); the focus is somewhere other than the body. Where X is the only row,
- *  the list holds no row once X has left, and the step that takes X's column or view away too
- *  leaves no row and no column or view stop: from then on the focus is on the list's own stop
- *  where that loss was the reader's (`readerLoss`), else on the body, and that step moves no focus
- *  and scrolls nothing. A press between the rows is a loss the reader caused themselves: from that
- *  step until a step of theirs moves the focus again, a pick or a way back to X's row, the focus
- *  is on the body where the press put it, and no step moves it or scrolls. Where the rules
- *  allow either (`"either"`), the page takes one of two outcomes, and any other fails: X stays
- *  listed with the focus on its row, or X leaves at that step with no column or view stop left, a
- *  loss none of the reader's, so the focus is on the body, and nothing moved it or scrolled. */
+ *  with the list of `size`, drawn inside the page's `main` as the app draws it), with each read
+ *  adopted at once, later or after a press (`OwnSendTiming`), and holds the page after every step
+ *  to the rules: the list holds X exactly where `expected` says (`ownSendListing`), and each press
+ *  goes down where it says (`OwnSendAfter.press`); the focus is somewhere other than the body.
+ *  Where X is the only row, the list holds no row once X has left, and the step that takes X's
+ *  column or view away too leaves no row and no column or view stop: from then on the focus is on
+ *  the list's own stop where that loss was the reader's (`readerLoss`), else on the body, and that
+ *  step moves no focus and scrolls nothing. The reader's own press between the rows comes before
+ *  both: from that press until a step of theirs moves the focus again, a pick or a way back to
+ *  X's row, the focus is where the press put it (`pressOverList`, `OwnSendAfter.atPress`), and
+ *  nothing moves it or scrolls. Where the rules allow either (`"either"`), the page takes one of
+ *  two outcomes, and any other fails: X stays listed with the focus on its row, or X leaves at
+ *  that step with no column or view stop left, a loss none of the reader's, so the focus is on the
+ *  body, and nothing moved it or scrolled. */
 async function ownSendThrough(
   layout: "column" | "view",
   size: OwnSendSize,
@@ -2709,7 +2713,7 @@ async function ownSendThrough(
     await readBack?.promise;
     return threadsAnswer(threadRows);
   });
-  const queryClient = own.render();
+  const queryClient = own.render({ main: true });
   const moves = watchMoves();
   try {
     await own.pickAndSend();
@@ -2717,16 +2721,15 @@ async function ownSendThrough(
 
     /** The step that left X the only row no row and no column or view stop, once one has. */
     let lostAt: number | undefined;
-    /** Whether the reader's own press between the rows has put the focus on the body, and no step
-     *  of theirs has moved it since. */
-    let pressedOff = false;
+    /** Where the reader's last press between the rows put the focus (`pressOverList`). */
+    let pressSpot: Element | null = null;
     for (const [at, step] of order.entries()) {
       const after = order.slice(0, at + 1).join(", ");
       const back = expected[at]?.back;
-      if (step === "pick Y" || step === "Back" || back === "taken") pressedOff = false;
-      else if (expected[at]?.press === "between rows") pressedOff = true;
       /** Where the step's press went down, as the focus it left says (`pressOverList`). */
       let pressed: OwnSendAfter["press"];
+      /** What the page has moved before the step, its focuses up to the end of the step's press
+       *  where it has one: the focus that press moves is the reader's own. */
       const before = {
         focused: moves.focused.length,
         scrolled: moves.scrolled.length,
@@ -2783,6 +2786,8 @@ async function ownSendThrough(
             : null;
         if (timing === "after a press" && settle !== null) {
           pressed = rowsRoot().contains(document.activeElement) ? "on a row" : "between rows";
+          if (pressed === "between rows") pressSpot = document.activeElement;
+          before.focused = moves.focused.length;
         }
         try {
           if (step === "read-back dropping X") {
@@ -2814,15 +2819,18 @@ async function ownSendThrough(
         lostAt = at;
       }
       const byReader = lostAt === undefined || readerLoss(order, lostAt);
-      // The focus is on the body, where nothing moves it or scrolls, from a loss none of the
-      // reader's on, and from their own press between the rows until they move it.
-      const onBody = pressedOff || !byReader;
-      const quiet = pressedOff || (lostAt === at && !byReader);
+      const atPress = expected[at]?.atPress === true;
+      // The focus is where the reader's own press between the rows put it, from that press until
+      // they move it, else on the body from a loss none of the reader's on, and in either nothing
+      // moves it or scrolls.
+      const onBody = !atPress && !byReader;
+      const quiet = atPress || (lostAt === at && !byReader);
       expect({
         after,
         focusLost: focusLost(),
         listed: rowIds().includes(sent),
         press: pressed,
+        ...(atPress ? { onPressSpot: document.activeElement === pressSpot } : {}),
         ...(alone ? { rows: rowIds() } : {}),
         // Where the rules allow either outcome, X kept has the focus on its row, and X gone leaves
         // no column or view stop at this very step.
@@ -2832,7 +2840,7 @@ async function ownSendThrough(
               onRow: listed && document.activeElement === shortRow(sent),
             }
           : {}),
-        ...(lostAt === undefined
+        ...(lostAt === undefined || atPress
           ? {}
           : { onListStop: document.activeElement === screen.getByTestId("inbox-list") }),
         ...(quiet
@@ -2847,9 +2855,10 @@ async function ownSendThrough(
         focusLost: onBody,
         listed,
         press: expected[at]?.press,
+        ...(atPress ? { onPressSpot: true } : {}),
         ...(alone ? { rows: [] } : {}),
         ...(rule === "either" ? { lostHere: !listed, onRow: listed } : {}),
-        ...(lostAt === undefined ? {} : { onListStop: !onBody }),
+        ...(lostAt === undefined || atPress ? {} : { onListStop: byReader }),
         ...(quiet ? { focused: 0, scrolled: 0, scrollY: before.scrollY } : {}),
       });
     }
@@ -2866,8 +2875,9 @@ async function ownSendThrough(
 // each read adopted at once, later or after a press (`OwnSendTiming`), leaves the focus where the
 // rules say after every step, and the list holds X exactly where the rules say
 // (`ownSendListing`): off the body, but with X the only row, once X and its column have gone, on
-// the list's own stop where the reader caused that loss, else on the body (`readerLoss`), and on
-// the body after the reader's own press between the rows, until a step of theirs moves it.
+// the list's own stop where the reader caused that loss, else on the body (`readerLoss`), and
+// where the reader's own press between the rows put it (`pressOverList`), from that press until a
+// step of theirs moves it.
 test.each(ownSendOrders)(
   "an own %s from the reading column with %s listed, its reads adopted %s, places the focus and lists its row by the rules through %s",
   async (send, size, timing, _title, order, expected) => {
@@ -2959,10 +2969,12 @@ test.each([
 
 /** A thread's own composer Send, its write held until `land`: Dispatch lists the comment thread
  *  `comment-1` (`reply:comment-1`) above the ask `ask-b`, with each card's issue, comments and
- *  agents, and `land` answers the reader's reply in that thread. `leaveThreadOut` has every read
- *  from then on leave the thread out, as Dispatch reads it once the reader has answered. A case
- *  waits on `createComment` and `listMyReplies`, and `restore` puts every read back, as the
- *  function `listThreads` answers does. */
+ *  agents, and `land` answers the reader's reply in that thread. `sendFromColumn` waits for both
+ *  rows, picks the thread's row and sends the reader's reply from the box of its reading column,
+ *  until the write is out. `leaveThreadOut` has every read from then on leave the thread out, as
+ *  Dispatch reads it once the reader has answered. A case waits on `createComment` and
+ *  `listMyReplies`, and `restore` puts every read back, as the function `listThreads` answers
+ *  does. */
 function heldThreadSend() {
   const next = inboxIssue("ask-b", "CORE-2", "Which format?");
   const root: Comment = {
@@ -3013,6 +3025,16 @@ function heldThreadSend() {
     restore: () => {
       for (const mock of mocks) mock.mockRestore();
     },
+    sendFromColumn: async (user: UserEvent) => {
+      await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
+      await user.click(shortRow("reply:comment-1"));
+      await waitFor(() => expect(selectedIds()).toEqual(["reply:comment-1"]));
+      const pane = within(screen.getByTestId("inbox-pane"));
+      await user.click(await pane.findByRole("textbox", { name: "Reply" }));
+      await user.paste("Agreed, raising it.");
+      await user.click(pane.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    },
   };
 }
 
@@ -3026,14 +3048,7 @@ test("a thread's own Send from the reading column hands the focus of its row to 
   const own = heldThreadSend();
   const { queryClient, unmount } = renderInbox();
   try {
-    await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
-    await user.click(shortRow("reply:comment-1"));
-    await waitFor(() => expect(selectedIds()).toEqual(["reply:comment-1"]));
-    const pane = within(screen.getByTestId("inbox-pane"));
-    await user.click(await pane.findByRole("textbox", { name: "Reply" }));
-    await user.paste("Agreed, raising it.");
-    await user.click(pane.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(own.createComment).toHaveBeenCalledTimes(1));
+    await own.sendFromColumn(user);
 
     await user.click(shortRow("ask-b"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
@@ -3068,30 +3083,23 @@ test("a thread's own Send from the reading column hands the focus of its row to 
 // that answer and its read-back settle, Dispatch's read-back leaving the thread out. A press made
 // during the pointer's travel keeps the list's read until after `pointerup` (`useMotionHold`), so
 // through the press the list keeps drawing the thread's row, with the column on it. The focus is
-// on the column's Send, off the list's rows, so the press goes down between the rows and moves the
-// focus off the Send onto the body, as a mouse press there does (`pressOverList`). Once the reader
-// lets go, the list takes that read in: the row leaves and the column shows the next row. The
-// reader's own press took the focus, so it stays on the body where that press put it, and nothing
-// moves it or scrolls.
-test("a thread's own Send from the reading column whose read-back the list takes in after a press between the rows leaves the focus on the body where the press put it", async () => {
+// on the column's Send, off the list's rows, so the press goes down between the rows and puts the
+// focus on the page's `main` (`pressOverList`). Once the reader lets go, the list takes that read
+// in: the row leaves and the column shows the next row. The reader's own press took the focus, so
+// it stays where that press put it, and nothing moves it or scrolls.
+test("a thread's own Send from the reading column whose read-back the list takes in after a press between the rows leaves the focus on the page's main, where the press put it", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const own = heldThreadSend();
-  const { queryClient, unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox("/", { main: true });
   const moves = watchMoves();
   try {
-    await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
-    await user.click(shortRow("reply:comment-1"));
-    await waitFor(() => expect(selectedIds()).toEqual(["reply:comment-1"]));
-    const pane = within(screen.getByTestId("inbox-pane"));
-    await user.click(await pane.findByRole("textbox", { name: "Reply" }));
-    await user.paste("Agreed, raising it.");
-    await user.click(pane.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(own.createComment).toHaveBeenCalledTimes(1));
+    await own.sendFromColumn(user);
     expect(screen.getByTestId("inbox-pane").contains(document.activeElement)).toBe(true);
 
     const letGo = await pressOverList(queryClient);
-    expect(document.activeElement).toBe(document.body);
+    const main = screen.getByRole("main");
+    expect(document.activeElement).toBe(main);
     const pressed = {
       focused: moves.focused.length,
       scrolled: moves.scrolled.length,
@@ -3105,7 +3113,7 @@ test("a thread's own Send from the reading column whose read-back the list takes
     await afterFrameAndTasks();
     expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]);
     expect(selectedIds()).toEqual(["reply:comment-1"]);
-    expect(document.activeElement).toBe(document.body);
+    expect(document.activeElement).toBe(main);
 
     await letGo();
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
@@ -3114,10 +3122,10 @@ test("a thread's own Send from the reading column whose read-back the list takes
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect({
       focused: moves.focused.length - pressed.focused,
-      onBody: document.activeElement === document.body,
+      onMain: document.activeElement === main,
       scrolled: moves.scrolled.length - pressed.scrolled,
       scrollY: window.scrollY,
-    }).toEqual({ focused: 0, onBody: true, scrolled: 0, scrollY: pressed.scrollY });
+    }).toEqual({ focused: 0, onMain: true, scrolled: 0, scrollY: pressed.scrollY });
   } finally {
     unmount();
     moves.restore();
@@ -13302,20 +13310,37 @@ function metaKeyDown(target: Element, key: string, code: string): void {
   });
 }
 
-/** A pointer press on `target` as an engine sends one a hand holds for 100 ms: its `pointerdown`
- *  and the focus it moves, onto `focus`, or off what holds it onto the body where `focus` is null;
- *  then its `pointerup` and its `click`, or its `pointercancel` and no click. */
-async function pressFor100ms(
-  target: Element,
-  focus: HTMLElement | null,
-  end: "pointercancel" | "pointerup"
-): Promise<void> {
+/** What a pointer press focuses, at the spot it goes down on or the nearest element around that
+ *  spot that matches: an element given a `tabindex`, or one an engine focuses of itself, a link, a
+ *  disclosure's summary, a form control that is not disabled or an editable element. */
+const PRESS_FOCUSABLE = [
+  "[tabindex]",
+  "a[href]",
+  "details > summary:first-of-type",
+  ...["button", "input", "select", "textarea"].map((tag) => `${tag}:not(:disabled)`),
+  '[contenteditable]:not([contenteditable="false"])',
+].join(", ");
+
+/** A pointer's press going down on `target` as an engine sends it: its `pointerdown` and the focus
+ *  it moves, onto `focus`, or off what holds it onto the body where `focus` is null. */
+function pressDown(target: Element, focus: HTMLElement | null): void {
   act(() => {
     target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     const focused = document.activeElement;
     if (focus !== null) focus.focus();
     else if (focused instanceof HTMLElement) focused.blur();
   });
+}
+
+/** A pointer press on `target` as an engine sends one a hand holds for 100 ms: its press going
+ *  down, moving the focus onto `focus` or, where that is null, onto the body (`pressDown`); then
+ *  its `pointerup` and its `click`, or its `pointercancel` and no click. */
+async function pressFor100ms(
+  target: Element,
+  focus: HTMLElement | null,
+  end: "pointercancel" | "pointerup"
+): Promise<void> {
+  pressDown(target, focus);
   await act(() => Bun.sleep(100));
   act(() => {
     target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
