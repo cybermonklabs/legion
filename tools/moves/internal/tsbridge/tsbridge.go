@@ -1,0 +1,520 @@
+// Package tsbridge is the carry's bridge to TypeScript: one Bun process that reads the relative
+// specifiers of TypeScript and JavaScript files with TypeScript's own parser, and resolves each
+// one with TypeScript's module resolution and Bun's against a skeleton of the tree written on
+// disk. The TypeScript it runs is this directory's package.json and bun.lock, which pin the root
+// bun.lock's typescript; it is installed once per lockfile into the user's cache directory.
+package tsbridge
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"unicode/utf8"
+
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+)
+
+// embedded holds the bridge script, and the Bun project that pins the TypeScript it loads.
+//
+//go:embed bridge.ts package.json bun.lock
+var embedded embed.FS
+
+// installedMarker is the file an install writes last: a cache directory without it is an install
+// that did not finish.
+const installedMarker = ".legion-carry-installed"
+
+// tailBytes and tailLines bound what an error keeps of a command's standard error: its end, where
+// Bun prints the failure.
+const (
+	tailBytes = 16 << 10
+	tailLines = 20
+)
+
+// File is a file the bridge parses: its path, whose suffix picks TypeScript's script kind (.tsx
+// and .jsx parse with JSX, .js, .mjs and .cjs as JavaScript, any other as TypeScript), and its
+// bytes.
+type File struct {
+	Path   string
+	Source []byte
+}
+
+// Parsed is the bridge's reading of one file: its relative specifiers in the order they start,
+// and TypeScript's parse diagnostics. A file with any diagnostic is one TypeScript cannot parse; a
+// file that is not valid UTF-8 has one diagnostic, at line 1, and no specifier.
+type Parsed struct {
+	Specifiers  []Specifier  `json:"specifiers"`
+	Diagnostics []Diagnostic `json:"diagnostics"`
+}
+
+// Specifier is a relative specifier (its value is ".", "..", or starts "./" or "../") of one of
+// the eight forms: import, export, import-call, import-type, import-equals, require, new-url and
+// mock-module. Start and End are byte offsets into the file, from the literal's opening quote to
+// just past its closing quote; Text is the literal's source text, quotes included; Quote its
+// opening quote (', " or a backtick); and Value the string it stands for, escapes decoded.
+type Specifier struct {
+	Start int    `json:"start"`
+	End   int    `json:"end"`
+	Form  string `json:"form"`
+	Text  string `json:"text"`
+	Quote string `json:"quote"`
+	Value string `json:"value"`
+}
+
+// Diagnostic is a parse diagnostic: its 1-based line and TypeScript's message.
+type Diagnostic struct {
+	Line    int    `json:"line"`
+	Message string `json:"message"`
+}
+
+// Query asks for the resolution of one specifier: Root is the absolute path of a skeleton
+// (Tree.Root), Importer the tree-relative slash path of the file that holds the specifier,
+// Specifier the value to resolve, with any "?..." or "#..." suffix of a module specifier already
+// cut, and Form its form.
+type Query struct {
+	Root      string `json:"root"`
+	Importer  string `json:"importer"`
+	Specifier string `json:"specifier"`
+	Form      string `json:"form"`
+}
+
+// Resolution is where a specifier resolves in the tree. API is "module" for a module specifier
+// (every form but new-url): TypeScript and Bun are the paths ts.resolveModuleName and
+// Bun.resolveSync each resolve it to, Tsconfig the importer's own tsconfig.json whose options
+// TypeScript resolved it with ("" for none, and TypeScript's default options), and ConfigErrors
+// the errors TypeScript gave for each config read to choose that one. API is "url" for a new-url
+// specifier, resolved as WHATWG URLs are: URL is the file URL it resolves to ("" where it resolves
+// to none). Targets are the paths of the tree it resolves to, sorted: for a module, the union of
+// TypeScript's and Bun's; for a URL, the file or directory it names. A specifier with no target is
+// unresolved. Every path is tree-relative with "/", and the root itself is ".".
+type Resolution struct {
+	API          string   `json:"api"`
+	Tsconfig     string   `json:"tsconfig"`
+	URL          string   `json:"url"`
+	ConfigErrors []string `json:"configErrors"`
+	TypeScript   []string `json:"typescript"`
+	Bun          []string `json:"bun"`
+	Targets      []Target `json:"targets"`
+}
+
+// Target is a path a specifier resolves to, and whether it is a directory, as a new URL with a
+// trailing "/" may name.
+type Target struct {
+	Path      string `json:"path"`
+	Directory bool   `json:"directory"`
+}
+
+// Bridge is one running bridge process: Bun running bridge.ts, in a temporary directory of its own
+// that also holds every skeleton written through it. Its calls are serialized: one call's
+// requests and answers at a time.
+type Bridge struct {
+	dir    string
+	cmd    *exec.Cmd
+	stdin  io.Closer
+	in     *bufio.Writer
+	enc    *json.Encoder
+	dec    *json.Decoder
+	stderr *tail
+	trees  atomic.Uint64
+
+	mu sync.Mutex
+	// err is why the bridge answers no more: it failed, or it was stopped. Every later call
+	// returns it.
+	err error
+}
+
+// errStopped is the error of a call to a bridge that was stopped.
+var errStopped = errors.New("tsbridge: the bridge was stopped")
+
+// contextKey keys the bridge With puts in a context.
+type contextKey struct{}
+
+// shared is the bridge of a context made by With: started by the first Acquire under it.
+type shared struct {
+	mu      sync.Mutex
+	started bool
+	stopped bool
+	bridge  *Bridge
+	err     error
+}
+
+// With returns a context under which every Acquire shares one bridge, started by the first of
+// them, and the function that stops that bridge, if it started, and removes its temporary
+// directory. An Acquire under the context after the stop fails.
+func With(ctx context.Context) (context.Context, func() error) {
+	s := &shared{}
+	return context.WithValue(ctx, contextKey{}, s), s.stop
+}
+
+// Acquire returns a bridge and the function that releases it. Under a context made by With it is
+// that context's bridge, started on the first Acquire, whose start's error every caller gets, and
+// the release does nothing; under any other context it is a new bridge, which the release stops.
+// Starting a bridge installs its TypeScript when the cache does not hold it yet; with no bun on
+// PATH it is a *refuse.Refusal of kind no-bun.
+func Acquire(ctx context.Context) (*Bridge, func() error, error) {
+	s, ok := ctx.Value(contextKey{}).(*shared)
+	if !ok {
+		b, err := start(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return b, b.stop, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return nil, nil, errors.New("tsbridge: Acquire under a context whose bridge was stopped")
+	}
+	if !s.started {
+		s.started = true
+		s.bridge, s.err = start(ctx)
+	}
+	if s.err != nil {
+		return nil, nil, s.err
+	}
+	return s.bridge, releaseShared, nil
+}
+
+// releaseShared is the release of a context's bridge, which its context's stop ends instead.
+func releaseShared() error { return nil }
+
+// stop is the function With returns: it stops the context's bridge if one started, and makes
+// every later Acquire under the context fail.
+func (s *shared) stop() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopped = true
+	if s.bridge == nil {
+		return nil
+	}
+	return s.bridge.stop()
+}
+
+// start installs the bridge's TypeScript where the cache lacks it, and starts a bridge in a new
+// temporary directory.
+func start(ctx context.Context) (*Bridge, error) {
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		return nil, &refuse.Refusal{
+			Kind:    "no-bun",
+			Subject: "bun",
+			Reason:  "the specifier pass reads TypeScript and JavaScript files with TypeScript's parser, which runs in Bun, and no bun is on PATH",
+			Next:    "install Bun (https://bun.sh) and run legion-carry again",
+		}
+	}
+	modules, err := install(ctx, bun)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "legion-carry-ts-")
+	if err != nil {
+		return nil, err
+	}
+	b, err := launch(bun, dir, modules)
+	if err != nil {
+		return nil, errors.Join(err, os.RemoveAll(dir))
+	}
+	return b, nil
+}
+
+// launch writes bridge.ts into dir and runs it there, loading the TypeScript installed in
+// modules. The directory's path is resolved through any symbolic link first: Bun resolves a
+// specifier to its real path, which must lie under the skeletons' roots.
+func launch(bun, dir, modules string) (*Bridge, error) {
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	script, err := embedded.ReadFile("bridge.ts")
+	if err != nil {
+		return nil, err
+	}
+	scriptPath := filepath.Join(dir, "bridge.ts")
+	if err := os.WriteFile(scriptPath, script, 0o644); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(bun, "--no-install", scriptPath, filepath.Join(modules, "node_modules", "typescript", "lib", "typescript.js"))
+	cmd.Dir = dir
+	b := &Bridge{dir: dir, cmd: cmd, stderr: &tail{}}
+	cmd.Stderr = b.stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("tsbridge: start %s: %w", strings.Join(cmd.Args, " "), err)
+	}
+	b.stdin = stdin
+	b.in = bufio.NewWriterSize(stdin, 64<<10)
+	b.enc = json.NewEncoder(b.in)
+	b.enc.SetEscapeHTML(false)
+	b.dec = json.NewDecoder(stdout)
+	return b, nil
+}
+
+// install returns the directory that holds the bridge's TypeScript under node_modules: the
+// user's cache directory's legion-carry/typescript-<hash of bun.lock>, installed there with
+// `bun install --frozen-lockfile` the first time. The install runs in a staging directory beside
+// it, renamed into place once it finished, so a cache directory is never half-installed; where a
+// concurrent install renamed its own first, that one is used.
+func install(ctx context.Context, bun string) (string, error) {
+	manifest, err := embedded.ReadFile("package.json")
+	if err != nil {
+		return "", err
+	}
+	lock, err := embedded.ReadFile("bun.lock")
+	if err != nil {
+		return "", err
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("tsbridge: the cache directory for the bridge's TypeScript: %w", err)
+	}
+	sum := sha256.Sum256(lock)
+	dir := filepath.Join(cache, "legion-carry", "typescript-"+hex.EncodeToString(sum[:8]))
+	if installed(dir) {
+		return dir, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return "", err
+	}
+	staging, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+".staging-")
+	if err != nil {
+		return "", err
+	}
+	// After the rename, staging is gone and this removes nothing.
+	defer func() { _ = os.RemoveAll(staging) }()
+	if err := os.WriteFile(filepath.Join(staging, "package.json"), manifest, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(staging, "bun.lock"), lock, 0o644); err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, bun, "install", "--frozen-lockfile")
+	cmd.Dir = staging
+	stderr := &tail{}
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("tsbridge: bun install --frozen-lockfile of the bridge's TypeScript: %w", ctx.Err())
+		}
+		return "", fmt.Errorf("tsbridge: bun install --frozen-lockfile of the bridge's TypeScript in %s %s: %s", staging, exitText(err), stderr)
+	}
+	if err := os.WriteFile(filepath.Join(staging, installedMarker), nil, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(staging, dir); err != nil {
+		if installed(dir) {
+			return dir, nil
+		}
+		return "", fmt.Errorf("tsbridge: put the installed TypeScript in place: %w", err)
+	}
+	return dir, nil
+}
+
+// installed reports whether dir holds a finished install.
+func installed(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, installedMarker))
+	return err == nil
+}
+
+// exitText says how a command that failed with err ended: "exited N", or err itself where it
+// did not exit on its own.
+func exitText(err error) string {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.Exited() {
+		return fmt.Sprintf("exited %d", exit.ExitCode())
+	}
+	return err.Error()
+}
+
+// Parse reads each file's relative specifiers and parse diagnostics: one answer per file, in
+// order.
+func (b *Bridge) Parse(files []File) ([]Parsed, error) {
+	parsed := make([]Parsed, len(files))
+	var answered error
+	err := b.exchange(len(files), func(i int) error {
+		source := files[i].Source
+		if source == nil {
+			// JSON writes a nil slice as null, which is no base64 text; an empty one is "".
+			source = []byte{}
+		}
+		return b.enc.Encode(parseRequest{Op: "parse", Path: files[i].Path, Source: source})
+	}, func(i int) error {
+		answer := parseAnswer{Parsed: &parsed[i]}
+		if err := b.dec.Decode(&answer); err != nil {
+			return err
+		}
+		if answer.Error != "" && answered == nil {
+			answered = fmt.Errorf("tsbridge: parse of %s: %s", files[i].Path, answer.Error)
+		}
+		return nil
+	})
+	if err == nil {
+		err = answered
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parsed, nil
+}
+
+// Resolve resolves each query's specifier: one answer per query, in order. Every string of a
+// query must be valid UTF-8, as the bridge's JSON carries it.
+func (b *Bridge) Resolve(queries []Query) ([]Resolution, error) {
+	for i, q := range queries {
+		if !utf8.ValidString(q.Root) || !utf8.ValidString(q.Importer) || !utf8.ValidString(q.Specifier) {
+			return nil, fmt.Errorf("tsbridge: query %d (%q of %q) is not valid UTF-8, which the bridge cannot carry", i, q.Specifier, q.Importer)
+		}
+	}
+	resolutions := make([]Resolution, len(queries))
+	var answered error
+	err := b.exchange(len(queries), func(i int) error {
+		return b.enc.Encode(resolveRequest{Op: "resolve", Query: queries[i]})
+	}, func(i int) error {
+		answer := resolveAnswer{Resolution: &resolutions[i]}
+		if err := b.dec.Decode(&answer); err != nil {
+			return err
+		}
+		if answer.Error != "" && answered == nil {
+			answered = fmt.Errorf("tsbridge: resolve %s of %s: %s", queries[i].Specifier, queries[i].Importer, answer.Error)
+		}
+		return nil
+	})
+	if err == nil {
+		err = answered
+	}
+	if err != nil {
+		return nil, err
+	}
+	return resolutions, nil
+}
+
+type parseRequest struct {
+	Op     string `json:"op"`
+	Path   string `json:"path"`
+	Source []byte `json:"source"`
+}
+
+type parseAnswer struct {
+	Error string `json:"error"`
+	*Parsed
+}
+
+type resolveRequest struct {
+	Op string `json:"op"`
+	Query
+}
+
+type resolveAnswer struct {
+	Error string `json:"error"`
+	*Resolution
+}
+
+// exchange sends n requests and reads their n answers, in order: a goroutine writes every request
+// while the caller reads, so neither pipe fills while the other side waits. request writes request
+// i; answer reads answer i. An answer that does not come, or does not read, fails the bridge: it
+// is stopped, and this call and every later one return the error, with the end of the bridge's
+// standard error.
+func (b *Bridge) exchange(n int, request, answer func(i int) error) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.err != nil {
+		return b.err
+	}
+	written := make(chan error, 1)
+	go func() {
+		var err error
+		for i := 0; i < n && err == nil; i++ {
+			err = request(i)
+		}
+		if err == nil {
+			err = b.in.Flush()
+		}
+		if err != nil {
+			// The answers of the requests not sent never come: ending the process ends the
+			// caller's read.
+			_ = b.cmd.Process.Kill()
+		}
+		written <- err
+	}()
+	for i := range n {
+		if err := answer(i); err != nil {
+			b.fail(fmt.Errorf("tsbridge: answer %d of %d: %w", i+1, n, err))
+			<-written
+			return b.err
+		}
+	}
+	if err := <-written; err != nil {
+		b.fail(fmt.Errorf("tsbridge: send requests: %w", err))
+		return b.err
+	}
+	return nil
+}
+
+// fail ends a bridge that broke the protocol, and records why with how the process ended and the
+// end of its standard error. Waiting for the process closes its pipes, which ends a write of
+// exchange's that is still blocked.
+func (b *Bridge) fail(cause error) {
+	_ = b.cmd.Process.Kill()
+	ended := "ended"
+	if err := b.cmd.Wait(); err != nil {
+		ended = exitText(err)
+	}
+	b.err = fmt.Errorf("%w (the bridge %s; its standard error: %s)", cause, ended, b.stderr)
+}
+
+// stop ends the bridge: closing its input ends its loop, and it exits. Then the bridge's
+// temporary directory goes, with every skeleton in it.
+func (b *Bridge) stop() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var err error
+	if b.err == nil {
+		b.err = errStopped
+		_ = b.stdin.Close()
+		if waitErr := b.cmd.Wait(); waitErr != nil {
+			err = fmt.Errorf("tsbridge: the bridge %s at its stop: %s", exitText(waitErr), b.stderr)
+		}
+	}
+	return errors.Join(err, os.RemoveAll(b.dir))
+}
+
+// tail keeps the end of a command's standard error: its last tailBytes bytes.
+type tail struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - tailBytes; over > 0 {
+		t.buf = t.buf[:copy(t.buf, t.buf[over:])]
+	}
+	return len(p), nil
+}
+
+// String is the last tailLines lines kept, trimmed.
+func (t *tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	lines := strings.Split(strings.TrimSpace(string(t.buf)), "\n")
+	return strings.Join(lines[max(0, len(lines)-tailLines):], "\n")
+}

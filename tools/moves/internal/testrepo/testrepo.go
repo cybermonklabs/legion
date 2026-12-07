@@ -57,6 +57,20 @@ func RequireJJ(t testing.TB) {
 	t.Skip("jj is not on PATH: this test runs a jj checkout")
 }
 
+// RequireBun skips the test when bun is not on PATH, naming Bun, and fails it instead on GitHub
+// Actions, whose job installs Bun for these tests: a skip there would be a green job with
+// TypeScript's half of the proof gone.
+func RequireBun(t testing.TB) {
+	t.Helper()
+	if _, err := exec.LookPath("bun"); err == nil {
+		return
+	}
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatal("bun is not on PATH, and on GitHub Actions the job installs Bun for this test")
+	}
+	t.Skip("bun is not on PATH: this test runs TypeScript in Bun")
+}
+
 // Git runs git in dir and returns its standard output with the trailing newline removed. A
 // failure fails the test, naming the command and its standard error.
 func Git(t testing.TB, dir string, args ...string) string {
