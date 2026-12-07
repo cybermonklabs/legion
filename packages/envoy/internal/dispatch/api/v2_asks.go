@@ -322,9 +322,9 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 // (askV2Rows): its identity event, its backlink count and its part ids (prepareAsksV2), its address
 // and its trees (finishAsksV2), its anchor's block position on the read of one ask (single) alone,
 // and the thread where include asks for it, read with the rows' texts through one reader, so the
-// texts are one query and one store.
-func (s *server) completeAsksV2(ctx context.Context, r *http.Request, rows []askV2, thread, single bool) error {
-	who := s.requestReader(r)
+// texts are one query and one store. It reads them as who, the caller's credential as a read of
+// the graph takes it (actingReader, requestReader), which its caller resolves rather than this.
+func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
 	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
 		return err
 	}
@@ -464,13 +464,14 @@ func askNotFoundV2(id string) *apiError {
 	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
 }
 
-// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members.
-func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, include askV2Include) (askV2, error) {
+// readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members,
+// as who (completeAsksV2).
+func (s *server) readAskV2(ctx context.Context, r *http.Request, who model.Actor, id string, include askV2Include) (askV2, error) {
 	rows, err := s.askV2ByID(ctx, s.deps.Store.Pool, id, include.markOf)
 	if err != nil {
 		return askV2{}, err
 	}
-	if err := s.completeAsksV2(ctx, r, rows, include.thread, true); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, include.thread, true); err != nil {
 		return askV2{}, err
 	}
 	return rows[0], nil
@@ -585,7 +586,7 @@ func askListOrder(sort querySort) string {
 }
 
 // askStateCondition is the condition of an ask list's state, the state written in as a literal. A
-// state is the ask's node's (askNodeStateOf), which every row the list shows carries
+// state is the ask's node's (asks.NodeStateOf), which every row the list shows carries
 // (scanAskRead), so a list by state is picked by the state it shows (R3), as the owner lists of
 // /api/v1 pick it. Only the open list across projects keeps the partial index of open asks
 // (asks_open) usable, since a generic plan reads its row's state as that literal: an open ask
@@ -599,11 +600,11 @@ func askStateCondition(state string, acrossProjects bool) string {
 		if acrossProjects {
 			return askOpenOf("a") + " and (i.key is null or i.closed_at is null)"
 		}
-		return askNodeStateOf("a") + " = '" + asks.StateOpen + "'"
+		return asks.NodeStateOf("a") + " = '" + asks.StateOpen + "'"
 	case "answered":
-		return askNodeStateOf("a") + " = '" + asks.StateAnswered + "'"
+		return asks.NodeStateOf("a") + " = '" + asks.StateAnswered + "'"
 	case "resolved":
-		return askNodeStateOf("a") + " = '" + asks.StateResolved + "'"
+		return asks.NodeStateOf("a") + " = '" + asks.StateResolved + "'"
 	}
 	return ""
 }
@@ -632,6 +633,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	who := actor.Recorded()
 	query := v2Query[askListV2Query](r)
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
@@ -646,7 +648,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, actor.Recorded(), kind, id, human)
+		answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
 		if !ok {
 			return
 		}
@@ -709,11 +711,11 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			rows, err = s.askV2Rows(r.Context(), tx, read, nil)
 			return err
 		}
-		// An open ask is counted by the state its row shows, its node's (askNodeStateOf), as the
+		// An open ask is counted by the state its row shows, its node's (asks.NodeStateOf), as the
 		// rows of a question map count it below.
 		if err := tx.QueryRow(r.Context(), `select count(*),
-				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
-				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
+				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
+				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
 			`+askReadFrom+`
 			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
@@ -726,7 +728,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -766,7 +768,8 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 
 // getAskV2 answers GET /api/v2/asks/{id}: the one ask, its thread with include=thread.
 func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -777,7 +780,7 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := s.readAskV2(r.Context(), r, id, include)
+	row, err := s.readAskV2(r.Context(), r, who, id, include)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1002,7 +1005,8 @@ func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
 // listIssueAsksV2 answers GET /api/v2/issues/{key}/asks: an issue's asks, oldest first, one page
 // of them.
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -1030,7 +1034,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
