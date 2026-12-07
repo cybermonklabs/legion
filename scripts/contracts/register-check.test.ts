@@ -299,6 +299,28 @@ describe("bun run contracts:check", () => {
           ),
         "source symbol packages/contracts/src/gone.ts#SIGN: its file does not exist",
       ],
+      [
+        "an entry that lists checks and runs no gen-reader.ts step",
+        (root) =>
+          edit(
+            root,
+            "contracts/register/fixture-doc.yaml",
+            "compatibility:",
+            "checks: {answers: [Signed]}\ncompatibility:"
+          ),
+        "fixture-doc: it lists checks, and no step of it runs packages/contracts/scripts/gen-reader.ts",
+      ],
+      [
+        "an entry with a values output that runs no gen-reader.ts step",
+        (root) =>
+          edit(
+            root,
+            "contracts/register/fixture-doc.yaml",
+            "{path: doc/emitted.json, tracked:",
+            "{path: doc/emitted.json, kind: values, schema: Signed, tracked:"
+          ),
+        "fixture-doc: it lists a values output, and no step of it runs packages/contracts/scripts/gen-reader.ts",
+      ],
     ];
     for (const [name, plant, named] of cases) {
       test(`fails on ${name}, naming it`, () => {

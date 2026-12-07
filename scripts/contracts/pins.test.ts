@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import {
+  FIXTURE_REGISTER,
+  loadRegister,
+} from "../../packages/contracts/scripts/contracts-register";
 import { edit, fixtureSuite, write } from "./fixture";
-import { goModPins, goPinProblem } from "./pins";
+import { goModPins, goPinProblem, pinProblem } from "./pins";
 
 // Each generator's pin (docs/contracts.md, "Generators and their versions"). The Go pins are read
 // from what `go mod edit -json` prints for a go.mod, whose captures beside this file are the
@@ -138,6 +142,48 @@ describe("bun run contracts:check", () => {
     expect(done.stderr).toContain("^7.13.0");
   }, 120_000);
 
+  // T15: each package an npm generator's `with` names is pinned in its package.json as its
+  // package is.
+  const manifest = (versions: Record<string, string>) =>
+    `${JSON.stringify({ name: "fixture-contracts", devDependencies: { "openapi-typescript": "7.13.0", ...versions } }, null, 2)}\n`;
+  const withPins: [string, Record<string, string>, string | undefined][] = [
+    [
+      "passes on a package its with names at an exact version",
+      { "ajv-formats": "3.0.1" },
+      undefined,
+    ],
+    [
+      "fails on a package its with names pinned with a range",
+      { "ajv-formats": "^3.0.1" },
+      "ajv-formats is pinned as ^3.0.1 in packages/contracts/package.json, not an exact version",
+    ],
+    [
+      "fails on a package its with names that its pin does not hold",
+      {},
+      "ajv-formats is not in packages/contracts/package.json",
+    ],
+  ];
+  for (const [name, versions, problem] of withPins) {
+    test(name, () => {
+      const root = suite.copy();
+      edit(
+        root,
+        "contracts/register/fixture-doc.yaml",
+        "package: openapi-typescript,",
+        "package: openapi-typescript, with: [ajv-formats],"
+      );
+      write(root, "packages/contracts/package.json", manifest(versions));
+      const done = suite.run(root, ["--check"]);
+      if (problem === undefined) {
+        expect(done.stderr).toBe("");
+        expect(done.exitCode).toBe(0);
+      } else {
+        expect(done.exitCode).not.toBe(0);
+        expect(done.stderr).toContain(`fixture-doc: step derive-fixture: ${problem}`);
+      }
+    }, 120_000);
+  }
+
   test("fails on a step that writes Go from TypeScript without gen-go.ts", () => {
     const root = suite.copy();
     edit(
@@ -266,4 +312,41 @@ describe("bun run contracts:check", () => {
       `${OAPI_TOOL} has a tool directive in tools/go.mod, and no require of its module`
     );
   }, 120_000);
+});
+
+// The npm generators the repository's steps run, the fixture register's among them: each package
+// a step names, and each its `with` names, is an exact version of the step's pin, and
+// docs/contracts.md's table of generators names it with that version.
+describe("the repository's npm generators", () => {
+  const repo = resolve(import.meta.dir, "../..");
+
+  test("are exact versions of their pins, each listed with its version in docs/contracts.md", () => {
+    const rows = readFileSync(join(repo, "docs/contracts.md"), "utf8")
+      .split("\n")
+      .filter((line) => line.startsWith("| "))
+      .map((line) => line.split("|").map((cell) => cell.trim()));
+    const pinned = new Map<string, string>();
+    for (const entry of loadRegister(repo, FIXTURE_REGISTER)) {
+      for (const step of entry.steps) {
+        if (step.generator.kind !== "npm") continue;
+        expect(pinProblem(repo, step)).toBeUndefined();
+        const manifest = JSON.parse(readFileSync(join(repo, step.generator.pin ?? ""), "utf8"));
+        for (const name of [step.generator.package ?? "", ...(step.generator.with ?? [])])
+          pinned.set(name, manifest.dependencies?.[name] ?? manifest.devDependencies?.[name]);
+      }
+    }
+    expect([...pinned.keys()].sort()).toEqual([
+      "ajv",
+      "ajv-formats",
+      "json-schema-to-typescript",
+      "openapi-typescript",
+    ]);
+    const unlisted = [...pinned].filter(
+      ([name, version]) =>
+        !rows.some(
+          (cells) => (cells[1] ?? "").split(/[\s,`]+/).includes(name) && cells[2] === version
+        )
+    );
+    expect(unlisted).toEqual([]);
+  }, 60_000);
 });

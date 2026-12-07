@@ -12,6 +12,7 @@ readers:
   - {path: packages/daemon/internal/capabilities, releases: [legion-v]}
   - {path: packages/daemon/internal/daemon, releases: [legion-v]}
   - {path: packages/pi-legion/src/capability-report.ts, releases: [pi-legion-v]}
+report_off: {}
 compatibility:
   none: >-
     Its cases are still packages/contracts/fixtures/capability-redaction.json, which is not a case

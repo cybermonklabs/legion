@@ -66,10 +66,14 @@ Those imports are its relative imports, which `bun build --packages=external` fo
 | `packages/contracts/scripts/gen-go.ts` | this repository's | the script itself | the Go copies of TypeScript constants and schemas, until the children named above end them |
 | `packages/contracts/scripts/gen-api.ts` with openapi-typescript | 7.13.0 | an exact version in `packages/contracts/package.json` | the Dispatch API's TypeScript types, from the `/api/v1` and `/api/v2` documents |
 | `packages/contracts/scripts/gen-api.ts` with json-schema-to-typescript | 16.0.0 | an exact version in `packages/contracts/package.json` | the TypeScript types of the envelope schema and of the Dispatch frame schema |
+| `packages/contracts/scripts/gen-reader.ts` with ajv | 8.20.0 | an exact version in the `dependencies` of `packages/contracts/package.json`, since `check.js` imports it | the Ajv checks of an entry's reader module |
+| `packages/contracts/scripts/gen-reader.ts` with ajv-formats | 3.0.1 | an exact version in the `dependencies` of `packages/contracts/package.json`, since `check.js` imports it | the formats those checks read |
+| `packages/contracts/scripts/gen-reader.ts` with openapi-typescript | 7.13.0 | an exact version in `packages/contracts/package.json` | the types of an entry's reader module |
 
 A Go library is pinned by a `require` of the module that uses it, a Go tool by a `tool` directive in `tools/go.mod`, and a TypeScript generator by an exact version in a `package.json`.
+An npm step's generator names its package, and in `with` each other package its script runs, each an exact version of the one `package.json` it names as its pin.
 `bun run contracts:check` fails on a generator without its pin (`scripts/contracts/pins.ts#pinProblem`).
-A change that adds a generator adds its row here in the same pull request.
+A change that adds a generator adds its row here in the same pull request, and `scripts/contracts/pins.test.ts` holds each npm generator of the register to its row's version.
 `packages/contracts/scripts/gen-go.ts` run by itself, outside those two commands, formats with the gofmt on PATH where the tree holds no `packages/envoy/go.mod` or the host has no `go`, so its output there holds no pin.
 
 ## The register
@@ -77,12 +81,13 @@ A change that adds a generator adds its row here in the same pull request.
 Each register entry names its `id`, `family`, `owner` and `release` (the release tag prefixes of the programs that ship it); its `baseline_path` (the document's path in a release made before releases attached documents, or `{none: <reason>}`); its `source`; each `step` with its generator, its inputs and its outputs; every `writer` and every `reader`, each with the `releases` that ship it; and its `compatibility`: `oasdiff`, `corpus`, `cases`, `replay` or `{none: <reason>}`.
 A generator step also names its `list`, the command that prints every output its generator can write.
 An output names, where they apply, its `tracked` mark (the commit rule, below), the `exception` child that ends the gen-go.ts step that writes it, and its `sources` with the `multiple_sources` child that ends an output of more than one source.
+An output of `kind: values` is JSON data a step emits, and names the `schema` of the entry's document the data is; the entry's reader module exports it (below).
 A writer or reader in another repository names that repository, and is neither looked for nor held to this repository's release prefixes.
 A register file holds no other key: a misspelled one fails its load.
 An entry may also name `checks`, the schemas of its document its TypeScript readers check, as `{answers, requests}`; `report_off`, each report part (`closed-objects`, `closed-sets` or `unbounded-integers`) it turns off, with the reason it is off; `cases`, its case tables (above); and `copies`, `kept_names` and `kept_matches`, the rows of the copy scan.
 A row of those three names a declaration by its `path`, its `symbol` and, where its file declares that symbol more than once, `at`, the trimmed text of its first line: a `copies` row names the `schema` it copies and the `child` that deletes it, a `kept_names` row the `reason` it holds another concept, and a `kept_matches` row the `schema` it matches and the `reason` it holds another contract.
 A kept match that freezes a former released reader carries `frozen_reader: {release, provenance}`, the provenance `{commit: <40 hex digits>}` or `{sha256: <64 hex digits>}` of the bytes it holds.
-The register's reader refuses a row it cannot type, naming the file and the row: among them a `copies` row without `path`, `symbol` or `child`, a `frozen_reader` without a well-formed `provenance`, and a `report_off` part of no such name or with an empty reason (`packages/contracts/scripts/contracts-register.ts`).
+The register's reader refuses a row it cannot type, naming the file and the row: among them a `copies` row without `path`, `symbol` or `child`, a `frozen_reader` without a well-formed `provenance`, a `report_off` part of no such name or with no reason, and a `values` output without its `schema` (`packages/contracts/scripts/contracts-register.ts`).
 `bun run contracts:check` prints every entry and fails on each of these:
 
 - a register that holds no entry at all, and a register file that is not YAML, is not named `<id>.yaml` or holds a key the register does not know;
@@ -97,7 +102,9 @@ The register's reader refuses a row it cannot type, naming the file and the row:
 
 - one output two steps write, a step that writes no file at an output it declares, and an output a generator lists or a step writes that no entry names;
 
-- an output of more than one source whose entry names no `multiple_sources` child, a Go file the source paths of an emitter's entry do not cover, a generator without its pin, and a step that writes Go from TypeScript outside the gen-go.ts exception.
+- an output of more than one source whose entry names no `multiple_sources` child, a Go file the source paths of an emitter's entry do not cover, a generator without its pin, and a step that writes Go from TypeScript outside the gen-go.ts exception;
+
+- an entry that lists `checks` or a `values` output and runs no `packages/contracts/scripts/gen-reader.ts` step, and each schema a report part that is on finds (below).
 
 Each of this repository's own script generators is asked for its outputs whatever the register holds, so deleting the entries of one names its outputs rather than leaving them checked by nothing; `bun run contracts` refuses an empty register too, and writes nothing.
 The rows of `scripts/contracts/register-check.test.ts`, `scripts/contracts/step-problems.test.ts`, `scripts/contracts/steps.test.ts`, `scripts/contracts/write.test.ts`, `scripts/contracts/drift.test.ts` and `scripts/contracts/pins.test.ts` hold each of these, running the command or the function it runs, and those of `packages/contracts/scripts/contracts-register.test.ts` the reader's refusals.
@@ -106,8 +113,36 @@ The command's tests also read a fixture register: the production register's entr
 No field turns a check off for a fixture entry, and one that takes a production entry's id, writes a production output or names a production step with another invocation fails.
 `bun run contracts` and `bun run contracts:check` read `contracts/register` alone, so neither sees a fixture entry.
 The fixture contract, `contracts-fixture`, is the document its own emitter step writes, a Go program on the swaggest versions of the Dispatch server's emitter (`packages/contracts/scripts/testdata/contracts-fixture`).
-It holds an open answer, a closed answer, a component a request and an answer share, an open set, a bounded integer, a no-content answer and a `text/plain` answer.
-The rows of `scripts/contracts/fixture-register.test.ts` hold the fixture register and its contract.
+It holds an open answer, a closed answer, a component a request and an answer share, an open set, a bounded integer, a no-content answer and a `text/plain` answer, and the emitter also writes a `values` output.
+Its reader step writes its reader module, which checks two answers and one request.
+The rows of `scripts/contracts/fixture-register.test.ts` hold the fixture register and its contract, and those of `packages/contracts/scripts/contracts-ajv.test.ts` build its reader module through the same steps into a directory of their own.
+
+## Readers check what they read
+
+A TypeScript reader checks an answer, a message, an event, a frame, a record or a file it reads against the schema the writer's document declares, and takes what a later writer may add.
+An entry names the schemas its readers check in `checks`: `answers`, each such schema, and `requests`, each request schema.
+Its step that runs `packages/contracts/scripts/gen-reader.ts` writes its reader module from its OpenAPI document into `packages/contracts/generated/<id>/`.
+`types.ts` holds the document's types as gen-api.ts renders them.
+`check.js` is one standalone Ajv module of the entry's checks alone, and `check.d.ts` holds its types.
+`index.ts` exports the types, `is<Name>` for each answer check, `isRequest<Name>` for each request check, and `values`, the data of the entry's `values` output, typed by its schema.
+The step refuses values its schema does not take, checked as the document states it.
+
+The checks are compiled with Ajv 2020 in strict mode, with `discriminator` and ajv-formats (`packages/contracts/scripts/contracts-ajv.ts#readerAjv`).
+The formats `int32`, `int64`, `float`, `double` and `base64` take any value.
+The document's own keys (`openapi`, `info`, `paths`, `components`, `servers`, `tags`, `security`, `webhooks`, `jsonSchemaDialect`, `externalDocs`), `example`, `xml` and each `x-` key the document holds are vocabulary, so `x-extensible-enum` checks only its schema's `type: string`.
+The document is added twice, each a resource of its own, and each check is compiled by its pointer, `urn:contracts:<id>#/components/schemas/<Name>`.
+An answer check reads the document opened, with every `additionalProperties: false` removed at every depth, from `urn:contracts:<id>:answers`; a request check reads the document as emitted.
+So an answer check takes a member it does not know and a value of an open set its list does not name, and refuses a required member missing or of another type.
+A component a request and an answer share stays strict in the request.
+In an answer, message, event, frame, record or file, an open set is `type: string` with `x-extensible-enum`; in a request it is `enum`.
+
+`bun run contracts:check` reports three parts of the schemas an entry's readers read, as the writer emits them (`scripts/contracts/report.ts`).
+Those are each answer schema of the entry's OpenAPI documents, and the root and each `$defs` schema of its JSON Schema documents.
+An entry's documents are its steps' JSON outputs, other than a `values` output, and the JSON files its source paths name one by one, each an OpenAPI document or a JSON Schema.
+The part `closed-objects` finds a schema with `additionalProperties: false`, `closed-sets` a schema with an `enum`, and `unbounded-integers` a schema with an `int64` member whose `maximum` is not at or below 9007199254740991.
+Each part is on, and the check fails on each schema a part finds, naming the part and the schema.
+An entry turns a part off in `report_off`, with its own reason, which names the child or the rule that ends it; its other parts stay on, and `bun run contracts:check` prints each part that is off with its reason.
+The rows of `scripts/contracts/report.test.ts` and `packages/contracts/scripts/contracts-ajv.test.ts` hold these.
 
 ## The commands
 
@@ -128,7 +163,8 @@ The rows of `scripts/contracts/fixture-register.test.ts` hold the fixture regist
 ## The generated layout
 
 Every generated file that is not committed is under `packages/contracts/generated/<id>/`, the register entry's id: `types.ts`, the TypeScript types, and `index.ts`, which re-exports them, beside any document a step writes there.
-A module outside `packages/contracts` imports one as `@legion/contracts/generated/<id>`, the package's one `./generated/*` export, and imports its types alone.
+An entry's reader module (above) adds `check.js` and `check.d.ts`, and its `index.ts` also exports the guards and the values.
+A module outside `packages/contracts` imports one as `@legion/contracts/generated/<id>`, the package's one `./generated/*` export, and imports its types alone, or from a reader module also its guards and its values.
 The export's `default` condition, which Node loads, names `dist/generated/<id>/index.js`, which the package's `build` and `build:dispatch` write beside `dist/src/`, a module for each module of `src/` they build (`packages/contracts/src/build-entries.test.ts`).
 
 ## The commit rule
@@ -150,7 +186,7 @@ Held by review, beside that test.
 
 ## The export-map rule
 
-A module outside `packages/contracts` imports a generated module through an export of `packages/contracts/package.json`, never by a path into the package, and imports its types alone.
+A module outside `packages/contracts` imports a generated module through an export of `packages/contracts/package.json`, never by a path into the package, and imports its types alone, or from a reader module also its guards and its values.
 Held by review.
 
 ## The conditional-read rule
@@ -166,7 +202,7 @@ Held by review.
 ## Integer bounds and null lists
 
 A 64-bit integer a TypeScript reader decodes carries a bound at or below 2^53 − 1, and a list that may be absent is declared so in the document, never sent as `null` where the document says a list.
-Held by review until `bun run contracts:check` reports each schema that breaks it.
+`bun run contracts:check` reports each schema with an `int64` member and no such bound (`unbounded-integers`, above); review holds the lists.
 
 ## The change census
 

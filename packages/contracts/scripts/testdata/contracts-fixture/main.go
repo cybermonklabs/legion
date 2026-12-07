@@ -4,6 +4,8 @@
 // as `envoy-dispatch openapi --out` does. Its document holds what the command's tests read: an open
 // answer (Thing), a closed answer (Receipt), a component a request and an answer share (Label), an
 // open set (ThingState), a bounded integer (Thing.count), a no-content answer and a text/plain one.
+// It also writes the entry's values output to --values: data of one of its schemas, a Thing, which
+// the entry's reader module exports typed.
 package main
 
 import (
@@ -18,11 +20,15 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 )
 
+// values is the data of the values output.
+var values = Thing{ID: "first", Count: 1, State: "new", Label: Label{Key: "colour", Value: "green"}}
+
 func main() {
 	out := flag.String("out", "", "the file to write the document to")
+	valuesOut := flag.String("values", "", "the file to write the values output to")
 	flag.Parse()
-	if *out == "" || flag.NArg() > 0 {
-		fmt.Fprintln(os.Stderr, "usage: go run . --out <file>")
+	if *out == "" || *valuesOut == "" || flag.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "usage: go run . --out <file> --values <file>")
 		os.Exit(2)
 	}
 	rendered, err := document()
@@ -30,9 +36,16 @@ func main() {
 		fmt.Fprintf(os.Stderr, "contracts-fixture: %v\n", err)
 		os.Exit(1)
 	}
-	if err := os.WriteFile(*out, rendered, 0o644); err != nil {
+	data, err := indented(values)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "contracts-fixture: %v\n", err)
 		os.Exit(1)
+	}
+	for file, text := range map[string][]byte{*out: rendered, *valuesOut: data} {
+		if err := os.WriteFile(file, text, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "contracts-fixture: %v\n", err)
+			os.Exit(1)
+		}
 	}
 }
 
@@ -86,11 +99,16 @@ func document() ([]byte, error) {
 			return nil, fmt.Errorf("%s %s: %w", op.method, op.path, err)
 		}
 	}
+	return indented(reflector.Spec)
+}
+
+// indented is value as JSON, two spaces to the level and a newline at its end.
+func indented(value any) ([]byte, error) {
 	var rendered bytes.Buffer
 	encoder := json.NewEncoder(&rendered)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(reflector.Spec); err != nil {
+	if err := encoder.Encode(value); err != nil {
 		return nil, err
 	}
 	return rendered.Bytes(), nil

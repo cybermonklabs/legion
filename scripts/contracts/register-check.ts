@@ -10,6 +10,7 @@ import {
   GEN_GO_CHILDREN,
   GEN_GO_SCRIPT,
   type Place,
+  READER_SCRIPT,
   REGISTER_DIR,
 } from "../../packages/contracts/scripts/contracts-register";
 import { type Resolved, TS_FILE } from "./inputs";
@@ -36,7 +37,8 @@ function placeName(place: Place): string {
 }
 
 /** The register's own rules: that it holds an entry at all, required fields, release prefixes,
- * paths that exist, pins and the Go-from-TypeScript exception. */
+ * paths that exist, pins, the Go-from-TypeScript exception, and a reader module for each entry
+ * that lists checks or a values output. */
 export function checkRegister(
   root: string,
   entries: Entry[],
@@ -100,6 +102,14 @@ export function checkRegister(
         }
       }
     }
+    const checked = (entry.checks?.answers.length ?? 0) + (entry.checks?.requests.length ?? 0) > 0;
+    const values = entry.steps.some((step) => step.outputs.some(({ kind }) => kind === "values"));
+    const reader = entry.steps.some((step) => step.inputs.ts_closure === READER_SCRIPT);
+    if ((checked || values) && !reader) {
+      fail(
+        `it lists ${checked ? "checks" : "a values output"}, and no step of it runs ${READER_SCRIPT}, which writes its reader module`
+      );
+    }
     for (const step of entry.steps) {
       const pin = pinProblem(root, step);
       if (pin !== undefined)
@@ -134,8 +144,9 @@ export function checkRegister(
   return problems;
 }
 
-/** The lines `bun run contracts:check` prints for an entry: its fields, each output with the step
- * and generator that write it, and each writer and reader. */
+/** The lines `bun run contracts:check` prints for an entry: its fields, each report part it turns
+ * off with its reason, each output with the step and generator that write it, and each writer and
+ * reader. */
 export function describeEntry(entry: Entry): string {
   const place = (place: Place) =>
     `${place.repository === undefined ? place.path : `${placeName(place)} (external, not read)`} (releases: ${place.releases?.length ? place.releases.join(", ") : "none"})`;
@@ -149,6 +160,7 @@ export function describeEntry(entry: Entry): string {
     `  baseline_path: ${reason(entry.baseline_path)}`,
     `  source: ${entry.source?.symbol}`,
     `  compatibility: ${reason(entry.compatibility)}`,
+    ...Object.entries(entry.report_off).map(([part, why]) => `  report off: ${part} (${why})`),
   ];
   for (const step of entry.steps) {
     const generator = step.generator.package ?? step.generator.module ?? step.generator.script;

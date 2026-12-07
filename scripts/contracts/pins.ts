@@ -80,7 +80,8 @@ function dependencyVersion(manifest: unknown, name: string): string | undefined 
   return undefined;
 }
 
-/** What is wrong with `step`'s pin, or undefined when it holds. */
+/** What is wrong with `step`'s pin, or undefined when it holds. An npm generator's package and
+ * each package its `with` names are an exact version of the one package.json it names. */
 export function pinProblem(root: string, step: Step): string | undefined {
   const { generator } = step;
   switch (generator.kind) {
@@ -88,14 +89,15 @@ export function pinProblem(root: string, step: Step): string | undefined {
       const pinFile = generator.pin ? join(root, generator.pin) : undefined;
       if (!generator.package || !pinFile || !existsSync(pinFile))
         return `npm generator ${generator.package ?? "(no package)"} names no package.json pin`;
-      const version = dependencyVersion(
-        JSON.parse(readFileSync(pinFile, "utf8")),
-        generator.package
-      );
-      if (version === undefined) return `${generator.package} is not in ${generator.pin}`;
-      if (!EXACT.test(version))
-        return `${generator.package} is pinned as ${version} in ${generator.pin}, not an exact version`;
-      return undefined;
+      const manifest: unknown = JSON.parse(readFileSync(pinFile, "utf8"));
+      const problems = [generator.package, ...(generator.with ?? [])].flatMap((name) => {
+        const version = dependencyVersion(manifest, name);
+        if (version === undefined) return [`${name} is not in ${generator.pin}`];
+        if (!EXACT.test(version))
+          return [`${name} is pinned as ${version} in ${generator.pin}, not an exact version`];
+        return [];
+      });
+      return problems.length === 0 ? undefined : problems.join("; ");
     }
     case "go-library":
     case "go-tool": {

@@ -10,7 +10,7 @@ steps:
   - id: contracts-fixture-openapi
     kind: emitter
     generator: {kind: go-library, module: github.com/swaggest/openapi-go, pin: packages/contracts/scripts/testdata/contracts-fixture/go.mod}
-    run: "go run {overlay} . --out {out}/packages/contracts/generated/contracts-fixture/openapi.json"
+    run: "go run {overlay} . --out {out}/packages/contracts/generated/contracts-fixture/openapi.json --values {out}/packages/contracts/generated/contracts-fixture/values.json"
     cwd: packages/contracts/scripts/testdata/contracts-fixture
     env: {GOWORK: "off"}
     inputs:
@@ -18,15 +18,34 @@ steps:
       paths: [packages/contracts/scripts/testdata/contracts-fixture/go.mod, packages/contracts/scripts/testdata/contracts-fixture/go.sum]
     outputs:
       - path: packages/contracts/generated/contracts-fixture/openapi.json
+      - {path: packages/contracts/generated/contracts-fixture/values.json, kind: values, schema: Thing}
+  - id: contracts-fixture-reader
+    kind: generator
+    generator: {kind: npm, package: ajv, with: [ajv-formats, openapi-typescript], pin: packages/contracts/package.json}
+    run: "bun packages/contracts/scripts/gen-reader.ts --entry packages/contracts/scripts/testdata/register/contracts-fixture.yaml --document {out}/packages/contracts/generated/contracts-fixture/openapi.json --out-root {out}"
+    list: "bun packages/contracts/scripts/gen-reader.ts --entry packages/contracts/scripts/testdata/register/contracts-fixture.yaml --list-outputs"
+    inputs:
+      ts_closure: packages/contracts/scripts/gen-reader.ts
+      paths:
+        - packages/contracts/scripts/testdata/register/contracts-fixture.yaml
+        - packages/contracts/generated/contracts-fixture/openapi.json
+        - packages/contracts/generated/contracts-fixture/values.json
+    outputs:
+      - path: packages/contracts/generated/contracts-fixture/types.ts
+      - path: packages/contracts/generated/contracts-fixture/check.js
+      - path: packages/contracts/generated/contracts-fixture/check.d.ts
+      - path: packages/contracts/generated/contracts-fixture/index.ts
 writers:
   - {path: packages/contracts/scripts/testdata/contracts-fixture, releases: []}
 readers:
   - {path: scripts/contracts/fixture-register.test.ts, releases: []}
+  - {path: packages/contracts/scripts/contracts-ajv.test.ts, releases: []}
 checks: {answers: [Thing, Receipt], requests: [NewThing]}
 report_off:
-  closed-objects: "the fixture's closed answer, Receipt, and the component Label are closed on purpose: a generated reader opens them, and a writer's check keeps them closed (R6)"
+  closed-objects: "the fixture's closed answer, Receipt, and the component Label are closed on purpose: a generated reader opens them, and the writer's check keeps them closed (R6)"
 compatibility: {none: "a test fixture: no release ships it, so no deployed reader reads it"}
 notes: >-
   The fixture contract of the fixture register (scripts/contracts/fixture-register.test.ts), which
   `bun run contracts:check` over contracts/register never reads. No program ships it: its release
-  is the Dispatch server's, whose emitter its own is held to, because every entry names one.
+  is the Dispatch server's, whose emitter its own is held to, because every entry names one. Its
+  reader step writes the reader module contracts-ajv.test.ts reads.

@@ -25,6 +25,7 @@ import { collectSteps, runSteps } from "./steps";
 const root = resolve(import.meta.dir, "../..");
 const FIXTURE = "contracts-fixture";
 const DOCUMENT = `packages/contracts/generated/${FIXTURE}/openapi.json`;
+const VALUES = `packages/contracts/generated/${FIXTURE}/values.json`;
 const PRODUCTION = [
   "block-schema",
   "capability-redaction",
@@ -220,8 +221,10 @@ describe("the fixture contract", () => {
   test("is the document its registered emitter step writes, holding each shape the checks read", () => {
     const entry = fixtureEntry(loadRegister(root, FIXTURE_REGISTER));
     const out = suite.scratch();
-    const steps = entry.steps.map((step) => ({ ...step, entries: [entry.file] }));
-    expect(runSteps(steps, root, out, { overlay: false })).toEqual([DOCUMENT]);
+    const steps = entry.steps
+      .filter((step) => step.kind === "emitter")
+      .map((step) => ({ ...step, entries: [entry.file] }));
+    expect(runSteps(steps, root, out, { overlay: false })).toEqual([DOCUMENT, VALUES]);
     const document: Document = JSON.parse(readFileSync(join(out, DOCUMENT), "utf8"));
     const answer = (path: string, method: string, status: string) =>
       document.paths[path]?.[method]?.responses[status];
@@ -265,5 +268,14 @@ describe("the fixture contract", () => {
     expect(Object.keys(answer("/things/{id}/note", "get", "200")?.content ?? {})).toEqual([
       "text/plain",
     ]);
+
+    // A values output, of the open answer's schema.
+    const values = entry.steps
+      .flatMap((step) => step.outputs)
+      .find(({ kind }) => kind === "values");
+    expect(values).toEqual({ path: VALUES, kind: "values", schema: "Thing" });
+    expect(Object.keys(JSON.parse(readFileSync(join(out, VALUES), "utf8"))).sort()).toEqual(
+      Object.keys(component(document, "#/components/schemas/Thing").properties ?? {}).sort()
+    );
   }, 120_000);
 });

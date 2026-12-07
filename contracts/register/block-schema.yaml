@@ -30,4 +30,7 @@ readers:
   - {path: packages/envoy/internal/dispatch/pmdoc, releases: [legion-envoy-v]}
   - {path: packages/proof-editor/src/block-schema.ts, releases: [legion-envoy-v]}
   - {path: packages/dispatch/web/src/api/types.ts, releases: [legion-envoy-v]}
+report_off:
+  closed-objects: "the closed-sets source cut, which moves this schema's source to Go, opens its objects"
+  closed-sets: "the closed-sets source cut, which moves this schema's source to Go, opens its sets"
 compatibility: corpus

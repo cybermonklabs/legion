@@ -25,6 +25,7 @@ import { drift, inventory } from "./drift";
 import { goDirectoriesOf, resolveInputs, tsClosure } from "./inputs";
 import { formatProblems, type Problem } from "./problems";
 import { checkRegister, NO_ENTRY } from "./register-check";
+import { reportProblems } from "./report";
 import { sourcePathProblems } from "./sources";
 import {
   collectSteps,
@@ -198,8 +199,8 @@ export function writeContracts(rootArg: string): string {
  * register unless a test names the fixture register. The register is checked before any step
  * runs, so a step that fails is named beside every register problem rather than hiding them; then
  * the steps run into a scratch directory, whose emitted documents the source paths are checked
- * against (sourcePathProblems) and whose outputs are compared with the tree's. The overlay is off
- * only to show what it changes. */
+ * against (sourcePathProblems) and the report reads (reportProblems), and whose outputs are
+ * compared with the tree's. The overlay is off only to show what it changes. */
 export async function checkContracts(
   rootArg: string,
   options: { overlay?: boolean; register?: RegisterDirs } = {}
@@ -227,6 +228,7 @@ export async function checkContracts(
     return [
       ...registered,
       ...sourcePathProblems(root, out, entries),
+      ...reportProblems(root, out, entries),
       ...inventory(root, out, ordered, entries),
       ...drift(root, out, entries),
     ];

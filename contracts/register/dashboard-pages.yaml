@@ -27,6 +27,7 @@ readers:
   - {path: packages/envoy/internal/dispatch/text, releases: [legion-envoy-v]}
   - {path: packages/contracts/src/dispatch-href.ts, releases: [legion-envoy-v, pi-envoy-v, pi-legion-v, claude-envoy-v]}
   - {path: packages/contracts/src/dispatch-issue-tabs.ts, releases: [legion-envoy-v, pi-envoy-v, pi-legion-v, claude-envoy-v]}
+report_off: {}
 compatibility:
   none: >-
     No shared Go and TypeScript case table of the page rule exists yet. The family child that

@@ -44,4 +44,7 @@ readers:
   - {path: packages/envoy-client/src/delivery.ts, releases: [pi-envoy-v, pi-legion-v, claude-envoy-v]}
   - {path: packages/envoy/internal/contracts/dispatch_frame.go, releases: [legion-envoy-v]}
   - {path: packages/envoy/cmd/listener, releases: [legion-envoy-v]}
+report_off:
+  closed-objects: "the events source cut, which moves the frame's source to Go, opens its objects"
+  closed-sets: "the events source cut, which moves the frame's source to Go, opens its sets"
 compatibility: corpus

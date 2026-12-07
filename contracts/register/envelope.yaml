@@ -68,6 +68,9 @@ readers:
   - {path: packages/envoy-client/src/stream-topics.ts, releases: [pi-envoy-v, claude-envoy-v]}
   - {path: packages/claude-envoy/src, releases: [claude-envoy-v]}
   - {path: packages/pi-envoy/extensions, releases: [pi-envoy-v]}
+report_off:
+  closed-objects: "the envelope's Go-source cut (envelope) opens the envelope's objects"
+  closed-sets: "the envelope's Go-source cut (envelope) opens the envelope's sets"
 compatibility: corpus
 notes: >-
   The shared gen-go-envelope step also writes the Dispatch keyed-write constants (the IDEMPOTENCY_*

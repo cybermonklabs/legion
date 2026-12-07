@@ -38,20 +38,53 @@ export const GEN_GO_CHILDREN = ["envelope", "closed-sets", "events", "cli-action
 export const GEN_GO_SCRIPT = "packages/contracts/scripts/gen-go.ts";
 export const SCRIPT_GENERATORS = [GEN_GO_SCRIPT, "packages/contracts/scripts/gen-api.ts"] as const;
 
+/** The script that writes an entry's reader module (its types, its Ajv checks and its index):
+ * the step of each entry that lists `checks` or a `values` output runs it. */
+export const READER_SCRIPT = "packages/contracts/scripts/gen-reader.ts";
+
+/** Text that holds more than blanks. */
+const text = z.string().trim().min(1, "an empty value: write what it names");
+
 const child = z.strictObject({ child: z.string() });
 const reason = z.strictObject({ none: z.string() });
 
-const OutputSchema = z.strictObject({
-  path: z.string(),
-  tracked: z.strictObject({ reason: z.string(), child: z.string() }).optional(),
-  exception: child.optional(),
-  multiple_sources: child.optional(),
-  sources: z.array(z.string()).optional(),
-});
+/** An output, and where it is one, its `values` kind: JSON data a step emits, whose type is the
+ * schema of the entry's document it names, and which the entry's reader module exports. */
+const OutputSchema = z
+  .strictObject({
+    path: z.string(),
+    kind: z
+      .literal("values", { error: "an output's one kind is values: JSON data of one schema" })
+      .optional(),
+    schema: text.optional(),
+    tracked: z.strictObject({ reason: z.string(), child: z.string() }).optional(),
+    exception: child.optional(),
+    multiple_sources: child.optional(),
+    sources: z.array(z.string()).optional(),
+  })
+  .superRefine((output, context) => {
+    if (output.kind === "values" && output.schema === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["schema"],
+        message: "a values output names the schema of the entry's document its data is",
+      });
+    }
+    if (output.kind === undefined && output.schema !== undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["schema"],
+        message: "only a values output names a schema: write kind: values",
+      });
+    }
+  });
 
+/** A generator, and for an npm one, `with`: the other packages its script runs, each pinned in
+ * the same package.json. */
 const GeneratorSchema = z.strictObject({
   kind: z.enum(["npm", "go-tool", "go-library", "script"]),
   package: z.string().optional(),
+  with: z.array(text).optional(),
   module: z.string().optional(),
   script: z.string().optional(),
   pin: z.string().optional(),
@@ -92,9 +125,6 @@ const COMPATIBILITY = ["oasdiff", "corpus", "cases", "replay"] as const;
 /** The three parts of the report `bun run contracts:check` makes of each schema an entry's
  * readers read, each on unless the entry turns it off with a written reason. */
 export const REPORT_PARTS = ["closed-objects", "closed-sets", "unbounded-integers"] as const;
-
-/** Text that holds more than blanks. */
-const text = z.string().trim().min(1, "an empty value: write what it names");
 
 /** A case table is `<owner package dir>/testdata/cases/<rule>.json`, and its reader a Go or
  * TypeScript test file, repository-relative. */
@@ -144,7 +174,10 @@ const EntrySchema = z.strictObject({
         error:
           "no report part of that name: the parts are closed-objects, closed-sets and unbounded-integers",
       }),
-      z.string().trim().min(1, "a report part is off with no reason: write why it is off")
+      z
+        .string({ error: "a report part is off with no reason: write why it is off" })
+        .trim()
+        .min(1, "a report part is off with no reason: write why it is off")
     )
     .default({}),
   cases: z.array(CaseTableSchema).default([]),
@@ -282,8 +315,9 @@ function yamlDocument(file: string, text: string): unknown {
 }
 
 /** The register file `file` holds `text`, parsed: a text that is not YAML, or whose shape is
- * wrong, throws, naming the file, and each field at fault with the row that holds it. */
-function parseRegisterFile(file: string, text: string): Entry {
+ * wrong, throws, naming the file, and each field at fault with the row that holds it. gen-reader.ts
+ * reads the one entry its step names through it. */
+export function parseRegisterFile(file: string, text: string): Entry {
   const document = yamlDocument(file, text);
   const parsed = EntrySchema.safeParse(document);
   if (!parsed.success) {

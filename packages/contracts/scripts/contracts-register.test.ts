@@ -131,6 +131,31 @@ kept_matches:
     ]);
   });
 
+  // A values output is JSON data a step emits, typed by the schema of the entry's document it
+  // names; a generator's `with` names the other packages its script runs.
+  test("loads a values output with its schema, and a generator's with list", () => {
+    const [entry] = loadRegister(
+      registerTree({
+        [`${REGISTER_DIR}/fixture-fields.yaml`]: `id: fixture-fields
+steps:
+  - id: emit
+    kind: emitter
+    generator: {kind: npm, package: ajv, with: [ajv-formats], pin: package.json}
+    run: "bun emit.ts --out {out}"
+    inputs: {}
+    outputs:
+      - {path: doc.json}
+      - {path: values.json, kind: values, schema: Thing}
+`,
+      })
+    );
+    expect(entry?.steps[0]?.generator.with).toEqual(["ajv-formats"]);
+    expect(entry?.steps[0]?.outputs).toEqual([
+      { path: "doc.json" },
+      { path: "values.json", kind: "values", schema: "Thing" },
+    ]);
+  });
+
   const refused: [string, string, string[]][] = [
     [
       "a frozen_reader without provenance",
@@ -188,6 +213,11 @@ kept_matches:
       ["report_off.closed-sets", "no reason"],
     ],
     [
+      "a report_off part with no reason at all",
+      "report_off:\n  closed-sets:\n",
+      ["report_off.closed-sets", "no reason"],
+    ],
+    [
       "a report_off part that is no report part",
       'report_off: {closed-object: "a reason"}\n',
       ["report_off.closed-object", "closed-objects, closed-sets and unbounded-integers"],
@@ -211,6 +241,26 @@ kept_matches:
       "a checks list that is no list of schema names",
       "checks: {answers: Thing}\n",
       ["checks.answers"],
+    ],
+    [
+      "a values output that names no schema",
+      `steps:\n  - {id: emit, kind: emitter, generator: {kind: npm, package: ajv, pin: package.json}, run: x, inputs: {}, outputs: [{path: values.json, kind: values}]}\n`,
+      ["steps[0].outputs[0].schema", "names the schema"],
+    ],
+    [
+      "an output that names a schema and is no values output",
+      `steps:\n  - {id: emit, kind: emitter, generator: {kind: npm, package: ajv, pin: package.json}, run: x, inputs: {}, outputs: [{path: doc.json, schema: Thing}]}\n`,
+      ["steps[0].outputs[0].schema", "kind: values"],
+    ],
+    [
+      "an output of a kind that is not values",
+      `steps:\n  - {id: emit, kind: emitter, generator: {kind: npm, package: ajv, pin: package.json}, run: x, inputs: {}, outputs: [{path: doc.json, kind: document, schema: Thing}]}\n`,
+      ["steps[0].outputs[0].kind", "values"],
+    ],
+    [
+      "a generator whose with is no list of packages",
+      `steps:\n  - {id: emit, kind: emitter, generator: {kind: npm, package: ajv, with: ajv-formats, pin: package.json}, run: x, inputs: {}, outputs: [{path: doc.json}]}\n`,
+      ["steps[0].generator.with"],
     ],
   ];
   for (const [name, fields, named] of refused) {

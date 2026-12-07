@@ -57,4 +57,8 @@ readers:
   - {repository: deployment, path: spend, releases: []}
   - {repository: deployment, path: superfans, releases: []}
   - {repository: deployment, path: work-cost, releases: []}
+report_off:
+  closed-objects: "the document migration (dispatch-document) opens these objects"
+  closed-sets: "the document migration (dispatch-document) opens these sets"
+  unbounded-integers: "dispatch-api-rules bounds the 64-bit integers the Dispatch documents emit"
 compatibility: oasdiff

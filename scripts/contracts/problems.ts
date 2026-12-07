@@ -11,7 +11,8 @@ export type ProblemKind =
   | "tracking"
   | "header"
   | "cases"
-  | "base";
+  | "base"
+  | "report";
 
 export interface Problem {
   kind: ProblemKind;
