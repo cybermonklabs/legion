@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
@@ -6,8 +6,8 @@ import { join } from "node:path"
 import { agentStreamControlSubject, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
@@ -46,10 +46,6 @@ import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/c
 import { processStarted, processStartedLater } from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
-
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
 
 const directory = temporaryDirectory("codex-session")
 
@@ -797,8 +793,14 @@ describe("the environment a side question and codex queue run in", () => {
     if (process.platform !== "linux") return
     const child = Bun.spawn(["sh", "-c", "sleep 5; :"], { env: { NAME: "José", PATH: "/bin" } })
     try {
-      await Bun.sleep(50)
-      expect(codexProcessEnv(child.pid, {})["NAME"]).toBe("José")
+      // The child holds its own environment once it has run `sh`, and the spawn may return
+      // before it has.
+      expect(
+        await until(
+          "the child's environment in /proc",
+          () => codexProcessEnv(child.pid, {})["NAME"],
+        ),
+      ).toBe("José")
     } finally {
       child.kill()
     }
