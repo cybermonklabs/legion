@@ -465,6 +465,11 @@ func FuzzAirlock(f *testing.F) {
 	f.Add([]byte{}) // the empty byte string: no kind, no binding, no header, every pool at its head
 	f.Fuzz(func(t *testing.T, data []byte) {
 		c := genCase(data)
+		// Planted for a negative control: no committed seed decodes to three kinds and three
+		// bindings, and the fuzzer reaches such a case within seconds.
+		if len(c.Rules.Kinds) == 3 && len(c.Rules.Names) == 3 {
+			t.Fatalf("planted failure: a case of 3 kinds and 3 bindings, which no seed holds; input %q", data)
+		}
 		if !allValidUTF8(c) {
 			t.Skip()
 		}
