@@ -305,3 +305,25 @@ test("a selection from a paragraph into a code block keeps both its ends as the 
     root.remove();
   }
 });
+
+test("a scrolled code block keeps its sideways scroll once its colours arrive", () => {
+  const root = body("const wide = 1");
+  const source = root.firstElementChild as HTMLElement;
+  document.body.append(root);
+  const cancel = drawCodeHighlights(root);
+  try {
+    source.scrollLeft = 40;
+    expect(source.scrollLeft).toBe(40);
+    const worker = FakeWorker.created[0];
+    worker.reply({ ready: true });
+    succeed(worker, 0);
+    const colored = root.firstElementChild as HTMLElement;
+    expect(colored).not.toBe(source);
+    expect(colored.tagName).toBe("PRE");
+    expect(colours(colored)).toEqual(["const wide = 1"]);
+    expect(colored.scrollLeft).toBe(40);
+  } finally {
+    cancel();
+    root.remove();
+  }
+});
