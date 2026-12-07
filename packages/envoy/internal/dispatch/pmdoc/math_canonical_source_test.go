@@ -293,10 +293,11 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		// A verb's closing backslash escapes nothing after it, so a comment or a `\verb` follows.
 		{`\verb\x\%c` + "\nb", false, `\verb\x\b`},
 		{`\verb*\x\%c` + "\nb", false, `\verb*\x\b`},
-		{`\verb\x\\verb|%|c` + "\nb", false, `\verb\x\\verb|%|c b`},
-		{`\verb*\x\\verb*|%|c` + "\nb", false, `\verb*\x\\verb*|%|c b`},
+		{`\verb\x\\verb|%|c` + "\nb", false, `\verb\x\{}\verb|%|c b`},
+		{`\verb*\x\\verb*|%|c` + "\nb", false, `\verb*\x\{}\verb*|%|c b`},
 		// A verb whose backslash or White_Space delimiter ends the source takes `{}` after it, as
-		// does one whose closing backslash only an even run of backslashes follows.
+		// does one whose closing backslash a backslash follows, a written one before a bare dollar
+		// included, or in a table cell a `|`.
 		{`\verb\a\`, false, `\verb\a\{}`},
 		{`\verb*\a\`, false, `\verb*\a\{}`},
 		{`\verb\a\ `, false, `\verb\a\{}`},
@@ -307,14 +308,42 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\verb\\`, false, `\verb\\{}`},
 		{`\verb\a\\\`, false, `\verb\a\{}\\`},
 		{`\verb\a\\`, false, `\verb\a\{}`},
-		{`\verb\a\\ `, false, `\verb\a\\space`},
+		{`\verb\a\\ `, false, `\verb\a\{}\space`},
+		{`\verb\a\\$`, false, `\verb\a\{}\$`},
+		{`\verb*\a\\$`, false, `\verb*\a\{}\$`},
+		{`\verb\\$`, false, `\verb\\{}\$`},
+		{`\verb\a\|b`, true, `\verb\a\{}|b`},
+		{`\verb*\a\|b`, true, `\verb*\a\{}|b`},
+		{`\verb\a\|b`, false, `\verb\a\|b`},
 		// A line ending folds no byte of a verb, its whitespace delimiters included.
 		{`\verb a ` + "\nb", false, `\verb a  b`},
 		{`\verb  ` + "\nb", false, `\verb   b`},
-		// A backslash written before a dollar closes a `\verb` whose delimiter is a backslash, and a
-		// `\verb` that no `(` or `)` closes yet reads to the end.
-		{`\verb\text{$}$`, false, `\verb\text{\(}\)`},
-		{`\verb*\text{$}$`, false, `\verb*\text{\(}\)`},
+		// A `\verb` whose delimiter is a dollar, or a backslash with a dollar in its content, takes
+		// the first of `|!+/:;=` its content does not hold, and a dollar left in it is written
+		// `\$`; where the content holds all seven it takes the first code point from U+00A1 on.
+		{`\verb\a$b\`, false, `\verb|a\$b|`},
+		{`\verb*\a$b\`, false, `\verb*|a\$b|`},
+		{`\verb$a$`, false, `\verb|a|`},
+		{`\verb*$a$`, false, `\verb*|a|`},
+		{`\verb$|$`, false, `\verb!|!`},
+		{`\verb$|!$`, false, `\verb+|!+`},
+		{`\verb$|!+$`, false, `\verb/|!+/`},
+		{`\verb$|!+/$`, false, `\verb:|!+/:`},
+		{`\verb$|!+/:$`, false, `\verb;|!+/:;`},
+		{`\verb$|!+/:;$`, false, `\verb=|!+/:;=`},
+		{`\verb$|!+/:;=$`, false, "\\verb\u00a1|!+/:;=\u00a1"},
+		{`\verb\|!$\`, false, `\verb+|!\$+`},
+		// In a table cell a content that ends in an odd run of backslashes takes no `|`, which the
+		// cell would read with that backslash as a double bar.
+		{`\verb$a\$`, false, `\verb|a\|`},
+		{`\verb$a\$`, true, `\verb!a\!`},
+		// A `\verb` that no delimiter closes on its line takes one its line does not hold after it.
+		{`\verb$a\b`, false, `\verb|a\b`},
+		{`\verb\a$b`, false, `\verb|a\$b`},
+		{`\verb\text{$}$`, false, `\verb|text{\$}\$`},
+		{`\verb*\text{$}$`, false, `\verb*|text{\$}\$`},
+		// A `\verb` that no `(` or `)` closes yet reads to the end, since a parenthesis written
+		// after it would close it.
 		{`\verb(\text{$x$}$y$`, false, `\verb(\text{\$x\$}\$y\$`},
 	}
 }

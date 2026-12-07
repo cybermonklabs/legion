@@ -768,12 +768,12 @@
     {
       "source": "\\verb\\x\\\\verb|%|c\nb",
       "cell": false,
-      "canonical": "\\verb\\x\\\\verb|%|c b"
+      "canonical": "\\verb\\x\\{}\\verb|%|c b"
     },
     {
       "source": "\\verb*\\x\\\\verb*|%|c\nb",
       "cell": false,
-      "canonical": "\\verb*\\x\\\\verb*|%|c b"
+      "canonical": "\\verb*\\x\\{}\\verb*|%|c b"
     },
     {
       "source": "\\verb\\a\\",
@@ -828,7 +828,37 @@
     {
       "source": "\\verb\\a\\\\ ",
       "cell": false,
-      "canonical": "\\verb\\a\\\\space"
+      "canonical": "\\verb\\a\\{}\\space"
+    },
+    {
+      "source": "\\verb\\a\\\\$",
+      "cell": false,
+      "canonical": "\\verb\\a\\{}\\$"
+    },
+    {
+      "source": "\\verb*\\a\\\\$",
+      "cell": false,
+      "canonical": "\\verb*\\a\\{}\\$"
+    },
+    {
+      "source": "\\verb\\\\$",
+      "cell": false,
+      "canonical": "\\verb\\\\{}\\$"
+    },
+    {
+      "source": "\\verb\\a\\|b",
+      "cell": true,
+      "canonical": "\\verb\\a\\{}|b"
+    },
+    {
+      "source": "\\verb*\\a\\|b",
+      "cell": true,
+      "canonical": "\\verb*\\a\\{}|b"
+    },
+    {
+      "source": "\\verb\\a\\|b",
+      "cell": false,
+      "canonical": "\\verb\\a\\|b"
     },
     {
       "source": "\\verb a \nb",
@@ -841,14 +871,94 @@
       "canonical": "\\verb   b"
     },
     {
+      "source": "\\verb\\a$b\\",
+      "cell": false,
+      "canonical": "\\verb|a\\$b|"
+    },
+    {
+      "source": "\\verb*\\a$b\\",
+      "cell": false,
+      "canonical": "\\verb*|a\\$b|"
+    },
+    {
+      "source": "\\verb$a$",
+      "cell": false,
+      "canonical": "\\verb|a|"
+    },
+    {
+      "source": "\\verb*$a$",
+      "cell": false,
+      "canonical": "\\verb*|a|"
+    },
+    {
+      "source": "\\verb$|$",
+      "cell": false,
+      "canonical": "\\verb!|!"
+    },
+    {
+      "source": "\\verb$|!$",
+      "cell": false,
+      "canonical": "\\verb+|!+"
+    },
+    {
+      "source": "\\verb$|!+$",
+      "cell": false,
+      "canonical": "\\verb/|!+/"
+    },
+    {
+      "source": "\\verb$|!+/$",
+      "cell": false,
+      "canonical": "\\verb:|!+/:"
+    },
+    {
+      "source": "\\verb$|!+/:$",
+      "cell": false,
+      "canonical": "\\verb;|!+/:;"
+    },
+    {
+      "source": "\\verb$|!+/:;$",
+      "cell": false,
+      "canonical": "\\verb=|!+/:;="
+    },
+    {
+      "source": "\\verb$|!+/:;=$",
+      "cell": false,
+      "canonical": "\\verb¡|!+/:;=¡"
+    },
+    {
+      "source": "\\verb\\|!$\\",
+      "cell": false,
+      "canonical": "\\verb+|!\\$+"
+    },
+    {
+      "source": "\\verb$a\\$",
+      "cell": false,
+      "canonical": "\\verb|a\\|"
+    },
+    {
+      "source": "\\verb$a\\$",
+      "cell": true,
+      "canonical": "\\verb!a\\!"
+    },
+    {
+      "source": "\\verb$a\\b",
+      "cell": false,
+      "canonical": "\\verb|a\\b"
+    },
+    {
+      "source": "\\verb\\a$b",
+      "cell": false,
+      "canonical": "\\verb|a\\$b"
+    },
+    {
       "source": "\\verb\\text{$}$",
       "cell": false,
-      "canonical": "\\verb\\text{\\(}\\)"
+      "canonical": "\\verb|text{\\$}\\$"
     },
     {
       "source": "\\verb*\\text{$}$",
       "cell": false,
-      "canonical": "\\verb*\\text{\\(}\\)"
+      "canonical": "\\verb*|text{\\$}\\$"
     },
     {
       "source": "\\verb(\\text{$x$}$y$",

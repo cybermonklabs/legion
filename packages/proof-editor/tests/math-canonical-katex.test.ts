@@ -29,26 +29,50 @@ const exceptions = [
   "\\verb|$|",
 ];
 
+/**
+ * `canonical` with the third exception taken back: no backslash before a dollar inside its verb
+ * regions, the one a `$` left in a verb's content gains, whatever delimiter the verb now has.
+ */
+function withBareVerbDollars(canonical: string): string {
+  return canonical.replace(
+    /\\verb(\*?)([\s\S])(.*?)\2/gu,
+    (verb, star: string, delimiter: string, content: string) =>
+      star !== "" || !/[*A-Za-z]/.test(delimiter)
+        ? `\\verb${star}${delimiter}${content.replaceAll("\\$", "$")}${delimiter}`
+        : verb
+  );
+}
+
 // The fourth and last exception: a verb whose backslash or White_Space delimiter ends the source,
-// or whose closing backslash only an even run of backslashes follows, is written with `{}` after
-// it, which draws the same text with one more empty group: an empty `mrow` in the MathML and an
-// empty `mord` in the HTML.
-const emptyGroups = ["<mrow></mrow>", '<span class="mord"></span>'];
+// or whose closing backslash a backslash or, in a table cell, a `|` follows, is written with `{}`
+// after it, which draws the same text with one more empty group: an empty `mord` in the HTML that
+// KaTeX shows, and an empty `mrow` in the MathML, which can keep apart there two texts it would
+// join, with the same words.
+const emptyGroups = { html: '<span class="mord"></span>', mathml: "<mrow></mrow>" };
 
 /** Whether `after` is `before` with one more empty group, and `canonical` one more `{}`. */
 function oneMoreEmptyGroup(source: string, canonical: string, before: string, after: string) {
   if (canonical.split("{}").length !== source.split("{}").length + 1) return false;
-  let [kept, written] = [before, after];
-  for (const group of emptyGroups) {
-    const [keptParts, writtenParts] = [kept.split(group), written.split(group)];
-    if (writtenParts.length !== keptParts.length + 1) return false;
-    [kept, written] = [keptParts.join(""), writtenParts.join("")];
-  }
-  return kept === written;
+  const parts = (drawing: string) => {
+    const html = drawing.indexOf('<span class="katex-html"');
+    return {
+      html: drawing.slice(html).split(emptyGroups.html),
+      mathml: drawing.slice(0, html).split(emptyGroups.mathml),
+    };
+  };
+  const [kept, written] = [parts(before), parts(after)];
+  const words = (pieces: string[]) => pieces.join("").replace(/<[^>]*>/g, "");
+  return (
+    written.html.length === kept.html.length + 1 &&
+    written.mathml.length === kept.mathml.length + 1 &&
+    written.html.join("") === kept.html.join("") &&
+    words(written.mathml) === words(kept.mathml)
+  );
 }
 
 // Compare every shared row and property source inside and outside a cell. Each named exception
-// must still draw otherwise, and every other source that draws must keep its drawing.
+// must still draw otherwise. Every other source that draws keeps its drawing, but for a dollar
+// that a respelled verb's content holds (the third exception's rule) and the `{}` after a verb.
 test("KaTeX draws each canonical inline source as it draws the source, where the source draws", async () => {
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
@@ -73,6 +97,7 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     const drawings = new Map<string, string | null>();
     let compared = 0;
     let spelled = 0;
+    let verbDollars = 0;
     for (const [source, cell] of cases) {
       if (!drawings.has(source)) drawings.set(source, draw(source));
       const before = drawings.get(source) ?? null;
@@ -81,11 +106,17 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
       compared++;
       const after = draw(canonical);
       if (after === before) continue;
-      if (after !== null && oneMoreEmptyGroup(source, canonical, before, after)) spelled++;
-      else
+      const bare = withBareVerbDollars(canonical);
+      const undone = exceptions.includes(source) || bare === canonical ? after : draw(bare);
+      if (undone !== after && undone === before) {
+        verbDollars++;
+      } else if (undone !== null && oneMoreEmptyGroup(source, canonical, before, undone)) {
+        spelled++;
+      } else {
         failures.add(
           `${JSON.stringify(source)}${cell ? " in a cell" : ""} as ${JSON.stringify(canonical)}: ${after === null ? "a KaTeX error" : "drawn otherwise"}`
         );
+      }
     }
     expect([...failures].sort()).toEqual(
       exceptions
@@ -99,8 +130,9 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     );
     expect(compared).toBeGreaterThan(0);
     expect(spelled).toBeGreaterThan(0);
+    expect(verbDollars).toBeGreaterThan(0);
     console.info(
-      `KaTeX canonical exceptions (${exceptions.length + 1}): ${exceptions.map((source) => JSON.stringify(source)).join(", ")}, and the {} after a verb (${spelled} rows)`
+      `KaTeX canonical exceptions (${exceptions.length + 1}): ${exceptions.map((source) => JSON.stringify(source)).join(", ")} and ${verbDollars} rows of its rule, and the {} after a verb (${spelled} rows)`
     );
   });
 });
