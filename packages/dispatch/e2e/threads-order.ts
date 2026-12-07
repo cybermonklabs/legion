@@ -162,8 +162,16 @@ export async function verticalOrder(items: Record<string, Locator>): Promise<str
   const failure = "a part never stood on the page for one read";
   let read: number[] | null | undefined;
   const readTops = async (): Promise<number[] | null> => {
-    const nodes = await Promise.all(parts.map(([, locator]) => locator.first().elementHandle()));
+    // Every handle is let go only once all have settled, so none taken after another fails
+    // outlives the cleanup.
+    const taken = await Promise.allSettled(
+      parts.map(([, locator]) => locator.first().elementHandle())
+    );
     try {
+      const nodes = taken.map((result) => {
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
+      });
       // A node the page replaced after its handle was taken has left the page or lost its box:
       // take the handles again.
       read = await page.evaluate(
@@ -175,7 +183,9 @@ export async function verticalOrder(items: Record<string, Locator>): Promise<str
       );
       return read;
     } finally {
-      await Promise.all(nodes.map((node) => node.dispose()));
+      await Promise.all(
+        taken.map((result) => (result.status === "fulfilled" ? result.value.dispose() : undefined))
+      );
     }
   };
   await expect.poll(readTops, { message: failure }).not.toBeNull();
@@ -183,7 +193,12 @@ export async function verticalOrder(items: Record<string, Locator>): Promise<str
   const tops = read;
   if (tops === undefined || tops === null) throw new Error(failure);
   return parts
-    .map(([name], index): [string, number] => [name, tops[index]])
+    .map(([name], index): [string, number] => {
+      // A reading without one part's top is no reading of this layout: no top is made up for it.
+      const top = tops[index];
+      if (typeof top !== "number") throw new Error(`${failure}: no top for ${name}`);
+      return [name, top];
+    })
     .sort((left, right) => left[1] - right[1])
     .map(([name]) => name);
 }
