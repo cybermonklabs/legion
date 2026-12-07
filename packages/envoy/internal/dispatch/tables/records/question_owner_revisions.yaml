@@ -10,5 +10,5 @@ written_by:
   - asks_question_revisions
   - comments_question_revisions
   - graph_nodes_question_revisions
-  - messages_question_revisions
+  - messages_search_items_queue
   - question_owner_bump

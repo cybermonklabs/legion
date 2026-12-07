@@ -8,6 +8,8 @@ dynamic func backfillAsks sites=1 writes=
 dynamic func backfillBlockRefs sites=1 writes=
 dynamic func backfillBlocks sites=1 writes=
 dynamic func backfillComments sites=1 writes=
+dynamic func backfillEndedPreventions sites=1 writes=
+dynamic func backfillGoneRuns sites=1 writes=
 dynamic func backfillObjectNodes sites=1 writes=
 dynamic func backfillScopes sites=1 writes=
 dynamic func censusOfKind sites=1 writes=
@@ -15,9 +17,11 @@ dynamic func censusTableWalkIn sites=2 writes=
 dynamic func danglingCitations sites=1 writes=
 dynamic func heldBlockRefRows sites=1 writes=
 dynamic func heldNodes sites=1 writes=
+dynamic func lockDocumentOwners sites=1 writes=
 dynamic func lockObjectOwners sites=1 writes=
 dynamic func markStaleBatch sites=1 writes=
 dynamic func markStaleDocuments sites=1 writes=
+dynamic func owedBatches sites=1 writes=
 dynamic func projectIncomplete sites=1 writes=
 dynamic func readAskBatch sites=1 writes=
 dynamic func readBlockIndexBacklog sites=1 writes=
@@ -31,6 +35,7 @@ dynamic func readObjectNodes sites=1 writes=
 dynamic func readPriorityMemberFieldsDiffs sites=1 writes=
 dynamic func readScopes sites=1 writes=
 dynamic func readSessionRows sites=1 writes=
+dynamic func readStaleLenses sites=1 writes=
 dynamic func readStanding sites=1 writes=
 dynamic func readStoreKinds sites=1 writes=
 dynamic func readStoreOnly sites=1 writes=
@@ -40,6 +45,7 @@ dynamic func replayParents sites=1 writes=
 dynamic func writeAskBatch sites=2 writes=
 dynamic func writeAskFollowerBatch sites=1 writes=
 dynamic func writeBlockBatch sites=1 writes=
+dynamic func writeGoneRun sites=1 writes=
 dynamic func writeRoleBatch sites=1 writes=
 dynamic func writeSessionBatch sites=1 writes=
 owner func writeAskBatch sites=1 writes=asks
@@ -51,8 +57,12 @@ place decl askFollowerRowsRead sites=1 writes=
 place decl askRowsLock sites=1 writes=
 place decl backfillIndexesNotUsable sites=1 writes=
 place decl backfillMarkHeldQuery sites=1 writes=
+place decl owedFrameRunsRead sites=1 writes=
+place decl owedRunsRead sites=1 writes=
 place decl priorityMemberFieldsDifferingQuery sites=1 writes=
 place decl projections sites=1 writes=
+place decl rowlessRunsRead sites=1 writes=
+place decl staleLenses sites=1 writes=
 place func AsksOwed sites=1 writes=
 place func CensusPriorityMembers sites=1 writes=
 place func EventsOweObjectPass sites=1 writes=
@@ -60,13 +70,18 @@ place func OrphanedDocumentNodes sites=1 writes=
 place func ProjectCensus sites=1 writes=
 place func ReadRestoreWork sites=1 writes=
 place func StateOrphanedGone sites=1 writes=
+place func StateStaleLensesGone sites=1 writes=
 place func analyzeWalkedColumns sites=1 writes=
 place func backfillAskFollowers sites=2 writes=
 place func backfillAsks sites=2 writes=
 place func backfillBlockRefs sites=1 writes=
 place func backfillBlocks sites=1 writes=
 place func backfillComments sites=1 writes=
+place func backfillEndedPreventions sites=1 writes=
+place func backfillGoneRuns sites=2 writes=
 place func backfillObjectNodes sites=1 writes=
+place func backfillRunFrames sites=2 writes=
+place func backfillRuns sites=2 writes=
 place func backfillScopes sites=1 writes=
 place func censusOfKind sites=3 writes=
 place func censusTableWalkIn sites=4 writes=
@@ -75,9 +90,11 @@ place func heldBlockRefRows sites=1 writes=
 place func heldBlockRows sites=1 writes=
 place func heldNodes sites=1 writes=
 place func lockBlockDocuments sites=1 writes=
+place func lockDocumentOwners sites=1 writes=
 place func lockObjectOwners sites=1 writes=
 place func markStaleBatch sites=1 writes=
 place func markStaleDocuments sites=1 writes=
+place func owedBatches sites=1 writes=
 place func projectIncomplete sites=2 writes=
 place func readAskBatch sites=1 writes=
 place func readBlockIndexBacklog sites=2 writes=
@@ -91,6 +108,7 @@ place func readObjectNodes sites=1 writes=
 place func readPriorityMemberFieldsDiffs sites=1 writes=
 place func readScopes sites=1 writes=
 place func readSessionRows sites=1 writes=
+place func readStaleLenses sites=1 writes=
 place func readStanding sites=1 writes=
 place func readStoreKinds sites=2 writes=
 place func readStoreOnly sites=1 writes=
@@ -106,5 +124,6 @@ place func writeAskBatch sites=3 writes=asks
 place func writeAskFollowerBatch sites=2 writes=ask_followers
 place func writeBlockBatch sites=2 writes=document_blocks
 place func writeBlockRefBatch sites=1 writes=block_refs
+place func writeGoneRun sites=2 writes=
 place func writeRoleBatch sites=2 writes=
 place func writeSessionBatch sites=2 writes=

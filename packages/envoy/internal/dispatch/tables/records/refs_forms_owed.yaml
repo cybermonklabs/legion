@@ -12,8 +12,14 @@ triggers:
     owner: graph
     writes:
       - refs_decisions_forms_owed
+  - name: refs_forms_owed_store_relay
+    function: refs_store_forms_relay
+    owner: graph
+    writes:
+      - refs_store_forms_owed
 functions:
   - refs_decisions_forms_relay
+  - refs_store_forms_relay
 written_by:
   - refs_forms_owe
   - refs_forms_owe_deleted

@@ -16,16 +16,6 @@ triggers:
       - ask_block_state
       - comment_block_state
       - message_block_state
-  - name: messages_question_revisions_changed
-    function: messages_question_revisions
-    owner: graph
-    writes:
-      - question_owner_revisions
-  - name: messages_question_revisions_deleted
-    function: messages_question_revisions
-    owner: graph
-    writes:
-      - question_owner_revisions
   - name: messages_refs_forms_owed
     function: refs_forms_owe
     owner: graph
@@ -43,6 +33,7 @@ triggers:
     function: messages_search_items_queue
     owner: search
     writes:
+      - question_owner_revisions
       - search_items_queue
   - name: messages_search_term_queue
     function: messages_search_term_queue
@@ -62,7 +53,6 @@ triggers:
 functions:
   - block_grammar_owe
   - item_blocks_owe
-  - messages_question_revisions
   - messages_search
   - messages_search_items_queue
   - messages_search_term_queue

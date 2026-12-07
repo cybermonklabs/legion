@@ -19,7 +19,6 @@ functions:
   - issues_priority_members_pair
   - issues_priority_members_recompute
   - item_blocks_owe
-  - messages_question_revisions
   - moved_to_reach
   - priority_members_lock
   - priority_members_lock_shared
@@ -49,5 +48,6 @@ functions:
   - refs_grammar_owe
   - refs_grammar_owe_ask_scope
   - refs_grammar_owe_version
+  - refs_store_forms_relay
 views:
   - graph_edges
