@@ -494,12 +494,15 @@ func (e *Engine) settleAttestations(ctx context.Context, tx pgx.Tx, keys []strin
 			if err != nil {
 				return err
 			}
-			if row.Role == claim.RoleReviewer && !row.Completed() {
+			rejected := row.Verdict == "fail" || row.Decision != nil && row.Decision.State == "changes_requested"
+			if row.Role == claim.RoleReviewer && rejected && !row.Completed() {
 				// The rejection event can precede the handoff. Keep its entry until that
 				// first report is recorded and delivered to the returned implementation.
+				// An approval waits for no report: the reviewer's own review ends its
+				// round with no completion (reviewRound, checked below), and the step
+				// refuses a completion while it waits (ATTESTATION_WAITING).
 				continue
 			}
-			rejected := row.Verdict == "fail" || row.Decision != nil && row.Decision.State == "changes_requested"
 			if !stored.Implements(task.Task) && (rejected || !joinedCurrent(stored, task)) {
 				if err := e.rejoinAttester(ctx, tx, *issue, stored, task); err != nil {
 					return err

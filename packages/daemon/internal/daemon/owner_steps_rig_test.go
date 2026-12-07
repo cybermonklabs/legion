@@ -305,7 +305,7 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
 	case step == "tester":
-		r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer)}, next)
+		r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Verdict: string(answer), Commit: stepRecordsHead}, next)
 	case step == "reviewer":
 		state := "APPROVED"
 		if answer == answerFail {

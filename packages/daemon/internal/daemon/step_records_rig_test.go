@@ -445,13 +445,19 @@ func (r *stepRecordsRig) implement() {
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 }
 
-// testCompletion is the tester's completion of a round it passes.
-var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"}
+// testCompletionAt is the tester's completion of a round it passes, naming head, the commit it
+// read: the head the implementer's pass named. The plugin's handoff_complete reports the head its
+// handoff record names on every completion (packages/pi-shared/src/legion-phase-ops.ts), and the
+// daemon refuses an attesting step's completion that names no commit (api's
+// ATTESTATION_HEAD_REQUIRED).
+func testCompletionAt(head string) api.HandoffCompleteRequest {
+	return api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: head}
+}
 
-// test is one round of the tester, which passes.
+// test is one round of the tester, which passes at the pull request's head.
 func (r *stepRecordsRig) test() {
 	r.t.Helper()
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.work(claim.RoleTester, "test", testCompletionAt(stepRecordsHead), phase.Reviewing)
 }
 
 // retro is the implementer's retro rating the plan 4 (rate, stepRecordsRating).
@@ -1913,7 +1919,8 @@ func countingHello(bootToken string) shimwire.Hello2 {
 
 // stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with
 // default branch main, the pull request of each issue's branch at stepRecordsHead, clean until it
-// merges, whose list of state open leaves the merged ones out, the person of the reviews with
+// merges, whose list of state open leaves the merged ones out, the ref of each branch a pull
+// request stands open on at that pull request's head (openOn), the person of the reviews with
 // write access, and a GraphQL root that knows no pull request. Every other route is a 404, so
 // nothing reaches github.com.
 type stepRecordsGitHub struct {
@@ -1945,6 +1952,7 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
 		pull, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
+		branch, isRef := strings.CutPrefix(rest, "/git/ref/heads/")
 		answer, known := "", false
 		if number, err := strconv.Atoi(pull); err == nil && strings.HasPrefix(rest, "/pulls/") {
 			answer, known = g.pullRequest(number)
@@ -1957,6 +1965,8 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"base-main"}}`)
+		case r.Method == http.MethodGet && isRepository && isRef && g.openOn(branch):
+			_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/%s","object":{"sha":%q,"type":"commit"}}`, branch, stepRecordsHead)
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
@@ -1986,6 +1996,16 @@ func (g *stepRecordsGitHub) openAt(branch string, number int, updated time.Time)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, updated: updated})
+}
+
+// openOn says whether a pull request the walk opened stands open on branch: GitHub then holds the
+// branch at that pull request's head, stepRecordsHead, which a read of its ref answers (the
+// outbox's ancestry read of a task's head, ghbranch.Head). A branch whose pull requests have all
+// merged reads as one GitHub deleted with its merge.
+func (g *stepRecordsGitHub) openOn(branch string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch && !pull.merged })
 }
 
 // opened says whether the walk opened pull request number (find).

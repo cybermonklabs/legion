@@ -378,7 +378,7 @@ func (r *doneByChecksRig) walkToReviewing(head string) {
 	r.t.Helper()
 	r.walkPlanning()
 	r.walkImplementing(head)
-	r.walkTesting()
+	r.walkTesting(head)
 }
 
 // walkReviewingToMerging walks the walk's issue from reviewing to merging on its pull request
@@ -407,10 +407,11 @@ func (r *doneByChecksRig) walkImplementing(head string) {
 	})
 }
 
-// walkTesting is one round of the tester, which passes.
-func (r *doneByChecksRig) walkTesting() {
+// walkTesting is one round of the tester, which passes at head, the head the implementer's round
+// named.
+func (r *doneByChecksRig) walkTesting(head string) {
 	r.t.Helper()
-	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion, phase.Reviewing) })
+	r.walk("testing at "+head, func() { r.stepOn(claim.RoleTester, "test", testCompletionAt(head), phase.Reviewing) })
 }
 
 // walkReview is the reviewer's round on pull request number at head, which it ends with its own

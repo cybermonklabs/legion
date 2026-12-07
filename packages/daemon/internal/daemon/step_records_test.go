@@ -230,7 +230,7 @@ func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	r.restart()
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	tester.ownTurn()
-	r.finish(tester, "test", testCompletion, phase.Reviewing)
+	r.finish(tester, "test", testCompletionAt(stepRecordsHead), phase.Reviewing)
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()
@@ -390,7 +390,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// run: only a raise of the entry does (workflow's enter).
 	tester := r.worker(claim.RoleTester)
 	tester.take()
-	r.finish(tester, "test", testCompletion, phase.Reviewing)
+	r.finish(tester, "test", testCompletionAt(stepRecordsHead), phase.Reviewing)
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()

@@ -42,7 +42,8 @@ var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 // (copyFor). Each step of a runs in a session of its own, which no step of another task or of
 // a's other role runs in. After the failed review of a, its implementer's step runs again in the
 // same session. The step of y starts only after the step of x ended, in the same session: while
-// x's step runs, y's waits for its agent, and when y's starts x is done.
+// x's step runs, y's waits for its agent, and when y's starts x has passed its own step. x stands
+// passed until e, which reads it, attests it, or done after that, and either says x's step ended.
 //
 // Then the same plan runs again, on an issue of its own, and the session file of cd is deleted
 // before d starts: once c's implementer ended its step, its file leaves the pod's disk and its
@@ -116,8 +117,8 @@ func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 		if x.tasks["y"].wait != record.StepWaitAgent {
 			t.Fatalf("while the step of x ran, y stood %+v: want its step waiting for its agent, k", x.tasks["y"])
 		}
-		if y.tasks["x"].state != record.TaskDone {
-			t.Fatalf("when the step of y started, x stood %+v: want x done, its step ended", y.tasks["x"])
+		if !y.tasks["x"].state.StepsPassed() {
+			t.Fatalf("when the step of y started, x stood %+v: want x passed its own step or done, its step ended", y.tasks["x"])
 		}
 		if y.session != x.session || y.token != x.token {
 			t.Fatalf("the step of y ran on %s in session %s, want the claim %s and the session %s of the step of x", y.token, y.session, x.token, x.session)

@@ -890,3 +890,57 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 		t.Fatalf("the implementer's pass recorded the passed head %q, want its commit %s", passed, stepHead)
 	}
 }
+
+// An approval that ends the last step of the task that merges goes on once the task's head is
+// read, though the reviewer never completed its round. LEGION-208's one task a walks `implementer
+// reviewer` on a run that selects task attestation. Its implementer passed at head-a, and the
+// reviewer's own review approves head-a, which ends the round with no completion of the
+// reviewer's (reviewRound): the approval is taken (approveAttestation) and the move to the merge
+// waits for the outbox's read of a's head (mergeAttested), while the step refuses a completion
+// (ATTESTATION_WAITING). Once the read lands (proveTaskHead), task a goes on to its merge and its
+// merger starts.
+//
+// The fault it catches is settleAttestations holding every reviewer's step whose row holds no
+// completion, whatever its review decided (its control: the guard there without its rejected
+// term), under which an approved task that merges waits for a report it refuses and never starts
+// its merger.
+func TestAnApprovalWithNoCompletionMergesOnceItsTaskHeadIsRead(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-a", "rev-a"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "a", "head-a")
+	})
+	pr := f.pulls["a"]
+	onTask(t, f.pool, f.engine, f.issue.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		row, err := f.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		row.Decision = &record.ReviewDecision{State: "approved", Head: "head-a"}
+		if err := f.engine.store.PutPhase(ctx, tx, row); err != nil {
+			return err
+		}
+		ready, err := f.engine.approveAttestation(ctx, tx, s, row)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			t.Fatal("the reviewer's approval of a's passed head was not taken")
+		}
+		return f.engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, &pr, "")
+	})
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.StepWait != record.StepWaitAttestation ||
+		len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "a")) != 0 {
+		t.Fatalf("the approval stands %+v with merger starts %+v, want it waiting for the read of a's head and no merger started",
+			a, startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "a"))
+	}
+	if row := taskRoleRow(t, f.pool, f.engine, f.issue.Key, "a", claim.RoleReviewer); row.Completed() {
+		t.Fatalf("the reviewer's row is %+v, want its round approved with no completion", row)
+	}
+	proveTaskHead(t, f.pool, f.engine, f.issue.Key, "a")
+	if starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "a"); len(starts) != 1 {
+		t.Fatalf("once a's head was read, task a stands %+v with merger starts %+v, want its merger started: the approval needs no completion",
+			tasksOf(t, f.pool, f.engine, f.issue.Key)["a"], starts)
+	}
+}
