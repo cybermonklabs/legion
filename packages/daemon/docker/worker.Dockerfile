@@ -229,8 +229,8 @@ ARG NODE_SHA256=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
 # image build: the version and SHA-256 of chrome-linux64.zip from Google's public Chrome for Testing
 # archive. This release carries the Chrome Root Store revision that distrusts the compromised emSign
 # root. packages/daemon/docker/chromium/chromium says how the launcher installs and runs it.
-ARG CHROMIUM_VERSION=158.0.8117.2
-ARG CHROMIUM_SHA256=80d11972d4c483716685fed17ca95cf69eb9c849b1146c0da55c07a58617f627
+ARG CHROMIUM_VERSION=158.0.8127.107
+ARG CHROMIUM_SHA256=6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7
 ARG AWS_CLI_VERSION=2.38.4
 # AWS publishes no SHA-256 for the CLI, only a PGP signature. This pin is the SHA-256 of the zip whose
 # `.sig` gpg verified as a good signature from the AWS CLI Team key
@@ -1292,7 +1292,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # trixie's since the suite is the apt pin (the note above the ARGs).
 # The browser libraries are installed directly, not through Debian's chromium package: no stage
 # may contain a browser binary, even in a lower image layer. The list is deb.deps in the pinned
-# Chrome for Testing 158.0.8117.2 archive, read 2026-12-07: libcurl4t64 satisfies its curl alternative,
+# Chrome for Testing 158.0.8127.107 archive, read 2026-12-07: libcurl4t64 satisfies its curl alternative,
 # libgtk-4-1 its GTK alternative, and trixie's t64 packages supply the renamed libraries.
 # Recommends stay out; fonts-liberation and xdg-utils are explicit entries of deb.deps.
 # Oh My Pi keeps its --no-sandbox --disable-setuid-sandbox launch; the chromium launcher adds no
@@ -2551,7 +2551,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
 #
 # Last publication gate: inspect the completed filesystem as root, so an unreadable root-owned
 # cache cannot hide a browser. Do not run the browser here. The pinned Linux Chrome ELF exports
-# ChromeMain (read with readelf --dyn-syms from 158.0.8117.2's verified archive, 2026-12-07).
+# ChromeMain (read with readelf --dyn-syms from 158.0.8127.107's verified archive, 2026-12-07).
 # Scan ELF contents for that symbol even under a renamed path, not just browser entry points;
 # also reject browser resources, Chrome-containing ZIPs and download-cache directories.
 # Reads are streamed; unexpected filesystem errors fail closed.

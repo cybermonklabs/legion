@@ -12,8 +12,9 @@ body: |-
   launcher passes caller arguments unchanged and adds no sandbox flag. `chromium --version`
   reports the pin without downloading or loading Chrome, so neither image builds nor the browser
   capability probe download the browser or prove its shared libraries load. The first real browser
-  launch proves that. The pin remains Chrome for Testing 158.0.8117.2, SHA-256
-  `80d11972d4c483716685fed17ca95cf69eb9c849b1146c0da55c07a58617f627`.
+  launch proves that. The pin moves from Chrome for Testing 158.0.8117.2 to 158.0.8127.107, the
+  stable release in Google's Chrome for Testing manifest on 2026-12-07. Its SHA-256 is
+  `6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7`.
   A root-only assertion after all image copies, setup and probes rejects Chrome ELF
   payloads even under renamed paths, browser resources, Chrome ZIP archives and downloaded
   browser caches before the existing workflow can publish. It then restores uid 1000.
