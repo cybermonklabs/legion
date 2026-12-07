@@ -226,8 +226,9 @@ var itemRowWriters = map[string]map[string]string{
 		"urlWrite":     repoRenamePassException,
 	},
 	"internal/pgmigrate/identity.go": {
-		"Record":     versionTableException,
-		"writeFixes": versionTableException,
+		"Record":         versionTableException,
+		"SkipSuperseded": versionTableException,
+		"writeFixes":     versionTableException,
 	},
 	"internal/pgmigrate/pgmigratetest/identity.go": {
 		"CheckVersionsOfAnEarlierRunner": versionTableException,
@@ -480,8 +481,9 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"Restore":      itemRowNoOwnerLock,
 	},
 	"internal/pgmigrate/identity.go": {
-		"Record":     itemRowNoOwnerLock,
-		"writeFixes": itemRowNoOwnerLock,
+		"Record":         itemRowNoOwnerLock,
+		"SkipSuperseded": itemRowNoOwnerLock,
+		"writeFixes":     itemRowNoOwnerLock,
 	},
 	"internal/pgmigrate/pgmigratetest/identity.go": {
 		"CheckVersionsOfAnEarlierRunner": itemRowNoOwnerLock,

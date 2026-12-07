@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -56,15 +57,17 @@ func identity(name, text string) pgmigrate.Identity {
 }
 
 // earlierRunner leaves table on db as a runner from before identities left it: none of the
-// identity columns, every row's version and applied_at as they were.
+// columns this runner records in (pgmigrate.IdentityColumns: the identity columns and
+// pgmigrate.SupersededByColumn), every row's version and applied_at as they were.
 func earlierRunner(t *testing.T, db Database, table string) {
 	t.Helper()
-	drops := make([]string, len(pgmigrate.IdentityColumnNames))
-	for i, column := range pgmigrate.IdentityColumnNames {
+	columns := append(slices.Clone(pgmigrate.IdentityColumnNames), pgmigrate.SupersededByColumn)
+	drops := make([]string, len(columns))
+	for i, column := range columns {
 		drops[i] = "drop column " + column
 	}
 	if _, err := db.Exec(context.Background(), "alter table "+table+" "+strings.Join(drops, ", ")); err != nil {
-		t.Fatalf("take the identity columns off %s: %v", table, err)
+		t.Fatalf("take the columns this runner records in off %s: %v", table, err)
 	}
 }
 
