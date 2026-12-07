@@ -4131,6 +4131,82 @@ child by child; in its fixture the alarms' `TargetGroup` dimension and the start
 name are stand-ins for what AWS computes (an auto-named ECS service gets a generated suffix), so a
 live preview, as below, is the proof for a real stack.
 
+## aws:SecretsBroker
+
+`envoy-infra:aws:SecretsBroker` runs the secrets broker (`envoy-broker`, `packages/envoy/cmd/cipherd`)
+on ECS Fargate: one task behind its own internal load balancer or on a tailnet, its own Aurora
+PostgreSQL Serverless v2 store that only the broker's task reaches, the customer-managed key every
+agent secret is encrypted under, a second key and a bucket for the nightly dump, the one-shot
+bootstrap that makes the store's two login roles (signing in by IAM token alone), and alarms on its
+refusals, its 5xx answers, its targets, the store's capacity and a missing dump. Named `<N>`, each
+child is `<N>-<part>`; physical names are `<namePrefix><N>[-<part>]`. It needs an `aws` and a
+`command` provider. Given only `image` and `tailnet` it makes its own VPC, ECS cluster, store, keys,
+roles and alarm topic, with sign-in off and no Kubernetes callers.
+
+### Inputs
+
+| Input | Default | What it is |
+| --- | --- | --- |
+| `image` | required | The broker image, by digest. |
+| `certificateArn` + `hostname` [+ `rulePriority`] | one way in required | A certificate for `hostname`; the component makes an internal load balancer admitting 443 from `vpcCidr` (the VPC's when unset), an HTTPS listener answering 404 to any other host, and a host-header rule of `rulePriority` (1). `accessLogs`, `albSecurityGroupDescription` and `privateDns` (a Cloud Map service named the hostname's first label, aliasing the load balancer) belong to this way in. |
+| `tailnet` | one way in required | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serves the broker at `dnsName`. |
+| `namePrefix`, `iamPath`, `baseTags`, `adopt` | `""`, `/<N>/`, `{}`, `false` | As `aws:Dispatch`. |
+| `secretsPrefix` | `<namePrefix><N>/` | The Secrets Manager name prefix of the agent secrets the broker serves (`BROKER_SECRETS_PREFIX`). |
+| `environment` | `<namePrefix><N>` | Named in the key's description; the backup metric's `Environment` dimension. |
+| `metricNamespace`, `backupMetricNamespace` | `SecretsBroker/<N>`, `SecretsBroker/<N>-backup` | Where the refusal and dump-size metrics go. |
+| `deletionProtection`, `disposable` | `true`, `false` | Protection of the store, both keys and their aliases, and the backup bucket; `disposable` skips the store's final snapshot, lets a destroy empty the bucket, and gives the agent secrets' key a 7-day window instead of keeping it on removal. |
+| `permissionsBoundaryArn`, `scheduleRoleBoundary`, `retainRolesOnDelete` | none, `true`, `false` | The boundary of every role but the schedule's, which takes a boundary the component makes; `retainRolesOnDelete` keeps the broker's roles on removal, so nobody re-creates one under its name and is trusted as the broker. |
+| `administrators` | the identity applying the stack | `aws:PrincipalArn` patterns holding `kms:*` on both keys and the only ones who may change the backup bucket and the master secret. |
+| `metadataReaders`, `kmsMetadataReadsSid` | none, `MetadataReads` | Patterns that may describe both keys and nothing else, and that statement's id. |
+| `keyUserRoleArns`, `keyUserAccessTag` | none, `AgentSecretsAccess = manage` | Roles outside the component that, while their session carries the tag, may create and update agent secrets under the key through Secrets Manager. |
+| `secretPolicies` | none | Resource policies you keep on secrets you pass by ARN; the broker's task definition waits for them. |
+| `vpcId` + `subnetIds`, `peers` | own VPC; none | As `aws:Dispatch`. |
+| `clusterArn`, `alarmTopicArn` | own cluster; own topic | |
+| `existingDatabase` | own Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, clusterResourceId}`: a server holding the `agent_secrets` database; the bootstrap runs in it. Unset, the component makes `<N>-aurora` (Postgres 17, 0.5 to `databaseMaxCapacity` (2) ACUs, encrypted, IAM sign-in, RDS-managed master secret under the agent secrets' key, 7-day backups, final snapshot, deletion-protected). |
+| `bootstrapSql` | the component's | The whole SQL the bootstrap runs as the master, one transaction; its SHA-256 is a trigger, so a change reruns it. |
+| `apiAccounts`, `services`, `serviceLogins`, `eksOidcIssuerUrl`, `podTokenAudience` | none, `agent-secrets` | `BROKER_API_ACCOUNTS` (caller → subject), `BROKER_SERVICES` (service → subject), `BROKER_SERVICE_LOGINS` (subject → service), and the issuer of their tokens. |
+| `machineLoginUrl` | none | `BROKER_MACHINE_LOGIN_URL`. |
+| `signInClientId`, `signInClientSecretArn`, `signInDomain`, `signInIssuer` | sign-in off; Google | The OAuth client people approve requests through, all three or none. |
+| `backupSchedule` | `cron(30 0 * * ? *)` | |
+
+### Outputs
+
+`brokerUrl`, `secretsPrefix`, `kmsKeyArn` (encrypt a secret the broker serves under it),
+`executionRoleArn`, `taskRoleArn`, `logGroupName`, `serviceName`, `clusterArn`, and, behind the load
+balancer, `albArn`, `albListenerArn`, `targetGroupArn`, `listenerRuleArn`, `certificateArn` and,
+with `privateDns`, `cloudmapServiceArn` (each empty otherwise).
+
+### Role names
+
+Each role is `<namePrefix><N>-<role>` under `iamPath` (the Aurora monitoring role under `/`), and
+every policy the component writes names them by these names before they exist; a resource policy of
+yours does the same and checks it against `executionRoleArn` or `taskRoleArn`: `broker-task`,
+`broker-exec`, `db-bootstrap-exec`, `backup-exec`, `backup-task`, `backup-schedule`,
+`aurora-monitoring`.
+
+### What it refuses
+
+Before it registers anything, each naming its input: `certificateArn` and `tailnet` together, or
+neither; `certificateArn` without a `hostname`, or a load balancer input on a tailnet; an `image`
+not by digest; `vpcId` or `subnetIds` alone; `existingDatabase` beside `databaseMaxCapacity`, or a
+master user that is not a PostgreSQL role; the sign-in trio incomplete; `apiAccounts`, `services`,
+`serviceLogins` or `podTokenAudience` without `eksOidcIssuerUrl`, or an entry that is not a
+ServiceAccount subject and a lowercase name; a `bootstrapSql` that is not one `BEGIN;`…`COMMIT;`
+transaction; `keyUserAccessTag` without `keyUserRoleArns`; a name too long for a target group, a
+load balancer or a role; and every input the other AWS components refuse for roles, tags and seeds.
+
+### Moving an existing deployment onto it
+
+With `adopt: true` each child takes over the root-level resource of its own name and type. Name the
+component as your program named its resources' stem (`agent-secrets`) and set every input to what
+the stack holds today, the three spelled in your own words included: `bootstrapSql`,
+`albSecurityGroupDescription` (a change replaces the group) and `kmsMetadataReadsSid`. Keep in your
+program what is tied to your accounts: the certificate and its validation, which you pass in
+`certificateArn`; the policy that lets your people manage agent secrets, whose roles you pass in
+`keyUserRoleArns`; and the resource policies on secrets you hold, built from the role names above.
+`TestSecretsBrokerReproducesTheOracle` holds the component to one such deployment's registrations,
+child by child; a live preview, as below, is the proof for a real stack.
+
 ## Proving a move with a preview
 
 A preview proves a move onto a component. Apply it only when the preview:

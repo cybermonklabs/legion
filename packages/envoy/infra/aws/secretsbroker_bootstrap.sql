@@ -1,0 +1,112 @@
+BEGIN;
+SET LOCAL search_path = pg_catalog, pg_temp;
+SET LOCAL lock_timeout = '5s';
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) 'agent_secrets_broker') THEN
+    CREATE ROLE agent_secrets_broker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname OPERATOR(pg_catalog.=) 'agent_secrets_backup') THEN
+    CREATE ROLE agent_secrets_backup LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  END IF;
+END $$;
+-- Giving an object to the broker role needs membership in it; the REVOKE below drops it again.
+GRANT agent_secrets_broker TO CURRENT_USER;
+-- A1's two default-privilege rows, for what the master creates in public; a role changes its own
+-- defaults without any privilege on the schema.
+ALTER DEFAULT PRIVILEGES FOR ROLE CURRENT_USER IN SCHEMA public REVOKE ALL ON TABLES FROM agent_secrets_broker;
+ALTER DEFAULT PRIVILEGES FOR ROLE CURRENT_USER IN SCHEMA public REVOKE ALL ON SEQUENCES FROM agent_secrets_broker;
+ALTER DATABASE agent_secrets OWNER TO agent_secrets_broker;
+ALTER SCHEMA public OWNER TO agent_secrets_broker;
+DO $$ DECLARE o record; BEGIN
+  -- Tables, partitions, views, materialized views, foreign tables and sequences. Indexes follow
+  -- their table, and so does a sequence a column owns (its pg_depend row names the column).
+  FOR o IN
+    SELECT c.oid::pg_catalog.regclass AS name FROM pg_catalog.pg_class c
+    WHERE c.relnamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace
+      AND c.relowner OPERATOR(pg_catalog.=) (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user)
+      AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p', 'v', 'm', 'f', 'S']::pg_catalog."char"[])
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+        WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass
+          AND d.objid OPERATOR(pg_catalog.=) c.oid
+          AND d.refobjsubid OPERATOR(pg_catalog.<>) 0
+          AND d.deptype OPERATOR(pg_catalog.=) ANY (ARRAY['a', 'i']::pg_catalog."char"[]))
+  LOOP
+    EXECUTE pg_catalog.format('ALTER TABLE %s OWNER TO agent_secrets_broker', o.name);
+  END LOOP;
+  -- Enums, domains, standalone composite types and base types. An array type follows its element
+  -- type, a multirange its range, and a relation's row type its relation.
+  FOR o IN
+    SELECT t.oid::pg_catalog.regtype AS name FROM pg_catalog.pg_type t
+    WHERE t.typnamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace
+      AND t.typowner OPERATOR(pg_catalog.=) (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user)
+      AND t.typtype OPERATOR(pg_catalog.<>) 'm'
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type e WHERE e.typarray OPERATOR(pg_catalog.=) t.oid)
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class c
+        WHERE c.oid OPERATOR(pg_catalog.=) t.typrelid AND c.relkind OPERATOR(pg_catalog.<>) 'c')
+  LOOP
+    EXECUTE pg_catalog.format('ALTER TYPE %s OWNER TO agent_secrets_broker', o.name);
+  END LOOP;
+  FOR o IN
+    SELECT p.oid::pg_catalog.regprocedure AS name FROM pg_catalog.pg_proc p
+    WHERE p.pronamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace
+      AND p.proowner OPERATOR(pg_catalog.=) (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user)
+  LOOP
+    EXECUTE pg_catalog.format('ALTER ROUTINE %s OWNER TO agent_secrets_broker', o.name);
+  END LOOP;
+END $$;
+-- The broker connects as the database's owner; the backup needs the grant.
+GRANT CONNECT ON DATABASE agent_secrets TO agent_secrets_backup;
+-- The master gives up any membership in the two roles before the transaction ends.
+REVOKE agent_secrets_broker, agent_secrets_backup FROM CURRENT_USER;
+GRANT rds_iam TO agent_secrets_broker, agent_secrets_backup;
+GRANT pg_read_all_data TO agent_secrets_backup;
+DO $$ BEGIN
+  IF EXISTS (
+    WITH RECURSIVE m(role) AS (
+      SELECT a.roleid FROM pg_catalog.pg_auth_members a
+      WHERE a.member OPERATOR(pg_catalog.=)
+        (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user)
+      UNION SELECT a.roleid FROM pg_catalog.pg_auth_members a JOIN m ON a.member OPERATOR(pg_catalog.=) m.role)
+    SELECT 1 FROM m WHERE m.role OPERATOR(pg_catalog.=) 'rds_iam'::pg_catalog.regrole)
+  THEN RAISE EXCEPTION 'the master would reach rds_iam; refusing';
+  END IF;
+END $$;
+-- The run's own outcome, checked before COMMIT: the master owns nothing in public (nor the database
+-- or the schema) and keeps no default privileges, or the whole transaction rolls back naming the
+-- first offender. A range type's constructor functions cannot trip it: PostgreSQL gives them to the
+-- bootstrap superuser (rdsadmin on Aurora), not to the role that creates the type.
+DO $$ DECLARE master pg_catalog.oid; offender pg_catalog.text; BEGIN
+  SELECT r.oid INTO master FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user;
+  SELECT o.what INTO offender FROM (
+    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_database'::pg_catalog.regclass, d.oid, 0) AS what
+    FROM pg_catalog.pg_database d
+    WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database() AND d.datdba OPERATOR(pg_catalog.=) master
+    UNION ALL
+    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_namespace'::pg_catalog.regclass, n.oid, 0)
+    FROM pg_catalog.pg_namespace n
+    WHERE n.nspname OPERATOR(pg_catalog.=) 'public' AND n.nspowner OPERATOR(pg_catalog.=) master
+    UNION ALL
+    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_class'::pg_catalog.regclass, c.oid, 0)
+    FROM pg_catalog.pg_class c
+    WHERE c.relnamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace AND c.relowner OPERATOR(pg_catalog.=) master
+    UNION ALL
+    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_type'::pg_catalog.regclass, t.oid, 0)
+    FROM pg_catalog.pg_type t
+    WHERE t.typnamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace AND t.typowner OPERATOR(pg_catalog.=) master
+    UNION ALL
+    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_proc'::pg_catalog.regclass, p.oid, 0)
+    FROM pg_catalog.pg_proc p
+    WHERE p.pronamespace OPERATOR(pg_catalog.=) 'public'::pg_catalog.regnamespace AND p.proowner OPERATOR(pg_catalog.=) master
+    UNION ALL
+    SELECT pg_catalog.pg_describe_object('pg_catalog.pg_default_acl'::pg_catalog.regclass, a.oid, 0)
+    FROM pg_catalog.pg_default_acl a
+    WHERE a.defaclrole OPERATOR(pg_catalog.=) master
+  ) o LIMIT 1;
+  IF offender IS NOT NULL THEN
+    RAISE EXCEPTION 'the master still owns something in public; refusing: %', offender;
+  END IF;
+  RAISE NOTICE 'the master owns nothing in public and keeps no default privileges';
+END $$;
+COMMIT;

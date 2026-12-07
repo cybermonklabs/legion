@@ -1,0 +1,216 @@
+package aws_test
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
+
+	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+)
+
+// minimalBrokerArgs are the inputs aws:SecretsBroker requires and nothing else: the image and the
+// tailnet as its way in.
+func minimalBrokerArgs() *envoyaws.SecretsBrokerArgs {
+	return &envoyaws.SecretsBrokerArgs{
+		Image: exampleDispatchImage,
+		Tailnet: &envoyaws.SecretsBrokerTailnetArgs{
+			Image:           "example.registry/tailscale@sha256:" + strings.Repeat("0", 64),
+			ClientSecretArn: pulumi.String(secretArn),
+			Tags:            []string{"tag:example"},
+			Hostname:        "secrets",
+			DnsName:         "secrets.example-tailnet.ts.net",
+		},
+	}
+}
+
+func runDefaultBroker(t *testing.T, args *envoyaws.SecretsBrokerArgs) (map[string]pulumitest.Registration, error) {
+	t.Helper()
+	m := newBrokerMocks(t)
+	computed := m.Computed
+	m.Computed = func(a pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		id, out := computed(a)
+		switch a.TypeToken {
+		case "aws:ec2/eip:Eip":
+			out["allocationId"] = resource.NewProperty(a.Name + "-allocation")
+		case "aws:ec2/vpc:Vpc":
+			out["cidrBlock"] = a.Inputs["cidrBlock"]
+		}
+		return id, out
+	}
+	call := m.CallResult
+	m.CallResult = func(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+		if a.Token == "aws:index/getAvailabilityZones:getAvailabilityZones" {
+			return mockAnswer(a)
+		}
+		return call(a)
+	}
+	if err := runBroker(t, m, args); err != nil {
+		return nil, err
+	}
+	return brokerChildren(t, m), nil
+}
+
+// The broker's data: the children deletionProtection guards.
+var brokerDataChildren = []string{
+	"agent-secrets-aurora", "agent-secrets-backup-bucket", "agent-secrets-backup-kms-key",
+	"agent-secrets-backup-kms-key-alias", "agent-secrets-kms-key", "agent-secrets-kms-key-alias",
+}
+
+// With only the image and a tailnet, the component makes its network, cluster, own Aurora, both
+// keys, its roles and alarm topic, and no load balancer; its data is protected, and the keys admit
+// the identity applying the stack as their administrator.
+func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
+	children, err := runDefaultBroker(t, minimalBrokerArgs())
+	require.NoError(t, err)
+	for name, typ := range map[string]string{
+		"agent-secrets-vpc": "aws:ec2/vpc:Vpc", "agent-secrets-cluster": "aws:ecs/cluster:Cluster",
+		"agent-secrets-aurora": "aws:rds/cluster:Cluster", "agent-secrets-aurora-writer": "aws:rds/clusterInstance:ClusterInstance",
+		"agent-secrets-kms-key": "aws:kms/key:Key", "agent-secrets-backup-kms-key": "aws:kms/key:Key",
+		"agent-secrets-broker-task-role": "aws:iam/role:Role", "agent-secrets-alarms": "aws:sns/topic:Topic",
+		"agent-secrets-broker-service": "aws:ecs/service:Service", "agent-secrets-db-bootstrap": "command:local:Command",
+	} {
+		require.Contains(t, children, name)
+		require.Equal(t, typ, children[name].Type, name)
+	}
+	for _, name := range brokerDataChildren {
+		require.True(t, children[name].RPC.GetProtect(), "%s is protected", name)
+	}
+	db := children["agent-secrets-aurora"].Inputs
+	require.True(t, db["deletionProtection"].BoolValue())
+	require.True(t, db["storageEncrypted"].BoolValue())
+	require.Equal(t, "arn:aws:test::agent-secrets-kms-key", db["masterUserSecretKmsKeyId"].StringValue())
+	require.Equal(t, "agent-secrets-final", db["finalSnapshotIdentifier"].StringValue())
+	require.Equal(t, 2.0, db["serverlessv2ScalingConfiguration"].ObjectValue()["maxCapacity"].NumberValue())
+	for _, name := range []string{"agent-secrets-broker-alb", "agent-secrets-broker-listener-rule", "agent-secrets-internal-cloudmap"} {
+		require.NotContains(t, children, name, "the tailnet needs no load balancer")
+	}
+	// The key's administrator is the identity the mocks apply as.
+	var policy map[string]any
+	require.NoError(t, json.Unmarshal([]byte(children["agent-secrets-kms-key"].Inputs["policy"].StringValue()), &policy))
+	admins := policy["Statement"].([]any)[0].(map[string]any)["Condition"].(map[string]any)["ArnLike"].(map[string]any)["aws:PrincipalArn"]
+	require.Contains(t, admins, "arn:aws:sts::"+oracleAccount+":assumed-role/example-applier/*")
+	// The task runs the broker with sign-in off beside the Tailscale sidecar.
+	var containers []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue()), &containers))
+	require.Len(t, containers, 2)
+	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), `"name": "BROKER_SIGNIN", "value": "off"`)
+	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), "https://secrets.example-tailnet.ts.net")
+	// The bootstrap reruns whenever its SQL changes: the default's hash is a trigger.
+	require.Len(t, children["agent-secrets-db-bootstrap"].Inputs["triggers"].ArrayValue(), 3)
+	require.Contains(t, strings.Join(children["agent-secrets-broker-service"].RPC.GetDependencies(), " "), "agent-secrets-private-routes")
+}
+
+// deletionProtection false and disposable protect nothing, skip the final snapshot, let a destroy
+// empty the bucket and keep no key.
+func TestSecretsBrokerWithoutDeletionProtectionProtectsNothing(t *testing.T) {
+	args := minimalBrokerArgs()
+	off := false
+	args.DeletionProtection, args.Disposable = &off, true
+	children, err := runDefaultBroker(t, args)
+	require.NoError(t, err)
+	for name, c := range children {
+		require.False(t, c.RPC.GetProtect(), "%s is protected", name)
+		require.False(t, c.RPC.GetRetainOnDelete(), "%s is retained", name)
+	}
+	require.False(t, children["agent-secrets-aurora"].Inputs["deletionProtection"].BoolValue())
+	require.True(t, children["agent-secrets-aurora"].Inputs["skipFinalSnapshot"].BoolValue())
+	require.True(t, children["agent-secrets-backup-bucket"].Inputs["forceDestroy"].BoolValue())
+	require.Equal(t, 7.0, children["agent-secrets-kms-key"].Inputs["deletionWindowInDays"].NumberValue())
+}
+
+// Every role but the schedule's carries permissionsBoundaryArn, and retainRolesOnDelete keeps each
+// broker role but the Aurora monitoring one.
+func TestSecretsBrokerRolesCarryTheBoundary(t *testing.T) {
+	args := minimalBrokerArgs()
+	args.PermissionsBoundaryArn = pulumi.String("arn:aws:iam::000000000000:policy/example-boundary")
+	args.RetainRolesOnDelete = true
+	children, err := runDefaultBroker(t, args)
+	require.NoError(t, err)
+	roles := 0
+	for name, c := range children {
+		if c.Type != "aws:iam/role:Role" {
+			continue
+		}
+		roles++
+		want := "arn:aws:iam::000000000000:policy/example-boundary"
+		if name == "agent-secrets-backup-schedule-role" {
+			want = "arn:aws:test::agent-secrets-backup-schedule-boundary"
+		}
+		require.Equal(t, want, c.Inputs["permissionsBoundary"].StringValue(), name)
+		require.Equal(t, name != "agent-secrets-aurora-monitoring-role", c.RPC.GetRetainOnDelete(), name)
+	}
+	require.Equal(t, 7, roles)
+}
+
+// An existing database replaces the Aurora the component makes; the bootstrap signs in as its
+// master and the grants name its resource id.
+func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
+	args := minimalBrokerArgs()
+	args.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
+		Endpoint: pulumi.String("db.internal.example"), MasterSecretArn: pulumi.String("arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-x"),
+		MasterUsername: "admin_user", SecurityGroupId: pulumi.String("sg-db"), ClusterResourceId: pulumi.String("cluster-ABC"),
+	}
+	children, err := runDefaultBroker(t, args)
+	require.NoError(t, err)
+	require.NotContains(t, children, "agent-secrets-aurora")
+	require.Contains(t, children["agent-secrets-db-bootstrap-task"].Inputs["containerDefinitions"].StringValue(), "user=admin_user")
+	require.Contains(t, children["agent-secrets-broker-task-database-connect"].Inputs["policy"].StringValue(), "dbuser:cluster-ABC/agent_secrets_broker")
+	require.Equal(t, "sg-db", children["agent-secrets-database-ingress-task"].Inputs["securityGroupId"].StringValue())
+}
+
+// What the resolver refuses, each naming its input.
+func TestSecretsBrokerRefusals(t *testing.T) {
+	capacity := 4.0
+	for _, row := range []struct {
+		name, input string
+		mutate      func(*envoyaws.SecretsBrokerArgs)
+	}{
+		{"certificate and tailnet", "tailnet", func(a *envoyaws.SecretsBrokerArgs) {
+			a.CertificateArn, a.Hostname = pulumi.String("arn:c"), "secrets.internal.example"
+		}},
+		{"neither way in", "certificateArn", func(a *envoyaws.SecretsBrokerArgs) { a.Tailnet = nil }},
+		{"certificate without a hostname", "hostname", func(a *envoyaws.SecretsBrokerArgs) {
+			a.Tailnet, a.CertificateArn = nil, pulumi.String("arn:c")
+		}},
+		{"privateDns on a tailnet", "privateDns", func(a *envoyaws.SecretsBrokerArgs) {
+			a.PrivateDns = &envoyaws.SecretsBrokerPrivateDnsArgs{NamespaceId: pulumi.String("ns")}
+		}},
+		{"an image by tag", "image", func(a *envoyaws.SecretsBrokerArgs) { a.Image = "example.registry/envoy:latest" }},
+		{"subnets without a vpc", "vpcId", func(a *envoyaws.SecretsBrokerArgs) { a.SubnetIds = pulumi.ToStringArray([]string{"s"}) }},
+		{"an existing database beside a capacity", "databaseMaxCapacity", func(a *envoyaws.SecretsBrokerArgs) {
+			a.DatabaseMaxCapacity = &capacity
+			a.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
+				Endpoint: pulumi.String("db"), MasterSecretArn: pulumi.String("arn:s"), MasterUsername: "admin",
+				SecurityGroupId: pulumi.String("sg"), ClusterResourceId: pulumi.String("cluster-x"),
+			}
+		}},
+		{"a sign-in client without its secret", "signInClientSecretArn", func(a *envoyaws.SecretsBrokerArgs) {
+			a.SignInClientId, a.SignInDomain = "client", "example.com"
+		}},
+		{"api accounts without an issuer", "apiAccounts", func(a *envoyaws.SecretsBrokerArgs) {
+			a.ApiAccounts = map[string]string{"dispatch": "system:serviceaccount:example:dispatch"}
+		}},
+		{"a service that is not a subject", "services", func(a *envoyaws.SecretsBrokerArgs) {
+			a.EksOidcIssuerUrl, a.Services = pulumi.String("oidc.example"), map[string]string{"svc": "worker"}
+		}},
+		{"a bootstrap that is not one transaction", "bootstrapSql", func(a *envoyaws.SecretsBrokerArgs) { a.BootstrapSql = "SELECT 1;" }},
+		{"a tag without roles", "keyUserAccessTag", func(a *envoyaws.SecretsBrokerArgs) {
+			a.KeyUserAccessTag = &envoyaws.SecretsBrokerAccessTagArgs{Key: "k", Value: "v"}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := minimalBrokerArgs()
+			row.mutate(args)
+			_, err := runDefaultBroker(t, args)
+			var refused *core.InputError
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, row.input, refused.Input)
+		})
+	}
+}

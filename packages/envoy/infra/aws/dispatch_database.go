@@ -197,21 +197,39 @@ func (b *dispatchBuild) newBootstrap() error {
 func (b *dispatchBuild) runOnce(part string, task *ecs.TaskDefinition, logs *cloudwatch.LogGroup, t onceTask,
 	timeout string, triggers pulumi.Array, opts ...pulumi.ResourceOption,
 ) (*local.Command, error) {
-	script := pulumi.All(b.cluster, task.Arn, b.taskGroup, logs.Name, b.subnets(), b.region).ApplyT(func(v []any) string {
+	return newRunOnce(b.ctx, b.s.logical(part), onceTaskPlace{
+		cluster: b.cluster, securityGroup: b.taskGroup, subnets: b.subnets(), region: b.region,
+		passingFamily: b.s.physical(""),
+	}, task, logs, t, timeout, triggers, withOpts(b.child, opts...)...)
+}
+
+// onceTaskPlace is where a run-once task runs: its cluster, security group, subnets and region,
+// and, for a passing exit, the family no task of which may run.
+type onceTaskPlace struct {
+	cluster, securityGroup, region pulumi.StringOutput
+	subnets                        pulumi.StringArrayOutput
+	passingFamily                  string
+}
+
+// newRunOnce registers logical, the Command that runs task once at place (runOnceScript) whenever
+// triggers change, within timeout.
+func newRunOnce(ctx *pulumi.Context, logical string, place onceTaskPlace, task *ecs.TaskDefinition,
+	logs *cloudwatch.LogGroup, t onceTask, timeout string, triggers pulumi.Array, opts ...pulumi.ResourceOption,
+) (*local.Command, error) {
+	script := pulumi.All(place.cluster, task.Arn, place.securityGroup, logs.Name, place.subnets, place.region).ApplyT(func(v []any) string {
 		t.cluster, t.taskDefinitionArn, t.securityGroup, t.logGroup, t.subnets, t.region =
 			v[0].(string), v[1].(string), v[2].(string), v[3].(string), v[4].([]string), v[5].(string)
 		if t.passing != nil {
-			t.passing = whileNoTaskRuns(t.cluster, b.s.physical(""), t.region)
+			t.passing = whileNoTaskRuns(t.cluster, place.passingFamily, t.region)
 		}
 		return runOnceScript(t)
 	}).(pulumi.StringOutput)
-	all := withOpts(b.child, opts...)
 	if timeout != "" {
-		all = append(all, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: timeout, Update: timeout}))
+		opts = append(opts, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: timeout, Update: timeout}))
 	}
-	return local.NewCommand(b.ctx, b.s.logical(part), &local.CommandArgs{
+	return local.NewCommand(ctx, logical, &local.CommandArgs{
 		Create: script, Update: script, Interpreter: pulumi.ToStringArray([]string{"/bin/bash", "-c"}), Triggers: triggers,
-	}, all...)
+	}, opts...)
 }
 
 // logGroup registers <name>-<part>, the log group /ecs/<group> kept days days.

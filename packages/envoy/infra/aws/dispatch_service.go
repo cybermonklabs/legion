@@ -384,17 +384,17 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			})
 		}
 		if t := args.Tailnet; t != nil {
-			containers = append(containers, tailnetSidecar(t, str(extra["tailnetSecret"]), group, region))
+			containers = append(containers, tailnetSidecar(t.Image, t.Tags, t.Hostname, str(extra["tailnetSecret"]), group, region, dispatchPort))
 		}
 		return core.PyJSON(containers, core.PyJSONOptions{EnsureASCII: true})
 	}).(pulumi.StringOutput)
 }
 
-// tailnetSidecar serves Dispatch on the tailnet: containerboot joins once as hostname with the
+// tailnetSidecar serves a task on the tailnet: containerboot joins once as hostname with the
 // OAuth client's preauthorized key, as a node that outlives its task, keeping its state on the
-// tsnet-state volume, and serves HTTPS at its MagicDNS name, proxied to Dispatch's port in the task.
-func tailnetSidecar(t *DispatchTailnetArgs, secretArn, group, region string) core.Object {
-	serve := `{"TCP":{"443":{"HTTPS":true}},"Web":{"${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:` + strconv.Itoa(dispatchPort) + `"}}}}}`
+// tsnet-state volume, and serves HTTPS at its MagicDNS name, proxied to port in the task.
+func tailnetSidecar(image string, tags []string, hostname, secretArn, group, region string, port int) core.Object {
+	serve := `{"TCP":{"443":{"HTTPS":true}},"Web":{"${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:` + strconv.Itoa(port) + `"}}}}}`
 	script := strings.Join([]string{
 		"set -eu;",
 		"mkdir -p /tmp/ts;",
@@ -405,16 +405,16 @@ func tailnetSidecar(t *DispatchTailnetArgs, secretArn, group, region string) cor
 	}, " ")
 	return core.Object{
 		{Key: "name", Value: "tailscale-sidecar"},
-		{Key: "image", Value: t.Image},
+		{Key: "image", Value: image},
 		{Key: "essential", Value: true},
 		{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
 		{Key: "command", Value: []string{script}},
 		{Key: "environment", Value: []core.Object{
-			environment("TS_HOSTNAME", t.Hostname),
+			environment("TS_HOSTNAME", hostname),
 			environment("TS_USERSPACE", "true"),
 			environment("TS_STATE_DIR", tailnetStateDir),
 			environment("TS_SERVE_CONFIG", "/tmp/ts/serve.json"),
-			environment("TS_EXTRA_ARGS", "--advertise-tags="+strings.Join(t.Tags, ",")),
+			environment("TS_EXTRA_ARGS", "--advertise-tags="+strings.Join(tags, ",")),
 			environment("TS_AUTH_ONCE", "true"),
 		}},
 		{Key: "secrets", Value: []core.Object{secretFrom("TS_OAUTH_SECRET", secretArn)}},
