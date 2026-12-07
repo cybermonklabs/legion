@@ -1,0 +1,34 @@
+{
+  "answer": "503-keep-failed",
+  "listener": "c06b521035b1ffa82e1833a7d34dd1851adacfe4",
+  "base": "c06b521035b1ffa82e1833a7d34dd1851adacfe4",
+  "command": "capture.sh c06b521035b1ffa82e1833a7d34dd1851adacfe4 409-stream-refused 503-keep-failed 503-keep-failed-maybe-stored",
+  "run": "job/infra-8449-capture-c06b52",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19040"
+    },
+    "body": {
+      "message": "owner-step on ACME-9012",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9012: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:122",
+      "handoff": false,
+      "topic": "notifications.role.legion-acme-acme-9012-architect",
+      "keep": true
+    },
+    "body_sha256": "9770eb7294af0078f6e0b00bd49cfc5ea568d460dcaa2ff321b7541dd5c0a9c7"
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "Content-Length": "306",
+      "Content-Type": "application/json",
+      "Retry-After": "1"
+    },
+    "body": "{\"error\":\"envoy: the message bus refused the message because its stream is full: keep the role legion-acme-acme-9012-architect message on its kept lane under legion-outbox:122:notifications.envoy.kept.role.legion-acme-acme-9012-architect: stream ENVOY_NOTIFICATIONS is full: nats: maximum bytes exceeded\"}\n"
+  }
+}
