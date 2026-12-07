@@ -14,7 +14,7 @@ import { baseKeymap } from "@milkdown/kit/prose/commands";
 import { keymap } from "@milkdown/kit/prose/keymap";
 import { DOMParser, DOMSerializer } from "@milkdown/kit/prose/model";
 import { EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
-import { fixTables } from "@milkdown/kit/prose/tables";
+import { CellSelection, fixTables } from "@milkdown/kit/prose/tables";
 import { EditorView } from "@milkdown/kit/prose/view";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
@@ -183,6 +183,32 @@ test("prosemirror-tables fixTables fills an empty table_header_row with table_he
     ["table_header:", "table_header:"],
     ["table_cell:a", "table_cell:b"],
   ]);
+});
+
+test("prosemirror-tables cellsInRect skips a slot no cell fills, so a cell selection across a short row holds no row as a cell", async () => {
+  // The headless engine reads the short row `| x |` as its one cell, so the grid's slot after `x`,
+  // between `h2` and `b`, is no cell's, and the table's map holds it as 0.
+  const { parseMarkdown } = await createHeadlessProof();
+  const doc = parseMarkdown("| h1 | h2 |\n| --- | --- |\n| x |\n| a | b |\n");
+  const cellBefore = (text: string) => {
+    let at: number | undefined;
+    doc.descendants((node, pos) => {
+      const isCell = node.type.name === "table_cell" || node.type.name === "table_header";
+      if (at === undefined && isCell && node.textContent === text) at = pos;
+      return at === undefined;
+    });
+    if (at === undefined) throw new Error(`the table holds no cell ${text}`);
+    return doc.resolve(at);
+  };
+
+  // The cell selection a drag from `h2` to `b` makes: the rectangle of the second column.
+  const selection = new CellSelection(cellBefore("h2"), cellBefore("b"));
+  const cells: string[] = [];
+  selection.forEachCell((cell) => {
+    cells.push(`${cell.type.name}:${cell.textContent}`);
+  });
+  // Without the patch the 0 reads as the cell at offset 0, which is the header row: `h1h2`.
+  expect(cells).toEqual(["table_header:h2", "table_cell:b"]);
 });
 
 test("prosemirror-view editHandlers.keydown reads a caret move the page has not reported before Backspace at a paragraph's start", async () => {
