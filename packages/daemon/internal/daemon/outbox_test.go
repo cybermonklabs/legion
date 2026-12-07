@@ -2695,7 +2695,8 @@ func TestTerminalReplayAppliesPersistedReadyFactOnce(t *testing.T) {
 	handler := &outboxFactHandler{}
 	restarted := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger()}
 	persisted := supervise.Claim{
-		Token: "legion-LEGION-208-planner", Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 4, State: supervise.StateReady,
+		Token: mustClaimToken(t, "LEGION-208", claim.RolePlanner), Project: "legion", Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 4,
+		State: supervise.StateReady,
 	}
 
 	if err := restarted.replayTerminal(context.Background(), []supervise.Claim{persisted}, bootTimeout); err != nil {
@@ -2747,6 +2748,10 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "phase holds",
 		Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "00000",
 	})
+	// The implementer's phases row stands at entry 3, so a task of an entry below it is work a later
+	// entry of the phase has superseded (entryHolds).
+	putPhaseRow(t, pool, records, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer,
+		Claim: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), StepTask: "p", StepPlace: 1, Entry: 3})
 	holds := (&workflowRuntime{pool: pool, records: records}).phaseHolds
 
 	for _, tc := range []struct {
@@ -2754,6 +2759,7 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		issue      string
 		queuedFor  phase.Phase
 		generation uint64
+		entry      int64
 		want       bool
 	}{
 		{name: "the issue's own phase and run", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, want: true},
@@ -2769,10 +2775,14 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		// The workflow never deletes an issue, so no record means the claim is not the workflow's:
 		// an operator spawn, whose task the workflow has no standing to drop.
 		{name: "an issue the workflow never recorded", issue: "LEGION-999", queuedFor: phase.Implementing, generation: 1, want: true},
+		// A task of an entry below the role's phases row is work a later entry of the same phase has
+		// superseded, dropped rather than sent; a task of the entry the row stands at holds.
+		{name: "a task of an entry below the role's row", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 1, want: false},
+		{name: "a task of the entry the role stands at", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 3, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := holds(context.Background(), supervise.Claim{Issue: tc.issue, Role: claim.RoleImplementer},
-				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation})
+				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation, Entry: tc.entry})
 			if err != nil {
 				t.Fatalf("phaseHolds: %v", err)
 			}
@@ -3211,6 +3221,16 @@ type outboxClaimStore struct {
 	// refused is the error every claim write answers while it is set, which is how a case drives
 	// a decision the store would not take (the stall backstop's own relaunch).
 	refused error
+	// onPut runs after each claim write while it is set, outside the store's lock, with the claim
+	// written: a case's hook into the moment a machine stores its claim (afterPut).
+	onPut func(supervise.Claim)
+}
+
+// afterPut sets, or clears, the hook every later claim write runs (onPut).
+func (s *outboxClaimStore) afterPut(hook func(supervise.Claim)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onPut = hook
 }
 
 // refuse sets, or clears, the error this store answers every claim write with.
@@ -3222,14 +3242,19 @@ func (s *outboxClaimStore) refuse(err error) {
 
 func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.refused != nil {
+		defer s.mu.Unlock()
 		return s.refused
 	}
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
 	s.claims[c.Token] = c
+	hook := s.onPut
+	s.mu.Unlock()
+	if hook != nil {
+		hook(c)
+	}
 	return nil
 }
 
@@ -3267,6 +3292,24 @@ func (s *outboxClaimStore) RetireDelivery(ctx context.Context, c supervise.Claim
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.deliveries, c.Token)
+	return nil
+}
+
+// MarkDeliveryRan sets Ran on the delivery the row holds under id and writes nothing else,
+// refused as the store refuses it (supervise.Store.MarkDeliveryRan): ErrNoSuchDelivery where the
+// row holds no delivery, ErrOtherDelivery where it holds another.
+func (s *outboxClaimStore) MarkDeliveryRan(_ context.Context, token claim.Token, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return fmt.Errorf("mark delivery %s ran on %s: %w", id, token, supervise.ErrNoSuchDelivery)
+	case held.ID != id:
+		return fmt.Errorf("mark delivery %s ran on %s: the row holds delivery %s: %w", id, token, held.ID, supervise.ErrOtherDelivery)
+	}
+	held.Ran = true
+	s.deliveries[token] = held
 	return nil
 }
 

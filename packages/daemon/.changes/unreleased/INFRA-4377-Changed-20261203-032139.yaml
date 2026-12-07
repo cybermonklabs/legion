@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+    Each start of a step's worker names the agent of that step (`record.SuperviseRequest.Agent`):
+    the starts of a transition, the send of the work an entry owes, the phase's task a ready worker
+    is given, the boot's resume by rule, the silence repair, and the retro after a close, which names
+    the agent of the task's last implementation step. A walk with no plan rows, the merge and a step
+    of the key owner name none. Where the claim a start reaches holds another agent's session, the
+    outbox asks the process it runs to suspend, waits for its turn to end, and then starts the step's
+    agent in a session of its own; a claim of an issue that left the workflow, which no start has run
+    against, is retired at its start. Every daemon on one database moves to this release together: the
+    release before refuses a queued `supervise` row that carries the key `agent` or `releaseResume`, and
+    a rollback first runs `20261203182606_release_suspends_claims`, then
+    `20261203182604_pod_resume_claim`, then `20261203131223_step_suspension_and_delivery_agent`,
+    which takes `releaseResume` off each such row and drops `claims.step_suspended` and
+    `pending_task_deliveries.agent`. It then runs `20261207001429_production_check_of_each_merge`,
+    `20261205212853_claim_launch_failure_times`, release
+    holds, claim start, cap prompt and the older releases' ways back in the guide's order;
+    `20261203110224_claim_session_agent`, which takes `agent` off each such row, follows those newer
+    releases. Newest means the newest to reach main, not the largest migration stamp.
+time: 2026-12-03T03:21:39Z
+custom:
+    Issue: INFRA-4377

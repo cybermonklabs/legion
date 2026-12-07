@@ -619,18 +619,14 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 		{target: "/api/v1/artifacts/" + issue.PrimaryArtifactID, absent: "/approval/documents"},
 		{target: "/api/v1/issues/" + issue.Key + "/artifacts", absent: "/*/approval/documents"},
 		{target: "/api/v1/issues/" + issue.Key, list: "artifacts", absent: "/artifacts/*/approval/documents"},
+		{target: "/api/v1/issues/" + issue.Key, list: "approval_gate", absent: "/approval_gate/*/approval/documents"},
+		{target: "/api/v1/inbox?project=ASDA", list: "approval_gate", absent: "/*/approval_gate/*/approval/documents"},
 	} {
-		t.Run(read.target, func(t *testing.T) {
+		t.Run(read.target+" "+read.list, func(t *testing.T) {
 			approval := func(doc any) map[string]any {
 				t.Helper()
-				candidates := []any{doc}
-				if read.list != "" {
-					candidates, _ = doc.(map[string]any)[read.list].([]any)
-				} else if listed, ok := doc.([]any); ok {
-					candidates = listed
-				}
-				for _, candidate := range candidates {
-					if document, _ := candidate.(map[string]any); document["id"] == issue.PrimaryArtifactID {
+				for _, candidate := range approvalDocumentsInAnswer(t, doc, read.list) {
+					if document, _ := candidate.(map[string]any); approvalDocumentID(document, read.list) == issue.PrimaryArtifactID {
 						found, _ := document["approval"].(map[string]any)
 						return found
 					}
@@ -656,6 +652,33 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 	}
 }
 
+// approvalDocumentsInAnswer takes either artifact rows or gate lines from a read. The Inbox
+// fixtures each seed a single open ask whose gate they check.
+func approvalDocumentsInAnswer(t *testing.T, answer any, list string) []any {
+	t.Helper()
+	if listed, ok := answer.([]any); ok {
+		if list == "" {
+			return listed
+		}
+		if len(listed) != 1 {
+			t.Fatalf("Inbox answered %d rows, want one", len(listed))
+		}
+		answer = listed[0]
+	}
+	if list == "" {
+		return []any{answer}
+	}
+	documents, _ := answer.(map[string]any)[list].([]any)
+	return documents
+}
+
+func approvalDocumentID(document map[string]any, list string) any {
+	if list == "approval_gate" {
+		return document["artifact_id"]
+	}
+	return document["id"]
+}
+
 // TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut: the boot fill of review hashes
 // (docs.FillReviewContentHashes) writes the hash of the reviewed version, and its source backfill,
 // into a review written before reviews held them, with no event and no record of its time. So no
@@ -676,8 +699,10 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		"project": "ASDH", "title": "A review the boot fill pinned", "spec": "# Spec\n\nApprove this.\n",
 	})
 	spec, owner := issue.PrimaryArtifactID, "/api/v1/issues/"+issue.Key
-	uploadDocument(t, world.handler, owner, "notes.md", "# Notes\n\nThe notes as approved.\n")
-	uploaded := uploadDocument(t, world.handler, owner, "notes.md", "# Notes\n\nThe notes as changed since.\n").Artifact
+	publishGatedSteps(t, world.handler, "ASDH", []string{model.GatedStepCriteria, model.GatedStepSpec})
+	createIssueAsk(t, world.handler, issue.Key, "Which version did you review?")
+	uploadDocument(t, world.handler, owner, "verification.md", "# Notes\n\nThe notes as approved.\n")
+	uploaded := uploadDocument(t, world.handler, owner, "verification.md", "# Notes\n\nThe notes as changed since.\n").Artifact
 	notes := uploaded.ID
 	// The spec's review is pinned by its insert, as every review this build writes is.
 	reviewDocument(t, world.handler, spec, "alice", "approved", "")
@@ -747,7 +772,7 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		t.Fatalf("the reviews hold the pins %+v, want the spec's pinned by its insert and the notes' with none", held)
 	}
 
-	named := map[string]string{spec: "the spec", notes: "notes.md"}
+	named := map[string]string{spec: "the spec", notes: "verification.md"}
 	// Each document's approval now: the spec approved at its one version, the notes stale at
 	// version 1 of 2.
 	states := map[string]string{spec: "approved", notes: "stale"}
@@ -761,21 +786,18 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		{target: owner + "/artifacts/" + uploaded.Slug, holds: []string{notes}},
 		{target: owner + "/artifacts", prefix: "/*", holds: []string{spec, notes}},
 		{target: owner, list: "artifacts", prefix: "/artifacts/*", holds: []string{spec, notes}},
+		{target: owner, list: "approval_gate", prefix: "/approval_gate/*", holds: []string{spec, notes}},
+		{target: "/api/v1/inbox?project=ASDH", list: "approval_gate", prefix: "/*/approval_gate/*", holds: []string{spec, notes}},
 	}
 	// approvalsIn is the approval of each of the two documents that doc, an answer, holds, by the
 	// document's id: under list, else in the array doc is, else doc's own.
 	approvalsIn := func(t *testing.T, doc any, list string) map[string]map[string]any {
 		t.Helper()
-		documents := []any{doc}
-		if list != "" {
-			documents, _ = doc.(map[string]any)[list].([]any)
-		} else if listed, ok := doc.([]any); ok {
-			documents = listed
-		}
+		documents := approvalDocumentsInAnswer(t, doc, list)
 		approvals := map[string]map[string]any{}
 		for _, candidate := range documents {
 			document, _ := candidate.(map[string]any)
-			if id, _ := document["id"].(string); id == spec || id == notes {
+			if id, _ := approvalDocumentID(document, list).(string); id == spec || id == notes {
 				approval, ok := document["approval"].(map[string]any)
 				if !ok {
 					t.Fatalf("%s in the answer holds no approval: %s", named[id], abbreviateValue(document))
