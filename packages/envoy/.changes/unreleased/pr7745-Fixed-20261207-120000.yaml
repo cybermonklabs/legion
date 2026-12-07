@@ -16,4 +16,4 @@ body: |-
   document, and a document of another issue than the route's, still get the `404`.
 time: 2026-12-07T12:00:00Z
 custom:
-    Issue: pr0000
+    Issue: pr7745
