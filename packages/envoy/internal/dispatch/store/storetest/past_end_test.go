@@ -101,9 +101,9 @@ func TestATestsAdminStatementPastTheConnectEndStillRunsChild(t *testing.T) {
 
 // stepRan ends the child where what, a step of it, failed (failure, its fatal, is not ""): a skip
 // where pastEndWait judges the failure the machine's, a fatal otherwise. A step that returned must
-// leave every connection of the admin pool let go: adminExec releases its connection before it
-// returns, the child makes its statements one at a time, and no drop is in flight, so a connection
-// still held is one a statement never let go.
+// leave every connection of the admin pool let go: adminExecUntil releases its connection before
+// it returns, the child makes its statements one at a time, and no drop is in flight, so a
+// connection still held is one a statement never let go.
 func stepRan(t *testing.T, what, failure string) {
 	t.Helper()
 	if failure == "" {
@@ -125,22 +125,22 @@ func stepRan(t *testing.T, what, failure string) {
 
 // pastEndWait judges failure, a fatal of Empty or OpenFrom. A failure is the machine's, and skips,
 // only where a wait the connect end (end) bounds ran out, as the wait itself shows it, whatever
-// the step's other statements took before it. Two waits are bounded so: adminExec's wait for one
-// of the admin pool's connections (its semaphore, pgxpool's ping of a connection idle more than a
-// second, or a new connection's connect), and the connect of the store a clone opens
+// the step's other statements took before it. Two waits are bounded so: adminExecUntil's wait for
+// one of the admin pool's connections (its semaphore, pgxpool's ping of a connection idle more
+// than a second, or a new connection's connect), and the connect of the store a clone opens
 // (testdb.WithConnectDeadline). Each bound is the whole seconds left until the end, before it, and
 // a second past it:
 //   - the store's: a connect that timed out ("failed to connect to" with pgconn's "timeout: "). A
 //     deadline on store.Open's context, which past the end has passed, fails its ping at once on
 //     the context's bare error, which says neither.
 //   - the acquire's: a wait that ran its whole bound and then failed with no admin connection held
-//     but the one a ping that ran out holds. adminExec's error says how long it waited and its
-//     bound ("waited 1.001s of a 1s bound"); an acquire that failed at once, as one whose deadline
-//     is the connect end itself does past that end, says it waited less, and fails the row, as
-//     does an error that does not say. The child makes its statements one at a time with no drop
-//     in flight, and each step that returned let every connection go (stepRan), so a connection
-//     held as the step failed is one of its statements, or the ping its wait abandoned: pgxpool's
-//     Acquire lets that ping end under the same deadline, then destroys its connection
+//     but the one a ping that ran out holds. adminExecUntil's error says how long it waited and
+//     its bound ("waited 1.001s of a 1s bound"); an acquire that failed at once, as one whose
+//     deadline is the connect end itself does past that end, says it waited less, and fails the
+//     row, as does an error that does not say. The child makes its statements one at a time with
+//     no drop in flight, and each step that returned let every connection go (stepRan), so a
+//     connection held as the step failed is one of its statements, or the ping its wait abandoned:
+//     pgxpool's Acquire lets that ping end under the same deadline, then destroys its connection
 //     (pool.go:660-698 at v5.13.0). So the row waits for no connection held, past the connect end
 //     where the shared wait cannot serve, until the hang guard (untilHangGuard), and a connection
 //     still held then is one never let go.
@@ -175,5 +175,5 @@ func pastEndWait(end time.Time, failure string) (why string, skip bool) {
 	return "", false
 }
 
-// adminWait reads how long a failed wait of adminExec's waited, and its bound.
+// adminWait reads how long a failed wait of adminExecUntil's waited, and its bound.
 var adminWait = regexp.MustCompile(`wait for an admin connection \(waited (\S+) of a (\S+) bound\): `)

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,33 @@ var cloneLine = regexp.MustCompile(`storetest: (dispatch_test_[0-9a-f]+) cloned 
 // and port, and the databases under the copy's scheme's prefix.
 var sharedTemplatesLine = regexp.MustCompile(`storetest: shared templates on (\S+) after this binary's tests: (.*)`)
 
+// reserveLine is a copy's line for Open's maker after its tests (reserve.print): the databases it
+// made, those its tests took, and those left at the end.
+var reserveLine = regexp.MustCompile(`storetest reserve: made=([0-9]+) taken=([0-9]+) left=([0-9]+) create_s=\S+`)
+
+// heldReadyLine is a copy's log of the databases Open's maker held ready once its tests would take
+// no more (TestRunLeavesOpensTemplateAndDropsTheBinarysOwnChild), space-separated.
+var heldReadyLine = regexp.MustCompile(`storetest row: Open's maker holds (.*) ready`)
+
+// heldReady reads each database a copy's heldReadyLine names.
+func heldReady(output string) []string {
+	var names []string
+	for _, match := range heldReadyLine.FindAllStringSubmatch(output, -1) {
+		names = append(names, strings.Fields(match[1])...)
+	}
+	return names
+}
+
+// atoiOf is the count digits, which a line's pattern matched as [0-9]+, spell.
+func atoiOf(t *testing.T, digits string) int {
+	t.Helper()
+	n, err := strconv.Atoi(digits)
+	if err != nil {
+		t.Fatalf("read %q as a count: %v", digits, err)
+	}
+	return n
+}
+
 // rowChild is a copy of this test binary a row started (startRowChild).
 type rowChild struct {
 	name string
@@ -65,7 +93,8 @@ type rowChild struct {
 // environment it inherits. It refuses to start one from a copy, which a row never runs in. The copy
 // runs on t's waits' context (testwait.Context), so one still running where they give up is
 // killed. When t ends a copy still running is killed and waited for, then each clone and each
-// template of the copy's own that its clone lines name is dropped on admin, where the copy left it.
+// template of the copy's own that its clone lines name, and each database its maker held ready that
+// its heldReadyLine names, is dropped on admin, where the copy left it.
 func startRowChild(t *testing.T, admin *pgx.Conn, name string, set rowOpenSet, args []string, env ...string) *rowChild {
 	t.Helper()
 	if os.Getenv(openSetEnv) != "" {
@@ -88,13 +117,14 @@ func startRowChild(t *testing.T, admin *pgx.Conn, name string, set rowOpenSet, a
 	}()
 	testcleanup.Add(t, func() {
 		var left []string
-		for _, clone := range cloneLines(child.output.String()) {
+		output := child.output.String()
+		for _, clone := range cloneLines(output) {
 			left = append(left, clone.database)
 			if strings.HasPrefix(clone.template, "dispatch_template_") {
 				left = append(left, clone.template)
 			}
 		}
-		dropDatabases(t, admin, left...)
+		dropDatabases(t, admin, append(left, heldReady(output)...)...)
 	})
 	testcleanup.Add(t, func() {
 		select {
@@ -280,14 +310,37 @@ func TestTwoProcessesThatStartTogetherMakeOneTemplate(t *testing.T) {
 const runLeavesChildEnv = "STORETEST_RUN_LEAVES_CHILD"
 
 // TestRunLeavesOpensTemplateAndDropsTheBinarysOwnChild is the copy's test of
-// TestRunLeavesOpensTemplateAndDropsTheBinarysOwn: it opens a store of each kind, in order: Open's,
-// OpenFrom's of a key of its own, and OpenFilled's of a Filled of its own (openRowFilled). It runs
-// only in a copy that row starts.
+// TestRunLeavesOpensTemplateAndDropsTheBinarysOwn: it opens a store of each kind, in order: Open's;
+// Open's again, once the maker holds a database ready, which that Open must take (openTaken), on a
+// database other than the first Open's, holding the table the set's fake migrate made, with JIT
+// off; OpenFrom's of a key of its own; and OpenFilled's of a Filled of its own (openRowFilled).
+// Before OpenFrom it waits until the maker holds as many databases ready as the copy runs tests at
+// once, after which no test takes one and the maker makes no more, and logs each of them
+// (heldReadyLine). It runs only in a copy that row starts.
 func TestRunLeavesOpensTemplateAndDropsTheBinarysOwnChild(t *testing.T) {
 	if os.Getenv(runLeavesChildEnv) == "" {
 		t.Skip(runLeavesChildEnv + " is not set: this test is the copy's of TestRunLeavesOpensTemplateAndDropsTheBinarysOwn")
 	}
-	Open(t)
+	ctx := context.Background()
+	first := currentDatabase(t, Open(t))
+	taken, name := openTaken(t, &opens)
+	if name == first {
+		t.Fatalf("the Open that took from its maker was handed %s, the first Open's database too; want one of its own", name)
+	}
+	var rows int
+	if err := taken.Pool.QueryRow(ctx, "select count(*) from storetest_row_set").Scan(&rows); err != nil {
+		t.Fatalf("the database %s Open took from its maker holds no table storetest_row_set of the set's fake migrate: %v", name, err)
+	}
+	requireNoJIT(t, "the database "+name+" Open took from its maker", taken.Pool.QueryRow(ctx, jitRead))
+	held := testwait.Until(t, "Open's maker to hold as many databases ready as the copy runs tests at once", func() ([]string, bool) {
+		opens.mu.Lock()
+		defer opens.mu.Unlock()
+		if opens.err != nil {
+			t.Fatalf("Open's maker stopped: %v", opens.err)
+		}
+		return slices.Clone(opens.ready), len(opens.ready) == opens.size
+	})
+	t.Logf("storetest row: Open's maker holds %s ready", strings.Join(held, " "))
 	OpenFrom(t, "run leaves open's template: OpenFrom", rowMigrate)
 	openRowFilled(t, "run leaves open's template: Filled")
 }
@@ -309,19 +362,23 @@ func openRowFilled(t *testing.T, key string) {
 
 // TestRunLeavesOpensTemplateAndDropsTheBinarysOwn: Run leaves Open's template, the server's, for
 // the next test process, and what the binary made for itself is dropped by the time it exits (R1:
-// each test's clone, which the test's cleanup drops and Run waits for, and a template its own test
-// code makes or fills, which Run drops). A copy opens a store of each kind (Open, OpenFrom,
-// OpenFilled) and exits. Afterwards the set's template must be on the server; the three clones, the
-// OpenFrom template and the Filled template, which the copy's clone lines name, must not be; the
-// Filled template must be a database other than the shared one; and the copy's last listing must
-// name the shared template alone.
+// each test's clone, which the test's cleanup drops and Run waits for; each database Open's maker
+// made, which the test that takes it drops as its own, and Run drops where no test took it; and a
+// template its own test code makes or fills, which Run drops). A copy, under -test.parallel=2,
+// opens a store of each kind (Open, Open again taking from its maker, OpenFrom, OpenFilled), logs
+// the databases its maker then holds ready, and exits. Afterwards the set's template must be on
+// the server; the four clones, the OpenFrom template and the Filled template, which the copy's
+// clone lines name, and each database the maker held ready, which its log names, must not be; the
+// Filled template must be a database other than the shared one; the copy's line for its maker must
+// count the database its test took and each it held ready as left; and the copy's last listing
+// must name the shared template alone.
 func TestRunLeavesOpensTemplateAndDropsTheBinarysOwn(t *testing.T) {
 	t.Parallel()
 	s := rowScheme(t)
 	admin := rowAdmin(t, s)
 	digest := rowDigest(t)
 	template := s.templateName(digest, currentLogin(t, admin))
-	child := startRowChild(t, admin, "of the row", rowSet(s, digest, ""), []string{"-test.run=^TestRunLeavesOpensTemplateAndDropsTheBinarysOwnChild$", "-test.v"}, runLeavesChildEnv+"=1")
+	child := startRowChild(t, admin, "of the row", rowSet(s, digest, ""), []string{"-test.run=^TestRunLeavesOpensTemplateAndDropsTheBinarysOwnChild$", "-test.v", "-test.parallel=2"}, runLeavesChildEnv+"=1")
 	if err := child.wait(t); err != nil {
 		t.Fatalf("the copy failed: %v\n%s", err, child.report())
 	}
@@ -330,20 +387,32 @@ func TestRunLeavesOpensTemplateAndDropsTheBinarysOwn(t *testing.T) {
 		t.Fatalf("the copy's test did not pass, so it opened no store of each kind\n%s", child.report())
 	}
 	clones := cloneLines(output)
-	if len(clones) != 3 {
-		t.Fatalf("the copy wrote %d clone lines, %+v; want 3, one for each kind of store\n%s", len(clones), clones, child.report())
+	if len(clones) != 4 {
+		t.Fatalf("the copy wrote %d clone lines, %+v; want 4: Open's, that of the Open that took from its maker, OpenFrom's and OpenFilled's\n%s", len(clones), clones, child.report())
 	}
-	openFrom, filled := clones[1].template, clones[2].template
-	if clones[0].template != template {
-		t.Fatalf("the copy's Open cloned %s; want the set's template %s\n%s", clones[0].template, template, child.report())
+	openFrom, filled := clones[2].template, clones[3].template
+	if clones[0].template != template || clones[1].template != template {
+		t.Fatalf("the copy's Opens cloned %s and %s; want the set's template %s\n%s", clones[0].template, clones[1].template, template, child.report())
 	}
 	if !strings.HasPrefix(openFrom, "dispatch_template_") || !strings.HasPrefix(filled, "dispatch_template_") || openFrom == filled || filled == template {
 		t.Fatalf("the copy's OpenFrom cloned %s and its OpenFilled %s; want two templates of the binary's own, dispatch_template_…, other than each other and than %s\n%s", openFrom, filled, template, child.report())
 	}
+	held := heldReady(output)
+	if len(held) != 2 {
+		t.Fatalf("the copy's maker held %v ready once its test took no more; want 2, one for each test the copy runs at once\n%s", held, child.report())
+	}
+	counts := reserveLine.FindAllStringSubmatch(output, -1)
+	if len(counts) != 1 {
+		t.Fatalf("the copy wrote %d lines for Open's maker; want 1, after its tests\n%s", len(counts), child.report())
+	}
+	made, taken, left := atoiOf(t, counts[0][1]), atoiOf(t, counts[0][2]), atoiOf(t, counts[0][3])
+	if taken < 1 || left != len(held) || made != taken+left {
+		t.Fatalf("the copy's maker made %d, its tests took %d and %d were left; want at least the 1 the copy's test took, the %d it held ready left, and each it made taken or left\n%s", made, taken, left, len(held), child.report())
+	}
 	if !databaseExists(t, admin, template) {
 		t.Fatalf("the set's template %s is gone after the copy exited: Run dropped Open's template\n%s", template, child.report())
 	}
-	for _, name := range []string{clones[0].database, clones[1].database, clones[2].database, openFrom, filled} {
+	for _, name := range slices.Concat([]string{clones[0].database, clones[1].database, clones[2].database, clones[3].database, openFrom, filled}, held) {
 		if databaseExists(t, admin, name) {
 			t.Fatalf("%s, which the copy made for itself, is still on the server after it exited\n%s", name, child.report())
 		}
@@ -355,7 +424,7 @@ func TestRunLeavesOpensTemplateAndDropsTheBinarysOwn(t *testing.T) {
 	if last := listings[len(listings)-1]; last[1] != shared.server.Host || last[2] != template {
 		t.Fatalf("the copy's last listing names %s on %s; want %s on %s\n%s", last[2], last[1], template, shared.server.Host, child.report())
 	}
-	t.Logf("the copy left %s and dropped its clones, its OpenFrom template %s and its Filled template %s", template, openFrom, filled)
+	t.Logf("the copy left %s and dropped its clones, the databases its maker held ready (%s), its OpenFrom template %s and its Filled template %s", template, strings.Join(held, ", "), openFrom, filled)
 }
 
 // TestMainMakesOpensTemplateBeforeTheFirstTest: the template is ready before a test of the job
@@ -415,7 +484,10 @@ const holdLostStepEnv = "STORETEST_HOLD_LOST_STEP"
 // TestACloneAfterItsHoldIsLostRemakesASweptTemplate: its first test opens a store, and its second
 // waits until the gate file the variable names exists, then opens another, of the kind
 // STORETEST_HOLD_LOST_STEP names: Open's, or OpenFilled's of a Filled of its own (openRowFilled).
-// It runs only in a copy that row starts.
+// Before its Open it stops Open's maker (opens.stop), which drops each database the maker made
+// before the sweep: each is a whole copy of the set's template, which the Open would take, and the
+// row's subject is the Open whose own clone finds the template gone. It runs only in a copy that
+// row starts.
 func TestACloneAfterItsHoldIsLostRemakesASweptTemplateChild(t *testing.T) {
 	gate := os.Getenv(holdLostChildEnv)
 	if gate == "" {
@@ -430,6 +502,7 @@ func TestACloneAfterItsHoldIsLostRemakesASweptTemplateChild(t *testing.T) {
 		})
 		switch step {
 		case "Open":
+			opens.stop()
 			Open(t)
 		case "OpenFilled":
 			openRowFilled(t, "hold lost: Filled")

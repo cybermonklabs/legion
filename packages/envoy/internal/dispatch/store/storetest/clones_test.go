@@ -67,3 +67,21 @@ func TestCloneStatsPrint(t *testing.T) {
 		})
 	}
 }
+
+// TestReservePrint: Open's maker's line, which Run writes right after the clone summary, counts
+// the databases the maker made, those tests took and those left at the end, and the seconds its
+// statements ran; a reserve whose maker never started writes none.
+func TestReservePrint(t *testing.T) {
+	t.Parallel()
+	var never reserve
+	var output bytes.Buffer
+	never.print(&output)
+	if got := output.String(); got != "" {
+		t.Errorf("a reserve whose maker never started wrote %q; want nothing", got)
+	}
+	started := reserve{started: true, made: 5, taken: 3, left: 2, create: 1250 * time.Millisecond}
+	started.print(&output)
+	if got, want := output.String(), "storetest reserve: made=5 taken=3 left=2 create_s=1.250\n"; got != want {
+		t.Errorf("line = %q; want %q", got, want)
+	}
+}

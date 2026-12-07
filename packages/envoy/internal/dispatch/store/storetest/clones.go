@@ -12,6 +12,9 @@ import (
 // store.Open (or through the JIT statement for Empty, which opens no pool). Where Open's template
 // was resolved again, its interval starts at the first admin Acquire after that, so the rebuild
 // stays out (createTestDatabase); its wait and create still count every admin statement it ran.
+// A database Open took from its maker (reserve) covers its take through store.Open, with no wait
+// and no create: the maker ran those, and its line counts them. The maker's own timing of each
+// database it makes counts only toward that line.
 type cloneTiming struct {
 	start, end         time.Time
 	wait, create, open time.Duration

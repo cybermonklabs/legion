@@ -88,6 +88,16 @@ Each binary writes one line to stderr for the template: `storetest: Open's templ
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
 A run of one test by name looks for the template even where that test opens no database, and makes the template where the server does not have it.
 
+Most tests of such a package pay for no clone of their own either.
+Once the binary's first `Open` has resolved the template, one maker of the binary's own (`storetest`'s `reserve`) keeps up to `-test.parallel` clones of it made and ready, one create at a time, each made by the same `create database … strategy file_copy` and `testdb.WithoutJIT` a test's own clone runs (`makeDatabase`).
+An `Open` that finds one ready takes it at once, and waits for no admin connection, no create and no JIT statement:
+in seven merge-group runs of envoy-go-race-api (2026-12-07) those cost each test 0.15 to 0.22 s of its own time.
+An `Open` that finds none makes its own, as `OpenFrom`, `OpenFilled` and `Empty` always do.
+The maker stops for the rest of the binary at its first error, a template a sweep dropped (SQLSTATE 3D000) among them, and writes one line to stderr: `storetest: Open's maker stopped on its first error, so each later Open makes its own database: <error>`.
+Each database it made before stays ready, and the first test whose own clone then finds the template gone finds or makes it again (below).
+It holds the xid rig's lock (`xidMeasuring`) while it makes each database, so no `XidTracer.Measure`, whose test runs alone in the process, runs beside a make.
+`Run` stops the maker once the tests return, drops each database it made that no test took under the same bound as the tests' own drops, and writes one more line right after `storetest clones:`: `storetest reserve: made=<n> taken=<n> left=<n> create_s=<seconds>`.
+
 A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
 It then looks again, so two processes that start together make the template once.

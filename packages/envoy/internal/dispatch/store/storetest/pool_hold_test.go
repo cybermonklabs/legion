@@ -211,10 +211,10 @@ const poolHeldChildEnv = "STORETEST_POOL_HELD_CHILD"
 const poolHeldChildTimeout = 35 * time.Second
 
 // TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld is the row CI runs
-// for the bound on a test's wait for an admin connection (adminExec), with no superuser and no
-// variable to set. The child, under -timeout 35s, holds every connection of its admin pool itself
-// (shared.admin.Acquire, MaxConns times) and asks for an empty database (Empty). Empty must end on
-// its wait's deadline, the connect end, before half the margin past that end. A wait on
+// for the bound on a test's wait for an admin connection (adminExecUntil), with no superuser and
+// no variable to set. The child, under -timeout 35s, holds every connection of its admin pool
+// itself (shared.admin.Acquire, MaxConns times) and asks for an empty database (Empty). Empty must
+// end on its wait's deadline, the connect end, before half the margin past that end. A wait on
 // context.Background() has no bound: it waits for a held connection, and the child fails by name
 // half the margin past the end, then lets its connections go so the wait ends. The child skips,
 // and this row on its skip, where a held connection's connect times out: the seconds left before

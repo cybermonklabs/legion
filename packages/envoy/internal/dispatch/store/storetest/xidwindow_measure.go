@@ -30,9 +30,11 @@ type xidPoll struct {
 // untraced, so it never waits for one of the pool's. operation runs on its caller's goroutine with
 // idle Ps beside it (runWithIdlePs) and the collector held off (runWithoutCollector). Measures run
 // one at a time (xidMeasuring), each in a test that runs alone in the process: a Measure in a
-// parallel test, or in a subtest of one, fails before it measures (requireMeasuredAlone). A test
-// that judges no window, only the statements its operation ran, records them with Record, which
-// claims none of this.
+// parallel test, or in a subtest of one, fails before it measures (requireMeasuredAlone). Open's
+// maker (reserve) holds the same lock while it makes each database, so a Measure waits for a make
+// in flight to end, and no make starts until the Measure has returned. A test that judges no
+// window, only the statements its operation ran, records them with Record, which claims none of
+// this.
 //
 // A run that sets XidRequireGapsEnv and cannot judge gaps fails here, naming why
 // (xidUnjudgedGapsProblem, as RequireXidGapJudgment fails), instead of judging the window's shape
@@ -269,8 +271,11 @@ var xidCaptureEnded func()
 // xidMeasuring makes Measures run one at a time. A Measure changes the whole process's GOMAXPROCS
 // and collector for its operation, so two at once would put each other's settings back early. A
 // test that measures runs alone in the process (requireMeasuredAlone), and Go runs a parallel test
-// only beside other parallel ones, so no other test runs beside a Measure and this lock is never
-// waited on; it makes sure no later one interleaves.
+// only beside other parallel ones, so no other test runs beside a Measure, and no Measure waits on
+// another; the lock makes sure no later one interleaves. Open's maker (reserve) runs beside every
+// test, a measuring one too: a test that takes a database has the maker start a replacement at
+// once, beside that test. The maker holds this lock while it makes each database
+// (reserve.makeOne), so no Measure runs beside a make, and no make starts while a Measure runs.
 var xidMeasuring sync.Mutex
 
 // xidMeasuringEnv is the variable requireMeasuredAlone sets for the rest of a measuring test.

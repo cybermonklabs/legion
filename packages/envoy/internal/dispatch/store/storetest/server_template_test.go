@@ -78,14 +78,16 @@ func TestTheTemplateNameNamesTheMigrationFilesOnDisk(t *testing.T) {
 // from the server's. The row reads the database its store is on, then connects to the template as
 // a test could, and wants Postgres's refusal of a database that allows no connections (SQLSTATE
 // 55000).
+//
+// A database Open takes from its maker is one too, handed to no other Open. Through a reserve of
+// its own (rowReserve), so no other row takes from it, the row has two Opens each take the oldest
+// database ready (openTaken): each must be on a database no other Open of the row was handed,
+// and record the migrations a clone the row made itself from the template records.
 func TestOpenHandsATestOnlyItsOwnClone(t *testing.T) {
 	t.Parallel()
 	database := Open(t)
 	ctx := context.Background()
-	var current string
-	if err := database.Pool.QueryRow(ctx, "select current_database()").Scan(&current); err != nil {
-		t.Fatalf("read the database Open's store is on: %v", err)
-	}
+	current := currentDatabase(t, database)
 	templates.Lock()
 	template := templates.byKey[openKey].name
 	templates.Unlock()
@@ -102,4 +104,23 @@ func TestOpenHandsATestOnlyItsOwnClone(t *testing.T) {
 		t.Fatalf("a connection to the template %s failed on %v; want Postgres's refusal of a database that allows no connections (SQLSTATE 55000)", template, err)
 	}
 	t.Logf("Open's store is on %s, and a connection to the template %s was refused: %s", current, template, pgError.Message)
+
+	reference := clone(t, template, nil, nil)
+	handed := map[string]string{current: "the row's first Open", currentDatabase(t, reference): "the row's own clone"}
+	want := migrationsOf(t, reference)
+	made := rowReserve(t, 2)
+	for _, which := range []string{"the first Open that took from the maker", "the second Open that took from the maker"} {
+		taken, name := openTaken(t, made)
+		if !strings.HasPrefix(name, "dispatch_test_") {
+			t.Fatalf("%s was handed %s; want a database of its own, dispatch_test_…", which, name)
+		}
+		if earlier, ok := handed[name]; ok {
+			t.Fatalf("%s was handed %s, which %s was handed too; want a database no other Open was handed", which, name, earlier)
+		}
+		handed[name] = which
+		if got := migrationsOf(t, taken); got != want {
+			t.Fatalf("%s is on %s, which records %s; want what a clone of %s records, %s", which, name, got, template, want)
+		}
+	}
+	t.Logf("each Open was handed a database of its own: %v", handed)
 }
