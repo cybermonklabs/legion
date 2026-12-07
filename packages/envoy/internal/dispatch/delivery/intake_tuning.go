@@ -98,8 +98,9 @@ type intakeTuning struct {
 	// apart. Nil outside tests.
 	attempted atomic.Pointer[func(d *heldDurable)]
 	// retrying, when set, reports a take-over step's retry wait just before it sleeps
-	// (heldDurable.retryHeld), so a test can advance the hold clock to wake it. Each call names the
-	// durable whose step waits, as attempted's does. Nil outside tests.
+	// (heldDurable.retryHeld), so a test can advance the hold clock to wake it. It reports only a
+	// wait above zero: a try lost with its connection, which retryHeld tries again at once, reports
+	// nothing. Each call names the durable whose step waits, as attempted's does. Nil outside tests.
 	retrying atomic.Pointer[func(d *heldDurable, wait time.Duration)]
 	// checked, when set, runs after each of the intake's checks of its durable (heldDurable.run's
 	// check arm, heldDurable.check), once the check has ended and the run loop has armed its next

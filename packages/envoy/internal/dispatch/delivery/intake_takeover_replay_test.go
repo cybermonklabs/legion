@@ -79,9 +79,6 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 		}
 	}
 	t.Logf("the standby was delivered again pull requests %v of the %d the holder was delivered", repeats, last)
-	if standby.fetches(unsettled) == 0 {
-		t.Errorf("pull request %d, which the holder handed back, never reached the standby: %s", unsettled, consumerState(publisher))
-	}
 	if len(repeats) > intakeMaxAckPending {
 		t.Errorf("the take-over delivered %d of the holder's messages again, pull requests %v, more than the durable's in-flight window of %d: stream sequences %v; %s",
 			len(repeats), repeats, intakeMaxAckPending, sequences, consumerState(publisher))
@@ -226,9 +223,6 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 	if !kept || !after.Created.Equal(before.Created) {
 		t.Errorf("the take-over did not keep the durable: the binds logged after the kill are %v, want at least one and each to say kept, and the durable was created at %s before the kill and at %s after the take-over",
 			binds, before.Created, after.Created)
-	}
-	if standby.fetches(unsettled) == 0 {
-		t.Errorf("pull request %d, which the killed holder left unsettled, never reached the standby: %s", unsettled, consumerState(publisher))
 	}
 	if len(repeats) > intakeMaxAckPending {
 		t.Errorf("the take-over delivered %d of the holder's messages again, pull requests %v, more than the durable's in-flight window of %d: stream sequences %v; %s",

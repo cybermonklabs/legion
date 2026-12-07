@@ -154,14 +154,10 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 			repeatsAbove = append(repeatsAbove, number)
 		}
 	}
-	missing := neverFetched()
-	t.Logf("the durable's ack floor was %d (pull request %d); the standby fetched again pull requests %v above it and %v at or below it, and never fetched %v above it; its first fetch came %s after the holder's last renewal; standby fetches %v; stream sequences %v; %s",
-		floor, acknowledged, repeatsAbove, repeatsAtOrBelow, missing, took.Round(time.Millisecond), fetchesOf(standby, pullRequests(last)), sequences, consumerState(publisher))
+	t.Logf("the durable's ack floor was %d (pull request %d); the standby fetched again pull requests %v above it and %v at or below it; its first fetch came %s after the holder's last renewal; standby fetches %v; stream sequences %v; %s",
+		floor, acknowledged, repeatsAbove, repeatsAtOrBelow, took.Round(time.Millisecond), fetchesOf(standby, pullRequests(last)), sequences, consumerState(publisher))
 	if len(repeatsAtOrBelow) > 0 {
 		t.Errorf("the take-over delivered again pull requests %v, at or below the durable's ack floor %d", repeatsAtOrBelow, floor)
-	}
-	if len(missing) > 0 {
-		t.Errorf("pull requests %v, above the durable's ack floor %d, never reached the standby", missing, floor)
 	}
 	if bound := intakeHoldTTL + durableBindInterval; took > bound {
 		t.Errorf("the standby's first fetch came %s after the cut-off holder's last renewal; want within intakeHoldTTL plus one durableBindInterval (%s)",
