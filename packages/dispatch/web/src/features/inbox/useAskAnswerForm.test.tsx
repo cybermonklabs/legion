@@ -13,7 +13,7 @@ import { ApiError, NetworkError } from "../../api/client";
 import type { Ask, Comment } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
@@ -248,6 +248,104 @@ test("unknown outcome: after a reload interrupted a sent answer, its card shows 
     expect(afterWrites.rows()).toEqual([]);
   } finally {
     afterWrites.clear();
+    page.unmount();
+    realClock();
+  }
+});
+
+/** After a reload left a kept answer Dispatch has not confirmed, the Discard on the card's own
+ *  kept line, not the one in Pending changes, drops it: the store and the tab hold nothing of
+ *  it, the line is gone, Pending changes lists it no more, and no request goes out. */
+test("unknown outcome: after a reload left a kept answer, the Discard on its card's own line drops it from the store, the tab and Pending changes, and sends nothing", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const { key, kept } = await sentAnswer(open, "Ship", "");
+  const answerAsk = answerAskAnswers();
+  const { client, writes } = reloadWith(key, kept);
+  const page = render(answerPage(client, open));
+  try {
+    const user = userEvent.setup();
+    const note = await screen.findByText(S3_ANSWER);
+    const id = writes.rows().find((row) => row.key === key)?.id;
+    expect(id).toBeDefined();
+    const corner = screen.getByTestId("pending-writes");
+    expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
+    // The card's kept line holds the note and its Discard; Pending changes holds neither.
+    const line = note.parentElement?.parentElement as HTMLElement;
+    expect(corner.contains(line)).toBe(false);
+
+    await user.click(within(line).getByRole("button", { name: "Discard" }));
+    expect(writes.rows().filter((row) => row.id === id || row.key === key)).toEqual([]);
+    expect(window.sessionStorage.getItem(`dispatch.write:${key}`)).toBeNull();
+    expect(line).not.toBeInTheDocument();
+    expect(screen.queryByText(S3_ANSWER)).toBeNull();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(answerAsk).not.toHaveBeenCalled();
+  } finally {
+    writes.clear();
+    page.unmount();
+  }
+});
+
+/** A kept answer that Retry in Pending changes made again, and that Stop trying then ended
+ *  stopped again, is the store's newest stopped row of the ask, under a new `SendStoppedError`.
+ *  The card draws its note again, and the Discard on the card's own kept line drops it: the
+ *  store and the tab hold nothing of it, the line is gone, Pending changes lists it no more, and
+ *  no request goes out. */
+test("unknown outcome: after a reload, a kept answer whose Retry from Pending changes ended stopped again is dropped by the Discard on its card's own line", async () => {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const { key, kept } = await sentAnswer(open, "Ship", "");
+  const answerAsk = answerAskAnswers();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { client, writes } = reloadWith(key, kept);
+  const page = render(answerPage(client, open));
+  // The refusal the store holds for the write `id`, while it stands refused.
+  const refusalOf = (id: number | undefined) => {
+    const row = writes.rows().find((each) => each.id === id);
+    return row?.status === "refused" ? row.refusal : undefined;
+  };
+  try {
+    await screen.findByText(S3_ANSWER);
+    const id = writes.rows().find((row) => row.key === key)?.id;
+    const first = refusalOf(id);
+    expect(first).toBeInstanceOf(SendStoppedError);
+
+    // Retry on the write's row in Pending changes goes under its key, and Dispatch never answers
+    // that attempt. While it is out, the card draws no kept note.
+    const attempt = Promise.withResolvers<Ask>();
+    answerAsk.mockImplementation(() => attempt.promise);
+    await user.click(
+      within(screen.getByTestId("pending-writes")).getByRole("button", { name: "Retry" })
+    );
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[2].key).toBe(key);
+    expect(screen.queryByText(S3_ANSWER)).toBeNull();
+
+    // Past SEND_DEADLINE_MS, Stop trying on that row ends the write stopped again.
+    await tick(SEND_DEADLINE_MS);
+    await user.click(
+      within(screen.getByTestId("pending-writes")).getByRole("button", { name: "Stop trying" })
+    );
+    await act(async () => {
+      attempt.reject(dropped());
+    });
+    await tick(0);
+    const note = await screen.findByText(S3_ANSWER);
+    expect(refusalOf(id)).toBeInstanceOf(SendStoppedError);
+    expect(refusalOf(id)).not.toBe(first);
+
+    const sent = answerAsk.mock.calls.length;
+    const line = note.parentElement?.parentElement as HTMLElement;
+    expect(screen.getByTestId("pending-writes").contains(line)).toBe(false);
+    await user.click(within(line).getByRole("button", { name: "Discard" }));
+    expect(writes.rows().filter((row) => row.id === id || row.key === key)).toEqual([]);
+    expect(window.sessionStorage.getItem(`dispatch.write:${key}`)).toBeNull();
+    expect(line).not.toBeInTheDocument();
+    expect(screen.queryByText(S3_ANSWER)).toBeNull();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+    expect(answerAsk).toHaveBeenCalledTimes(sent);
+  } finally {
+    writes.clear();
     page.unmount();
     realClock();
   }
