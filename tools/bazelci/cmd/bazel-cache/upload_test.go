@@ -87,6 +87,153 @@ func TestUploadPullRequestWritesOnlyTestEntries(t *testing.T) {
 	h.absent(bucket.Shared.AC(gen))
 }
 
+// The cases of c-staging-writes read one real pair, uploads/staging: //:pass_test's two test
+// entries (its own and its test.xml generation's) beside the entries of //:hello's compile and
+// link actions (CppCompile, CppLink), whose link wrote a program, a build output.
+
+// stagingPair is what the cases read of the pair: the digests of its test entries and of its two
+// build entries, and the hash of the program the link wrote.
+type stagingPair struct {
+	tests                  []string
+	compile, link, program string
+}
+
+func readStagingPair(t *testing.T) stagingPair {
+	t.Helper()
+	link := executedDigest(t, uploads, "staging", "//:hello", "CppLink")
+	return stagingPair{
+		tests:   []string{digestOf(t, uploads, "staging", "//:pass_test"), xmlDigestOf(t, uploads, "staging", "//:pass_test")},
+		compile: executedDigest(t, uploads, "staging", "//:hello", "CppCompile"),
+		link:    link,
+		program: blobOf(t, testdata(uploads, "staging", "cache"), link),
+	}
+}
+
+// stagingScope is a run of the staging pair's first attempt, by GitHub's record of it (its event,
+// its head branch and, for a run on main, its head commit, which the compare shows on main), and
+// the scope the upload names for it: what, the namespace, and whether it takes every entry.
+type stagingScope struct {
+	event, branch, mainSHA string
+	what                   string
+	namespace              bucket.Namespace
+	every                  bool
+}
+
+// uploadStagingPair uploads the staging pair as the one job of the first attempt of run id, and
+// fails unless the log names c's scope, and each entry a scope of test entries leaves out with its
+// label and mnemonic, and the bucket holds the entries c's scope takes, each a pass of the pair's
+// bytes, and the blobs they name, and no other entry or blob in any namespace.
+func uploadStagingPair(t *testing.T, id int64, c stagingScope) {
+	t.Helper()
+	p := readStagingPair(t)
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: id, event: c.event, branch: c.branch, sha: c.mainSHA, attempts: oneAttempt("success")})
+	if c.mainSHA != "" {
+		h.gh.addMainCommit(c.mainSHA)
+	}
+	s := stage(t, uploads, "staging", id, 1)
+	h.gh.addJob(id, s.job, t0.Add(10*time.Minute))
+	takes, entries := "takes test entries only", p.tests
+	if c.every {
+		takes, entries = "takes every first-attempt entry", append(slices.Clone(p.tests), p.compile, p.link)
+	}
+	texts := []string{fmt.Sprintf("upload of run %d attempt 1: %s on %s at ", id, c.event, c.branch), fmt.Sprintf(" (%s); namespace %s; %s\n", c.what, c.namespace, takes)}
+	if !c.every {
+		texts = append(texts,
+			"left out "+c.namespace.AC(p.compile)+" of //:hello (CppCompile): the run's scope takes the entries of test actions alone, and this is a CppCompile action's\n",
+			"left out "+c.namespace.AC(p.link)+" of //:hello (CppLink): the run's scope takes the entries of test actions alone, and this is a CppLink action's\n",
+			"2 entries the run's scope leaves out, 0 entries refused")
+	}
+	h.upload(id, 1, "workflow_run").require(t, 0, texts...)
+
+	taken := map[string]bool{}
+	for _, d := range entries {
+		h.requirePass(c.namespace.AC(d), cacheEntry(t, s.cache, "ac", d))
+		taken[c.namespace.AC(d)] = true
+		for _, b := range namedBlobs(t, s.cache, d) {
+			h.object(c.namespace.CAS(b))
+			taken[c.namespace.CAS(b)] = true
+		}
+	}
+	if c.every {
+		h.object(c.namespace.CAS(p.program))
+	} else {
+		h.absent(c.namespace.AC(p.link))
+		h.absent(c.namespace.CAS(p.program))
+	}
+	for _, name := range h.fake.Names() {
+		rel, scratch := strings.CutPrefix(name, string(bucket.Scratch))
+		if scratch != (c.namespace == bucket.Scratch) {
+			t.Errorf("the upload wrote %s, outside the namespace %s", name, c.namespace)
+		}
+		if (strings.HasPrefix(rel, "ac/") || strings.HasPrefix(rel, "cas/")) && !taken[name] {
+			t.Errorf("the bucket holds %s, which the scope of %s does not take", name, c.what)
+		}
+	}
+}
+
+// (a) and (b) of c-staging-writes: a run of the merge bot's staging branches automation/merge-bot/*
+// takes what a pull request's run takes, whether a push or a dispatch started it: its test entries
+// and the blobs they name in the shared namespace, and no build output. The link's entry and its
+// program are not in the bucket, and the log names the run's scope as a staging run and the link's
+// entry, with its label and mnemonic, as one the scope leaves out, as it names the compile's.
+func TestUploadStagingRunWritesOnlyTestEntries(t *testing.T) {
+	for i, event := range []string{"push", "workflow_dispatch"} {
+		t.Run(event, func(t *testing.T) {
+			uploadStagingPair(t, int64(401+i), stagingScope{event: event, branch: "automation/merge-bot/g1", what: "a staging run of automation/merge-bot/*", namespace: bucket.Shared})
+		})
+	}
+}
+
+// (c) of c-staging-writes: a later attempt of a staging run takes its failure records alone, as a
+// later attempt of every run does. Attempt 2 of the push run of (a), whose one job holds the staging
+// pair beside one failed test (uploads/flip-fail), writes that test's failure record, its index
+// rows and its marker: no pass entry and no blob, the link's and its program none of them.
+func TestUploadStagingRunsLaterAttemptWritesOnlyItsFailure(t *testing.T) {
+	p := readStagingPair(t)
+	failed := digestOf(t, uploads, "flip-fail", "//:flaky_test")
+	h := newHarness(t)
+	h.gh.addRun(runSpec{id: 403, event: "push", branch: "automation/merge-bot/g1", attempts: twoAttempts("success", "failure")})
+	j := newJob(t, "shard-staging", 2)
+	j.add(t, uploads, "staging", 403)
+	j.add(t, uploads, "flip-fail", 403)
+	h.gh.addJob(403, j, t0.Add(2*time.Hour+10*time.Minute))
+	h.upload(403, 2, "workflow_run").require(t, 0,
+		" (a staging run of automation/merge-bot/*); namespace shared; takes failures only, since attempt 2 is no first attempt\n",
+		"failure "+bucket.Shared.AC(failed))
+	h.requireFailure(bucket.Shared.AC(failed))
+	for _, w := range h.fake.Writes() {
+		switch {
+		case w.Kind == bucket.KindFailure && w.Name != bucket.Shared.AC(failed):
+			t.Errorf("attempt 2's upload wrote the failure record %s, and its one failed test's is %s", w.Name, bucket.Shared.AC(failed))
+		case w.Kind != bucket.KindFailure && w.Kind != bucket.KindRow && w.Kind != bucket.KindMarker:
+			t.Errorf("attempt 2's upload wrote %s (%s), and a later attempt writes its failure records, rows and marker alone", w.Name, w.Kind)
+		}
+	}
+	for _, d := range append(slices.Clone(p.tests), p.compile, p.link) {
+		h.absent(bucket.Shared.AC(d))
+	}
+	h.absent(bucket.Shared.CAS(p.program))
+	h.object(bucket.Shared.Marker(403, 2))
+}
+
+// Beside the staging cases of c-staging-writes, the same pair under each other scope: a merge
+// group's run and a run on main (a push whose head commit the compare shows on refs/heads/main)
+// write every entry, the link's and its program included; a drill's dispatched run of scratch/x
+// every entry under scratch/; and a pull request's run its test entries alone.
+func TestUploadStagingPairUnderEachOtherScope(t *testing.T) {
+	for i, c := range []stagingScope{
+		{event: "merge_group", branch: "gh-readonly-queue/main/pr-61-" + strings.Repeat("6", 40), what: "a merge group's run", namespace: bucket.Shared, every: true},
+		{event: "push", branch: "main", mainSHA: strings.Repeat("4", 40), what: "a run on main", namespace: bucket.Shared, every: true},
+		{event: "workflow_dispatch", branch: "scratch/x", what: "a drill's dispatched run of a scratch/ branch", namespace: bucket.Scratch, every: true},
+		{event: "pull_request", branch: "legion/ACME-61", what: "a run of a branch's own code", namespace: bucket.Shared},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			uploadStagingPair(t, int64(404+i), c)
+		})
+	}
+}
+
 // Any other run of a branch's own code takes test entries alone too: a dispatched run of a branch
 // other than main and scratch/ writes into the shared namespace, and not the genrule's entry.
 func TestUploadDispatchOfABranchWritesOnlyTestEntries(t *testing.T) {
