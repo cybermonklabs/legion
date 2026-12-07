@@ -9,11 +9,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
 - Every merge-group run requests every required target, including build-only targets.
-  An ordinary pull-request run requests the configured targets except the sixteen held-back slow suites and the worker image's targets.
-  A `lane:<suite>` label enables that suite's held-back targets; a trusted approval of a large pull request requests every held-back suite.
-  No label, lane or approval adds the worker image's targets to a pull request's run; a merge group requests them.
+  An ordinary pull-request push requests the configured targets but those of the held-back sources (the sixteen slow suites and the embedder preview `dispatch-browser-pr`) and the worker image's.
+  No label changes that: a `lane:` or `full-ci` label selects nothing on a push, and `large-pr` is size metadata.
+  A trusted approval of a large pull request still requests every held-back suite once, at the approved head, and that run is needed work.
+  No label or approval adds the worker image's targets to a pull request's own run; a merge group requests them, and so does a request that names their source job, `worker-image`.
+  Request a held-back suite at a pull request's head only when a check names it, when a test only that suite runs is the change's proof, or when the change fixes that suite's failure that took the pull request out of the queue.
+  Before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, request at the head under test each suite that the `changes` job's log says the run held back.
+  First read whether a pass of that job stands at the head, by the check runs of its requested entries, `shard (request_<job>_…)`, `browser (request_<job>_…)` and `lint (request_<job>_…)`, then whether a request of it at that head still runs, and request it only when neither does.
+  The request is `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha> -f issue=<KEY> -f check=<check id>`, and GitHub refuses it with no run on a branch whose `ci.yaml` does not declare `job`, so merge `main` into such a branch first.
   The remote cache decides which requested targets run, with the same flags and keys in each event.
-  `.github/ci-notes/ci.md` lists the lanes, their request rules and the cache contract.
+  `.github/ci-notes/ci.md` lists the held-back suites and gives the commands of each read, the request rules and the cache contract.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
   The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.

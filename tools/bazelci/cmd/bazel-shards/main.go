@@ -47,9 +47,10 @@
 // non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests every held-back suite.
 // Neither event requests the worker image's pattern set, worker-image/worker-image
 // (//packages/daemon:worker_image and //.github/ci/jobs:worker-image_steps, in the configuration
-// x86-64-worker-image): it is no held-back suite, and no label, approval or request at a pull
-// request's head adds it. Merge groups, schedules, dispatches and local plans with no event name
-// request all targets, the worker image's among them, and read no label, but a workflow_dispatch
+// x86-64-worker-image): it is no held-back suite, and no label or approval adds it to such a plan.
+// Merge groups, schedules, dispatches of main and local plans with no event name request all
+// targets, the worker image's among them, and read no label, and a request of the source job
+// worker-image plans that set, as a request of any source plans its own; but a workflow_dispatch
 // whose payload's input formal-models-deep is true (a JSON true or "true"; another value but
 // false, "false" or null is refused) requests none: such a run runs the formal models alone at
 // the depth deep, in ci.yaml's formal-models-deep job, and its shard, browser and lint jobs skip.

@@ -10,7 +10,8 @@ A value's own arithmetic stays beside the value.
 
 `bazel-shards plan` leaves the pattern set `worker-image/worker-image` out of the plan of each `pull_request` run and of each trusted `pull_request_review` approval run (`tools/bazelci/cmd/bazel-shards/policy.go#workerImageSet`).
 It is no held-back suite: no `lane:` label, no other label and no approval adds it to a pull request's plan.
-A merge group, the daily schedule, a `workflow_dispatch` run and a local plan with no event request it with every other configured target; a formal-models-deep dispatch requests no target at all.
+A merge group, the daily schedule, a dispatch of main and a local plan with no event request it with every other configured target; a formal-models-deep dispatch requests no target at all.
+A request of its source job, `worker-image`, plans it in that request's own run, at a pull request's head too, as a request of any source plans that source's sets (`tools/bazelci/cmd/bazel-shards/request_test.go#TestEveryConfiguredSourceRequest`).
 The set keeps its configuration's flags in every run that requests it, so its keys do not change with the event.
 Where a run already passed the same inputs, the remote cache serves a merge group the targets' results; otherwise the merge group builds the image.
 The daily schedule runs them again in audit mode, which reads no result from a cache (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
@@ -26,9 +27,9 @@ A pull request's head is not that tree, and a later push replaces it, so a build
 The approval run of a large pull request (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head) tests a pull request's head too: it requests every held-back suite, and an image build there would be one more that no merge waits for.
 
 Why a rule of the plan, and no held-back suite.
-A `lane:` label enables a held-back suite on a pull request, and a trusted approval requests every held-back suite.
-Neither may add the image's targets, so the set is no entry of `held_back_suites`, and the plan's rule reads neither the lanes nor that map.
-`tools/bazelci/cmd/bazel-shards/policy_test.go#TestPlanRunPolicy` holds the plan of each event to the pairs it requests: no pull request's plan holds the image's labels, whatever its labels, lanes or approval, and each full run's plan holds them.
+A trusted approval requests every held-back suite on a pull request, and no label enables one.
+The approval may not add the image's targets, so the set is no entry of `held_back_suites`, and the plan's rule for it reads the event alone: a `pull_request` run and an approval leave it out, and a request of `worker-image`, a `workflow_dispatch`, plans it.
+`tools/bazelci/cmd/bazel-shards/policy_test.go#TestPlanRunPolicy` holds the plan of each event to the pairs it requests: no pull request's plan holds the image's labels, whatever its labels or approval, and each full run's plan holds them.
 
 ## Why the image target leaves out daemon test files and testdata
 

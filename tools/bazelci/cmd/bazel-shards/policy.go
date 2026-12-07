@@ -11,8 +11,9 @@ import (
 // and //.github/ci/jobs:worker-image_steps, which the configuration x86-64-worker-image holds. No
 // plan of a pull request requests it: not a pull_request, whatever its labels, and not a trusted
 // pull_request_review approval, which requests every held-back suite. It is no held-back suite,
-// and no label or request at a pull request's head adds it. A merge group, a schedule, a dispatch
-// and a local plan request it.
+// and no label adds it to such a plan. A merge group, a schedule, a dispatch of main and a local
+// plan request it, and so does a request of its source job, worker-image, at a pull request's
+// head too.
 const workerImageSet = "worker-image/worker-image"
 
 // runPolicy changes only membership. A requested target keeps its configuration's flags,

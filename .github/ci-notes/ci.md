@@ -25,7 +25,8 @@ The package doc of `tools/bazelci/cmd/bazel-shards` says what each field is.
 `tools/bazelci/configurations` is the one reader and schema for both `bazel-shards` and `bazel-tags`.
 `plan` queries each nonempty configuration and places each architecture's shard labels over that architecture's shard entries by their cold seconds, longest first (#the-plan-places-each-shard-label-by-its-cold-seconds); each browser configuration goes whole to its browser job, and the lint configurations to the lint job.
 No step reads what the change touched.
-Merge groups, full dispatches and schedules request every required target, while ordinary pull requests omit the sixteen held-back slow suites unless a lane enables one, and no pull request's plan, an approved one's included, requests the worker image's targets (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+Merge groups, dispatches of main and schedules request every required target, while an ordinary pull request's push omits the sixteen held-back slow suites and the embedder preview whatever labels it carries, and no pull request's own run, an approved one's included, requests the worker image's targets (#a-pull-request-holds-back-the-slow-suites-and-a-request-at-its-head-runs-one).
+A request names one source job and plans that job's targets alone, a held-back suite's or the worker image's among them (#requesting-a-held-back-suite-at-a-pull-requests-head).
 `--event-name` and `--event-path` carry only that membership policy; each requested target keeps its configuration's flags, tagged filter and environment in every event, so its cache key does not change with the policy.
 On a pull request's run, a step right after the checkout reads whether another run of the pull request at its head does or did this run's work, and when one does, every later step, the copy and the plan among them, skips (#the-same-head-read-and-the-skip-run).
 The base script runs first, and its answer reaches the plan as `--base` (#the-commit-a-change-is-measured-against).
@@ -128,62 +129,97 @@ With the upload its entry had in that run added, `x86-64-1` (21.28) and `x86-64-
 At five arm64 entries, `arm64-1` with its 2.64 ends at 51.7 and `arm64-4` with its 7.31 at 56.4; the logs of arm64-2 and arm64-3 are gone and no arm64-5 ran, so their uploads are not known.
 `c-bucket-down`'s second run reads each entry's whole job time, upload included, against this prediction.
 
-## A lane label turns on one slow suite on a pull request
+## A pull request holds back the slow suites, and a request at its head runs one
 
-An ordinary `pull_request` run requests all configured targets except the held-back suites below and the worker image's pattern set.
-`.github/ci/configurations.json` maps each source job (the part before `/` in a pattern set's `from`) to its existing lane suffix.
-The plan leaves that job's pattern sets out before querying unless the event carries its `lane:<suffix>` label.
-Shared labels still requested by a fast pattern set remain in the plan, once per configuration.
-So `browser-embedder` keeps `e2e_embedder` and the `dispatch-browser-pr` step target from the fast `dispatch-browser-pr/embedder` set on every pull request, and adds the full lane's step target where `lane:dispatch_browser` or a full run requests it.
-
-| Source job | Lane label |
-| --- | --- |
-| `daemon-go` | `lane:daemon_go_tests` |
-| `dispatch-browser` | `lane:dispatch_browser` |
-| `dispatch-memory` | `lane:dispatch_memory` |
-| `dispatch-multiprocess` | `lane:dispatch_multiprocess` |
-| `dispatch-two-builds` | `lane:dispatch_two_builds` |
-| `envoy-go` | `lane:envoy_go` |
-| `envoy-go-checks` | `lane:envoy_go_checks` |
-| `envoy-go-claim-model` | `lane:envoy_go_claim_model` |
-| `envoy-go-race` | `lane:envoy_go_race` |
-| `envoy-go-race-api` | `lane:envoy_go_race_api` |
-| `envoy-go-race-docs` | `lane:envoy_go_race_docs` |
-| `envoy-infra-go` | `lane:envoy_infra_go` |
-| `envoy-smoke` | `lane:envoy_smoke` |
-| `pi-legion` | `lane:pi_legion` |
-| `step-models-chain` | `lane:step_models_chain` |
-| `test` | `lane:test` |
-
-A lane adds exactly its suite's held-back labels, not the other suites.
-Labels are read without regard to case from the run's event, at the next push or reopen; adding a label alone starts no run.
-An unknown label, `full-ci` included, enables nothing.
+An ordinary `pull_request` run requests all configured targets except the held-back sources and the worker image's pattern set.
+The configuration file's map `.github/ci/configurations.json#held_back_suites` names the held-back sources by source job, the part before `/` in a pattern set's `from`.
+They are the sixteen slow suites `daemon-go`, `dispatch-browser`, `dispatch-memory`, `dispatch-multiprocess`, `dispatch-two-builds`, `envoy-go`, `envoy-go-checks`, `envoy-go-claim-model`, `envoy-go-race`, `envoy-go-race-api`, `envoy-go-race-docs`, `envoy-infra-go`, `envoy-smoke`, `pi-legion`, `step-models-chain` and `test`, and the embedder preview `dispatch-browser-pr`.
+The plan of a `pull_request` run leaves out each pattern set of those sources before querying, whatever labels the run's event carries (`tools/bazelci/cmd/bazel-shards/policy.go#readRunPolicy`).
+A `lane:` label, `full-ci` and `large-pr` select nothing: a push that carries any of them, in any case, holds back what a push with no label holds back.
+Each value of `held_back_suites` is the old lane label suffix of its source, and no label enables it.
+The `changes` job's log names each pattern set it held back, with the request that plans it: `<set> (<configuration>) held back on a pull request; a request of <job> at the pull request's head plans it`.
+A label that a pattern set of another source requests stays in the plan, once per configuration.
+Each pattern set of the four browser configurations comes from `dispatch-browser` or `dispatch-browser-pr`, so the browser matrix of an ordinary pull request is empty, `browser_planned` is false and the run starts no `browser` job.
+Its shard and lint matrices are planned as on every other run: at most six x86-64 and five arm64 shard entries, and the lint entry.
 The target planner uses neither changed paths nor prior workflow verdicts.
-Merge groups, `workflow_dispatch` runs (including the full scratch cache drills) and main's scheduled audit request all configured targets; a formal-models-deep dispatch requests none (#a-dispatch-can-run-the-formal-models-at-deep-depth).
-A pull request's matrices have the same entries as every other run's: six x86-64 shards, five arm64 shards, four browser entries and one lint entry.
-`dispatch-browser-pr` is no held-back suite, so an ordinary pull request's browser matrix holds the `embedder` entry.
+Merge groups, a dispatch of exactly `refs/heads/main` and main's scheduled audit request all configured targets.
+A trusted approval of a large pull request requests every held-back suite once, at the approved head (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+A request of one source job plans that source's pattern sets alone (#requesting-a-held-back-suite-at-a-pull-requests-head), and a formal-models-deep dispatch requests none (#a-dispatch-can-run-the-formal-models-at-deep-depth).
 
 On the `changes` job's step "Plan the required targets for this run into shard, browser and lint jobs":
 Event policy changes membership alone; base, mode and job reach the plan as flags (ci-plan.sh).
 
-The worker image's pattern set `worker-image/worker-image` (the image target `//packages/daemon:worker_image` and the step files `//.github/ci/jobs:worker-image_steps`, in the configuration `x86-64-worker-image`) is no held-back suite and has no lane.
+The worker image's pattern set `worker-image/worker-image` (the image target `//packages/daemon:worker_image` and the step files `//.github/ci/jobs:worker-image_steps`, in the configuration `x86-64-worker-image`) is no held-back suite.
 The plan of a `pull_request` run leaves it out whatever the run's labels, and so does the plan of a trusted approval, which requests every held-back suite (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-A check request cannot add it either: the plan's rule for it reads no lane.
-Merge groups, `workflow_dispatch` runs, main's scheduled audit and a local plan with no event request it with every other configured target.
+Merge groups, a dispatch of main, main's scheduled audit and a local plan with no event request it with every other configured target.
+A request of its source job, `worker-image`, plans it too, at a pull request's head as on any other branch, as a request of any source plans that source's sets (`tools/bazelci/cmd/bazel-shards/policy.go#workerImageSet`).
 .github/ci-notes/ci-job-worker-image.md#why-no-pull-requests-plan-requests-the-images-targets says why.
 
-The issue-check request integration belongs at `bazel-shards`' `runPolicy.lanes`, before `plan` filters pattern sets by `held_back_suites`.
-This checkout has no head-pinned request consumer or request inputs in `ci.yaml`; it does not invent an unpinned suite input.
-The separate request-route change must retain its existing validation of the requested pull request and head, translate only the accepted suite to this map, and keep base/previous-build flags and group commands unchanged.
-Removing lane labels or restricting a manual branch run to one requested job is outside this router's current contract.
+## Requesting a held-back suite at a pull request's head
+
+A pull request needs a held-back suite's result at its head when a check names the suite, when a test that only that suite runs is the change's proof, and when the change fixes a failure of that suite that took the pull request out of the queue.
+Before the approval of a change to `packages/envoy/internal/dispatch/store/migrations/**` or `packages/envoy/internal/pgmigrate/**`, request each suite that the `changes` job's log of the head's run names as held back, one request for each, at the head under test.
+No label runs a suite on a push, so a request is how a pull request's head gets that result before its merge group.
+The run that a trusted approval of a large pull request starts stays needed work: it plans every held-back suite once, at the approved head (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+
+A request names its source job and four values, and runs on the pull request's head branch:
+`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<job> -f pull-request=<n> -f head-sha=<sha> -f issue=<KEY> -f check=<check id>`.
+`<job>` is a source job in its exact case, `<sha>` is the pull request's current head in 40 lower-case hexadecimal characters, `<KEY>` is the Dispatch issue key of the check that needs the result, and `<check id>` is that check's id.
+`.github/scripts/ci-request.sh`'s header gives each rule the request step holds a dispatch to, and each refusal.
+A refused request runs no work, and its `ci-ok (dispatch)` fails with the reason.
+GitHub refuses a request with no run on a branch whose `ci.yaml` does not declare `job`, so merge `main` into such a branch first.
+
+Before a request, read the head and what already stands there:
+
+1. Read the pull request's current head and its branch: `gh pr view <n> --repo cybermonklabs/legion --json headRefOid,headRefName`.
+
+2. Read whether a pass of the job stands at that head.
+   A request's entries are `request_<job>_<configuration>_<n>`, which no other source, head or run changes, and their check runs are `shard (<entry>)`, `browser (<entry>)` and `lint (<entry>)`.
+   `gh api --paginate "repos/cybermonklabs/legion/commits/<sha>/check-runs?per_page=100" --jq '.check_runs[] | select(.name | startswith("shard (request_<job>_") or startswith("browser (request_<job>_") or startswith("lint (request_<job>_")) | [.name, .status, .conclusion] | @tsv'` lists them.
+   A pass stands where the newest check run of each of those names concluded `success`.
+   The `_` after the job keeps the entries of `dispatch-browser` apart from those of `dispatch-browser-pr`.
+
+3. Read whether a request of the job at that head still runs, since its entries have no check run until `changes` ends:
+   `gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch --commit <sha> --limit 100 --json status,displayTitle --jq '.[] | select(.status != "completed" and (.displayTitle | contains("job=<job> pull-request=")))'`.
+
+4. Request the job only where no pass stands at the head and no request of it runs there.
+
+An accepted request plans only the pattern sets of its source job, with each target's own configuration, flags and cache key.
+It starts `changes`, the matrix jobs that hold its entries, `browser-report` where its plan holds a browser entry or a configuration that the database skip reports count, and `ci-ok (dispatch)`; `priority-conflicts` and `pr-title` skip.
+Its run's name records the job and the four values: `CI request job=<job> pull-request=<n> head-sha=<sha> issue=<KEY> check=<check id>`.
+A request of `dispatch-browser-pr` reports `browser (request_dispatch-browser-pr_browser-embedder_1)`.
+A request of `dispatch-browser` reports `shard (request_dispatch-browser_x86-64-browser-full_1)` to `_6`, `browser (request_dispatch-browser_browser-alone_1)`, `browser (request_dispatch-browser_browser-embedder_1)`, `browser (request_dispatch-browser_browser-multiprocess_1)` and `browser (request_dispatch-browser_browser-visual_1)`.
+A request runs in a concurrency group of its own run id, `ci-request-<run id>`, so no other dispatch cancels it or takes its place (#what-a-newer-push-cancels-and-what-is-never-cancelled).
+
+## A replacement run of a merge group's lost unit
+
+A `workflow_dispatch` that names `replaces-run` or `attempt`, or sets `reconcile` to true, is the merge queue's replacement run, or one that claims to be.
+`.github/scripts/ci-request.sh` hands it to `.github/scripts/ci-replacement.sh` before it tries any other mode, a dispatch of `main` among them, and that script's header says what it accepts.
+It accepts only what the queue's verdict dispatches: `github-actions[bot]`, on the group's `refs/heads/gh-readonly-queue/` branch at the group's head, naming the replaced `merge_group` run of `ci.yaml`, whose one `merge-group-work` record it reads, and a unit that run lost.
+The unit is `shard:<entry>`, `browser:<entry>` or `lint:<entry>`, a lost entry of a matrix job; `browser-report` or `priority-conflicts`; or `changes`; `pr-title` is never replaced.
+`reconcile` is admitted beside `job=browser-report` alone, and such a run is planned as any replacement of a lost `browser-report`.
+INFRA-7800's producer writes the record, and until its pull request merges no run uploads one, so every replacement is refused.
+A refusal writes `dispatch_mode=refused` and the reason, as a refused request does, so no work job starts and `ci-ok (dispatch)` fails with the reason.
+
+An accepted replacement writes `replaces_run`, `base_sha` and `event_base_sha`.
+`base_sha` is the base the group's own `changes` recorded, never one found again, since main moves between the group's run and its replacement.
+Only a record whose `changes` was lost before it recorded a base lets a replacement of `changes` take a base of its own, through `.github/scripts/edited-migrations-base.sh`, and the selector writes that choice to `$RUNNER_TEMP/ci-replacement-choice.json` and a notice before any output; the record is never rewritten.
+`event_base_sha` is the group's own `merge_group.base_sha`, from the record.
+The base step and every base-reading target read `base_sha`, and `priority-conflicts` hands `.github/scripts/priority-conflicts.sh` the replaced run and both bases, so the replacement checks the group's own entry as the group's run did.
+The planner replays the replaced run's plan (`--replaces-plan`): a lost matrix entry runs with its name and labels exactly as the group's run had them, with no query; a lost `browser-report` or `priority-conflicts` runs over that plan with no entry; a lost `changes` plans every target.
+
+The run's name is `CI replacement: run <replaces-run>, work <job>, attempt <attempt>, head <sha>`, with `, reconcile` after it where `reconcile` is true, and the work can hold a colon (`shard:x86-64-1`).
+In a replacement of every unit but `changes`, `browser-report` reads each entry from the newest complete source among the replaced run and its validated replacements (Decision 36): `.github/scripts/ci-replacement-family.sh` finds those runs by that name and takes one as a source only after it validates the run's own record and head.
+A run that has not ended is still a source, and its unfinished invocation is incomplete evidence, never a pass.
+A replacement takes the concurrency group of its own run id, as a request does.
 
 ## A large pull request runs its slow suites once, at the approved head
 
 `large-pr-label.yaml` labels a same-repository pull request with at least 100 changed files or 10,000 changed lines, and removes the label when it shrinks.
-The label is size metadata, not a lane: an ordinary push carrying `large-pr` still holds back the sixteen suites.
+The label is size metadata, not a lane: an ordinary push carrying `large-pr` still holds back the sixteen suites and the embedder preview.
 `large-pr-lanes.yaml` runs only for an approval of a non-draft `large-pr` by an OWNER, MEMBER, COLLABORATOR or installed review App (`user.type == 'Bot'`).
 Its `lead` job follows the earliest open or passing approval run at that head, or calls `ci.yaml` when none exists.
-The called workflow keeps the `pull_request_review` event, which `bazel-shards` validates against the same trust gate before requesting every configured target but the worker image's (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+The called workflow keeps the `pull_request_review` event, which `bazel-shards` validates against the same trust gate before requesting every configured target but the worker image's (#a-pull-request-holds-back-the-slow-suites-and-a-request-at-its-head-runs-one).
 The approval caller passes only LEGION_CACHE_BUCKET, LEGION_CACHE_REGION and LEGION_CACHE_READER_ROLE explicitly, with `id-token: write`; it inherits no secrets and passes no writer role.
 No ordinary review, untrusted approval or manual approval flag enables that policy.
 The independent job named `ci-ok` holds the queue from run creation and concludes as `approval / ci-ok`, or as the earlier run it follows; `.github/scripts/large-pr-lanes.sh` retains the head-specific lead/hold protocol.
@@ -411,7 +447,7 @@ The router starts these jobs subject to the plan's membership policy, and no tar
 | --- | --- | --- | --- |
 | `changes` | 1 | arm64 | the image copy and the shard plan (#what-the-changes-job-does-the-image-copy-and-the-shard-plan) |
 | `shard` | at most 11 | the entry's | the plan's shard entries, six x86-64 and five arm64 (#the-shard-browser-and-lint-jobs-run-the-plans-entries) |
-| `browser` | 1 to 4 | x86-64 | the plan's browser entries |
+| `browser` | 0 to 4, and 0 on an ordinary pull request | x86-64 | the plan's browser entries |
 | `lint` | 1 | arm64 | the plan's lint entry and the Runner.Worker case |
 | `browser-report` | 1 | arm64 | the merged browser report and the two database skip reports (#the-browser-report-job, #the-database-skip-reports) |
 | `priority-conflicts` | 1 | arm64 | #why-a-change-that-conflicts-with-a-priority-pull-request-fails |
@@ -424,7 +460,7 @@ The router starts these jobs subject to the plan's membership policy, and no tar
 
 So a pull request's run gives a runner to at most 22 jobs and a merge group's to at most 23, within the 24 of R9 of dispatch://INFRA-7803/spec, which counts a job that GitHub gave a runner; `formal-models-deep` runs in neither.
 Run 47789266992, a pull request's run with one browser entry, gave a runner to 19.
-`ci-ok` fails when a job it holds to success did not succeed: `changes` and every job of the table but the ones outside its accounting (#the-jobs-that-run-on-every-change).
+`ci-ok` fails when `changes` did not succeed, when a job the plan started did not succeed, and when a job the plan did not start ran (#the-jobs-that-run-on-every-change).
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
 alone, and runs that job on the daily run under the name `private-names (schedule)`
@@ -442,11 +478,11 @@ behind the front posts nothing early, since the queue cannot drop it before the 
 of it end (.github/scripts/ci-ok-report.sh's header says what that costs), and the ci-ok job
 holds a failing verdict of such a group until the group is the front
 (.github/scripts/ci-ok-hold.sh), so the queue builds nothing on a failed entry; on every other
-run the ci-ok job's last step then
-sets every ci-ok check run on the head that is not its own to its own conclusion, so one
+run but a skip run and a dispatch off main the ci-ok job's last step then
+sets each ci-ok check run that a ci-ok-report step posted on the head to its own conclusion, so one
 verdict stands at the end of every attempt. pr-title, another check that ruleset requires, is
 the `pr-title` job at the end of this file, in the same shape and for the same reason: it runs
-check-pr-text.sh on a pull request and on the merge queue's group, the two
+check-pr-text.sh on a pull request that is not a draft and on the merge queue's group, the two
 events this workflow runs that carry a pull request's text, and its own check run is the report,
 so it posts nothing. An edit of the title or the body, the event this workflow does not run on,
 gets that same check as a job's own check run too: from private-names.yaml's edit job for a pull
@@ -462,7 +498,7 @@ A new test or check joins the run as a Bazel target in the `BUILD.bazel` beside 
 A target that needs flags no configuration has gets a configuration of its own: its architecture, its job, its command, its flags and its patterns.
 A flag is a fixed string, the same in every run, so a target has one key in each kind of run; `bazel-shards plan` refuses a flag that takes its value from the workflow (`${{ ... }}`).
 `bazel/test-inventory.sh` holds every test file to a Bazel test target.
-check-workflow-files.sh (rules 12 to 19 in `.github/scripts/ci_workflow_rules.py`) refuses a job whose `if:` tests an output of `changes` but in the same-head skip term, and holds the report step to every job, the ci-ok job's `needs:` to every job of the file but the exempt ones, and the re-run term to every job but `ci-ok` and `pr-title`: each of those two is named for a check main's ruleset requires, where a skip is a passing required check, so each refuses such an attempt in a step of its own instead.
+check-workflow-files.sh (rules 12 to 19 in `.github/scripts/ci_workflow_rules.py`) refuses a job whose `if:` tests an output of `changes` but in the same-head skip term, the replacement marker term or, on the five jobs the plan starts, its own start gate (#ci-oks-classes-are-read-off-each-jobs-if), and holds the report step to every job, the ci-ok job's `needs:` to every job of the file but the exempt ones, and the re-run term to every job but `ci-ok` and `pr-title`: each of those two is named for a check main's ruleset requires, where a skip is a passing required check, so each refuses such an attempt in a step of its own instead.
 
 Caches: no step of this workflow saves an Actions cache entry.
 Its jobs restore only `setup-bazel`'s families: `bazel-repository` (the repository and repository contents caches), `go-modules` and `bun-cache`, which `.github/workflows/ci-caches.yaml` fills on a push to main (.github/ci-notes/ci-caches.md#the-bazel-caches), and main's newest `go-notices` entry, which that workflow's `notices` job fills: the lint job restores it on every run, with no end condition, and every other job only while main holds no `go-modules` entry, in its place (.github/ci-notes/ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry).
@@ -482,7 +518,7 @@ The browser jobs run on x86-64, since the browser targets run Playwright's brows
 
 ## Why the router runs on these events and no others
 
-No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests and leaves the worker image's targets out of every pull request's plan. No `branches:`
+No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites and the embedder preview on ordinary pull requests and leaves the worker image's targets out of every pull request's plan. No `branches:`
 on pull_request: a pull request on any base is tested. No `edited`: a title or body edit starts
 no run (private-names.yaml and pr-title.yaml check those). `ready_for_review` is there because pr-title runs when a
 draft is marked ready: a draft's run runs the work at its head, but its pr-title skips (the draft
@@ -502,7 +538,10 @@ caches on that push instead.
 workflow_dispatch is the bypass check's (.github/workflows/main-bypass-check.yaml): it starts a
 run at main's tip when a commit reached main without a passing merge-group ci-ok, naming in
 `migration-base` the commit main pointed at before the push.
-A dispatch of any other ref runs every job on that ref's own tree, and it reports under names of its own
+A dispatch of any other ref is a request of the one source job its `job` input names
+(#requesting-a-held-back-suite-at-a-pull-requests-head), the release comparison, a replacement
+(#a-replacement-run-of-a-merge-groups-lost-unit) or a deep run of the formal models, each on
+that ref's own tree, and it reports under names of its own
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
 release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
 naming the release before that one as the two-build tests' previous build
@@ -510,7 +549,7 @@ naming the release before that one as the two-build tests' previous build
 `schedule` starts one run a day at main's tip in the daily audit mode
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and a
 dispatch whose `audit` input is true runs in that mode too.
-`large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting every configured target but the worker image's (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+`large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting every configured target but the worker image's (#a-pull-request-holds-back-the-slow-suites-and-a-request-at-its-head-runs-one).
 Its three inputs, `migration-base`, `two-builds-previous` and `audit`, remain dispatch inputs.
 
 ## The daily run: every job a merge group can run, at main's tip
@@ -541,8 +580,8 @@ per half day, since the API returns at most 1,000 runs for a query). Per UTC hou
 00 126, 01 76, 02 86, 03 60, 04 100, 05 124, 06 115, 07 140, 08 161, 09 162, 10 124, 11 136,
 12 171, 13 111, 14 83, 15 68, 16 61, 17 102, 18 111, 19 78, 20 98, 21 105, 22 94, 23 72. Hour 03
 has one run fewer, but lies between dispatch-browser-nightly.yaml's full lane and e2e.yaml's
-nightly; hour 16 is clear of every other schedule of the repository. A dispatched every-job run on
-main took 45 min (run 46386407029), 56 min (46239011106) and 117 min (44273912999), so a run
+nightly; hour 16 is clear of every other schedule of the repository. A dispatch of main, which
+runs every job, took 45 min (run 46386407029), 56 min (46239011106) and 117 min (44273912999), so a run
 started at 16:37 ends well before any other schedule starts. Minute 37 is off the hour: GitHub's
 documentation of `schedule` says "High load times include the start of every hour"
 (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
@@ -556,8 +595,10 @@ pending run of a group when another is queued in it, whatever cancel-in-progress
 existing pending job or workflow run in the same group is canceled"). It is keyed on the run id,
 not the commit, because main can stay at one commit for a day and a re-run of an older scheduled
 run keeps that run's id, so no two scheduled runs share a group either. No run of another event
-can have such a group: a pull request keys on its number and its head, a merge group and a
-dispatch of main on a commit, and a dispatch of any other ref on that ref.
+can have such a group: a pull request keys on its number and its head, a merge group on a commit,
+a dispatch that names `job`, `replaces-run` or `attempt`, sets `reconcile` or runs the formal
+models deep on its own run id, any other dispatch of main on a commit, and any other dispatch of
+another ref on that ref.
 
 The browser image pin is a separate cause of failure: the daily run can fail after a new
 recipe merges and before the reviewed pin update merges. See
@@ -591,12 +632,12 @@ and its shard plan as `shard-plan`, which say what each job ran.
 ## A dispatch that names a previous build
 
 release-envoy-listener.yaml's release_publish dispatches this workflow at each legion-envoy-v* tag it pushes, with `two-builds-previous` naming the release before that one.
-The run is a full run of every job at the tag.
+The run is the release comparison: `.github/scripts/ci-request.sh` admits a dispatch off main that names `two-builds-previous` and no `job`, and its plan holds only the pattern sets of `dispatch-two-builds` and `lint`, at the tag.
 Its `changes` checkout takes main's history and the release tags (`fetch-depth: 0`), which `bazel-shards plan --two-builds-previous` reads: the plan refuses a name that is no commit of the checkout, a commit outside the history of the checked-out commit and one older than legion-envoy-v30.11.0, the oldest either two-build test can run as the earlier side, then downloads GitHub's archive of the commit once and writes the commit and the archive's SHA-256 into the plan.
 Without an override, a plan with `dispatch_admission` records the commit and digest of the checkout's previous-build pin instead.
 Each job writes the effective pin into its checkout's `packages/envoy/scripts/dispatch-previous-build-commit.txt` before Bazel runs.
 The previous build's key follows that pin, and every other target keeps the tag's own key.
-A dispatch on any ref may name it; its concurrency group adds the input (#what-a-newer-push-cancels-and-what-is-never-cancelled).
+Only the release comparison reads it: a dispatch of exactly `refs/heads/main` does not read it, and the request step refuses a dispatch that names it beside `job`; its concurrency group adds the input (#what-a-newer-push-cancels-and-what-is-never-cancelled).
 
 On the `changes` job's checkout step:
 One commit deep: the base script below fetches only the history its answer needs.
@@ -743,15 +784,20 @@ closed event carries github.ref = the base branch, so the number and the head, n
 the pull request's run on every event. A reopen within about a minute of the close can race
 tests-closed.yaml's run: tests-closed.yaml says what happens and what to do. A merge group is a
 group of its own per commit (its head) and is never cancelled: the queue waits for its ci-ok.
-A dispatched run of a
-ref other than main keys on that ref (`ci-refs/heads/<branch>`) and cancels the ref's older
-dispatched run, waiting or running: the newer dispatch tests the ref's newer state, and the
-older run's `ci-ok (dispatch)` is required by nothing
+A dispatch that names `job`, `replaces-run` or `attempt`, or sets `reconcile` (a request, its
+refusal or a replacement), keys on its own run id (`ci-request-<run id>`), and a
+formal-models-deep dispatch keys on its own run id too (`ci-formal-models-deep-<run id>`): no
+other run can have such a group, so no other dispatch cancels a request or takes its place, and a
+request cancels no other run (#requesting-a-held-back-suite-at-a-pull-requests-head). Any other
+dispatched run of a ref other than main, the release comparison or a dispatch that names no
+`job` and is refused, keys on that ref (`ci-refs/heads/<branch>`) and cancels the ref's older
+dispatched run of that group, waiting or running: the newer dispatch tests the ref's newer state,
+and the older run's `ci-ok (dispatch)` is required by nothing
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own), so a
-cancelled one blocks no merge. A re-run of an older dispatched run of the branch (`gh run rerun`)
-joins that same group, so it cancels the branch's newer dispatched run, waiting or running, and
-tests the older commit in its place: re-run only the newest dispatch of a branch, or dispatch
-again. A dispatch that names two-builds-previous
+cancelled one blocks no merge. A re-run of such an older run (`gh run rerun`) joins that same
+group, so it cancels the ref's newer run of that group, waiting or running, and tests the older
+commit in its place: re-run only the newest such dispatch of a ref, or dispatch again. A
+dispatch that names two-builds-previous
 (#a-dispatch-that-names-a-previous-build) adds that input to the key
 (`ci-refs/tags/<tag>-<previous>`; on main, `ci-<commit>-<previous>`),
 so release_publish's run at a release's tag, which names the release before it, and a run a
@@ -760,8 +806,9 @@ cancels the other: the deployment repository's move of Dispatch can read a run o
 Two dispatches of one ref that name the same previous build share a group, and the newer cancels
 the older. Keyed on the ref alone, the second cancelled the first: on 2026-11-29, run 46273103161
 at legion-envoy-v35.60.2, naming legion-envoy-v35.51.1's commit, cancelled that tag's
-release_publish run 46271851086, which named legion-envoy-v35.60.1's. A dispatch of main keys on
-its commit and is never cancelled: each bypass check's run answers for its own push. That one
+release_publish run 46271851086, which named legion-envoy-v35.60.1's. A dispatch of main that
+names none of `job`, `replaces-run`, `attempt`, `reconcile` and `formal-models-deep` keys on its
+commit and is never cancelled: each bypass check's run answers for its own push. That one
 comparison is GitHub's
 `github.ref != 'refs/heads/main'`, which ignores case, so a dispatch of a branch spelled
 refs/heads/Main keys on its commit and is never cancelled either; it errs toward running, and
@@ -870,25 +917,33 @@ docs-pages.yaml publishes the site to GitHub Pages.
 
 ## ci-ok's classes are read off each job's if
 
-ci-ok holds every job CI_OK_EXEMPT does not name to success, and no list beside the jobs names
-them: ci-ok-classes.jq reads each job's own `if:`, and a job whose `if:` tests no output of
-`changes` is in its always-run list. No output of `changes` selects a job: `changes` plans the
-run's requested targets into the shard, browser and lint jobs, and the remote cache, not a selection,
-decides which targets run again. One term may test an output: the skip term
-`!needs.changes.outputs.same_head_run`, a conjunct of the whole `if:`, which holds the job back
-on a skip run alone (#the-same-head-read-and-the-skip-run). A job whose `if:` tests no other
-output is in the same-head list, which ci-ok holds to success on every run but a skip run, where
-it holds each of them to a skip. So a job whose `if:` tests an output of `changes` in any other
-way, for 'true' or for not, the skip term behind a `||` among them, is in no class, and ci-ok.sh
-fails its result.
+ci-ok holds every job CI_OK_EXEMPT does not name to what its class asks, and no list beside the
+jobs names them: ci-ok-classes.jq reads each job's own `if:`. A job whose `if:` tests no output of
+`changes` is in its always-run list, `changes` itself today. Three terms may test an output, each a
+conjunct of the whole `if:`. The start gate `needs.changes.outputs.<the job's id, each - an
+_>_planned == 'true'` puts each of the five jobs the plan starts (`shard`, `browser`, `lint`,
+`browser-report` and `priority-conflicts`) in the planned class, mapped to that output: `changes`
+publishes the gate from the plan (Decision 39), and ci-ok holds the job to success where the gate
+is 'true' and to a skip everywhere else, a skip run's, a refusal's and a formal-models-deep
+dispatch's runs among them, where `changes` plans nothing. The skip term
+`!needs.changes.outputs.same_head_run` holds a job back on a skip run alone
+(#the-same-head-read-and-the-skip-run); a job whose `if:` tests no other output is in the
+same-head list, which ci-ok holds to success on every run but a skip run, where it holds each of
+them to a skip, and which holds no job today. The marker term
+`needs.changes.outputs.merge_group_base != ''`, beside the merge group's own test, selects no work
+and moves a job to no class. So a job whose `if:` tests an output of `changes` in any other way, a
+gate behind a `||`, under a negation or on another job's output among them, is in no class, and
+ci-ok.sh fails its result. `changes` plans the run's requested targets into the shard, browser and
+lint jobs, and the remote cache, not a selection, decides which targets run again.
 One input of the dispatch is read off the `if:`s too: a formal-models-deep dispatch runs the
 formal models alone (#a-dispatch-can-run-the-formal-models-at-deep-depth). A job whose `if:` holds
-`!inputs.formal-models-deep` (the jobs of the shard plan, which holds no target there) is in the
-always-run or the same-head list and in `not_deep`, held to a skip on such a dispatch; a job whose
-`if:` holds `inputs.formal-models-deep` alone (formal-models-deep) is in `deep_run` and
-`deep_only`, held to success on such a dispatch and to a skip on every other run. `deep_run` is
-the list such a dispatch holds to success: every job of the always-run and same-head lists but the
-not_deep ones, and the deep_only ones.
+`inputs.formal-models-deep` alone (formal-models-deep) is in `deep_run` and `deep_only`, held to
+success on such a dispatch and to a skip on every other run. A job of the always-run or the
+same-head list whose `if:` holds `!inputs.formal-models-deep` is in `not_deep`, held to a skip on
+such a dispatch, and no job is there today: the jobs of the shard plan, which hold that term, are
+planned jobs, whose gate such a dispatch leaves unset. `deep_run` is the list such a dispatch holds
+to success: every job of the always-run and same-head lists but the not_deep ones, and the
+deep_only ones.
 The ci-ok job's "Read ci-ok's classes off each job's condition" step reads the lists out of this
 file (.github/scripts/ci-ok-classes.sh) and hands its verdict, by the input, the list it holds to
 success (ALWAYS_RUN: always_run, or deep_run), the same-head list (SAME_HEAD: same_head, or none
@@ -912,14 +967,16 @@ A gated job (PLANNED) is held to success where changes planned it, else to a ski
 ## The jobs that run on every change
 
 The jobs that run on every change are every job of this file but those CI_OK_EXEMPT names and
-formal-models-deep: `changes`, `shard`, `browser`, `lint`, `browser-report` and
-`priority-conflicts`. ci-ok passes only when each of them succeeded — a skipped, cancelled or
-absent one fails the verdict, since nothing else says the job ran, and a matrix job's result is
-the worst of its entries' — and formal-models-deep skipped. A skip run is the one run on which the
-last five do not run, and ci-ok judges it apart (#a-skip-runs-verdict). On a formal-models-deep
-dispatch it holds changes, priority-conflicts and formal-models-deep to success and shard,
-browser, lint and browser-report to a skip. ci-ok.sh reads these lists rather than knowing those
-names.
+formal-models-deep: `changes`, and the five jobs the plan starts where it holds their work,
+`shard`, `browser`, `lint`, `browser-report` and `priority-conflicts`. ci-ok passes only when
+`changes` succeeded and each planned job did what `changes` planned for it: a job whose gate is
+'true' succeeded — a skipped, cancelled or absent one fails the verdict, since nothing else says
+the job ran, and a matrix job's result is the worst of its entries' — and every other one
+skipped, and when formal-models-deep skipped. A skip run plans nothing, so ci-ok holds the five to
+a skip there and judges the run apart (#a-skip-runs-verdict). On a formal-models-deep dispatch it
+holds changes and formal-models-deep to success, priority-conflicts to success on main's deep
+dispatch alone, which plans it, and shard, browser, lint and browser-report to a skip. ci-ok.sh
+reads these lists rather than knowing those names.
 
 ## The jobs outside ci-ok's accounting
 
@@ -978,7 +1035,8 @@ are all it runs.
 A pull request labelled `priority` merges first. No other change may land ahead of it a conflict
 with it, which would leave the priority pull request, once approved or queued, to resolve a
 conflict it did not make. The priority-conflicts job runs .github/scripts/priority-conflicts.sh on
-every pull request and on every merge group, and no output of changes gates it, so
+every pull request and on every merge group: `changes` sets its start gate,
+`priority_conflicts_planned`, on every event but a dispatch, so
 ci-ok fails with it and the check is required without a change to main's ruleset. A person
 asked for exactly that: a blocking check that holds every other change to the priority pull
 requests all the time. The script's header says what it reads, what counts as a change's
@@ -1482,7 +1540,7 @@ After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
 
 ## The browser suite's targets in this router
 
-Every browser row of the Dispatch suite runs in a Bazel target of `packages/dispatch/BUILD.bazel`; full runs request them all, while ordinary pull requests hold back the full suite unless `lane:dispatch_browser` enables it, and keep `e2e_embedder` through the fast `dispatch-browser-pr/embedder` set.
+Every browser row of the Dispatch suite runs in a Bazel target of `packages/dispatch/BUILD.bazel`; full runs request them all, while an ordinary pull request's push holds back both the full suite (`dispatch-browser`) and the embedder preview (`dispatch-browser-pr`) whatever labels it carries, and a request of either source at the pull request's head runs it (#requesting-a-held-back-suite-at-a-pull-requests-head).
 The x86-64 shard entries hold the full lane's six shard legs (configuration `x86-64-browser-full`), and the `browser` job's four entries hold the alone, multiprocess, embedder and visual legs (configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`).
 No step of those jobs builds, places or starts anything for a leg: each target holds the Go binaries and the dashboard it serves, places them in the checkout, starts its stacks' Postgres and a shard leg's file store from pinned images, and writes its reports under its test outputs, which the job's kept test logs carry (.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
 A leg fails where its run failed, and also where its rows do not match: a shard or alone leg's own check (.github/scripts/dispatch-browser-own-check.sh) holds the unique row ids of its blob report to the row count its run printed, and fails where they differ, the report is missing or a shard leg's row lists are (.github/ci-notes/dispatch-browser.md#why-a-shard-or-alone-leg-counts-the-rows-of-its-blob-report); the embedder, multiprocess and visual legs hold each Playwright run's rows to the `--list` of its declared selection, and fail where they differ, the listing failed or no row passed or was flaky (.github/ci-notes/dispatch-browser.md#why-the-embedder-multiprocess-and-visual-legs-count-their-rows-against-their-listing).
@@ -1915,11 +1973,13 @@ adds no test, so no run takes an empty filter, which would run every test.
 
 ## The formal models and the code they cover
 
-Every run but a formal-models-deep dispatch (#a-dispatch-can-run-the-formal-models-at-deep-depth)
-requests the formal models' targets, which are no held-back suite, as it requests every other
-required target but two kinds: the held-back suites an ordinary pull request's lanes do not
-enable, and the worker image's set on any pull request's run, an approval's included
-(#a-lane-label-turns-on-one-slow-suite-on-a-pull-request); the remote cache decides which run
+Every run whose plan reads every source, a pull request's push included, requests the formal
+models' targets, which are no held-back suite, as it requests every other required target but
+two kinds: the held-back suites an ordinary pull request's push holds back, and the worker image's
+set on any pull request's run, an approval's included
+(#a-pull-request-holds-back-the-slow-suites-and-a-request-at-its-head-runs-one). A request plans
+them only where it names `formal-models`, and a formal-models-deep dispatch plans none
+(#a-dispatch-can-run-the-formal-models-at-deep-depth); the remote cache decides which run
 again. They are the pattern sets `formal-models/<unit>` of the
 configuration `arm64-formal-models` (.github/ci/configurations.json), each a step of the
 formal-models job that ran on main:
@@ -2113,7 +2173,7 @@ harness, `.github/ci/jobs/proof-sdk-offline.test.sh`, says what it runs and why 
 ## Why the browser image's build runs on a merge group too
 
 The existing `//:browser_image` target runs in `x86-64-home`, in the shard job.
-Pull requests request it without a lane label, and merge groups request it with every required target.
+Every pull request's run requests it, since its source, `browser-image`, is no held-back suite, and merge groups request it with every required target.
 Native input-keyed reuse decides whether it executes.
 The [browser build and probe procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image) defines its recipe, probe and main-only publication.
 
@@ -2144,7 +2204,8 @@ pr-title, another check main's ruleset requires of this router, and with `ci-ok`
 `private-names` one of the jobs of this file named for a required check. A pull request's title, body and commit
 messages reach main's squash commit, the generated release notes and GitHub's pages, and its
 comments and reviews are public on its page, so this job checks them, and that the title is a
-conventional commit subject, at every push to a pull request and on the merge queue's group. It
+conventional commit subject, at every push to a pull request that is not a draft, when a draft
+is marked ready, and on the merge queue's group. It
 holds no secret, so it checks the
 rules check-private-names.sh spells; .github/workflows/private-names.yaml checks the same text
 and the head's files with the deployment's own list, and reports `private-names` on each pull
@@ -2166,16 +2227,23 @@ the check step's .github/scripts/pr-title-check.sh runs check-pr-text.sh over ea
 whose text fails, and fails when any fails, so a group behind an entry whose title is no
 conventional commit subject fails too. pr-title.yaml and private-names.yaml's edit job run on an
 edit alone, whose payload carries the pull
-request, so a pull request that is opened, reopened or pushed to gets its
-pr-title from this job, and a fork's head gets one too: a job's check run costs no token
+request, so a pull request that is not a draft gets its pr-title from this job when it is
+opened, reopened or pushed to, a draft gets one when it is marked ready, and a fork's head gets
+one too: a job's check run costs no token
 scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB_TOKEN does
 not carry. A dispatched run and a scheduled run carry
 neither a pull request nor a group and have no text to check, so there the checkout and the check
-are skipped and the job does nothing: it runs on them only so that GitHub evaluates its name,
-`pr-title (dispatch)` or `pr-title (schedule)`, which no ruleset reads. It carries no `if:`,
-since the job runs on every event this workflow runs on. A job GitHub skips still posts
+are skipped and the job does nothing, under the name `pr-title (dispatch)` or
+`pr-title (schedule)`, which no ruleset reads. Its `if:` (Decision 41) is `!cancelled()`, the
+draft term `!github.event.pull_request.draft` and, on a dispatch alone, a `changes` that succeeded
+and planned it (`pr_title_planned`), which a dispatch of main and main's deep dispatch do and a
+request, the release comparison and a replacement do not. So on a pull request's events and a
+merge group's it runs after a failed or skipped `changes` too, a merge group's re-run attempt
+among them. A job GitHub skips still posts
 a check run, and a skipped one is a pass; GitHub does not evaluate the name of a job it skips,
-so a skipped run of this one would carry its `name:` expression's own text and not `pr-title`
+so a skipped run of this one, a draft's or a request's, carries its `name:` expression's own text
+and not `pr-title`, and rule 16 of check-workflow-files.sh admits on this job that one `if:` and
+`needs: changes` alone (`.github/scripts/ci_workflow_rules.py#PR_TITLE_IF`)
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
 
 ## What the pr-title job's scopes are for
@@ -2363,14 +2431,16 @@ queue's refs needs no token at all.
 A skip run (#the-same-head-read-and-the-skip-run) starts no work job, so its own jobs say nothing
 of the head. ci-ok.sh reads the jobs of the run `same_head_run` names, that run's latest attempt,
 through the jobs API with this job's `actions: read`, and passes only when that run's `ci-ok`
-completed `success`, `changes` succeeded, and each job of the same-head class was skipped. It
+completed `success`, `changes` succeeded, and each job of the same-head and planned classes was
+skipped, since a skip run plans nothing. It
 fails, naming that run, when that run's ci-ok ended otherwise, has not completed, or the read is
-refused at every attempt of gh-read.sh, and it fails naming a same-head job that ran on the skip
-run, whose `if:` then lost the skip term. The skip run waited behind that run in the group of its
+refused at every attempt of gh-read.sh, and it fails naming a same-head or planned job that ran on
+the skip run, whose `if:` then lost the skip term. The skip run waited behind that run in the group of its
 head, so that run's ci-ok has completed when the skip run starts. The reconcile step does not run on
 a skip run (#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion), so a failure of the
-skip run's own read never sets that run's ci-ok; and a re-run of that run that passes sets the skip
-run's ci-ok to its own conclusion.
+skip run's own read never sets that run's ci-ok. A re-run of that run that passes does not set the
+skip run's ci-ok either: that check run is the skip run's own job's, which the reconcile step
+passes over and GitHub refuses to let a token PATCH (.github/scripts/ci-ok-reconcile.sh's header).
 
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok-classes.sh and the scripts they source
 
@@ -2446,9 +2516,10 @@ as long as it was.
 
 A ci-ok the ci-ok-report step posted stays on the head as it was: no re-run updates a
 check run a job created with POST, and it can sit in another workflow's check suite, so a
-run that failed and was re-run green would stay blocked by it. This step sets every ci-ok
-check run on the head but this job's own to what this job concluded, so one verdict stands
-at the end of every attempt (ci-ok-reconcile.sh says what it passes over and why a refusal
+run that failed and was re-run green would stay blocked by it. This step sets each ci-ok check
+run that a ci-ok-report step posted on the head to what this job concluded, so one verdict stands
+at the end of every attempt; it passes over every job's own ci-ok check run, this job's and another
+run's, which GitHub refuses to let it PATCH (ci-ok-reconcile.sh says what it passes over and why a refusal
 only warns). `job.status` is this job's conclusion, and `always()` is what runs the step
 after the verdict, the "Judge every job of this run" step, failed. On a dispatch of any ref but
 exactly refs/heads/main the step is skipped: that run's verdict is not the head's ci-ok, so it
@@ -2487,19 +2558,25 @@ other ci-ok on this head to this job's conclusion", is skipped, since every ci-o
 set is the pull request's or the queue's. GitHub evaluates a job's name only when the job runs.
 ci-ok runs on every event, so it is `ci-ok` on every run but a dispatch off main, and GitHub
 evaluates its name when the job is queued, after its needs: on scratch run 44872165102 the queued
-check run 136750697832 was already named ci-ok. pr-title runs on every event, and is
+check run 136750697832 was already named ci-ok. pr-title is
 named `pr-title (dispatch)` on a dispatch, main's included, `pr-title (schedule)` on a scheduled
 run (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip) and pr-title on every other
-run. A run that skipped it would leave its name unevaluated, and its check run would carry the
+run. A run that skips it leaves its name unevaluated, and its check run carries the
 text of the expression, `github.event_name == 'workflow_dispatch' && … || 'pr-title'`, with the
 conclusion skipped. A dispatch skipped it until #5231 (check run
 136745386648 of scratch dispatch run 44871030917, and the dispatch run of #5231's head 1bca361a),
-and a check run named by an expression's literal text reads as a defect on the head, so the job
-carries no `if:` and its steps check nothing on a dispatch. (A title or body edit, draft or
-not, still gets a pr-title from private-names.yaml or pr-title.yaml.) pr-title needs no job, so its name
-can read nothing but the event, and what keeps a skipped pr-title from posting a pass named
-pr-title is that its name is an expression at all. Rule 16 of check-workflow-files.sh refuses
-an `if:` on the job (`.github/scripts/ci_workflow_rules.py#check_ci_ok`).
+and the job then carried no `if:`, so that no check run named by an expression's literal text
+stood on a head. Decision 41 gives it one `if:` again: on a dispatch it runs only where `changes`
+planned it, a dispatch of main and main's deep dispatch, and it skips on a draft's run, a
+request, the release comparison and a replacement
+(#the-pr-title-job-what-it-checks-and-why-it-posts-nothing). Such a skipped check run is named by
+the expression's text, which is not pr-title, so it neither satisfies nor blocks the required
+check (Decision 46). (A title or body edit, draft or
+not, still gets a pr-title from private-names.yaml or pr-title.yaml.) pr-title's name reads
+nothing but the event, whatever `changes` concluded, and what keeps a skipped pr-title from
+posting a pass named pr-title is that its name is an expression at all. Rule 16 of
+check-workflow-files.sh admits on the job that one `if:` and `needs: changes`, and refuses every
+other (`.github/scripts/ci_workflow_rules.py#PR_TITLE_IF`).
 Which dispatch is of main is read by a shell test, not by an expression. GitHub's expression
 `==` and `!=` ignore case, so `github.ref != 'refs/heads/main'` is false for the branches
 refs/heads/Main and refs/heads/MAIN, which git accepts (`git check-ref-format` passes both),
@@ -2524,7 +2601,8 @@ shell form reads only exactly refs/heads/main as main.
 The dispatched run still reaches its verdict and shows it on the head under its own name, so a
 reader by name finds one ci-ok and one pr-title on a pull request's head, and they are the pull
 request's own. A pull request's run, a merge group's run and the daily run or the bypass check's
-dispatch on main report ci-ok. Only the first two report pr-title: they are the runs the ruleset
+dispatch on main report ci-ok. Only the first two report pr-title, a pull request's run only where
+it is no draft's: they are the runs the ruleset
 and queue read. Runs on main post their verdict on main's tip, which is no pull request's head.
 No job reads whether another run exists to decide these names. Rule 16 of check-workflow-files.sh
 holds the jobs to their names (`.github/scripts/ci_workflow_rules.py#dispatch_name`) and the

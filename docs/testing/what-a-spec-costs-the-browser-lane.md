@@ -52,18 +52,21 @@ The jobs API answers a page at a time, so `--paginate` reads every page:
 gh api --paginate "repos/cybermonklabs/legion/actions/runs/$run/attempts/$attempt/jobs?per_page=100" --jq '.jobs[] | select(.name | startswith("browser (")) | .name as $job | .steps[] | select(.name | startswith("Run this entry")) | [$job, .name, .started_at, .completed_at] | @tsv'
 ```
 
-To measure a new spec before it merges, run the full lane on its pull request and read that run's report with the same commands.
+To measure a new spec before it merges, request `dispatch-browser` at its pull request's head and read that request's report with the same commands.
+No label runs the full lane on a pull request: a push holds it back whatever labels the pull request carries.
 That run reads the cache, so its report holds the legs that ran in it, and a spec's share is of their row time.
-Add the label `lane:dispatch_browser` to the pull request.
-The label takes effect at the next push, or when you close and reopen the pull request, and each later push requests the full lane again, so take the label off once the run passes (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
-Then set `run` to the passed ci.yaml run of the pull request's head, and run the commands above from the `attempt=` line on:
+First read whether a pass of `dispatch-browser` stands at the head and whether a request of it runs there, and request it only when neither does (`.github/ci-notes/ci.md#requesting-a-held-back-suite-at-a-pull-requests-head` gives both reads).
+The request names the pull request, its head, the Dispatch issue key of the check that needs the reading and that check's id.
+Once that run has passed, set `run` to it, and run the commands above from the `attempt=` line on:
 
 ```bash
 pr=<number>
-gh pr edit "$pr" --repo cybermonklabs/legion --add-label lane:dispatch_browser
-# after the next push, once the CI run of the new head has passed:
+branch="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefName --jq .headRefName)"
 head="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefOid --jq .headRefOid)"
-run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event pull_request --commit "$head" --status success --limit 1 --json databaseId --jq '.[].databaseId')"
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref "$branch" \
+  -f job=dispatch-browser -f pull-request="$pr" -f head-sha="$head" -f issue=<KEY> -f check=<check id>
+# once the request's run at that head has passed:
+run="$(gh run list --repo cybermonklabs/legion --workflow ci.yaml --event workflow_dispatch --commit "$head" --status success --limit 100 --json databaseId,displayTitle --jq '[.[] | select(.displayTitle | contains("job=dispatch-browser pull-request="))][0].databaseId')"
 ```
 
 One run's times move with its runners (`.github/ci-notes/dispatch-browser.md` measures the spread on the shard job's browser step).

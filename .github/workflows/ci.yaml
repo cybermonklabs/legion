@@ -234,7 +234,7 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-      # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
+      # why: .github/ci-notes/ci.md#a-pull-request-holds-back-the-slow-suites-and-a-request-at-its-head-runs-one
       # why: .github/ci-notes/ci.md#the-plan-places-each-shard-label-by-its-cold-seconds
       - name: Plan the required targets for this run into shard, browser and lint jobs
         id: plan

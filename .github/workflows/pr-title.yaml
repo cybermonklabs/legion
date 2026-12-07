@@ -56,9 +56,10 @@ run-name: >-
 # private-names.yaml runs only into main, so nothing else checks the text such an edit brings
 # before the next push.
 #
-# A push starts no run here: `.github/workflows/ci.yaml#pr-title` job, which runs at every push to a pull request,
-# runs the same check and carries `pr-title` on the new head as its own check run, so a run of
-# this workflow at every push would be a second run of a check CI has made already.
+# A push starts no run here: `.github/workflows/ci.yaml#pr-title` job, which runs at every push to
+# a pull request that is not a draft and when a draft is marked ready, runs the same check and
+# carries `pr-title` on the new head as its own check run, so a run of this workflow at every push
+# would be a second run of a check CI has made already.
 #
 # A review, a comment and a review comment start no run either (dispatch://INFRA-1825). Every run
 # reads every issue comment, review and review comment, as `.github/workflows/ci.yaml#pr-title` job does, so the
@@ -97,11 +98,12 @@ on:
 # group's running one it keeps the newest pending and cancels the one before it, which costs
 # nothing here, since the newer run checks the title and body as they now are. A run here checks
 # with the pull request's own copy of check-pr-text.sh, as ci.yaml's required `pr-title` job does
-# (that file says when the job runs: at every push to a pull request and on the merge queue's
-# group). The one event here carries the pull request, so its number keys the group, and the
-# job's condition splits it in two: `text` for an edit of the title or the body, whose run owes
-# `pr-title`, and `none` for any other, whose job skips. So a skipped run never replaces a pending
-# run that owes `pr-title`, which would leave the edit's text unchecked.
+# (that file says when the job runs: at every push to a pull request that is not a draft, when a
+# draft is marked ready, and on the merge queue's group). The one event here carries the pull
+# request, so its number keys the group, and the job's condition splits it in two: `text` for an
+# edit of the title or the body, whose run owes `pr-title`, and `none` for any other, whose job
+# skips. So a skipped run never replaces a pending run that owes `pr-title`, which would leave the
+# edit's text unchecked.
 concurrency:
   group: pr-title-${{ github.event.pull_request.number }}-${{ (github.event.changes.title || github.event.changes.body) && 'text' || 'none' }}
   cancel-in-progress: false

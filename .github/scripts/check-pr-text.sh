@@ -57,9 +57,9 @@
 # a hash of the title and body it read and GitHub's updatedAt from the same answer, so a reading of
 # the job log can prove which text each run checked, with no copy of the text.
 # CI runs it in `.github/workflows/ci.yaml#pr-title` job, through pr-title-check.sh, at every push to
-# a pull request and on the merge queue's group, where it runs over every pull request the group
-# lands, which find-pr-payload.sh finds; that
-# job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a
+# a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
+# where it runs over every pull request the group lands, which find-pr-payload.sh finds; that job's
+# own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a
 # stacked pull request's title or body is edited, the event ci.yaml does not run on
 # (.github/ci-notes/ci.md#why-the-router-runs-on-these-events-and-no-others says why it runs on no
 # other); its tests are in check-private-names.test.sh, those of the term list in
