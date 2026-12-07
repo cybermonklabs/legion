@@ -281,16 +281,23 @@ var eventBytesBounds = map[string]int64{
 // eventBytesMeanBound is the most bytes a new event adds on average over the production-shaped
 // sequence. It is derived as a type's bound is: the mean the test measures over the sequence,
 // appended to the emptied table, rounded up to the next 64 bytes, which is 1,536, plus the pages
-// of all 30 indexes over the sequence's 7,099 events, since the sequence holds ask turns and issue
-// events that name a status, so both partial indexes gain entries over it (eventBytesBounds):
-// (2 × 30 + 2) × 8,192 / 7,099 = 72 bytes an event, rounded up. So the bound is 1,536 + 72.
+// of the 30 indexes the table had when the bound was stated, over the sequence's 7,099 events,
+// since the sequence holds ask turns and issue events that name a status, so both partial indexes
+// of that time gain entries over it (eventBytesBounds): 62 pages, (2 × 30 + 2) × 8,192 / 7,099 = 72
+// bytes an event, rounded up. So the bound is 1,536 + 72 = 1,608.
+//
+// The table has 32 indexes now (eventBytesBounds names the two newer partial ones), so by the
+// rule, which counts all of them, the allowance would be 66 pages,
+// (2 × 32 + 2) × 8,192 / 7,099 = 77 bytes an event, rounded up, and the bound 1,613. A bound is
+// stated again by the rule only when its measured figure passes it, and the measured mean does not
+// pass 1,608, so the bound stays as stated.
 //
 // Unlike a batch's figure, the sequence's mean moves between runs, by about ten pages or 12 bytes
 // an event: the sequence mixes owners and payloads, and the server draws the ids of the fixture's
 // document, comments, asks and message at random, so the keys of the indexes over an owner's key
 // and over a payload's id (events_outbox_owner, events_comment_state and the like) sort in
 // another order in each run, and their pages split elsewhere. Every mean in that range rounds up
-// to 1,536, and the allowance is 62 pages.
+// to 1,536.
 const eventBytesMeanBound = 1608
 
 // productionEventSample is production's 2% page sample of the events table by type: for each
