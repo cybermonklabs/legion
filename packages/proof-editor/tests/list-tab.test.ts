@@ -3,11 +3,14 @@ import { TextSelection } from "@milkdown/kit/prose/state";
 
 import { withMarksEditor } from "./marks-editor";
 
-for (const markdown of [
+/** A numbered, a bullet and a task list, each with a nested item above `Target`. */
+const LISTS = [
   "9. Parent\n   1. Child\n10. Target\n",
   "- Parent\n  - Child\n- Target\n",
   "- [ ] Parent\n  - [x] Child\n- [ ] Target\n",
-]) {
+];
+
+for (const markdown of LISTS) {
   test(`one undo restores an imported list after each list key: ${JSON.stringify(markdown)}`, async () => {
     await withMarksEditor(
       "",
@@ -33,6 +36,42 @@ for (const markdown of [
         expect(view.state.doc.toJSON()).toEqual(before);
       },
       { proofMarks: false }
+    );
+  });
+}
+
+for (const markdown of LISTS) {
+  test(`shared undo takes back one list key at a time: ${JSON.stringify(markdown)}`, async () => {
+    await withMarksEditor(
+      markdown,
+      ({ press, view }) => {
+        // A document's editor undoes through Yjs, whose manager groups edits made within its
+        // capture timeout unless the list key closes the step (../src/shared-undo.ts).
+        let caret = 0;
+        view.state.doc.descendants((node, pos) => {
+          if (node.isText && node.text?.includes("Target"))
+            caret = pos + node.text.indexOf("Target") + 3;
+        });
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
+        view.dom.focus();
+        const before = view.state.doc.toJSON();
+        press("Tab");
+        const nested = view.state.doc.toJSON();
+        expect(nested).not.toEqual(before);
+        press("Mod-z");
+        expect(view.state.doc.toJSON()).toEqual(before);
+        press("Tab");
+        press("Shift-Tab");
+        expect(view.state.doc.toJSON()).toEqual(before);
+        press("Mod-z");
+        expect(view.state.doc.toJSON()).toEqual(nested);
+        // The undo puts the caret back where the outdent found it, so the next key moves Target.
+        expect(view.state.selection.$anchor.parent.textContent).toBe("Target");
+        expect(view.state.selection.$anchor.parentOffset).toBe(3);
+        press("Shift-Tab");
+        expect(view.state.doc.toJSON()).toEqual(before);
+      },
+      { proofMarks: false, undo: "shared" }
     );
   });
 }
