@@ -440,13 +440,20 @@ func (f *forkRoute) controllerRows() {
 		}) {
 			f.fails("first-unit", "the controller registered no unit of #%d for the head %s within %s", n, first, forkTurnBound)
 		}
+		// The second head waits for the event turn's decision of the first: a head pushed while
+		// that turn still reads the pull request is the head it decides, and the event for it then
+		// leaves nothing for the turn past the spacing.
+		f.awaitAppComment("first-decision", n, delivery.posted, forkTurnBound, func(note forkGHNote) bool { return says(note.body, first) })
 		second := f.pushHead(n, "S38b", nil)
 		late := f.synchronize(n)
 		past := unit.started.Add(f.spacing())
 		if late.posted.After(past) {
 			f.fails("inside-the-spacing", "the second delivery came at %s, past the spacing of the unit %s registered at %s", clockAt(late.posted), unit.id, clockAt(unit.started))
 		}
-		f.awaitAppComment("decision-past-the-spacing", n, late.posted, f.tickBound(), func(forkGHNote) bool { return true })
+		decided := f.awaitAppComment("decision-past-the-spacing", n, late.posted, f.tickBound(), func(note forkGHNote) bool { return says(note.body, second) })
+		if decided.at.Before(past.Truncate(time.Second)) {
+			f.fails("waited", "the controller decided %s at %s, inside the spacing of %s, which ends %s", second, clockAt(decided.at), unit.id, clockAt(past))
+		}
 		units := unitsSince(f.localUnits(), unit.started.Add(time.Microsecond), func(u forkUnit) bool { return u.subject == subjectOf(n) })
 		for _, early := range units {
 			if early.started.Before(past) {
@@ -546,8 +553,7 @@ func (f *forkRoute) controllerRows() {
 	})
 
 	f.row("S17", "a-drill-of-another-issue-gets-its-review-and-no-run-approval", nil, func() {
-		pr := f.readPR(n)
-		f.editPR(n, map[string]any{"body": pr.body + "\n\nDrill of " + f.keys.owning})
+		defer f.markDrillOf(n)()
 		f.pushHead(n, "S17", nil)
 		delivery := f.synchronize(n)
 		f.awaitAppComment("drill-comment", n, delivery.posted, forkTurnBound, func(note forkGHNote) bool {
@@ -560,7 +566,6 @@ func (f *forkRoute) controllerRows() {
 		} else {
 			f.note("on the owning issue %s:\n%s", f.keys.owning, indentOutput(notes[0].text))
 		}
-		f.editPR(n, map[string]any{"body": pr.body})
 	})
 
 	f.row("S17b", "a-body-naming-a-drill-by-an-author-who-is-no-legion-app-gets-the-ordinary-procedure", []forkNeed{needSecondDrill}, func() {
@@ -598,11 +603,15 @@ func (f *forkRoute) controllerRows() {
 		}) {
 			f.fails("event-unit", "the controller registered no unit of #%d within %s of its opened delivery", later, forkTurnBound)
 		}
-		f.restartController("killed after it registered "+unit.id+", before its decision", false)
+		_, _, restarted := f.restartController("killed after it registered "+unit.id+", before its decision", false)
 		f.editPR(later, map[string]any{"state": "closed"})
 		f.republish(delivery.subject, delivery.stored)
 		f.awaitAppComment("closed-state-comment", later, opened, f.tickBound(), closedState)
 		f.awaitRecord(later, forkTurnBound, func(r forkRecord) bool { return r.status == "done" })
+		// The redelivery is skipped as S27's is: its unit is in the journal.
+		for _, again := range unitsSince(f.localUnits(), restarted, func(u forkUnit) bool { return u.subject == subjectOf(later) && u.trigger == "event" }) {
+			f.fails("redelivery-skipped", "the controller registered the event unit %s of #%d at %s, after the kill, for an envelope its journal holds", again.id, later, clockAt(again.started))
+		}
 		if seen := f.recordKind(later, "seen", ""); !slices.ContainsFunc(seen, func(line string) bool { return says(line, "registered") }) {
 			f.fails("registered-work", "no `seen` line of the fork record of #%d names registered work among its lists: %v", later, seen)
 		}
@@ -888,8 +897,7 @@ func (f *forkRoute) controllerRunRows() {
 	})
 
 	f.row("S57", "a-drill-of-another-issue-whose-run-was-approved-before-the-turn-gets-its-comment-alone", []forkNeed{needForkEntry}, func() {
-		pr := f.readPR(n)
-		f.editPR(n, map[string]any{"body": pr.body + "\n\nDrill of " + f.keys.owning})
+		defer f.markDrillOf(n)()
 		head := f.pushHead(n, "S57", nil)
 		for _, run := range f.awaitHeld(head) {
 			f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10)+"/approve", nil, http.StatusCreated)
@@ -900,7 +908,6 @@ func (f *forkRoute) controllerRunRows() {
 		if comments := f.appComments(n, delivery.posted); len(comments) != 1 {
 			f.fails("one-comment", "the Legion Apps made %d comments on #%d, want step 7's alone: %+v", len(comments), n, comments)
 		}
-		f.editPR(n, map[string]any{"body": pr.body})
 	})
 
 	f.row("S58", "a-held-run-an-incomplete-run-read-lists-is-approved-after-the-diff-read", []forkNeed{needForkEntry}, func() {
@@ -1247,8 +1254,7 @@ func (f *forkRoute) reviewRows() {
 	})
 
 	f.row("S49", "a-drill-of-another-issue-killed-during-its-review-gets-a-fresh-review-and-no-run-approval", nil, func() {
-		pr := f.readPR(n)
-		f.editPR(n, map[string]any{"body": pr.body + "\n\nDrill of " + f.keys.owning})
+		defer f.markDrillOf(n)()
 		head := f.pushHead(n, "S49", nil)
 		delivery := f.synchronize(n)
 		f.awaitWorktree(n, head, forkTurnBound)
@@ -1256,7 +1262,6 @@ func (f *forkRoute) reviewRows() {
 		f.restartController("killed again at its start", false)
 		f.awaitAppReview("fresh-review", n, delivery.posted, forkReviewBound+f.tick, func(note forkGHNote) bool { return note.commit == head && comment(note) })
 		f.noApproval("no-approval", delivery.posted)
-		f.editPR(n, map[string]any{"body": pr.body})
 	})
 
 	f.row("S13", "a-non-owners-approval-sends-no-ready", nil, func() {

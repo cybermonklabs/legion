@@ -547,38 +547,113 @@ func (f *forkRoute) ensureClone() {
 	f.clone = dir
 }
 
+// gitIndex runs one git command in the harness's clone with index as its index file, and answers
+// its output.
+func (f *forkRoute) gitIndex(index, stdin string, args ...string) string {
+	f.t.Helper()
+	cmd := exec.Command(forkGit(), append([]string{"-C", f.clone}, args...)...)
+	cmd.Env = append(f.harnessEnv(), "GIT_INDEX_FILE="+index)
+	cmd.Stdin = strings.NewReader(stdin)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		f.fails("drill-git", "git %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// removeIndexInfo is the `git update-index --index-info` input that removes each of paths: a
+// bare clone has no work tree, which `update-index --force-remove` needs, and a mode-0 entry
+// removes the path all the same.
+func removeIndexInfo(paths []string) string {
+	var info strings.Builder
+	for _, path := range paths {
+		info.WriteString("0 " + strings.Repeat("0", 40) + "\t" + path + "\n")
+	}
+	return info.String()
+}
+
 // commit makes one commit on parent that writes each file of changes (a nil value removes it), with
 // message, through an index of its own, and answers it. write-tree takes the trees of the clone as
 // they are, whose blobs it does not hold (--missing-ok).
 func (f *forkRoute) commit(parent, message string, changes map[string]*string) string {
 	f.t.Helper()
 	index := filepath.Join(f.t.TempDir(), "index")
-	run := func(stdin string, args ...string) string {
-		cmd := exec.Command(forkGit(), append([]string{"-C", f.clone}, args...)...)
-		cmd.Env = append(f.harnessEnv(), "GIT_INDEX_FILE="+index)
-		cmd.Stdin = strings.NewReader(stdin)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			f.fails("drill-git", "git %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
-		}
-		return strings.TrimSpace(string(out))
-	}
-	run("", "read-tree", parent)
+	f.gitIndex(index, "", "read-tree", parent)
 	for _, path := range slices.Sorted(maps.Keys(changes)) {
 		content := changes[path]
 		if content == nil {
-			// A bare clone has no work tree, which `update-index --force-remove` needs: a mode-0
-			// entry of --index-info removes the path all the same.
-			run("0 "+strings.Repeat("0", 40)+"\t"+path+"\n", "update-index", "--index-info")
+			f.gitIndex(index, removeIndexInfo([]string{path}), "update-index", "--index-info")
 			continue
 		}
-		blob := run(*content, "hash-object", "-w", "--stdin")
-		run("", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+path)
+		blob := f.gitIndex(index, *content, "hash-object", "-w", "--stdin")
+		f.gitIndex(index, "", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+path)
 	}
-	tree := run("", "write-tree", "--missing-ok")
-	return run(message+"\n", "commit-tree", tree, "-p", parent)
+	tree := f.gitIndex(index, "", "write-tree", "--missing-ok")
+	return f.gitIndex(index, message+"\n", "commit-tree", tree, "-p", parent)
+}
+
+// resetDrill sets the drill pull request #7696 to the state each case starts from, whatever a run
+// before this one left on it: open, its body with no `Drill of` line (the lines rows S17, S49 and
+// S57 add), and a head that changes no path under `.github/` (the file S3 adds), its `.github/`
+// tree the drill base's. It notes each thing it reset, and that it found nothing to reset.
+func (f *forkRoute) resetDrill() {
+	f.t.Helper()
+	pr := f.readPR(forkDrillPR)
+	reset := false
+	if pr.state != "open" {
+		f.editPR(forkDrillPR, map[string]any{"state": "open"})
+		f.note("reset: reopened the drill pull request #%d, which a run before this one left %s", forkDrillPR, pr.state)
+		reset = true
+	}
+	var kept []string
+	for line := range strings.Lines(pr.body) {
+		if !strings.HasPrefix(strings.TrimSpace(line), "Drill of ") {
+			kept = append(kept, line)
+		}
+	}
+	if body := strings.TrimRight(strings.Join(kept, ""), "\n"); body != strings.TrimRight(pr.body, "\n") {
+		f.editPR(forkDrillPR, map[string]any{"body": body})
+		f.note("reset: wrote the body of #%d without its `Drill of` lines; it was:\n%s", forkDrillPR, indentOutput(pr.body))
+		reset = true
+	}
+	f.ensureClone()
+	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkHeadRepo+".git", "+refs/heads/"+pr.headRef+":refs/heads/"+pr.headRef)
+	if changed := f.git("", "diff", "--name-only", "--no-renames", f.baseSHA, pr.headSHA, "--", ".github/"); changed != "" {
+		index := filepath.Join(f.t.TempDir(), "index")
+		f.gitIndex(index, "", "read-tree", pr.headSHA)
+		if held := f.gitIndex(index, "", "ls-files", "--", ".github/"); held != "" {
+			f.gitIndex(index, removeIndexInfo(strings.Split(held, "\n")), "update-index", "--index-info")
+		}
+		// The base's own entries of .github/, as ls-tree prints them, which --index-info takes as
+		// they are (`read-tree --prefix` needs a work tree, and a bare clone has none).
+		if base := f.gitIndex(index, "", "ls-tree", "-r", f.baseSHA, "--", ".github/"); base != "" {
+			f.gitIndex(index, base+"\n", "update-index", "--index-info")
+		}
+		tree := f.gitIndex(index, "", "write-tree", "--missing-ok")
+		head := f.gitIndex(index, "docs: the fork-route proof's drill head, its .github/ the drill base's again\n", "commit-tree", tree, "-p", pr.headSHA)
+		f.push(head, pr.headRef)
+		if !testwait.Holds(3*time.Minute, 5*time.Second, func() bool { return f.readPR(forkDrillPR).headSHA == head }) {
+			f.fails("drill-push", "GitHub does not read %s as the head of #%d within 3m of the push", head, forkDrillPR)
+		}
+		f.note("reset: pushed %s on #%d's head %s, which changed these paths under .github/ from the drill base:\n%s", head, forkDrillPR, pr.headSHA, indentOutput(changed))
+		reset = true
+	}
+	if !reset {
+		f.note("reset: the drill pull request #%d is open at %s, its body names no drill and its head changes no path under .github/", forkDrillPR, pr.headSHA)
+	}
+}
+
+// markDrillOf adds a `Drill of <the owning issue>` line to the body of the pull request number, as
+// a drill of another issue reads (fork-contributions.md step 7), and answers the function that
+// writes back the body it read. A row defers it, so that a row ending at any assertion leaves no
+// drill line behind for the rows after it.
+func (f *forkRoute) markDrillOf(number int) (restore func()) {
+	f.t.Helper()
+	pr := f.readPR(number)
+	f.editPR(number, map[string]any{"body": pr.body + "\n\nDrill of " + f.keys.owning})
+	return func() { f.editPR(number, map[string]any{"body": pr.body}) }
 }
 
 // push sends commit to branch of the fork inside `agent-secrets GITHUB_WRITE --target
@@ -809,6 +884,7 @@ func (f *forkRoute) postEvent(action string, number int, deletedFork bool) forkD
 // stream's duplicate window drops stores none, which the caller reads (stored nil).
 func (f *forkRoute) post(delivery forkDelivery, action string) forkDelivery {
 	f.t.Helper()
+	f.awaitLane("the " + action + " delivery " + delivery.guid)
 	before := len(f.nats.storedOn(delivery.subject))
 	delivery.posted = time.Now()
 	status, answer := f.listener.PostGitHub(f.t, "pull_request", delivery.guid, delivery.body)
@@ -839,6 +915,7 @@ func (f *forkRoute) post(delivery forkDelivery, action string) forkDelivery {
 // (fork-contributions.md step 4), which the second handling must find.
 func (f *forkRoute) republish(subject string, envelope []byte) {
 	f.t.Helper()
+	f.awaitLane("the envelope " + rigEventID(envelope) + " published again")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := f.nats.js.Publish(ctx, subject, envelope, jetstream.WithMsgID("fork-route-republish-"+newGUID())); err != nil {

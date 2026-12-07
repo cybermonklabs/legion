@@ -347,10 +347,7 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	status, _, _ := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/contents/.github/workflows/ci-fork.yaml?ref="+f.baseSHA, nil)
 	f.forkEntry = status == http.StatusOK
 	f.note("the drill base %s is %s, and carries the fork entry .github/workflows/ci-fork.yaml: %v (GitHub answered %d)", forkDrillBase, f.baseSHA, f.forkEntry, status)
-	if pr := f.readPR(forkDrillPR); pr.state != "open" {
-		f.editPR(forkDrillPR, map[string]any{"state": "open"})
-		f.note("reopened the drill pull request #%d, which a run before this one left closed", forkDrillPR)
-	}
+	f.resetDrill()
 	if c == "review" {
 		// S61's rule is on the drill base alone, which the drill task builds: the case reads it
 		// here, and S61 waits where the base carries none.

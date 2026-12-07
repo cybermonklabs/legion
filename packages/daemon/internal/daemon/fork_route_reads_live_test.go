@@ -151,14 +151,29 @@ func (f *forkRoute) publishedUnits() []forkUnit {
 	now := time.Now().UTC()
 	for _, day := range []time.Time{now.AddDate(0, 0, -1), now} {
 		name := "fork-route-journal-" + day.Format("2006-01-02") + ".jsonl"
-		// The text route answers JSON, the document's markdown under `markdown` beside its token
-		// and version, never the file's bytes alone.
-		status, body := f.dispatch(http.MethodGet, "/api/v1/issues/"+f.keys.report+"/artifacts/"+url.PathEscape(name)+"/text", nil)
-		var text struct {
-			Markdown string `json:"markdown"`
+		// The controller publishes the journal as a file (`dispatch artifact --path`), whose bytes
+		// the text route never answers: read its newest version's number, then that version, which
+		// ?download=true answers as its bytes whether it is a file or a document.
+		document := "/api/v1/issues/" + f.keys.report + "/artifacts/" + url.PathEscape(name)
+		status, body := f.dispatch(http.MethodGet, document, nil)
+		var read struct {
+			Versions []struct {
+				Number int `json:"number"`
+			} `json:"versions"`
 		}
-		if status == http.StatusOK && json.Unmarshal(body, &text) == nil {
-			all = append(all, text.Markdown...)
+		if status != http.StatusOK || json.Unmarshal(body, &read) != nil {
+			continue
+		}
+		newest := 0
+		for _, version := range read.Versions {
+			newest = max(newest, version.Number)
+		}
+		if newest == 0 {
+			continue
+		}
+		status, body = f.dispatch(http.MethodGet, document+"/versions/"+strconv.Itoa(newest)+"?download=true", nil)
+		if status == http.StatusOK {
+			all = append(all, body...)
 			all = append(all, '\n')
 		}
 	}
@@ -365,6 +380,53 @@ func (f *forkRoute) subscribedAt(session string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// awaitLane waits for the controller's current session to follow the fork lane before the
+// harness puts an envelope on it (what). A started session, fresh or resumed, follows nothing
+// until its start subscribes (fork-contributions.md step 2), and an envelope stored before that
+// reaches no card of it: a reconcile recovers that event (row S6 proves it for an event never
+// delivered), and a row that means to drive a card would wait for one that never comes.
+func (f *forkRoute) awaitLane(what string) {
+	f.t.Helper()
+	var session string
+	if !testwait.Holds(forkTurnBound, 2*time.Second, func() bool {
+		held, ok := f.heldClaim(f.controller)
+		if !ok || held.SessionFile == "" {
+			return false
+		}
+		session = held.Session
+		return followsLane(held.SessionFile)
+	}) {
+		f.fails("fork-lane-subscription", "the controller's session %s follows no %s* within %s, before %s", session, forkLane, forkTurnBound, what)
+	}
+}
+
+// followsLane is whether the newest topics the session file at path records its session follows
+// (Pi Envoy's `envoy-consumer-state` entries that carry `follows`, which a start writes empty and
+// each subscribe writes again) hold the fork lane.
+func followsLane(path string) bool {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var follows map[string]json.RawMessage
+	for line := range bytes.Lines(body) {
+		var entry struct {
+			CustomType string `json:"customType"`
+			Data       struct {
+				Follows map[string]json.RawMessage `json:"follows"`
+			} `json:"data"`
+		}
+		if !bytes.Contains(line, []byte(`"envoy-consumer-state"`)) || json.Unmarshal(line, &entry) != nil {
+			continue
+		}
+		if entry.CustomType == "envoy-consumer-state" && entry.Data.Follows != nil {
+			follows = entry.Data.Follows
+		}
+	}
+	_, ok := follows[forkLane+"*"]
+	return ok
 }
 
 // ---- the scratch Dispatch, as the person --------------------------------------------------------
