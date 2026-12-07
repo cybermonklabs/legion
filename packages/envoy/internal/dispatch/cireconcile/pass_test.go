@@ -1595,7 +1595,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 				"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 			},
 			Suites:      map[string]cistore.Suite{},
-			LastEventAt: time.Now().UnixMilli(),
+			LastEventAt: h.ciClock.Now().UnixMilli(),
 		})
 		h.issueInRepository(gitHubRepository, 7)
 		h.github.answerStatus(checkRunsPath, http.StatusInternalServerError)
@@ -1658,7 +1658,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		t.Run("a head GitHub refuses for good is given up and marked "+row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
-			advance := h.clockAt(time.Now())
+			advance := h.clockAt(h.ciClock.Now())
 			if row.marking {
 				h.besideAListenerThatMarksRecords()
 			}
@@ -1669,7 +1669,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 						"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 					},
 					Suites:      map[string]cistore.Suite{},
-					LastEventAt: time.Now().UnixMilli(),
+					LastEventAt: h.ciClock.Now().UnixMilli(),
 				})
 			}
 			// The deadline a record watch kept for an earlier record of the head.
