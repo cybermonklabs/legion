@@ -172,11 +172,11 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 // phase, a held one, or one whose record lets the implementation move, is told nothing, and only
 // then is the handoff commit read, in a read-only transaction of its own, off the row of the
 // implementer's step the task runs (issueRecords.implementing, record.StepRowOf), or the
-// implementer's row of no step for a run with no plan rows (record.StepRowOf at no task, the one row
-// such a run keeps for each role): an implementer that has
-// generation and the handoff commit, so the architect is told once per handoff commit, whichever
-// read finds it, and again only for a completion at another commit. A failed apply is logged, and
-// the next read of the issue tells it.
+// implementer's row of no step for a run with no plan rows (record.StepRowOf at no task, the one
+// row such a run keeps for each role): an implementer that has recorded no handoff commit there is
+// told nothing either. The event id names the issue's generation and the handoff commit, so the
+// architect is told once per handoff commit, whichever read finds it, and again only for a
+// completion at another commit. A failed apply is logged, and the next read of the issue tells it.
 func (w *workflowRuntime) tellMissing(ctx context.Context, recorded issueRecords, pr *record.PullRequest) {
 	step, implementing := recorded.implementing()
 	if !implementing || record.LetsImplementationMove(pr) {
