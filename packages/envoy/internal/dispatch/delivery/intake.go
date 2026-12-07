@@ -536,20 +536,22 @@ func consumerGenerationMetadata() map[string]string {
 // not be stored at all (ErrHeadNotStored, handlePullRequestEnvelope): no reconcile pass catches
 // that up, because the passes read only the rows a write left unread (ListStalePullRequestHeads),
 // so an acknowledged envelope loses that pull request's head, or the move of it, until its next
-// event, and with it every `before_merge` result measured against it. The write is idempotent
-// (both its statements are `on conflict … do update`), so a redelivery of an envelope whose write
-// had in fact landed writes the same pair again. The other is a settlement of a pull request's
-// checks whose issues could not be marked owed (errCheckStatesNotMarked, handleChecksEnvelope): no
-// table stores a CI run, so no other write marks the issues when a run concludes, and an
-// acknowledged settlement leaves the state of a check CI proves as it was while its run went on,
-// until some other write of the issue marks it. A redelivery of a settlement whose mark had in
-// fact landed marks the issues a second time, which costs one settle that publishes nothing. Each
-// is handed back with a delay (intakeDelivery.handBackOwn), and handed back now rather than at the
-// stop: this message wants redelivering to this same process, which still holds the durable's
-// hold and still routes that key to the one goroutine it is on. The delay is what keeps a
-// failure that repeats from spinning: the write is the same write each time, so asking again
-// within the second would buy nothing. The same delay and the same bound serve both
-// (headWriteRedeliverAfter, headWriteMaxDeliveries): a mark is one statement, as a head write is.
+// event, and with it every `before_merge` result measured against it. The write claims the
+// envelope's delivery in its own transaction before it writes anything (claimEffect,
+// effectPullRequestHead), so a redelivery of an envelope whose write had in fact landed writes
+// nothing, and one whose write did not land writes it whole. The other is a settlement of a pull
+// request's checks whose issues could not be marked owed (errCheckStatesNotMarked,
+// handleChecksEnvelope): no table stores a CI run, so no other write marks the issues when a run
+// concludes, and an acknowledged settlement leaves the state of a check CI proves as it was while
+// its run went on, until some other write of the issue marks it. A redelivery of a settlement
+// whose mark had in fact landed marks the issues a second time, which costs one settle that
+// publishes nothing. Each is handed back with a delay (intakeDelivery.handBackOwn), and handed
+// back now rather than at the stop: this message wants redelivering to this same process, which
+// still holds the durable's hold and still routes that key to the one goroutine it is on. The
+// delay is what keeps a failure that repeats from spinning: the write is the same write each time,
+// so asking again within the second would buy nothing. The same delay and the same bound serve
+// both (headWriteRedeliverAfter, headWriteMaxDeliveries): a mark is one statement, as a head write
+// is.
 //
 // That hand-back is this process's own answer to the durable, and it is made only while the
 // hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
@@ -797,9 +799,11 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 // A head write that could not be made at all is
 // the one failure this hands the envelope back for (delivery.ErrHeadNotStored): nothing else
 // repairs a head row that write did not reach, since the reconcile's passes read only the rows a
-// write left unread, and both statements behind that write are `on conflict … do update`, so the
-// redelivery writes the same pair. That covers the write itself and the read of Postgres before
-// it, the attribution; the repository's canonical name is no read.
+// write left unread, and the write claims the envelope's delivery in its own transaction before it
+// writes anything (claimEffect, effectPullRequestHead), so the redelivery writes the head whole
+// where the failed attempt wrote nothing, and nothing where that attempt had in fact landed. That
+// covers the write itself and the read of Postgres before it, the attribution; the repository's
+// canonical name is no read.
 // One other failure of it is logged here and the merge handling goes on from it: a repository
 // name that is not `owner/repo` is malformed in the envelope itself, so the same envelope
 // delivered again fails on the same name. A read of GitHub the App refused, a rate limit

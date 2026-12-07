@@ -163,8 +163,10 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // to nothing, and a row the write did not reach keeps the head of the write before it until the
 // pull request's next event. The `pull_request` envelope's handler tests for it and hands the
 // envelope back for redelivery rather than acking it (Intake.handlePullRequestEnvelope,
-// Intake.deliver), up to headWriteMaxDeliveries deliveries of it, since both of the statements
-// behind the write are `on conflict … do update` and a redelivery writes the same pair.
+// Intake.deliver), up to headWriteMaxDeliveries deliveries of it, since the write claims the
+// envelope's delivery in its own transaction before it writes anything (claimEffect,
+// effectPullRequestHead): a redelivery writes the head whole where the failed attempt wrote
+// nothing, and nothing where that attempt had in fact landed.
 //
 // It marks every database failure on the way to that write and not the write alone, because
 // they all end the same way and a connection-level outage reaches the earlier ones first.

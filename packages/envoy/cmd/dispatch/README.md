@@ -2835,6 +2835,7 @@ The intake and the reconcile store only the conclusions the columns take, `succe
 Every envelope is acknowledged once its handler has run, whatever the handler made of it, with two exceptions:
 a `pull_request` envelope whose pull request's head row could not be stored at all, and a settlement of a pull request's checks whose mark could not be written (`errCheckStatesNotMarked`), are handed back to NATS instead, after `delivery.headWriteRedeliverAfter` (10 s), for as many as `delivery.headWriteMaxDeliveries` (30) deliveries of each, and acknowledged with an error at the last of them.
 No reconcile pass repairs a head row that write did not reach, since the passes read only the rows a write left unread: a row never written is offered to no pass, and a row the write missed keeps the head of the write before it until the pull request's next event.
+A redelivery of a `pull_request` envelope whose head write had in fact landed writes nothing, since the write's claim (`claimEffect`, `effectPullRequestHead`) committed with it, and one whose write did not land writes it whole.
 No table stores a CI run: the settlement intake and the CI record watch mark its changes for the settler to read.
 A redelivery of a settlement whose mark had in fact landed costs one settle that publishes nothing.
 That hand-back is the process's own answer to the durable rather than the stop's, so it is made only while the process still holds the durable's hold and the hold records the deliver subject the envelope arrived on:
