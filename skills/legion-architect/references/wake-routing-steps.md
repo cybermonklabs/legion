@@ -19,23 +19,25 @@ On `volume-near-full`, sort the bytes by where they are:
 
 ## A pod no reader can read
 
-On `workspace-no-reader`, the daemon read the issue's workspace before a release, a close or an update round, and no reader of the pod could make the read.
-The pod's role shims are older than the read, and its launcher does not read a workspace.
-The daemon keeps the pod and does not read it again on a timer, so the pod stays until a person confirms that its workspace may go.
-The notice is no failure to retry: a retry, a fresh session or another update round does not clear it.
+On `workspace-no-reader`, the daemon keeps a pod of the issue that no reader could read, and does not read it again on a timer.
 The project's controller gets the same notice.
+What the notice and the pod's hold show, and what the controller does, are in `skill://legion-controller/references/workspace-notices.md#workspace-no-reader`: read it first.
 
 1. Find each pod by its name and its UID.
    The notice names the UID, and a claim of the issue in `read_record` gives both (`locator.sandbox.name`, `locator.sandbox.podUid`).
 
-2. Open one `dispatch ask` on your root, its question's first line `Pod release of <KEY>`.
+2. Where no role shim of the pod was asked to read it, ask no person.
+   Ask the controller to resume one role of the issue in that pod, not the reviewer, as "An agent of your tree that needs an action" in `skill://legion-architect/references/operations.md` says, because no shim was asked.
+   The controller asks the person only where the read through that role also finds no reader.
+
+3. Where a role's shim refused the read, open one `dispatch ask` on your root, its question's first line `Pod release of <KEY>`.
    Name each pod by its name and UID, and quote the read that failed from the notice's `reason`.
    Say that a deletion of the pod's disk can lose work that nobody can trace.
    Say how to keep that work first: “Carrying unpushed work out of an issue's pod” in cybermonklabs/legion's `docs/kubernetes.md`.
    Give the options `Done`, the person's confirmation that the workspace of each pod named may go, together with the work a role of the issue writes in that pod after the answer, until the daemon releases the pod, and `Can't`, which keeps the pods.
    A child's own architect opens no ask: it sends the question to the architect above it with `envoy_publish`, as `skill://legion-architect` says.
 
-3. On the person's `Done`, tell the controller with a Dispatch comment on the issue that mentions its role, so that it reads the answer and records it with the daemon.
+4. On the person's `Done`, tell the controller with a Dispatch comment on the issue that mentions its role, so that it reads the answer and records it with the daemon.
    `<project>` is the word after `legion-` in your role token.
 
    ```bash
@@ -48,13 +50,12 @@ The project's controller gets the same notice.
 
    On `Can't`, tell nobody: the pods stay.
 
-4. Never confirm the release and never delete the pod yourself.
+5. Never confirm the release and never delete the pod yourself.
    Only a person's `Done` lets the pod go.
    An answer that asks to keep the pod, or to carry its work out first, lets nothing go.
-   A start or a turn of a role of the issue ends a confirmation, so an update round over live roles never replaces the pod under an earlier one: the pod goes at its idle release.
-   The controller confirms once the pod is idle, and again from the same answer where a turn ran after its confirmation, since that `Done` covers the work written after it, so ask the person nothing more for the same pod.
+   The controller decides when to confirm, and whether to confirm again or to ask again, so ask the person nothing more for the same pod.
 
-5. A new pod UID of the issue comes with a new notice, and takes a new ask.
+6. A new pod UID of the issue comes with a new notice, and takes these steps again.
 
 ## An owner-step
 

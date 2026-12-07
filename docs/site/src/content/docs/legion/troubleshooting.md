@@ -1930,33 +1930,48 @@ legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold,
   out of time, the shim or the launcher refused it, or no launcher of the pod was ready. The
   daemon reads the pod again after an hour, and a clean read ends the hold.
 - **`workspace_no_reader`** or **`unowned_workspace_no_reader`**: no reader of the pod can read
-  its workspace. The pod's role shims are older than the read, so Oh My Pi refused the read in a
-  `response` frame, and the pod's launcher did not say `readsWorkspace` in its hello. This hold
-  does not end with time: the daemon makes no hourly read of the pod. A start or a turn of a
-  role of the issue, another pod, or a person's confirmation ends it. `podReleaseRecords` names
-  the pod's uid, the act that read it, each reader that could not read, and whether the issue's
-  architect and the controller got their `workspace-no-reader` notices.
+  its workspace, and the pod's launcher did not say `readsWorkspace` in its hello. `podHold.detail`
+  says what the read shows. `the role shims of pod <uid> cannot read the workspace: ` means that a
+  role's shim refused the read in a `response` frame, so the pod's shims are older than the read.
+  `no role shim of pod <uid> was asked to read the workspace: ` means that no shim was asked,
+  since no role process runs in the pod, or only the reviewer's does. This hold does not end with
+  time: the daemon makes no hourly read of the pod. A start or a turn of a role of the issue,
+  another pod, or a person's confirmation ends it. `podReleaseRecords` names the pod's uid, the
+  act that read it, each reader that could not read, and how the issue's architect's and the
+  controller's `workspace-no-reader` notices ended: `delivered`, or why not.
 
 For a pod with no reader:
 
-1. Decide whether its workspace can hold work that its branch on GitHub lacks, such as commits no
+1. Where no shim was asked, start one role of the issue in the pod first, other than the
+   reviewer: `legion claims resume --claim <token>`, or the controller's `resume_agent`. Once its
+   turn has ended and the pod is idle again, the daemon reads the workspace through that role's
+   shim, where that shim knows the read. Go on only where `podHold` then reads the same hold for
+   the same pod again, with an `at` after the start.
+2. Decide whether its workspace can hold work that its branch on GitHub lacks, such as commits no
    role pushed. Where it can, or where nobody can say, copy that work out first with
    [Carrying unpushed work out of an issue's pod](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod),
-   and push it from a clone of your own.
-2. Get a person's confirmation that the workspace may go. The issue's architect asks for it in
-   Dispatch, and the controller records the answer. To record it yourself, run
+   and push it from a clone of your own. Where an earlier read of the same pod found work, the
+   notice names it, and a confirmation is refused (`POD_NOT_NO_READER`) until a role pushes it.
+3. Get a person's confirmation that the workspace may go. The issue's architect asks for it in
+   Dispatch, or the controller does where the architect's notice was not delivered or where it
+   started a role at step 1, and the controller records the answer. To record it yourself, run
    `legion issue confirm-pod-release` as
    [Confirm the release of a pod no reader can read](/legion/legion/running-legion/#confirm-the-release-of-a-pod-no-reader-can-read)
-   says, with the pod's uid from `podReleaseRecords`.
-3. Once the pod has been idle for `runtime.kubernetes.idle_release.idle_minutes`, read
-   `podReleaseRecords` again: the confirmation names the act that used it, and `podHold` is gone
-   with the pod.
+   says, with the pod's uid from `podReleaseRecords`, once no role of the issue is in a turn: a
+   confirmation in a turn is refused (`POD_IN_TURN`).
+4. Once the pod has been idle for `runtime.kubernetes.idle_release.idle_minutes`, read `podHold`
+   and `podReleaseRecords` again. The confirmation names the act it let through (`usedAct`), and
+   `podHold` is gone with the pod. `usedAct` alone does not show that the pod went: the act can
+   end before it takes the pod.
 
 A confirmation lets the daemon delete a disk whose work nobody can trace, and it is for one pod
 alone: a new pod of the issue is told again and needs a confirmation of its own. A start or a turn
 of a role of the issue after the confirmation ends the confirmation, and the pod stays: an update
-round over live roles starts their turns, so such a pod goes at its idle release. Once the pod is
-idle again, record the confirmation again from the same person's answer. The controller's
+round over live roles starts their turns, so such a pod goes at its idle release. Where
+`podHold.reason` reads `workspace_no_reader` or `unowned_workspace_no_reader` again for the same
+pod uid after the confirmation, with an `at` later than its `confirmedAt`, that confirmation no
+longer holds. Record it again from the same person's answer only where that answer also covers
+the work written in the pod after it, and otherwise ask the person again. The controller's
 `replace_pod` does not clear the hold: its round reads the same pod, finds no reader again, and
 keeps the pod.
 

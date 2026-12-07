@@ -2166,18 +2166,36 @@ generation that starts from its architect.
 
 Before the daemon releases an idle issue pod, closes the pod of a child that left the workflow,
 or replaces a pod in an update round over a drift its roles can keep working under, it reads the
-issue's workspace. A pod whose role shims are older than that read, and whose launcher does not
-say in its hello that it reads a workspace, has no reader. The daemon keeps such a pod under the
-hold `workspace_no_reader` (`unowned_workspace_no_reader` where no role of the issue runs), tells
-the issue's architect and the project's controller once with a `workspace-no-reader` notice, and
-does not read the pod again each hour. The pod stays, on its old image and with its old size,
-until a person confirms that its workspace may go.
+issue's workspace. A pod has no reader where no role shim of it makes that read and its launcher
+does not say in its hello that it reads a workspace. The daemon keeps such a pod under the hold
+`workspace_no_reader` (`unowned_workspace_no_reader` where no role of the issue runs), tells the
+issue's architect and the project's controller once with a `workspace-no-reader` notice, and does
+not read the pod again each hour. The pod stays, on its old image and with its old size, until a
+read through a role started in it lets it go, or a person confirms that its workspace may go.
 [A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read) says how to
 find such a pod and how to keep its work first.
 
-The issue's architect asks a person in Dispatch, and the controller records the person's answer
-with its `legion` tool's `confirm_pod_release`. From an operator's shell, read the records of the
-issue and record a confirmation yourself:
+The hold's detail, `podHold.detail` in `legion state`, and the notice say what the read shows:
+
+- `the role shims of pod <uid> cannot read the workspace: ` and the quoted evidence: a role's shim
+  refused the read, so the pod's shims are older than the read. Only a person's confirmation lets
+  the pod go.
+- `no role shim of pod <uid> was asked to read the workspace: ` and the quoted evidence: no role
+  process runs in the pod, or the read went through the reviewer and no other role process runs
+  there, so only the pod's launchers were asked. A start of one role of the issue in the pod,
+  other than the reviewer, reads the workspace through that role's shim where that shim knows the
+  read. So start one role first, with `legion claims resume --claim <token>` or the controller's
+  `resume_agent`, and ask a person only where that read also finds no reader.
+
+Where an earlier read of the same pod found work that no branch or tag on origin holds, the
+decline keeps that work, the notice names it, and a confirmation is refused until a role pushes
+it. Such a pod with no live role is held as `unowned_unpushed_work`.
+
+The issue's architect asks a person in Dispatch, or asks the controller to start a role first,
+and the controller records the person's answer with its `legion` tool's `confirm_pod_release`.
+Where the architect's copy of the notice ends with no delivery, a failed forward included, the
+records say why, and the controller asks the person instead. From an operator's shell, read the
+records of the issue and record a confirmation yourself:
 
 ```sh
 legion issue pod-release-records WIDGETS-12 --config legion.yaml --operator-token-file operator-token
@@ -2188,24 +2206,31 @@ legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its wo
 
 `--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
 without it the record names `operator`. `--source` is the reference to that word, such as the
-answered ask. The daemon refuses a pod that is not the issue's pod now, a pod with no record of a
-read that found no reader, and a pod whose read found work or failed in another way, and then it
-records nothing. It records the person, the source, the reason and its own time, and answers with
-the records of the issue: each read that found no reader, with how each notice ended for its
-recipient, and each confirmation. The same command again answers the record that stands, with
-its first person and time.
+answered ask. The daemon refuses a pod that is not the issue's pod now (`POD_UID_MISMATCH`). It
+refuses with `POD_NOT_NO_READER` a pod with no record of a read that found no reader, a pod whose
+read found work or failed in another way, and a pod whose decline names work that an earlier read
+found. It refuses with `POD_IN_TURN` while a role of the issue is in a turn, since that work can
+write to the disk: confirm once the pod is idle. These three refusals are 409s, and a refusal
+records nothing. The daemon records the person, the source, the reason and its own time, and
+answers with the records of the issue: each read that found no reader, with how each notice ended
+for its recipient, and each confirmation. The same command again answers the record that stands,
+with its first person and time.
 
-A confirmation stops no role and ends no turn: the next idle pass, close or round takes the pod,
-and the confirmation's record then names the act that used it. A start or a turn of a role of the
-issue after the confirmation ends its authority, since that work can write to the disk, and the
-pod then stays until a confirmation given after that turn. So an update round over live roles
-never replaces the pod under an earlier confirmation, since its ask to each role starts a turn:
-such a pod goes at its idle release. Confirm once the pod is idle. Where a turn ran after your
-confirmation, confirm again from the same person's answer and for the same pod uid only where
-that person agreed that the answer also covers the work a role of the issue writes in that pod
-after it, until the daemon releases the pod; otherwise ask the person again. A read
-that finds work keeps the pod whatever a confirmation says. A round over a drift that breaks the
-pod replaces such a pod with no confirmation, as it replaces any pod whose read failed.
+A confirmation stops no role and ends no turn: the next idle pass, close or round takes the pod.
+The confirmation's record names the act that it let through (`usedAct`, `usedAt`), at that act's
+decision. The act can still end before it takes the pod, so `usedAct` does not show that the pod
+went: `podHold` and the issue's pod uid show it. A start or a turn of a role of the issue after
+the confirmation ends its authority, since that work can write to the disk, and the pod then
+stays until a confirmation given after that turn. So an update round over live roles never
+replaces the pod under an earlier confirmation, since its ask to each role starts a turn: such a
+pod goes at its idle release. Where `podHold.reason` reads `workspace_no_reader` or
+`unowned_workspace_no_reader` again for the same pod uid after your confirmation, with an `at`
+later than its `confirmedAt`, that confirmation no longer holds. Confirm again from the same
+person's answer and for the same pod uid only where that person agreed that the answer also
+covers the work a role of the issue writes in that pod after it, until the daemon releases the
+pod. Otherwise ask the person again. A read that finds work keeps the pod whatever a
+confirmation says. A round over a drift that breaks the pod replaces such a pod with no
+confirmation, as it replaces any pod whose read failed.
 
 ## Replay or discard a message the intake gave up
 

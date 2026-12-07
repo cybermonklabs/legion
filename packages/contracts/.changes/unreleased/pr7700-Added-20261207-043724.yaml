@@ -4,6 +4,7 @@ body: |-
   `LegionPodReleaseConfirmationRequest` is the controller's request to record a person's confirmation that the workspace of an issue pod no reader can read may go: `grantId`, `issue`, `podUid`, `reason`, `confirmedBy` and `source`, each required.
   `LegionOperatorPodReleaseConfirmationRequest` is the operator's, where `confirmedBy` and `source` are optional.
   `LegionPodReleaseRecordsResponse` is the answer of both and of the records routes: each read of a pod that found no reader, with how each of its notices ended, and each confirmation.
+  A confirmation's optional `usedAct` and `usedAt` name the act that the confirmation let through, written at that act's decision, and do not show that the act took the pod.
   An issue of the state can carry the same records as the optional `podReleaseRecords`.
 time: 2026-12-07T04:37:24Z
 custom:
