@@ -81,11 +81,8 @@ import {
   judgeRequests,
   judgeSignIn,
   judgeSockets,
-  type ListAnswer,
-  type ListRead,
   type LiveTab,
   type LostTab,
-  listAnswerOf,
   listFamilyOf,
   type OwnerIssueRead,
   ownerIssueRead,
@@ -99,7 +96,6 @@ import {
   type SignInSteps,
   TAB_WORK_GROUPS,
   unansweredPages,
-  unreadAnswer,
   withCrashes,
   withinBound,
 } from "./tab-work/bounds";
@@ -120,6 +116,7 @@ import {
   summaryBlock,
   type TabWorkLine,
 } from "./tab-work/line";
+import { captureListResponses, type ListResponseCapture } from "./tab-work/list-responses";
 import { eventsBefore, openObserver } from "./tab-work/observer";
 import {
   lastProseLine,
@@ -853,10 +850,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const log: TabLogEntry[] = [];
   /** Each request a settle waits on, and the tab that sent it. */
   const inFlight = new Map<Request, TabWorkPage>();
-  /** What became of the answer to each request of a list read, by the request's id, taken as its
-   *  read ended or as its page's crash cut it off: a request with none was still unanswered when
-   *  the measure stopped reading its page, or at the run's end. */
-  const listAnswers = new Map<number, ListAnswer>();
+  /** Original list responses, owned by each page's dedicated CDP session rather than the
+   *  Playwright request IDs used by the request/byte/frame log. */
+  const listCaptures = new Map<TabWorkPage, ListResponseCapture>();
   const pending: Promise<unknown>[] = [];
   const lastFrame = new Map<TabWorkPage, number>();
   const frameCount = new Map<TabWorkPage, number>();
@@ -898,6 +894,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   /** Steps, reads and waits on the tab `name` no more: it leaves the tabs the clock and
    *  `setHidden` step, the live sockets a heartbeat waits on, and the requests a settle waits on. */
   const forget = (name: TabWorkPage) => {
+    const capture = listCaptures.get(name);
+    capture?.stop(lossOf(name));
+    if (capture !== undefined) closing.push(capture.close());
     tabs.delete(name);
     openLive.delete(name);
     lastFrame.delete(name);
@@ -953,12 +952,9 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       }
     }
   };
-  const record = (page: Page, name: TabWorkPage) => {
+  const record = async (page: Page, name: TabWorkPage) => {
     openLive.set(name, new Set());
     const ids = new WeakMap<Request, number>();
-    const isListRequest = (request: Request) =>
-      request.method() === "GET" &&
-      listFamilyOf(readKey("GET", new URL(request.url()))) !== undefined;
     // The crash is seen here alone. The tab is forgotten, and it is closed, since while it stays
     // open every clock call of its context fails `Target crashed`.
     page.on("crash", () => {
@@ -967,15 +963,6 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       chromiumLogFrom = bytes.length;
       lost.push({ cause: "crash", page: name, seq: log.length, where: stepNow, words });
       diagnose(`tab ${name} crashed at ${stepNow}: ${words ?? "Chromium wrote no reason"}`);
-      // Each list read of the tab still in flight loses its answer to the crash, now; a count its
-      // answer still gives as its request ends replaces this.
-      const unread = unreadAnswer(lossOf(name));
-      for (const [request, owner] of inFlight) {
-        const requestId = ids.get(request);
-        if (owner === name && requestId !== undefined && isListRequest(request)) {
-          listAnswers.set(requestId, unread);
-        }
-      }
       closeTab(name, page);
     });
     // A tab that went silent stays open, since it did not crash, and is recorded no more: what it
@@ -1021,25 +1008,6 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
           responseBytes: sizes?.responseBodySize ?? 0,
           seq: log.length,
         });
-        if (!isListRequest(request)) return;
-        // The answer's count, or the want of one, is taken now, as its read ends: an answer that
-        // went unread takes the page's loss as it stands at this moment (`unreadAnswer`). A
-        // request that failed brought no answer to read; a tab the measure closed, crashed or
-        // stopped answering, may no longer answer for its request; and Chromium may no longer
-        // hold the answer's body.
-        if (failed) {
-          listAnswers.set(requestId, unreadAnswer(lossOf(name)));
-          return;
-        }
-        const response = await request.response().catch((error: unknown) => {
-          if (wasClosed(name)) return null;
-          throw error;
-        });
-        const text = await response?.text().catch(() => undefined);
-        listAnswers.set(
-          requestId,
-          text === undefined ? unreadAnswer(lossOf(name)) : listAnswerOf(text)
-        );
       })();
       pending.push(done);
     };
@@ -1094,6 +1062,10 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         });
       });
     });
+    listCaptures.set(
+      name,
+      await captureListResponses(page, name, (key) => listFamilyOf(key) !== undefined)
+    );
   };
   const settle = async (what: string, timeoutMs = 180_000) => {
     await expect
@@ -1225,7 +1197,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     const page = await context.newPage();
     tabs.set(name, page);
     opened.set(name, page);
-    record(page, name);
+    await record(page, name);
     const assets = new Map<string, Response>();
     page.on("response", (response) => {
       const path = new URL(response.url()).pathname;
@@ -1918,7 +1890,11 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       });
     }
   }
-  await bounded("the answers of the tabs' list reads", Promise.all(pending));
+  await bounded(
+    "the original answers of the tabs' list reads",
+    Promise.all([...listCaptures.values()].map((capture) => capture.settle()))
+  );
+  await bounded("the sizes of the tabs' requests", Promise.all(pending));
   writeFileSync(
     join(run.out, "raw", "observer.json"),
     `${JSON.stringify(observer.frames.map((frame) => serverFrame(frame)))}\n`
@@ -1926,8 +1902,42 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   // The tabs' own sockets end here: what closes as the context closes is the measure's teardown,
   // which no count of a tab holds.
   const loggedBeforeClose = log.length;
+  for (const [name, capture] of listCaptures) capture.stop(lossOf(name));
+  await bounded(
+    "the close of the tabs' list response captures",
+    Promise.all([...listCaptures.values()].map((capture) => capture.close()))
+  );
   await context.close();
   await observer.close();
+
+  const listReads = [...listCaptures.values()].flatMap((capture) => capture.reads());
+  // Independent CDP sessions must see the same list-request multiset as the ordinary log on
+  // pages read to the end. A missed capture must not turn a measured count into a silent pass.
+  // Lost pages have separate event streams cut off at their first loss and are already UNKNOWN.
+  for (const page of pages) {
+    if (lossOf(page) !== undefined) continue;
+    const logged = new Map<string, number>();
+    const captured = new Map<string, number>();
+    for (const entry of log) {
+      if (entry.seq >= loggedBeforeClose) break;
+      if (entry.entry !== "request" || entry.page !== page || entry.method !== "GET") continue;
+      const key = readKey(entry.method, new URL(entry.url));
+      if (listFamilyOf(key) !== undefined) logged.set(key, (logged.get(key) ?? 0) + 1);
+    }
+    for (const read of listReads) {
+      if (read.page === page) captured.set(read.key, (captured.get(read.key) ?? 0) + 1);
+    }
+    for (const key of new Set([...logged.keys(), ...captured.keys()])) {
+      const expected = logged.get(key) ?? 0;
+      const seen = captured.get(key) ?? 0;
+      if (expected !== seen) {
+        runUnknown(
+          `original list response capture saw ${seen} requests to ${key}, but the page log recorded ${expected}`,
+          page
+        );
+      }
+    }
+  }
 
   // The issue that holds each ask and document the reads of a hook window name, read once for each
   // id from the server as the reader, before the sign-in step signs the reader out: the hook-window
@@ -2166,15 +2176,6 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       subscribedEventsView,
     };
   };
-  const listReads: ListRead[] = log.flatMap((entry) => {
-    if (entry.entry !== "request" || entry.method !== "GET") return [];
-    const key = readKey(entry.method, new URL(entry.url));
-    if (listFamilyOf(key) === undefined) return [];
-    // A request with no answer recorded was still unanswered when the measure stopped reading its
-    // page, or at the run's end: its items went uncounted, and no crash was seen to cut it off.
-    const answer: ListAnswer = listAnswers.get(entry.requestId) ?? { itemsAnswered: null };
-    return [{ ...answer, key, page: entry.page }];
-  });
   const pollsTabs: PollsTab[] = [...quietReads]
     .filter(([page]) => !cutShort(page, "the quiet step"))
     .map(([page, reads]) => ({ page, reads }));

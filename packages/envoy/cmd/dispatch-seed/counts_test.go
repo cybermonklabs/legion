@@ -1032,6 +1032,8 @@ var leftOut = []leftOutValue{
 		writer: "the part index of an ask a settlement opens, at the ask's time, the settlement's now() (refs.AskPartsAt)"},
 	{table: "asks", column: "created_at", rows: ofBlockAsk("id"),
 		writer: "the settlement that opens a question block's ask, at its transaction's now()"},
+	{table: "block_index_event_cursors", column: "event_at", rows: atAServerTimedEvent,
+		writer: "the block index tick, which records the created_at of the event at its cursor (docs' startAgainIfTheEventLogWasReset, migration 20261206092814): an event whose created_at the entries below leave out, dated by events.Broker at its transaction's now()"},
 	{table: "block_refs", column: "created_at", rows: ofLiveDocument("artifact_id"),
 		writer: "the document service's block index, at its statement's now() (docs.Service.IndexDocumentReferences)"},
 	{table: "comment_blocks", column: "created_at", writer: "the column's default, now()"},
@@ -1108,10 +1110,12 @@ var leftOut = []leftOutValue{
 	{table: "search_term_totals", column: "refreshed_at", writer: "the related-terms build's now() (api.RefreshEverySearchTermStats)"},
 	{table: "search_term_totals", column: "snapshot_at", writer: "the related-terms build's now() (api.RefreshEverySearchTermStats)"},
 	{table: "search_term_totals", column: "snapshot", writer: "the related-terms build, the transaction snapshot (txids) it read"},
-	{table: "search_text_versions", column: "started_at", rows: startedByAServerTimedEvent,
+	{table: "search_text_versions", column: "started_at", rows: atAServerTimedEvent,
 		writer: "the keyword fill, which starts a version at its event's time (textversions.FillToHorizonUnpaced): an event whose created_at the entries above leave out, dated by events.Broker at its transaction's now(), including api.CreateIssueDocument's artifact.created"},
 	{table: "search_text_versions_fill", column: "reach",
 		writer: "the keyword fill's reach, the moment through which it has read the event log whole, which each batch takes from the database's clock (textversions.FillToHorizonUnpaced, advanceCursorQuery)"},
+	{table: "search_text_versions_fill", column: "token",
+		writer: "the column's default, gen_random_uuid(), which the keyword fill's cursor row takes as the fill creates it (textversions' createCursorQuery, migration 20261202072449)"},
 	{table: "search_text_versions_fill", column: "updated_at",
 		writer: "the keyword fill's batch, which writes the cursor row at its transaction's now() (textversions.FillToHorizonUnpaced, advanceCursorQuery)"},
 	{table: "text_trees", column: "created_at", writer: "the column's default, now()"},
@@ -1161,9 +1165,10 @@ func holdingAServerTime(row map[string]any, _ *shapeReading) bool {
 	return row["type"] == "artifact.created" || row["type"] == "artifact.version" || (strings.HasPrefix(fmt.Sprint(row["type"]), "ask.") && payload["block_id"] != nil)
 }
 
-// startedByAServerTimedEvent picks the keyword fill's versions that start at an event whose
-// created_at the comparison leaves out (shapeReading.serverTimed).
-func startedByAServerTimedEvent(row map[string]any, reading *shapeReading) bool {
+// atAServerTimedEvent picks the rows that name, by event_id, an event whose created_at the
+// comparison leaves out (shapeReading.serverTimed): the keyword fill's versions that start at it,
+// and the block index's cursor that stands at it.
+func atAServerTimedEvent(row map[string]any, reading *shapeReading) bool {
 	return reading.serverTimed[fmt.Sprint(row["event_id"])]
 }
 
@@ -1688,9 +1693,10 @@ func onlyIn(a, b []string) []string {
 // row that names a roster session is one a trigger writes from them (issue_sessions,
 // events_session_actor's projection); an issue's last_event_at is the time of its newest
 // event, which settleEventCounters reads off the events, the day's among them; and the keyword
-// fill's search_text_versions_fill.event_at is the time of the event at its cursor, the newest
-// event, which the fill reads off it. Those two columns, and the cursor the seed opens the display
-// tree fill at, are passed over (cursorColumns). A row template holds as it stands, template being
+// fill's search_text_versions_fill.event_at and the block index's
+// block_index_event_cursors.event_at are the time of the event at each one's cursor, the newest
+// event, which each reads off it. Those columns, and the cursor the seed opens the display tree
+// fill at, are passed over (cursorColumns). A row template holds as it stands, template being
 // a database of the same migrated template that holds no shape, is one the migrations wrote at
 // their own time (schema_migrations, the store's attribute nodes), and is passed over too.
 func timesOnOrAfter(t *testing.T, database, template *store.Store, day time.Time, roster []string) []string {
@@ -1755,8 +1761,9 @@ func timesOnOrAfter(t *testing.T, database, template *store.Store, day time.Time
 
 // cursorColumns are the timestamp columns timesOnOrAfter passes over, each by its table and its
 // column: the time of an issue's newest event (issues.last_event_at) and of the event at the
-// keyword fill's cursor (search_text_versions_fill.event_at), each the time of a day's event
-// where that is the newest, and the cursor the seed opens the display tree fill at
-// (text_tree_rebuild.through, shapeTextTreeCursor), past every stored text and the database's
-// clock, which no row of the shape is dated at.
-var cursorColumns = []string{"issues.last_event_at", "search_text_versions_fill.event_at", "text_tree_rebuild.through"}
+// keyword fill's cursor (search_text_versions_fill.event_at) and at the block index's
+// (block_index_event_cursors.event_at), each the time of a day's event where that is the newest,
+// and the cursor the seed opens the display tree fill at (text_tree_rebuild.through,
+// shapeTextTreeCursor), past every stored text and the database's clock, which no row of the shape
+// is dated at.
+var cursorColumns = []string{"block_index_event_cursors.event_at", "issues.last_event_at", "search_text_versions_fill.event_at", "text_tree_rebuild.through"}

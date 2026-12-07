@@ -33,8 +33,8 @@ const onePixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN
 // starts the first [version], with version 1 of the primary document, which ... never gets an
 // event of its own", and "A primary document never gets artifact.created").
 //
-// Each payload is the issue as its create left it (createdPayload), built as the status moves'
-// are (statusMovePayloads, over model.NewIssueEventPayload): its row, in triage and open, as every
+// Each payload is the issue as its create left it (createdPayload), built as the updates of an
+// issue are (issuePayloads, over model.NewIssueEventPayload): its row, in triage and open, as every
 // issue is when it is created, last written at its creation, with its parent chain as ancestors,
 // no reference change, and `changed` naming each field it holds a value in, in the order api's
 // issueChangedFields names them. The events take the ids from 1, in the plan's order, each the
@@ -58,10 +58,10 @@ const onePixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN
 // here wrote every issue row once more for nothing the rows keep, and each row's new version
 // writes every lexeme of its title and spec into issues_search again, a GIN index with no pending
 // list, whose cost per row grows with the index: at a fifth of production that update took 684 ms
-// of the step's 1,023 ms, against 57 ms for the read of the issues (statusMovePayloads), and the
+// of the step's 1,023 ms, against 57 ms for the read of the issues (issuePayloads), and the
 // step's time grew faster than the issues did.
 func (r *seedRun) writeShapeIssueEvents(ctx context.Context) error {
-	payloads, err := r.statusMovePayloads(ctx)
+	payloads, err := r.issuePayloads(ctx)
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func (r *seedRun) writeShapeIssueEvents(ctx context.Context) error {
 	return r.setEventsSequencePastNewest(ctx)
 }
 
-// createdPayload is payload, an issue as its row holds it (statusMovePayloads), as the issue's
+// createdPayload is payload, an issue as its row holds it (issuePayloads), as the issue's
 // create left it: in triage and open, as every issue is when it is created, last written at at,
 // its creation, and with `changed` naming each field it holds a value in (createdFields).
 func createdPayload(payload model.IssueEventPayload, at time.Time) model.IssueEventPayload {

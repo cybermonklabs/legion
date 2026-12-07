@@ -462,7 +462,7 @@ func (f *seedLockFixture) nextLiveDocument() int {
 // writeIssues writes the seed's issues, and its spec: a primary document holding nextLiveDocument's
 // requirement block, which writeLiveSpec writes in the issue's create (createLiveDocument). The
 // issue's issue.created payload is built from its row and kept as the issue events step keeps a
-// live subject issue's (statusMovePayloads, createdPayload, liveCreated). It answers the spec's
+// live subject issue's (issuePayloads, createdPayload, liveCreated). It answers the spec's
 // index in the plan.
 func (f *seedLockFixture) nextLiveSpec(t *testing.T) int {
 	t.Helper()
@@ -476,7 +476,7 @@ func (f *seedLockFixture) nextLiveSpec(t *testing.T) int {
 		t.Fatalf("create the issue %s: %v", key, err)
 	}
 	f.run.plan.issues = append(f.run.plan.issues, issuePlan{Key: key, Project: 0, Number: number, CreatedAt: baseTime})
-	payloads, err := f.run.statusMovePayloads(ctx)
+	payloads, err := f.run.issuePayloads(ctx)
 	if err != nil {
 		t.Fatalf("read the payload of %s's issue.created: %v", key, err)
 	}

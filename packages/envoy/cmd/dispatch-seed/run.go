@@ -270,6 +270,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{name: "events", run: r.writeEvents},
 		{name: "deliveries", run: r.writeDeliveries},
 		{name: "event counters", run: r.settleEventCounters},
+		{name: "keyword fill", run: r.settleKeywordFill},
 		{name: "owed work", run: r.settleOwedWork},
 		{name: "embeddings", run: r.writeEmbeddings},
 		{name: "term statistics", run: r.buildTermStatistics},

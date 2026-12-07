@@ -715,10 +715,10 @@ export function listItems(body: unknown): number | null {
   return lengths.length === 0 ? null : Math.max(...lengths);
 }
 
-/** What became of the answer to one request of a list read: the items it held, or no count. An
- *  answer goes uncounted where its request failed, its body could not be read, or the body holds
- *  no list; `crashedAt` names where the requesting page's renderer crashed, where that crash is
- *  what kept the answer from being read (`unreadAnswer`). */
+/** What became of the original answer to one request of a list read: the items it held, or no
+ *  count where its request failed, the body holds no list, or its body could not be read.
+ *  `crashedAt` names where the requesting page's renderer crashed, only where that crash kept
+ *  the answer from being read (`unreadAnswer`). */
 export type ListAnswer =
   | { readonly itemsAnswered: number }
   | { readonly itemsAnswered: null; readonly crashedAt?: CrashWhere };

@@ -158,7 +158,7 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 			}
 			var closedAt any
 			switch {
-			case issue.Status != "done":
+			case !issue.closed():
 			case issue.ClosedAt != nil:
 				closedAt = *issue.ClosedAt
 			default:
