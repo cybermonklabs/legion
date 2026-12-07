@@ -341,6 +341,15 @@ type Config struct {
 	// start refuses the start. For the broker's local stack alone: refused with
 	// KUBERNETES_SERVICE_HOST set, and on a production start.
 	ProxyTestClockOffsetFile string
+	// BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE: a file holding a Go duration ("0s", "1s") the
+	// clock an introspection answer's valid_for is counted on (oauth.Config.IntrospectionNow) adds
+	// to the system's clock, read again at every reading of that clock as
+	// BROKER_PROXY_TEST_CLOCK_OFFSET_FILE's is, so a local check runs a broker whose clock is ahead
+	// of its holders' by writing the file. The OAuth library's own token-expiry checks keep the
+	// system's clock. A file that cannot be read or holds no duration at start refuses the start.
+	// For the broker's local stack alone: refused with KUBERNETES_SERVICE_HOST set, and on a
+	// production start.
+	IntrospectionTestClockOffsetFile string
 	// BROKER_PROXY_TEST_RENEWAL_MARGIN: how long before its intermediate's end a broker asks
 	// for the next one, a Go duration of 0 or more, in place of 2 days; check k27's negative
 	// control sets 0, where the pod asks only once its intermediate has ended. Needs
@@ -2628,6 +2637,12 @@ func Load(getenv func(string) string) (Config, error) {
 	// cluster (loadProxyChain), once the address that says whether this is one has been read.
 	if err := loadProxyChain(&cfg, getenv("BROKER_PROXY_TEST_RENEWAL_MARGIN")); err != nil {
 		return Config{}, err
+	}
+	// The introspection clock's offset file is the local stack's as the proxy chain's clock file
+	// is, and refused in a cluster by the same rule, once that address has been read.
+	cfg.IntrospectionTestClockOffsetFile = strings.TrimSpace(getenv("BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE"))
+	if cfg.IntrospectionTestClockOffsetFile != "" && cfg.kubernetesServiceHost != "" {
+		return Config{}, errors.New("BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE is for the broker's local stack alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
 	}
 	// The proxy's URL, when a deployment with a profiles file gives one, held to its form, as
 	// BROKER_MACHINE_LOGIN_URL above is: every release of a name behind the airlock carries

@@ -635,6 +635,11 @@ func main() {
 		}
 		slog.Info("session account pairs", "state", "on", "pairs", strings.Join(written, " "))
 	}
+	// The clock an introspection answer's valid_for is counted on: the system's, or the local
+	// stack's, moved by BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE (introspectionClock), which
+	// refuseAirlockTestSettingsInProduction refused above on a production start.
+	introspectionNow, err := introspectionClock(cfg)
+	fatal(err)
 	// verification_uri is Dispatch's machine-login page, where the person types the code. With
 	// no page (BROKER_MACHINE_LOGIN_URL unset) the provider composes no device grant at all:
 	// the broker mounts no device authorization route and its metadata document names no device
@@ -652,6 +657,9 @@ func main() {
 		// Config.Load refuses BROKER_DISPATCH_SIGNIN=on without BROKER_MACHINE_LOGIN_URL, as
 		// oauth.New does, so a provider serves a Dispatch sign-in only beside its device grant.
 		DispatchSignIn: cfg.DispatchSignIn,
+		// The local stack's clock ahead of its holders' (introspectionNow above), nil for the
+		// system's.
+		IntrospectionNow: introspectionNow,
 	}, oauthStore)
 	fatal(err)
 	if provider.DeviceGrant() {
@@ -1178,13 +1186,14 @@ func publicURLPortZero(publicURL string) bool {
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
 // the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the lease's one, the proxy chain's
-// three and the judge's one, unless the store is a development store and so this is a local run,
-// as the port-0 refusal above does and for the same reason: each points the broker at a stand-in,
-// lets it dial an address no production proxy may dial, shortens a grant below what production
-// gives it or a lease below the floor production holds it to, moves its clock, or turns off a
-// check the proxy or the judge is made of. One reaching a real deployment must fail loudly at boot
-// rather than quietly serve a broker that is not the one the operator configured. The refusal
-// names the variable it found, since an operator reads which of its settings it has to take out.
+// three, the introspection clock's one and the judge's one, unless the store is a development
+// store and so this is a local run, as the port-0 refusal above does and for the same reason: each
+// points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
+// a grant below what production gives it or a lease below the floor production holds it to, moves
+// a clock of its own, or turns off a check the proxy or the judge is made of. One reaching a real
+// deployment must fail loudly at boot rather than quietly serve a broker that is not the one the
+// operator configured. The refusal names the variable it found, since an operator reads which of
+// its settings it has to take out.
 // Extracted from main so a test can drive it directly instead of through fatal, which calls
 // os.Exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
@@ -1210,6 +1219,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_LEASE_TEST_SECONDS", cfg.LeaseTestSeconds != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
+		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", cfg.IntrospectionTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", cfg.JudgeTestSkipChecks},
 	} {
@@ -1309,6 +1319,24 @@ func proxyAuthority(ctx context.Context, cfg config.Config, rules proxyrules.Rul
 		"release_roots", len(releaseRoots))
 	go authority.Intermediates(ctx, pool, renewBefore)
 	return authority, nil
+}
+
+// introspectionClock is the clock an introspection answer's valid_for is counted on
+// (oauth.Config.IntrospectionNow): nil, the system's, unless
+// BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE names the local stack's file, whose Go duration moves
+// it as BROKER_PROXY_TEST_CLOCK_OFFSET_FILE's moves the proxy's authority (proxy.OffsetFileClock,
+// read again at every reading). A file that cannot be read or holds no duration refuses the boot,
+// naming the setting.
+func introspectionClock(cfg config.Config) (func() time.Time, error) {
+	if cfg.IntrospectionTestClockOffsetFile == "" {
+		return nil, nil
+	}
+	clock, err := proxy.NewOffsetFileClock(cfg.IntrospectionTestClockOffsetFile)
+	if err != nil {
+		return nil, fmt.Errorf("BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE: %w", err)
+	}
+	slog.Info("introspection clock", "source", "offset file", "file", cfg.IntrospectionTestClockOffsetFile)
+	return clock.Now, nil
 }
 
 // readProxyReleaseRoots is BROKER_PROXY_RELEASE_ROOTS_FILE's roots, none for an empty path. A
