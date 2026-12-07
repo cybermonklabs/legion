@@ -59,6 +59,9 @@ A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
 One undo restores the text before one indent or outdent.
 
+A list item in a priority description can start with a heading, also a heading that holds a line break.
+When Dispatch saves the description, the heading stays in its item.
+
 To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
