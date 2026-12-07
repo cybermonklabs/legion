@@ -220,6 +220,7 @@ func restartTheOneSourceSeed(t *testing.T, store *Store) {
 // stored, and the walk owes them in committed batches afterwards. The batch here is smaller than
 // the fixture, so the walk crosses batches and kinds.
 func TestTheOneSourceSeedOwesTheSourcesThisRuleChanges(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, migrationBefore(t, 20261203001000))
@@ -273,6 +274,7 @@ func TestTheOneSourceSeedOwesTheSourcesThisRuleChanges(t *testing.T) {
 // and rewrites none. The comment's row is aged first, so a walk that rewrote it would be read
 // here rather than guessed at by comparing two times one second apart.
 func TestTheOneSourceSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, lastRefsOneSourceTrigger)
@@ -307,6 +309,7 @@ func TestTheOneSourceSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 // The trigger owes a source written after the walk finishes. Another call to the walk
 // returns done and leaves the queue as the trigger left it.
 func TestTheOneSourceSeedLeavesASourceWrittenAfterItToItsTrigger(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, migrationBefore(t, 20261203001000))
@@ -336,6 +339,7 @@ func TestTheOneSourceSeedLeavesASourceWrittenAfterItToItsTrigger(t *testing.T) {
 // Negative control: if WalkRefsOneSourceSeed returned without ending the batch transaction,
 // the first comment's trigger would wait on the batch's uncommitted key past the test's bound.
 func TestTheOneSourceSeedHoldsASeededSourceForOneBatch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
@@ -376,6 +380,7 @@ func TestTheOneSourceSeedHoldsASeededSourceForOneBatch(t *testing.T) {
 // Negative control: without the batch's timeouts it waits for the writer to commit and
 // returns no error, so the give-way check fails.
 func TestTheOneSourceSeedGivesWayToAWriter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
@@ -596,6 +601,7 @@ func TestTheOneSourceSeedGivesWayInATwoWriterDeadlock(t *testing.T) {
 // writer keeps a standing edge as its row - so no insert into refs or into a block table sees
 // that edit, and the write of the source is what owes it.
 func TestTheOneSourceTriggersOweEveryWriteOfASource(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.Migrate(ctx); err != nil {
@@ -719,6 +725,7 @@ func TestTheOneSourceTriggersOweEveryWriteOfASource(t *testing.T) {
 // refused; an insert that writes nothing owes nothing; and a write of this build, whose settle
 // follows its inserts, leaves nothing owed.
 func TestTheOneSourceTriggersOweEverySourceAnInsertTouches(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.Migrate(ctx); err != nil {
@@ -801,6 +808,7 @@ func TestTheOneSourceTriggersOweEverySourceAnInsertTouches(t *testing.T) {
 // not a filter), so a pass deep into the backlog starts where the last one ended rather than
 // reading every row before.
 func TestTheOneSourceDrainReadsItsIndexInOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.Migrate(ctx); err != nil {
