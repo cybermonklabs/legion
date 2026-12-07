@@ -8,6 +8,7 @@ import { useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { ListNotCurrent } from "../../components/ListNotCurrent";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -203,15 +204,17 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
  *  its empty state read too. A pending request's line leads to where it is decided; an expired
  *  one's is marked, links nowhere and offers Dismiss (`ExpiredRowLines`), and the broker lists
  *  every pending row before the expired ones. A Dispatch with no secrets broker lists none, so the
- *  whole section hides silently - the one deliberate quiet path; a failure is surfaced only when no
- *  list has ever loaded (`useCredentialRequests`'s `status` stays `listed` once one has). Reads
- *  the states of every session the list's rows name once (before either early return, so the hook
- *  always runs), rather than once per `CredentialSessionLines` instance, for every row's directory
- *  and machine, from the scoped view of the page's set that the shell holds, so N listed rows
- *  never hold N views of their own (LEGION-587's review, round 3). A Dispatch sign-in names
- *  no session, so its row shows its reason where another shows its session (`SignInReasonLine`). */
+ *  whole section hides silently - the one deliberate quiet path. A failure is said in place of the
+ *  list only when no list has ever loaded (`useCredentialRequests`'s `status` stays `listed` once
+ *  one has); a list whose read is in error since is drawn under the line that says it is not
+ *  current (`ListNotCurrent`), until a frame of the view answers it again. Reads the states of
+ *  every session the list's rows name once (before either early return, so the hook always runs),
+ *  rather than once per `CredentialSessionLines` instance, for every row's directory and machine,
+ *  from the scoped view of the page's set that the shell holds, so N listed rows never hold N
+ *  views of their own (LEGION-587's review, round 3). A Dispatch sign-in names no session, so its
+ *  row shows its reason where another shows its session (`SignInReasonLine`). */
 export function CredentialRequestsSection({
-  credentials: { requests, status },
+  credentials: { current, requests, status },
 }: {
   credentials: CredentialRequests;
 }): ReactNode {
@@ -233,6 +236,7 @@ export function CredentialRequestsSection({
       >
         Credential requests
       </h2>
+      {current ? null : <ListNotCurrent />}
       <ul className="mt-2 space-y-2">
         {requests.map((row) => (
           <li key={row.record_id}>

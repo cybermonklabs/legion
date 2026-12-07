@@ -31,6 +31,7 @@ import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
 import { firstFocusableIn, focusLost } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { ListNotCurrent } from "../../components/ListNotCurrent";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
@@ -2605,7 +2606,8 @@ function InboxBody({
       },
       when: () =>
         (!phonePage || !bulkBarShown) &&
-        (searchRef.current !== null || (phonePage && inbox.isSuccess && viewer !== undefined)) &&
+        (searchRef.current !== null ||
+          (phonePage && inbox.data !== undefined && viewer !== undefined)) &&
         mode !== "reading",
     },
     {
@@ -2806,10 +2808,13 @@ function InboxBody({
   const bulkSnoozeHeld = useHeldThroughAnswer(bulkSnoozing.size !== 0);
 
   // The list waits for the asks and the sign-in reads, and says it could not load where a read
-  // failed, rather than drawing a list without the rows that read answers for. The header line
-  // stands over it in every state, first in one fragment, so the line is the same element from
-  // the first draw on: the drawer's close button keeps the focus the dialog gave it as the list
-  // lands, and a reader who pressed `f` while the list loaded keeps typing in the same box.
+  // failed before it answered, rather than drawing a list without the rows that read answers for.
+  // A read of the asks that fails holding rows - a refusal of the Inbox's view, whose route read
+  // holds them until the view's next frame - draws them, under the line that says they are not
+  // current (`ListNotCurrent`, in `aboveList`). The header line stands over it in every state,
+  // first in one fragment, so the line is the same element from the first draw on: the drawer's
+  // close button keeps the focus the dialog gave it as the list lands, and a reader who pressed
+  // `f` while the list loaded keeps typing in the same box.
   if (inbox.isPending || whoAmI.isPending) {
     return (
       <>
@@ -2818,7 +2823,7 @@ function InboxBody({
       </>
     );
   }
-  if (inbox.isError || viewer === undefined || place === undefined) {
+  if (inbox.isLoadingError || viewer === undefined || place === undefined) {
     return (
       <>
         {headerLineOf(false)}
@@ -3531,6 +3536,9 @@ function InboxBody({
       <div hidden={phonePage && bulkBarShown}>{listControls}</div>
       {markAllFailure}
       <CredentialRequestsSection credentials={credentials} />
+      {/* The asks' read failed and holds the rows of an earlier answer: the list draws them, and
+          this line says they are not current. The Dismissed view lists no ask, so draws no line. */}
+      {inbox.isError && !showDismissed ? <ListNotCurrent /> : null}
       {/* The asks past the view's bound, which no narrowing here reaches: said under every filter
           and search, in the page and the drawer alike, but not in the Dismissed view, which lists
           no ask. */}

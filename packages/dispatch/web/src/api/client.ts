@@ -1589,8 +1589,10 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox's view
-   *  replaces it, and the page reads it only after a process of an older build refused that view,
-   *  once for each run of refusals (`inboxQuery`): a count reads the count reads below. */
+   *  replaces it, and the page reads it only after a process refused that view, once for each run
+   *  of refusals in a row, whatever their codes, which the view's next frame ends; the read fails
+   *  from the refusal until that frame, holding its rows, not current (`inboxQuery`): a count
+   *  reads the count reads below. */
   getInbox() {
     return this.read("/api/v1/inbox", {});
   }
@@ -2400,8 +2402,10 @@ export class DispatchApiClient {
    *  where it is decided, or `null` when this Dispatch has no secrets broker. The pending requests
    *  come first, then the expired ones nobody has dismissed (`state: "expired"`), which nobody can
    *  decide any more; a row with no `state`, from an older broker, is pending. The credential
-   *  requests' view replaces it, and the page reads it only after a process of an older build
-   *  refused that view, once for each run of refusals (`credentialPendingQuery`). */
+   *  requests' view replaces it, and the page reads it only after a process refused that view,
+   *  once for each run of refusals in a row, whatever their codes, which the view's next frame
+   *  ends; the read fails from the refusal until that frame, holding its rows, not current
+   *  (`credentialPendingQuery`). */
   getCredentialPending() {
     return this.read("/api/v1/credential-requests", {}, { approver: "me" });
   }

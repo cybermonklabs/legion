@@ -29,6 +29,7 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { errorFrame } from "../../__tests__/live-socket-harness";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
@@ -58,6 +59,7 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
+import { LIST_NOT_CURRENT } from "../../components/ListNotCurrent";
 import { credentialPendingQuery } from "../credentials/pending";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -821,6 +823,68 @@ test("Blocked on you draws no number after the credential list's first read fail
     );
   } finally {
     unmount();
+  }
+});
+
+// INFRA-7334: a process of an older build refuses the Inbox's view, and its route read lands in a
+// read that fails until the view's next frame, which the next socket's snapshot brings. The Inbox
+// draws the route's rows marked as not current (`ListNotCurrent`) rather than saying it could not
+// load, and the mark goes with that snapshot. A list its view's frame answered draws no mark.
+test("a refused Inbox view's rows are drawn marked not current until the next socket's snapshot", async () => {
+  const served = issueAsk({ id: "ask-served", question: "Served question?" });
+  const routed = issueAsk({ id: "ask-routed", question: "Routed question?" });
+  mocks.views.inbox.serve([served]);
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([routed]);
+  const getAsk = mockAskReads([served, routed]);
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-served"]));
+    expect(screen.queryByText(LIST_NOT_CURRENT), "the mark on a current list").toBeNull();
+
+    const socket = mocks.views.sockets.latest();
+    await act(async () => {
+      socket.receive(errorFrame(socket.subscribed("inbox").sub, "INVALID_FRAME", "unknown view"));
+    });
+    await waitFor(() => expect(rowIds()).toEqual(["ask-routed"]));
+    expect(screen.getByText(LIST_NOT_CURRENT)).toHaveAttribute("data-list-current", "false");
+    expect(screen.queryByText("Could not load your inbox.")).not.toBeInTheDocument();
+    expect(getInbox).toHaveBeenCalledTimes(1);
+
+    socket.restart();
+    await waitFor(() =>
+      expect(
+        screen.queryByText(LIST_NOT_CURRENT),
+        "the mark after the next socket's snapshot"
+      ).toBeNull()
+    );
+    expect(rowIds()).toEqual(["ask-served"]);
+  } finally {
+    unmount();
+    getInbox.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+// A refused first load whose route read fails has no rows to mark: the Inbox says it could not
+// load, as it says of any read that never answered.
+test("a refused first load whose route read fails says the Inbox could not load, with no mark", async () => {
+  mocks.views.inbox.hold();
+  const getInbox = spyOn(api, "getInbox").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "The Inbox is down." })
+  );
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    await waitFor(() => expect(mocks.views.inbox.subscribes()).toHaveLength(1));
+    const socket = mocks.views.sockets.latest();
+    await act(async () => {
+      socket.receive(errorFrame(socket.subscribed("inbox").sub, "INVALID_FRAME", "unknown view"));
+    });
+    expect(await screen.findByText("Could not load your inbox.")).toBeTruthy();
+    expect(screen.queryByText(LIST_NOT_CURRENT)).not.toBeInTheDocument();
+    expect(getInbox).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    getInbox.mockRestore();
   }
 });
 

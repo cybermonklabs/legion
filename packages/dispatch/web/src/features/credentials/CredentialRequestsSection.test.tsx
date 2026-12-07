@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { serveListViews } from "../../__tests__/live-socket-harness";
+import { errorFrame, serveListViews } from "../../__tests__/live-socket-harness";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -15,6 +15,7 @@ import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/clie
 import { liveSocketFor } from "../../api/live-socket";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { CredentialPendingRow } from "../../api/types";
+import { LIST_NOT_CURRENT } from "../../components/ListNotCurrent";
 import { AgentRegistryViews } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -74,15 +75,16 @@ function expiredSecretRow(overrides: Partial<CredentialPendingRow> = {}): Creden
   });
 }
 
+/** The section over `credentials`, a list whose rows are current. */
 function renderSection(
-  credentials: CredentialRequests,
+  credentials: Omit<CredentialRequests, "current">,
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <AgentRegistryViews />
-        <CredentialRequestsSection credentials={credentials} />
+        <CredentialRequestsSection credentials={{ ...credentials, current: true }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -494,6 +496,54 @@ test("surfaces a failure to load the list instead of hiding the section", () => 
   expect(screen.getByText("Couldn't load credential requests.")).toBeDefined();
 });
 
+// INFRA-7334: a process of an older build refuses the credential requests' view, and its route
+// read lands in a read that fails until the view's next frame, which the next socket's snapshot
+// brings. The section draws the route's rows marked as not current (`ListNotCurrent`), never as
+// current and never hidden behind a failure, and the mark goes with that snapshot. A list its
+// view's frame answered draws no mark.
+test("a refused view's rows are drawn marked not current until the next socket's snapshot", async () => {
+  const views = serveListViews();
+  views.credentials.serve([pendingSecretRow()]);
+  const routed = pendingSecretRow({ identifiers: ["ROUTE_KEY"], record_id: "req-route" });
+  const getPending = spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [routed] });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = renderListedSection(client);
+  try {
+    await screen.findByText("ANTHROPIC_API_KEY");
+    expect(screen.queryByText(LIST_NOT_CURRENT), "the mark on a current list").toBeNull();
+
+    const socket = views.sockets.latest();
+    await act(async () => {
+      socket.receive(
+        errorFrame(socket.subscribed("credential_requests").sub, "INVALID_FRAME", "unknown view")
+      );
+    });
+    const section = await screen.findByRole("region", { name: "Credential requests" });
+    await within(section).findByText("ROUTE_KEY");
+    expect(within(section).getByText(LIST_NOT_CURRENT)).toHaveAttribute(
+      "data-list-current",
+      "false"
+    );
+    expect(screen.queryByText("Couldn't load credential requests.")).toBeNull();
+    expect(getPending).toHaveBeenCalledTimes(1);
+
+    socket.restart();
+    await waitFor(() =>
+      expect(
+        screen.queryByText(LIST_NOT_CURRENT),
+        "the mark after the next socket's snapshot"
+      ).toBeNull()
+    );
+    expect(screen.getByText("ANTHROPIC_API_KEY")).toBeDefined();
+    expect(screen.queryByText("ROUTE_KEY")).toBeNull();
+  } finally {
+    view.unmount();
+    liveSocketFor(client).close();
+    views.restore();
+    getPending.mockRestore();
+  }
+});
+
 // LEGION-587: a row whose session names a live agent links to it; one whose session names an id
 // the agents list doesn't carry reads as not running, with neither mistaken for the other. Every
 // line carries the full id: a request's id is an unsigned claim, and a short form is shared by
@@ -647,7 +697,7 @@ test("reads the states of its sessions once for the whole list, not once per pen
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <AgentRegistryViews />
-        <CredentialRequestsSection credentials={{ requests, status: "listed" }} />
+        <CredentialRequestsSection credentials={{ current: true, requests, status: "listed" }} />
       </QueryClientProvider>
     </MemoryRouter>
   );

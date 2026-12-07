@@ -7,11 +7,13 @@ import type { InboxRow } from "../../api/types";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 
 /** The Inbox as a list view: the `inbox` view, which Dispatch reads again for each
- *  write that can move one of its rows, projected into the Inbox's read (`inboxQuery`). Each
- *  answer of the read - a frame's landing, or the route's read once a process of an older build
- *  refused the view (`GET /api/v1/inbox`, read once for each run of refusals) - is one of the
- *  Inbox's reads for the threads its rows seed (`beginInboxFetch`): an ask event heard while one
- *  is out marks the threads that read may seed from a body older than the event. */
+ *  write that can move one of its rows, projected into the Inbox's read (`inboxQuery`). A process
+ *  that refuses the view has the route (`GET /api/v1/inbox`) read once for each run of refusals
+ *  in a row, whatever their codes, which the view's next frame ends, and the read fails from the
+ *  refusal until that frame, holding the route's rows, which the Inbox marks as not current.
+ *  Each answer of the read - a frame's landing, or that route read - is one of the Inbox's reads
+ *  for the threads its rows seed (`beginInboxFetch`): an ask event heard while one is out marks
+ *  the threads that read may seed from a body older than the event. */
 const inboxList: LiveList<"asks", InboxRow[]> = {
   view: { kind: "inbox" },
   list: "asks",

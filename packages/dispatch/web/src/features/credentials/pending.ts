@@ -11,8 +11,11 @@ import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/
  *  broker, and so is the read. A broker Dispatch could not read (`broker: "unavailable"`) fails
  *  the read as the route answers it (503 `AGENT_SECRETS_UNAVAILABLE`): a read that already listed
  *  the requests keeps them, as the view's body does, and a first read has none to show. A process
- *  of an older build refuses the view, and the read is then the route's
- *  (`GET /api/v1/credential-requests?approver=me`), read once for each run of refusals. */
+ *  that refuses the view - one of an older build, which does not serve it, or Dispatch, which
+ *  could not answer it - has the route (`GET /api/v1/credential-requests?approver=me`) read once
+ *  into the read, which fails from then until the view's next frame, the next socket's snapshot,
+ *  holding the route's rows: the Inbox lists them marked as not current
+ *  (`CredentialRequests.current`). */
 const credentialRequestsList: LiveList<"pending", CredentialPendingResponse | null> = {
   view: { kind: "credential_requests" },
   list: "pending",
@@ -70,10 +73,16 @@ export function untilRequestLeaves(client: QueryClient, recordId: string): Promi
 /** What the Inbox knows about the credential requests waiting on the viewer. `listed` carries the
  *  list, empty where the broker is not configured (a deployment without one has none); while the
  *  list is `loading`, `requests` is empty and the Inbox claims nothing about them. `failed` means
- *  no list has ever loaded: the view refused, or the route read after a refusal failed. A frame
- *  that comes after a list loaded replaces that list, and the broker's failure keeps its rows in
- *  the view's body, so a list once `listed` stays `listed`. */
+ *  no list has ever loaded: the first read failed with no row to hold - the broker's failure in
+ *  the view's first answer, or the route read after a refusal failing. A frame that comes after a
+ *  list loaded replaces that list, and a failure after it keeps the list's rows, so a list once
+ *  `listed` stays `listed`. */
 export interface CredentialRequests {
+  /** Whether the listed rows are current: false while the read is in error and holds rows of an
+   *  earlier answer - after a refusal of the view the rows it held and then the route's, until the
+   *  view's next frame; after the broker's failure the view's last - which the section draws marked
+   *  as not current (`ListNotCurrent`). A list `loading` or `failed` lists no row, and is true. */
+  current: boolean;
   requests: readonly CredentialPendingRow[];
   status: "failed" | "listed" | "loading";
 }
@@ -81,10 +90,11 @@ export interface CredentialRequests {
 /** The one reading of the credential-request list. The section that lists the requests, the
  *  Inbox's empty state and every `Needs you` count read it here, so none of them can count a
  *  request another does not show; and a list still `loading` or `failed` is counted by none of
- *  them, which draw no number until it is `listed`. */
+ *  them, which draw no number until it is `listed`. A `listed` list that is not current is shown,
+ *  marked so, and counted as it is shown. */
 export function useCredentialRequests(): CredentialRequests {
   const pending = useQuery(credentialPendingQuery());
-  if (pending.isPending) return { requests: [], status: "loading" };
-  if (pending.isLoadingError) return { requests: [], status: "failed" };
-  return { requests: pending.data?.pending ?? [], status: "listed" };
+  if (pending.isPending) return { current: true, requests: [], status: "loading" };
+  if (pending.isLoadingError) return { current: true, requests: [], status: "failed" };
+  return { current: !pending.isError, requests: pending.data?.pending ?? [], status: "listed" };
 }

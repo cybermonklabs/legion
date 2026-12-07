@@ -1,9 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { serveListViews } from "../../__tests__/live-socket-harness";
+import { errorFrame, serveListViews } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import type { CredentialPendingRow } from "../../api/types";
@@ -96,5 +96,42 @@ test("a first answer whose broker read failed is a failed list", async () => {
     view.unmount();
     liveSocketFor(queryClient).close();
     views.restore();
+  }
+});
+
+// INFRA-7334: a process of an older build refuses the view, and its route read lands in a read
+// that fails until the view's next frame, which the next socket's snapshot brings. The route's
+// rows are listed and counted, as the section draws them, and they are not current until then.
+test("a refused view lists the route's rows, not current until the next socket's snapshot", async () => {
+  const views = serveListViews();
+  views.credentials.serve([REQUEST]);
+  const routed: CredentialPendingRow = { ...REQUEST, record_id: "req-route" };
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
+    pending: [routed],
+  });
+  const { queryClient, view } = renderPending();
+  try {
+    await waitFor(() => expect(view.result.current.status).toBe("listed"));
+    expect(view.result.current.current, "a list its view's frame answered").toBe(true);
+
+    const socket = views.sockets.latest();
+    await act(async () => {
+      socket.receive(
+        errorFrame(socket.subscribed("credential_requests").sub, "INVALID_FRAME", "unknown view")
+      );
+    });
+    await waitFor(() => expect(view.result.current.requests[0]?.record_id).toBe("req-route"));
+    expect(view.result.current.status).toBe("listed");
+    expect(view.result.current.current, "the route's rows after the refusal").toBe(false);
+    expect(getCredentialPending).toHaveBeenCalledTimes(1);
+
+    socket.restart();
+    await waitFor(() => expect(view.result.current.current).toBe(true));
+    expect(view.result.current.requests.map((row) => row.record_id)).toEqual(["req-1"]);
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    views.restore();
+    getCredentialPending.mockRestore();
   }
 });
