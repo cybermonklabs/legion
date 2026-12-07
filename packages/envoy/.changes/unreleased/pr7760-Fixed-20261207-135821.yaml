@@ -15,4 +15,4 @@ body: |-
   where it wrote the text `null`. A version whose Markdown is `""` still reads as `""`.
 time: 2026-12-07T13:58:21Z
 custom:
-  Issue: attachment-version-readers
+  Issue: pr7760
