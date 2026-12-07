@@ -11,6 +11,7 @@ import { endOfTask } from "../src/progressive-build";
 import { EditorUndoManager, sharedUndoBatchPlugin, sharedUndoKeyDown } from "../src/shared-undo";
 import { runTableAction } from "../src/table-commands";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
+import { checkListKeyCarets, LIST_KEYS, LIST_KINDS } from "./list-key-carets";
 import { keyEvent, typeText, withMarksEditor } from "./marks-editor";
 import { withDomGlobals } from "./paste";
 import { BLOCKS, everyBlockText, paragraph, paragraphs } from "./progressive-build-fixture";
@@ -570,6 +571,53 @@ test("U16: Undo puts the caret where the step it takes back saved it, past a ste
       expectText(room, "Alpha", "Bravo", "Charlie");
       expect(alice.state.selection.$anchor.parent.textContent).toBe("Alpha");
       expect(alice.state.selection.$anchor.parentOffset).toBe(1);
+    },
+    SHARED
+  );
+});
+
+for (const kind of LIST_KINDS) {
+  for (const row of LIST_KEYS) {
+    test(`U17: shared Undo and Redo of ${row.name} in a ${kind} list put the caret where the key found and left it`, async () => {
+      await withTwoEditors(
+        row.lists[kind],
+        ({ alice, bob, sync }) => {
+          checkListKeyCarets(
+            alice,
+            (chord) => {
+              expect(press(alice, chord).defaultPrevented).toBe(true);
+              sync();
+            },
+            row
+          );
+          expect(bob.state.doc.toJSON()).toEqual(alice.state.doc.toJSON());
+        },
+        SHARED
+      );
+    });
+  }
+}
+
+test("U18: Redo of typing leaves the caret after the redone text", async () => {
+  await withTwoEditors(
+    "Alpha Bravo",
+    ({ alice, sync }) => {
+      const caret = () => [
+        alice.state.selection.$anchor.parent.textContent,
+        alice.state.selection.$anchor.parentOffset,
+      ];
+      // Alice types XY before "vo", at offset 9, in one step.
+      const at = endOfParagraph(alice.state.doc, 0) - "vo".length;
+      alice.dispatch(alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at)));
+      alice.dispatch(alice.state.tr.insertText("XY"));
+      expect(caret()).toEqual(["Alpha BraXYvo", 11]);
+      expect(press(alice, "Mod-z").defaultPrevented).toBe(true);
+      sync();
+      expect(caret()).toEqual(["Alpha Bravo", 9]);
+      // Setting the caret its step saved, as a list key's Redo does, would put it at offset 13.
+      expect(press(alice, "Mod-Shift-z").defaultPrevented).toBe(true);
+      sync();
+      expect(caret()).toEqual(["Alpha BraXYvo", 11]);
     },
     SHARED
   );
