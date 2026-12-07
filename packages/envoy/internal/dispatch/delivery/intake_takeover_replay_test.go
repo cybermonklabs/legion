@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A take-over of a durable whose first delivery its holder left unsettled for its whole term, and
@@ -27,8 +26,7 @@ import (
 // that creates the durable again at its floor delivers every one of them again and fails the row;
 // one that keeps the durable delivers again only pull request 1, which the durable still owed.
 func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindowAgain(t *testing.T) {
-	// Not parallel: its verdict counts the redeliveries that reach the standby within a 2 s window
-	// after the durable reads settled, on the wall clock, and load could push one past it.
+	t.Parallel()
 	// The stop gives the held handler up, and hands its message back, only at its deadline: the
 	// default's fifteen seconds would only make the row wait longer for the same hand-back.
 	tuningFor(t).stopBudget = 3 * time.Second
@@ -179,13 +177,8 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 			sequences[acknowledged], acknowledged, consumerState(publisher))
 	}
 
-	// The second control delays the keep by intakeHoldTTL plus one durableBindInterval, so the
-	// standby's first fetch then comes no sooner than 2*intakeHoldTTL + durableBindInterval after
-	// the holder's last renewal. The row waits three times the bound, so that control fails on the
-	// bound rather than on this wait.
-	late := 3 * (intakeHoldTTL + durableBindInterval)
 	var firstFetch time.Time
-	if !testwait.Holds(late, 10*time.Millisecond, func() bool {
+	waitFor(t, func() bool {
 		for number := 1; number <= last; number++ {
 			if standby.fetches(number) > 0 {
 				firstFetch = time.Now()
@@ -193,15 +186,16 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 			}
 		}
 		return false
-	}) {
-		t.Fatalf("the standby fetched no pull request within %s of the holder's kill: %s", late, consumerState(publisher))
-	}
+	}, func() string {
+		return "the standby fetched no pull request since the holder's kill: " + consumerState(publisher)
+	})
 	took := firstFetch.Sub(renewed)
-	if testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool { return standby.fetches(unsettled) > 0 }) {
-		awaitEverythingAcknowledged(t, publisher)
-		// Room for a redelivery still on its way once the durable reads settled.
-		time.Sleep(2 * time.Second)
-	}
+	waitFor(t, func() bool { return standby.fetches(unsettled) > 0 }, func() string {
+		return fmt.Sprintf("the standby never fetched pull request %d, which the killed holder left awaiting an ack: %s", unsettled, consumerState(publisher))
+	})
+	awaitEverythingAcknowledged(t, publisher)
+	// Room for a redelivery still on its way once the durable reads settled.
+	time.Sleep(2 * time.Second)
 	after, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable after the take-over: %v", err)

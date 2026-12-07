@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A take-over of a durable whose holder was cut off, rather than stopped or killed, delivers to the
@@ -109,7 +108,7 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 	t.Logf("the holder is cut off: the durable's ack floor is %d, pull request %d's: %s", floor, acknowledged, consumerState(publisher))
 
 	var firstFetch time.Time
-	if !testwait.Holds(40*time.Second, 10*time.Millisecond, func() bool {
+	waitFor(t, func() bool {
 		for number := 1; number <= last; number++ {
 			if standby.fetches(number) > 0 {
 				firstFetch = time.Now()
@@ -117,9 +116,9 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 			}
 		}
 		return false
-	}) {
-		t.Fatalf("the standby fetched no pull request within 40s of the cut: the durable's ack floor was %d; %s", floor, consumerState(publisher))
-	}
+	}, func() string {
+		return fmt.Sprintf("the standby fetched no pull request since the cut: the durable's ack floor was %d; %s", floor, consumerState(publisher))
+	})
 	took := firstFetch.Sub(renewed)
 
 	var above []int
@@ -137,11 +136,12 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 		}
 		return missing
 	}
-	if testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool { return len(neverFetched()) == 0 }) {
-		awaitEverythingAcknowledged(t, publisher)
-		// Room for a redelivery still on its way once the durable reads settled.
-		time.Sleep(2 * time.Second)
-	}
+	waitFor(t, func() bool { return len(neverFetched()) == 0 }, func() string {
+		return fmt.Sprintf("the standby never fetched pull requests %v, above the durable's ack floor %d; %s", neverFetched(), floor, consumerState(publisher))
+	})
+	awaitEverythingAcknowledged(t, publisher)
+	// Room for a redelivery still on its way once the durable reads settled.
+	time.Sleep(2 * time.Second)
 
 	var repeatsAbove, repeatsAtOrBelow []int
 	for number := 1; number <= last; number++ {

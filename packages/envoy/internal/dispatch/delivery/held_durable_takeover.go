@@ -334,7 +334,9 @@ var errHoldNotHeld = errors.New("the intake no longer holds its hold")
 // deadline has passed. A failed try the grant does not refuse is logged at WARN as doing what names
 // (takeOverStepRetried), and the failure retryHeld gives up on at ERROR by failedStep, so a caller
 // writes no step's text a second time and keeps only what it does next. A test's hook on the
-// tuning (retrying), when one is set, runs after that WARN line with the wait before the next try.
+// tuning (retrying), when one is set, runs after that WARN line with the wait before the next try,
+// for a try that waits: a try lost with its connection, tried again at once, runs no hook, since a
+// hook's report with no wait reads as a try that has ended (holdTries, intake_hold_test.go).
 // It returns nil once step succeeds, and otherwise the last try's error, or errHoldNotHeld.
 // attributes are the caller's own on that ERROR line.
 func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(context.Context) error, attributes ...any) error {
@@ -361,7 +363,7 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 			retryIn = 0
 		}
 		d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_in", retryIn, "error", err)
-		if hook := d.tuning.retrying.Load(); hook != nil {
+		if hook := d.tuning.retrying.Load(); hook != nil && retryIn > 0 {
 			(*hook)(d, retryIn)
 		}
 		if d.holdClock.Sleep(finish, retryIn) != nil {

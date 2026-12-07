@@ -390,8 +390,9 @@ func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, bloc
 
 // holdTries is the hold clock of one process's intake (heldDurable.holdClock), a clocktest fake
 // only the row moves, and the outcome of each of that intake's tries for the hold and the durable
-// under it, in order. The intake's run loop tries once as it starts and then at each
-// durableBindInterval tick of that clock (heldDurable.run), and its tuning's attempted hook, which
+// under it, in order. The intake's run loop tries once as it starts, then at each
+// durableBindInterval tick of that clock, and when its lapse timer, armed on that clock to the lapse
+// of a hold a try found held live, fires (heldDurable.run); its tuning's attempted hook, which
 // on sets, adds each try once it has ended and the loop has armed its next tick, with whether the
 // intake delivers from the durable then (intakeDelivers). So a row that moves the fake as a try is
 // added (next) moves it past an armed tick: a move that landed between the loop's read of the clock
