@@ -939,10 +939,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// the roots' catch-up does: they exist from before the listing, so a state event Dispatch
 		// publishes while this reads is theirs to deliver after it, and an event both apply changes
 		// nothing the second time.
-		if err == nil {
-			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
-				readinessAttempt(workflow.catchUpCheckStates, catchUpAttemptBound, dispatch.Unreachable))
-		}
 		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
 		// own (repairCutoverMergers, dispatch://INFRA-3274/spec R2): after the listing's reconcile,
 		// which is the boot's first admission pass, and after the roots' catch-up, and before attach
