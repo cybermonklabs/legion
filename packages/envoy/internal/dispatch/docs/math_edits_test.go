@@ -481,7 +481,7 @@ func requireAnchor(t *testing.T, tree *pmdoc.Node, markType, id, quote string) {
 // goes on the first paragraph's formula, as it goes on that paragraph's text.
 func TestApplyOperationReplaceWithAFormulaInsideACommentKeepsTheComment(t *testing.T) {
 	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
-	comment := pmdoc.Mark{Type: "proofComment", Attrs: pmdoc.Attrs{"by": "user:alice", "id": "c1"}}
+	comment := pmdoc.Mark{Type: "proofComment", Attrs: testRecordMarkAttrs("c1", "user:alice")}
 	for _, build := range mathBuilds {
 		for _, row := range []struct{ name, with, quote string }{
 			{"a formula", "$y$", "y it"},
@@ -554,7 +554,7 @@ func TestAcceptSuggestionOverAnInlineFormula(t *testing.T) {
 	// Not parallel: the fixture temporarily enables staged creation in pmdoc's process-wide policy.
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	session := model.Actor{Kind: "session", ID: "s1"}
-	suggestion := pmdoc.Mark{Type: string(MarkSuggestion), Attrs: pmdoc.Attrs{"by": "session:s1", "id": "s1", "kind": "replace"}}
+	suggestion := pmdoc.Mark{Type: string(MarkSuggestion), Attrs: pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: pmdoc.Some("s1"), By: pmdoc.Some("session:s1"), Kind: pmdoc.Some("replace")}}}
 	for _, build := range mathBuilds {
 		t.Run(build.name+"/made by quote", func(t *testing.T) {
 			service, artifactID := seedHoldingMath(t, "Before $a \\, b + x_1$ after.\n")

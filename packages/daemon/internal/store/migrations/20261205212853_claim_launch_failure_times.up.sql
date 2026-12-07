@@ -70,9 +70,13 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the ways back of the migrations it
--- goes past newest first, so this one runs first of them. It touches only these seven columns, the
--- key `readmission` of each queued supervise row, the keys paced_due, paced_passed_by,
+-- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the newer releases' ways back first,
+-- whatever their stamps: 20261203182606_release_suspends_claims, then
+-- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent, where
+-- the rollback runs them, since their release reached main later, and then
+-- 20261207001429_production_check_of_each_merge; this one runs next, before
+-- 20261205174728_release_cyber_policy_holds and the older ways back. It touches only these seven
+-- columns, the key `readmission` of each queued supervise row, the keys paced_due, paced_passed_by,
 -- paced_left_ahead and paced_late of each queued notice and this migration's schema_version row,
 -- which no other way back reads or writes (each that strips a key of a queued row strips its own),
 -- so it changes nothing any other way back depends on. The first update takes `readmission` off

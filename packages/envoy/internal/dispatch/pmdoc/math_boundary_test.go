@@ -29,9 +29,9 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	}
 	para := func(children ...*Node) *Node { return &Node{Type: "paragraph", Children: children} }
 	doc := func(blocks ...*Node) *Node { return &Node{Type: "doc", Children: blocks} }
-	strong := Mark{Type: "strong", Attrs: Attrs{"marker": "*"}}
-	emphasis := Mark{Type: "emphasis", Attrs: Attrs{"marker": "*"}}
-	link := Mark{Type: "link", Attrs: Attrs{"href": "u", "title": nil}}
+	strong := Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	emphasis := Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("u"), Title: Null[string]()}}}
 	code := Mark{Type: "inlineCode"}
 	rows := []mathBoundaryRow{}
 	keep := func(name string, tree *Node, written string) {
@@ -50,7 +50,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	keep("escaped text command", doc(para(formula(`\\text{a`), text("}"))), "$\\\\text{a$}\n")
 	keep("complete held group", doc(para(formula(`\text{a $b$}`), text("}"))), "$\\text{a $b$}$}\n")
 	keep("complete held group with verb", doc(para(formula(`\text{\verb|$|}`), text("}"))), "$\\text{\\verb|$|}$}\n")
-	hardbreak := &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}
+	hardbreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 	keep("real line ending", doc(para(formula(`\text{a`), hardbreak, text("}"))), "$\\text{a$\\\n}\n")
 	// The two rows below hold a hard break before inline HTML, which the browser's spelling of each
 	// reads back as the text `\ `: its writer writes the break's line ending right before the HTML
@@ -58,7 +58,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	// line. Go writes no spelling of the comment's row. A change that makes both writers keep a
 	// hard break before inline HTML updates these two rows.
 	afterBreak := func(value string) (tree, browserCanonical *Node) {
-		html := &Node{Type: "html", Attrs: Attrs{"value": value}}
+		html := &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
 		return doc(para(formula(`\text{a`), hardbreak, html)), doc(para(formula(`\text {a`), text(`\ `), html))
 	}
 	rawHTML, rawHTMLRead := afterBreak(`<i data-x="}">`)
@@ -68,9 +68,12 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	rows = append(rows, mathBoundaryRow{name: "hard break before an HTML comment", tree: comment, canonical: commentRead,
 		// No Go spelling: Go writes the comment at a line's start, where it opens an HTML block.
 		written: "", browserWritten: "$\\text {a$\\ <!-- } -->\n"})
-	keep("image alt brace", doc(para(formula(`\text{a`), text(" "), &Node{Type: "image", Attrs: Attrs{"src": "u", "alt": "}", "title": nil}})), "$\\text{a$ ![\\}](u)\n")
-	keep("image alt punctuation", doc(para(formula(`\text{a`), text(" "), &Node{Type: "image", Attrs: Attrs{"src": "u", "alt": "*}*", "title": nil}})), "$\\text{a$ ![\\*\\}\\*](u)\n")
-	escapedAlt := doc(para(formula(`\text{a`), text(" "), &Node{Type: "image", Attrs: Attrs{"src": "u", "alt": `\}`, "title": nil}}))
+	image := func(src, alt string) *Node {
+		return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some(src), Alt: Some(alt), Title: Null[string]()}}}
+	}
+	keep("image alt brace", doc(para(formula(`\text{a`), text(" "), image("u", "}"))), "$\\text{a$ ![\\}](u)\n")
+	keep("image alt punctuation", doc(para(formula(`\text{a`), text(" "), image("u", "*}*"))), "$\\text{a$ ![\\*\\}\\*](u)\n")
+	escapedAlt := doc(para(formula(`\text{a`), text(" "), image("u", `\}`)))
 	rows = append(rows, mathBoundaryRow{name: "escaped image alt", tree: escapedAlt, canonical: escapedAlt, written: "$\\text{a$ ![\\\\\\}](u)\n",
 		// Both backslash runs hide this brace from heldTextGroups, and both readers keep the same
 		// backslash and brace in alt.
@@ -85,9 +88,9 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	}{
 		{"later formula", formula("}"), "$}$"},
 		{"later code span", text("}", code), "`}`"},
-		{"later raw HTML", &Node{Type: "html", Attrs: Attrs{"value": `<i data-x="}">`}}, `<i data-x="}">`},
-		{"later link destination", text("link", Mark{Type: "link", Attrs: Attrs{"href": "u}", "title": nil}}), "[link](u})"},
-		{"later image destination", &Node{Type: "image", Attrs: Attrs{"src": "u}", "alt": "a", "title": nil}}, "![a](u})"},
+		{"later raw HTML", &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(`<i data-x="}">`)}}}, `<i data-x="}">`},
+		{"later link destination", text("link", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("u}"), Title: Null[string]()}}}), "[link](u})"},
+		{"later image destination", image("u}", "a"), "![a](u})"},
 	} {
 		rows = append(rows, mathBoundaryRow{name: row.name,
 			tree:      doc(para(formula(`\text{a`), text(" "), row.later)),
@@ -98,7 +101,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 		tree:      doc(para(formula(`\text{a\text{b`), text("}"), formula("}"))),
 		canonical: doc(para(formula(`\text {a\text {b`), text("}"), formula("}"))),
 		written:   "$\\text {a\\text {b$}$}$\n"})
-	www := text("www.a.b/}", Mark{Type: "link", Attrs: Attrs{"href": "http://www.a.b/}", "title": nil}})
+	www := text("www.a.b/}", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("http://www.a.b/}"), Title: Null[string]()}}})
 	rows = append(rows, mathBoundaryRow{name: "two incomplete formulas before a www link",
 		tree:      doc(para(formula(`\text{a`), text(" "), formula(`\text{b`), text(" "), www)),
 		canonical: doc(para(formula(`\text {a`), text(" "), formula(`\text {b`), text(" "), www)),
@@ -113,7 +116,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 			t.Fatal(err)
 		}
 		Walk(tree, func(node *Node) bool {
-			delete(node.Attrs, "blockId")
+			node.Attrs = node.Attrs.withoutID()
 			if node.Type == "math_inline" && MathSource(node) == "X" {
 				node.Children = mathText(`\text{a`)
 			}
@@ -124,7 +127,7 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 			t.Fatal(err)
 		}
 		Walk(canonical, func(node *Node) bool {
-			delete(node.Attrs, "blockId")
+			node.Attrs = node.Attrs.withoutID()
 			return true
 		})
 		rows = append(rows, mathBoundaryRow{name: row.name, tree: tree, canonical: canonical, written: row.written})
@@ -194,7 +197,7 @@ func TestMathSoftBreakKeepsTheFormulaBoundaryOnItsLine(t *testing.T) {
 		}
 		delete(spellings, row.name)
 		tree := cloneNode(row.tree)
-		tree.Children[0].Children = append(tree.Children[0].Children[:1], append([]*Node{{Type: "hardbreak", Attrs: Attrs{"isInline": true}}}, tree.Children[0].Children[1:]...)...)
+		tree.Children[0].Children = append(tree.Children[0].Children[:1], append([]*Node{{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}}}, tree.Children[0].Children[1:]...)...)
 		written, err := Render(tree)
 		if err != nil || written != want {
 			t.Fatalf("%s soft break = %q, %v; want %q", row.name, written, err, want)
@@ -260,7 +263,7 @@ func TestMathContextualSourceKeepsTypingAndMarkPositions(t *testing.T) {
 					}
 					id := fmt.Sprintf("boundary-%d-%s", transition, quote)
 					doc.Transact(func(txn *crdt.Transaction) {
-						err = MarkRange(txn, fragment, r, Mark{Type: "proofComment", Attrs: Attrs{"by": "user:bob", "id": id}})
+						err = MarkRange(txn, fragment, r, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:bob")}}})
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -295,7 +298,7 @@ func TestMathWWWSpellingChangesOnlyAtAHeldGroupBoundary(t *testing.T) {
 		tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
 			{Type: "math_inline", Children: mathText(row.source)},
 			{Type: "text", Text: " "},
-			{Type: "text", Text: row.url, Marks: []Mark{{Type: "link", Attrs: Attrs{"href": row.href, "title": nil}}}},
+			{Type: "text", Text: row.url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(row.href), Title: Null[string]()}}}}},
 		}}}}
 		if written, err := Render(tree); err != nil || written != row.written {
 			t.Fatalf("%q beside %q = %q, %v; want %q", row.source, row.url, written, err, row.written)

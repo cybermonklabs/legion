@@ -9,6 +9,8 @@
 -- These primary-key updates and literal inserts follow the bounded-write rule.
 -- It follows 20261201193844_graph_supertags_version_15 and writes on each node it
 -- changes the whole attributes that migration left on it, but the values it moves.
+-- On ask it follows 20261203111020_graph_supertags_ask_waits_on_person too, and keeps
+-- the waits_on_person that migration added.
 -- Apply legion-envoy-v35.108.0 first: it is the first release containing
 -- 20261202010918_pull_request_link_reads, whose CREATE SEQUENCE takes bounded-write
 -- admission from every later migration while it is pending in the same census.
@@ -23,7 +25,7 @@
 -- (TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTriggers).
 -- Roll back the image alone; leave the store and its recorded migration intact.
 update graph_nodes set attributes = '{"block_type":true,"content":"block+","render":"host","version":16,"position":0}'::jsonb where kind = 'supertag' and id = 'callout';
-update graph_nodes set attributes = '{"block_type":true,"content":"paragraph+ bullet_list?","render":"host","version":16,"position":1}'::jsonb where kind = 'supertag' and id = 'ask';
+update graph_nodes set attributes = '{"block_type":true,"content":"paragraph+ bullet_list?","render":"host","version":16,"position":1,"waits_on_person":true}'::jsonb where kind = 'supertag' and id = 'ask';
 update graph_nodes set attributes = '{"block_type":true,"content":"paragraph+","render":"host","version":16,"position":2,"since":3,"creatable_since":3}'::jsonb where kind = 'supertag' and id = 'requirement';
 update graph_nodes set attributes = '{"block_type":true,"content":"paragraph+","render":"host","version":16,"position":3,"since":3,"creatable_since":3}'::jsonb where kind = 'supertag' and id = 'plan_task';
 update graph_nodes set attributes = '{"block_type":true,"content":"paragraph+","render":"host","version":16,"position":4,"since":3,"creatable_since":3}'::jsonb where kind = 'supertag' and id = 'check';

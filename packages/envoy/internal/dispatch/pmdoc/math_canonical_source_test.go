@@ -425,7 +425,7 @@ func mathDollarRows() []mathDollarRow {
 	formula := func(source string, marks ...Mark) *Node {
 		return &Node{Type: "math_inline", Marks: marks, Children: mathText(source)}
 	}
-	link := Mark{Type: "link", Attrs: Attrs{"href": "u", "title": nil}}
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("u"), Title: Null[string]()}}}
 	return []mathDollarRow{
 		{"a\\$$y$\n", []*Node{text("a$"), formula("y")}, "a\\$$y$\n"},
 		{"&#36;$x$\n", []*Node{text("$"), formula("x")}, "\\$$x$\n"},
@@ -815,7 +815,7 @@ func roomSource(doc *crdt.Doc, formula *crdt.YXmlElement) string {
 func TestMathRoomKeepsATypedSourceAWriteOfItsCanonicalFormLeaves(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()
-	strong := Mark{Type: "strong", Attrs: Attrs{"marker": "*"}}
+	strong := Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
 	for _, row := range []struct{ typed, canonical string }{
 		{"a ", "a"},
 		{" a", "a"},
@@ -921,7 +921,7 @@ func TestMathMarkAfterAFormulaTheRoomHoldsAsTypedLandsOnItsWords(t *testing.T) {
 				}
 				id := fmt.Sprintf("c%d", index)
 				doc.Transact(func(txn *crdt.Transaction) {
-					err = MarkRange(txn, fragment, r, Mark{Type: "proofComment", Attrs: Attrs{"by": "user:bob", "id": id}})
+					err = MarkRange(txn, fragment, r, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:bob")}}})
 				})
 				if err != nil {
 					t.Fatalf("mark %q: %v", quote, err)
@@ -1046,7 +1046,7 @@ func TestMathCellRoomKeepsATypedSourceAndMarksLandAfterIt(t *testing.T) {
 		}
 		id := fmt.Sprintf("c%d", index)
 		doc.Transact(func(txn *crdt.Transaction) {
-			err = MarkRange(txn, fragment, r, Mark{Type: "proofComment", Attrs: Attrs{"by": "user:bob", "id": id}})
+			err = MarkRange(txn, fragment, r, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:bob")}}})
 		})
 		if err != nil {
 			t.Fatalf("mark %q: %v", quote, err)

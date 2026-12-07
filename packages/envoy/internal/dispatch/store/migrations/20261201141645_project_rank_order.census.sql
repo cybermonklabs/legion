@@ -1,3 +1,3 @@
--- 20261201141645 adds a nullable column with no default. Every existing project takes null,
--- which the new check accepts, so the migration refuses no row.
+-- One new table, project_rank_orders, which holds no row at this schema, and no lock on
+-- projects: nothing is refused or rewritten.
 select 0;

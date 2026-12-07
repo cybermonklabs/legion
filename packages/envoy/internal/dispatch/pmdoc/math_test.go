@@ -316,7 +316,7 @@ func TestMathHeldInlineSpellingReadBackKeepsGrammar(t *testing.T) {
 	}{
 		{"literal tilde text", []*Node{{Type: "text", Text: "~a~ "}}},
 		{"strong beside prose", []*Node{
-			{Type: "text", Text: "Which here?", Marks: []Mark{{Type: "strong", Attrs: Attrs{"marker": "*"}}}},
+			{Type: "text", Text: "Which here?", Marks: []Mark{{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}}},
 			{Type: "text", Text: "Careful. "},
 		}},
 	} {
@@ -546,7 +546,7 @@ func TestMathMarksSurviveBothCRDTWriters(t *testing.T) {
 					if node.Type == "math_inline" {
 						node.Marks = nil
 						if step == 1 {
-							node.Marks = []Mark{{Type: "link", Attrs: Attrs{"href": "https://example.com/changed", "title": nil}}}
+							node.Marks = []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/changed"), Title: Null[string]()}}}}
 						}
 					}
 					return true
@@ -608,8 +608,8 @@ func TestMathMarksKeepRequiredLinkSpellingAndRejectCode(t *testing.T) {
 // else does: a document holding no math, with no test setting, keeps the bytes a build that reads
 // no math writes, where a `$` right before such a text gives the digit no reference of its own.
 func TestMathDigitRightAfterAFormulaIsWrittenAsAReference(t *testing.T) {
-	strong := []Mark{{Type: "strong", Attrs: Attrs{"marker": "*"}}}
-	address := []Mark{{Type: "link", Attrs: Attrs{"href": "https://example.com/a$", "title": nil}}}
+	strong := []Mark{{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}}
+	address := []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/a$"), Title: Null[string]()}}}}
 	text := func(value string, marks []Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	formula := func(marks []Mark) *Node { return &Node{Type: "math_inline", Marks: marks, Children: mathText("x")} }
 	paragraph := func(children ...*Node) *Node {
@@ -705,8 +705,8 @@ func TestSpliceWritesAnInlineFormulaIntoTheTextblockItLandsIn(t *testing.T) {
 // formula alone quotes its source; a range beside the formula inside the anchor is covered by it;
 // and a table row whose only marked run is a formula names that formula's anchor.
 func TestFindMarkReadsAnInlineFormulaAsOneRun(t *testing.T) {
-	suggestion := Mark{Type: "proofSuggestion", Attrs: Attrs{"by": "user:alice", "id": "s1", "kind": "replace"}}
-	comment := Mark{Type: "proofComment", Attrs: Attrs{"by": "user:bob", "id": "c1"}}
+	suggestion := Mark{Type: "proofSuggestion", Attrs: MarkAttrs{Core: SuggestionMarkAttrs{ID: Some("s1"), Kind: Some("replace"), By: Some("user:alice")}}}
+	comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	formula := func(source string, marks ...Mark) *Node {
 		return &Node{Type: "math_inline", Marks: marks, Children: mathText(source)}
@@ -714,7 +714,7 @@ func TestFindMarkReadsAnInlineFormulaAsOneRun(t *testing.T) {
 	ids := func(marks []Mark) []string {
 		var named []string
 		for _, mark := range marks {
-			named = append(named, mark.Attrs["id"].(string))
+			named = append(named, mark.Attrs.ID().Value())
 		}
 		slices.Sort(named)
 		return named
@@ -768,7 +768,7 @@ func TestFindMarkReadsAnInlineFormulaAsOneRun(t *testing.T) {
 			}
 			cell := table.Children[0].Children[1].Children[0].Children[0]
 			cell.Children[0].Marks = []Mark{comment}
-			id, _ := table.Children[0].Attrs[BlockIDAttr].(string)
+			id := table.Children[0].ID()
 			if marks, err := TableRowMarks(table, id, 1); err != nil || !slices.Equal(marks, []MarkRef{{Type: "proofComment", ID: "c1"}}) {
 				t.Errorf("the row holding the commented formula names %+v, %v; want the comment", marks, err)
 			}
@@ -804,7 +804,7 @@ func TestMarkRangeOnAnInlineFormula(t *testing.T) {
 					t.Fatalf("find %q: %v", quote, err)
 				}
 				state.Transact(func(txn *crdt.Transaction) {
-					err = MarkRange(txn, frag, r, Mark{Type: "proofComment", Attrs: Attrs{"by": "user:bob", "id": id}})
+					err = MarkRange(txn, frag, r, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(id), By: Some("user:bob")}}})
 				})
 				return err
 			}

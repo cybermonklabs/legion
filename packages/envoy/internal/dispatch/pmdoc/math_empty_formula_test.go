@@ -31,14 +31,14 @@ func TestMathCreatingWriteTakesAnEmptyDisplayFormulaInAListItem(t *testing.T) {
 func TestMathErasedFormulaReadsBackFromItsStoredText(t *testing.T) {
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	item := func(children ...*Node) *Node {
-		return &Node{Type: "list_item", Attrs: Attrs{"checked": nil, "label": "•", "listType": "bullet", "spread": false}, Children: children}
+		return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: children}
 	}
 	for name, tree := range map[string]*Node{
 		"inline formula": {Type: "doc", Children: []*Node{
 			{Type: "paragraph", Children: []*Node{text("Before r"), {Type: "math_inline"}, text(" after.")}},
 		}},
 		"display formula in a tight list item": {Type: "doc", Children: []*Node{
-			{Type: "bullet_list", Attrs: Attrs{"spread": false}, Children: []*Node{
+			{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
 				item(&Node{Type: "paragraph", Children: []*Node{text("Item")}}, &Node{Type: "math_block"}),
 			}},
 		}},

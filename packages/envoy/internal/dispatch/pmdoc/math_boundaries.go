@@ -176,30 +176,29 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 		case "math_inline":
 			s.formula(index, node)
 		case "html":
-			value, _ := node.Attrs["value"].(string)
+			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
 			s.verbatim(value)
 		case "image":
 			if s.reading {
-				src, _ := node.Attrs["src"].(string)
-				alt, _ := node.Attrs["alt"].(string)
-				title, _ := node.Attrs["title"].(string)
+				image := attrsOf[ImageAttrs](node.Attrs.Core)
+				src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
 				context := inlineContext{math: true, boundaries: block}
 				s.text(node, imageAlt(alt, context), false)
 				s.verbatim("](" + escapeImageSource(src, block.cell) + titleSuffix(title, block.cell) + ")")
 			}
 		case "footnote_reference":
 			if s.reading {
-				label, _ := node.Attrs["label"].(string)
+				label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
 				s.verbatim(escapeFootnoteLabel(label))
 			}
 		case "hardbreak":
-			if block.lineBreaks && node.Attrs["isInline"] != true {
+			if block.lineBreaks && !attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value() {
 				s.endLine()
 			}
 		}
 		if link, ok := writtenDestination(node, block.cell, explicitWWW[node]); ok && s.reading && (index+1 == len(nodes) || !containsSameMark(nodes[index+1].Marks, link)) {
-			href, _ := link.Attrs["href"].(string)
-			title, _ := link.Attrs["title"].(string)
+			linked := attrsOf[LinkAttrs](link.Attrs.Core)
+			href, title := linked.Href.Value(), linked.Title.Value()
 			s.verbatim(escapeLinkDestination(href, block.cell) + titleSuffix(title, block.cell))
 		}
 	}

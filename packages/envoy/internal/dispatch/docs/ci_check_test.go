@@ -191,7 +191,7 @@ func TestACICheckRepairLandsOnlyOnTheCheckItJudged(t *testing.T) {
 			if changed := reconciled.repairLive(live); changed != test.changed {
 				t.Fatalf("repairLive changed the document: %v, want %v", changed, test.changed)
 			}
-			if _, carries := live.Children[0].Attrs["ci_check"]; carries == test.changed {
+			if _, carries := live.Children[0].Attrs.Block["ci_check"]; carries == test.changed {
 				t.Fatalf("the live block carries ci_check: %v, want %v", carries, !test.changed)
 			}
 		})

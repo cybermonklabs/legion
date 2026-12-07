@@ -198,10 +198,10 @@ func typedDirectiveRefusal(directive *typedDirective) error {
 	if err := undeclaredAttributes(directive.Name, directive.Attrs, typ.Attributes); err != nil {
 		return err
 	}
-	values := defaultAttributes(typ)
+	values := Attrs{Block: defaultAttributes(typ)}
 	for name, raw := range directive.Attrs {
 		if name == BlockIDAttr {
-			values[name] = raw
+			values.BlockID = Some(raw.(string))
 			continue
 		}
 		definition := typ.Attributes.Get(name)
@@ -212,7 +212,7 @@ func typedDirectiveRefusal(directive *typedDirective) error {
 		if err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, directive.Name, name, err)
 		}
-		values[name] = value
+		values.Block[name] = value
 	}
 	directive.values = values
 	return nil
