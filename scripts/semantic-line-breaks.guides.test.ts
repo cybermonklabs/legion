@@ -131,7 +131,6 @@ function codeLines(tree: MarkdownNode): Set<number> {
   return lines;
 }
 
-/** A Markdown document: its text, its lines and its tree. */
 interface MarkdownDoc {
   text: string;
   lines: string[];
@@ -216,7 +215,8 @@ function sectionsOf({ text, lines, tree }: MarkdownDoc): GuideSection[] {
       children[0]?.position?.start.offset ?? 0,
       children.at(-1)?.position?.end.offset ?? 0
     );
-    // The section's lines are lines[position.end.line] up to, not including, lines[end].
+    // The tree counts lines from 1 and `lines` from 0, so lines[position.end.line] is the line
+    // after the heading.
     let end = (headings[i + 1]?.position?.start.line ?? lines.length + 1) - 1;
     while (end > position.end.line && /^\s*$|^<a id="[^"]*"><\/a>$/.test(lines[end - 1] ?? "")) {
       end--;

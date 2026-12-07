@@ -280,4 +280,3 @@ shellcheck --norc --severity=error --format=gcc -- scripts/e2e/dispatch-live-sto
 
 If ShellCheck is absent, use the pinned ShellCheck 0.11.0 executable supplied by the proof environment.
 Do not substitute a whole-library test suite for these real browser checks.
-
