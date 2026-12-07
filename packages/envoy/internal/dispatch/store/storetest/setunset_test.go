@@ -237,8 +237,10 @@ func helpersScenario(t *testing.T) {
 			return err
 		})
 		name = database.Pool.Config().ConnConfig.Database
+		// An empty probe reads as sum 0, a value both copies print, rather than a NULL the scan
+		// refuses, which would end the copy before the comparison.
 		var rows, sum int
-		if err := database.Pool.QueryRow(ctx, "select count(*), sum(n) from probe").Scan(&rows, &sum); err != nil {
+		if err := database.Pool.QueryRow(ctx, "select count(*), coalesce(sum(n), 0) from probe").Scan(&rows, &sum); err != nil {
 			t.Fatalf("read the probe: %v", err)
 		}
 		setunset.Value(t, "OpenFrom: %s, %d probe rows of sum %d", setunset.Normalize(name), rows, sum)

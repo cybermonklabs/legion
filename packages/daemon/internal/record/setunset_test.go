@@ -17,9 +17,11 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 		Run: func(t *testing.T) {
 			st := releaseBeforeTheTaskCopies(t)
 			ctx := context.Background()
+			// An empty schema_version reads as no versions, a value both copies print, rather than a
+			// NULL the scan refuses, which would end the copy before the comparison.
 			var versions, plans, tasks, branches string
 			err := st.Pool().QueryRow(ctx, `select
-				(select string_agg(version::text, ',' order by version) from schema_version),
+				(select coalesce(string_agg(version::text, ',' order by version), '') from schema_version),
 				(select coalesce(jsonb_agg(to_jsonb(p) order by issue, generation, version)::text, '[]') from issue_plans p),
 				(select coalesce(jsonb_agg(to_jsonb(p) order by issue, generation, task)::text, '[]') from plan_tasks p),
 				(select coalesce(jsonb_agg(to_jsonb(p) order by issue, generation)::text, '[]') from plan_branches p)`).Scan(&versions, &plans, &tasks, &branches)

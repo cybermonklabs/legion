@@ -28,10 +28,12 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 					if err != nil {
 						t.Fatal("the helper's URL does not parse")
 					}
+					// An empty table reads as an empty list, a value both copies print, rather than a
+					// NULL the scan refuses, which would end the copy before the comparison.
 					var versions, columns string
 					err = st.Pool().QueryRow(context.Background(), `select
-						(select string_agg(version::text, ',' order by version) from schema_version),
-						(select string_agg(table_name || '.' || column_name || ':' || data_type || ':' || is_nullable, ',' order by table_name, ordinal_position)
+						(select coalesce(string_agg(version::text, ',' order by version), '') from schema_version),
+						(select coalesce(string_agg(table_name || '.' || column_name || ':' || data_type || ':' || is_nullable, ',' order by table_name, ordinal_position), '')
 						 from information_schema.columns where table_schema = 'public')`).Scan(&versions, &columns)
 					setunset.Value(t, "mergeHistoryDatabase(%t): database %s, parameters %v, pool size %d, versions %s, columns %s, error %v",
 						step.main, setunset.Normalize(config.ConnConfig.Database), config.ConnConfig.RuntimeParams, config.MaxConns, versions, columns, err)

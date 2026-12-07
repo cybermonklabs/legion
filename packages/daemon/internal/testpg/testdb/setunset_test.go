@@ -132,8 +132,10 @@ func helpersSetUnsetScenario(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// An empty probe reads as sum 0, a value both copies print, rather than a NULL the
+				// scan refuses, which would end the copy before the comparison.
 				var rows, sum int
-				err = pool.QueryRow(ctx, "select count(*), sum(n) from probe").Scan(&rows, &sum)
+				err = pool.QueryRow(ctx, "select count(*), coalesce(sum(n), 0) from probe").Scan(&rows, &sum)
 				setunset.Value(t, "Template.Clone %s: %d rows, sum %d, error %v", step, rows, sum, err)
 				pool.Close()
 				settled(name)

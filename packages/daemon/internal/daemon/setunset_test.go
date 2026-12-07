@@ -63,10 +63,12 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 
 func setUnsetDescribeStore(t *testing.T, what string, st *store.Store) {
 	t.Helper()
+	// An empty table reads as an empty list, which both copies print, rather than a NULL the scan
+	// refuses: a helper that empties schema_version differs as a value instead of ending the copy.
 	var versions, columns string
 	err := st.Pool().QueryRow(context.Background(), `select
-		(select string_agg(version::text, ',' order by version) from schema_version),
-		(select string_agg(table_name || '.' || column_name || ':' || data_type || ':' || is_nullable, ',' order by table_name, ordinal_position)
+		(select coalesce(string_agg(version::text, ',' order by version), '') from schema_version),
+		(select coalesce(string_agg(table_name || '.' || column_name || ':' || data_type || ':' || is_nullable, ',' order by table_name, ordinal_position), '')
 		 from information_schema.columns where table_schema = 'public')`).Scan(&versions, &columns)
 	setunset.Value(t, "%s: database %s, versions %s, columns %s, error %v", what,
 		setunset.Normalize(st.Pool().Config().ConnConfig.Database), versions, columns, err)

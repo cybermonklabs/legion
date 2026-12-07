@@ -42,8 +42,10 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
+			// An empty census_probe reads as sum 0, a value both copies print, rather than a NULL
+			// the scan refuses, which would end the copy before the comparison.
 			var sum int
-			err = conn.QueryRow(ctx, "select sum(n) from census_probe").Scan(&sum)
+			err = conn.QueryRow(ctx, "select coalesce(sum(n), 0) from census_probe").Scan(&sum)
 			setunset.Value(t, "the census set's rows: %d, %v", sum, err)
 			if err != nil {
 				t.Fatal(err)
