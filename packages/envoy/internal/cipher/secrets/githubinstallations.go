@@ -432,80 +432,119 @@ type GitHubInstallations struct {
 // account's, or that it holds what its entry says; the minter and the deployment's appliers, which
 // alone may write the secret, and the deployment's checks of its output stand behind that.
 func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, error) {
+	served, err := m.serve(req)
+	if err != nil || req.Check {
+		return Minted{}, err
+	}
+	installed := served.installations()
+	if req.GitHub.Value == githubname.ValueToken {
+		return Minted{Value: served.stored[0].Token, Expires: served.expires, Accounts: served.accounts, LeftOut: served.leftOut, Installations: installed}, nil
+	}
+	release := githubMintedInstallations{Installations: make(map[string]githubMintedInstallation, len(served.stored))}
+	for _, stored := range served.stored {
+		release.Installations[stored.Account] = githubMintedInstallation{InstallationID: stored.InstallationID, Token: stored.Token, ExpiresAt: stored.ExpiresAt}
+	}
+	// Marshalling a map of strings, numbers and times cannot fail.
+	encoded, _ := json.Marshal(release)
+	return Minted{Value: string(encoded), Expires: served.expires, Accounts: served.accounts, LeftOut: served.leftOut, Installations: installed}, nil
+}
+
+// Metadata is what Mint would hand over for req, without a token: the installations whose stored
+// tokens it serves, their accounts and what each cut leaves out, held to every rule Mint holds a
+// stored token to - the profile's permissions, its repositories, the empty cut, the token's own
+// margin of life, one installation for a value-token scope - since the stored value is the
+// document those rules read. It asks nothing of anyone.
+func (m GitHubInstallations) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	served, err := m.serve(req)
+	if err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{Installations: served.installations(), Accounts: served.accounts, LeftOut: served.leftOut}, nil
+}
+
+// servedInstallations is what one release of a github-installations secret serves: each stored
+// token it hands over, in the order the scope names their accounts, the accounts lowercased,
+// sorted and each once, what each cut leaves out, and the release's expiry, the earliest of the
+// tokens' expires_at less MintedTokenMargin.
+type servedInstallations struct {
+	stored   []StoredInstallation
+	accounts []string
+	leftOut  map[string][]string
+	expires  time.Time
+}
+
+// installations is the identity of each stored token served, in account order.
+func (s servedInstallations) installations() []Installation {
+	installed := make([]Installation, 0, len(s.stored))
+	for _, stored := range s.stored {
+		installed = append(installed, Installation{Account: stored.Account, ID: stored.InstallationID})
+	}
+	slices.SortFunc(installed, func(a, b Installation) int {
+		return strings.Compare(strings.ToLower(a.Account), strings.ToLower(b.Account))
+	})
+	return installed
+}
+
+// serve is the stored tokens req's release serves, with every refusal Mint and Metadata make.
+func (m GitHubInstallations) serve(req MintRequest) (servedInstallations, error) {
 	scope := req.GitHub
 	if scope == nil {
-		return Minted{}, fmt.Errorf("%w: a github-installations release needs the profile's scope it serves", ErrMintRefused)
+		return servedInstallations{}, fmt.Errorf("%w: a github-installations release needs the profile's scope it serves", ErrMintRefused)
 	}
 	parsed, err := ParseValue(typeGitHubInstallations, req.Value)
 	if err != nil {
-		return Minted{}, fmt.Errorf("github installations %s: %w", req.named(), err)
+		return servedInstallations{}, fmt.Errorf("github installations %s: %w", req.named(), err)
 	}
 	now := time.Now
 	if m.Now != nil {
 		now = m.Now
 	}
-	served := make([]StoredInstallation, 0, len(scope.Accounts))
-	// accounts is the account of each token served, and leftOut what each one's cut left out.
-	var accounts []string
-	var leftOut map[string][]string
-	var expires time.Time
+	served := servedInstallations{stored: make([]StoredInstallation, 0, len(scope.Accounts))}
 	for _, account := range scope.Accounts {
 		stored, held := parsed.GitHubInstallations.Installations[account]
 		if !held {
 			continue
 		}
 		if wider := widerThan(scope.Permissions, stored.Permissions); len(wider) > 0 {
-			return Minted{}, fmt.Errorf("%w: github installations %s: the token stored for %s holds %s, past the profile's permissions (%s)", ErrMintStoredWider, req.named(), account, strings.Join(wider, ", "), permissionWords(scope.Permissions))
+			return servedInstallations{}, fmt.Errorf("%w: github installations %s: the token stored for %s holds %s, past the profile's permissions (%s)", ErrMintStoredWider, req.named(), account, strings.Join(wider, ", "), permissionWords(scope.Permissions))
 		}
 		if why := repositoriesMismatch(account, scope, stored); why != "" {
-			return Minted{}, fmt.Errorf("%w: github installations %s: %s", ErrMintStoredRepositories, req.named(), why)
+			return servedInstallations{}, fmt.Errorf("%w: github installations %s: %s", ErrMintStoredRepositories, req.named(), why)
 		}
 		asked, cutOut := cut(scope.Permissions, stored.Permissions)
 		if emptyCut(scope.Permissions, asked) {
-			return Minted{}, fmt.Errorf("%w: github installations %s: the token stored for %s holds none of %s", ErrMintEmptyCut, req.named(), account, permissionWords(lacked(scope.Permissions, asked)))
+			return servedInstallations{}, fmt.Errorf("%w: github installations %s: the token stored for %s holds none of %s", ErrMintEmptyCut, req.named(), account, permissionWords(lacked(scope.Permissions, asked)))
 		}
 		end := stored.ExpiresAt.Add(-MintedTokenMargin)
 		if !end.After(now()) {
-			return Minted{}, fmt.Errorf("%w: github installations %s: the token stored for %s expires at %s, within %s of now, and its minter has stored no newer one", ErrMintTokenStale, req.named(), account, stored.ExpiresAt.UTC().Format(time.RFC3339), MintedTokenMargin)
+			return servedInstallations{}, fmt.Errorf("%w: github installations %s: the token stored for %s expires at %s, within %s of now, and its minter has stored no newer one", ErrMintTokenStale, req.named(), account, stored.ExpiresAt.UTC().Format(time.RFC3339), MintedTokenMargin)
 		}
-		if expires.IsZero() || end.Before(expires) {
-			expires = end
+		if served.expires.IsZero() || end.Before(served.expires) {
+			served.expires = end
 		}
 		if len(cutOut) > 0 {
-			if leftOut == nil {
-				leftOut = map[string][]string{}
+			if served.leftOut == nil {
+				served.leftOut = map[string][]string{}
 			}
-			leftOut[account] = cutOut
+			served.leftOut[account] = cutOut
 		}
-		served = append(served, stored)
-		accounts = append(accounts, account)
+		served.stored = append(served.stored, stored)
+		served.accounts = append(served.accounts, account)
 	}
-	if len(served) == 0 {
+	if len(served.stored) == 0 {
 		// ErrMintNoInstallation's words, "has no installation on", are the ones a released client
 		// matches in the broker's answer (packages/daemon's appauth), as for a github-app secret.
-		return Minted{}, fmt.Errorf("%w: github installations %s has no installation on %s: its minter stored no token of it", ErrMintNoInstallation, req.named(), strings.Join(scope.Accounts, " or "))
+		return servedInstallations{}, fmt.Errorf("%w: github installations %s has no installation on %s: its minter stored no token of it", ErrMintNoInstallation, req.named(), strings.Join(scope.Accounts, " or "))
 	}
-	if scope.Value == githubname.ValueToken && len(served) > 1 {
+	if scope.Value == githubname.ValueToken && len(served.stored) > 1 {
 		// requests' gitHubScope holds a value-token scope to one account, and the decoder holds
 		// each account to one entry, so no release reaches this; one built some other way is
 		// refused rather than handed one of several tokens.
-		return Minted{}, fmt.Errorf("%w: github installations %s: a bare token of %d accounts", ErrMintSeveralInstallations, req.named(), len(served))
+		return servedInstallations{}, fmt.Errorf("%w: github installations %s: a bare token of %d accounts", ErrMintSeveralInstallations, req.named(), len(served.stored))
 	}
-	if req.Check {
-		return Minted{}, nil
-	}
-	slices.Sort(accounts)
-	accounts = slices.Compact(accounts)
-	if scope.Value == githubname.ValueToken {
-		return Minted{Value: served[0].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
-	}
-	release := githubMintedInstallations{Installations: make(map[string]githubMintedInstallation, len(served))}
-	for _, stored := range served {
-		release.Installations[stored.Account] = githubMintedInstallation{InstallationID: stored.InstallationID, Token: stored.Token, ExpiresAt: stored.ExpiresAt}
-	}
-	// Marshalling a map of strings, numbers and times cannot fail.
-	encoded, _ := json.Marshal(release)
-	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+	slices.Sort(served.accounts)
+	served.accounts = slices.Compact(served.accounts)
+	return served, nil
 }
 
 // repositoriesMismatch says how the repositories the token stored for account reaches differ from

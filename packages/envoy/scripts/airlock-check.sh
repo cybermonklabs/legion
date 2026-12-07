@@ -603,8 +603,10 @@ stored_value() { jq -r --arg n "$1" '.secrets[] | select(.name == $n) | .value' 
 header_of() { records "$1" | jq -r --argjson i "$2" --arg h "$3" '.[$i].header[$h][0] // ""'; }
 record_field() { records "$1" | jq -r --argjson i "$2" --arg f "$3" '.[$i][$f] // ""'; }
 
-# github_revokes is how many revokes of an installation token GitHub's stand-in has received.
+# github_revokes is how many revokes of an installation token GitHub's stand-in has received, and
+# github_tokens how many installation token requests it has been sent: each is a mint.
 github_revokes() { records github | jq '[(. // [])[] | select(.method == "DELETE" and .path == "/installation/token")] | length'; }
+github_tokens() { records github | jq '[(. // [])[] | select(.method == "POST" and (.path | endswith("/access_tokens")))] | length'; }
 
 psql_stack() { pg_url_run "$STACK_DB_URL" psql -Atq -v ON_ERROR_STOP=1 "$@"; }
 
@@ -676,9 +678,6 @@ EOF
 	# The broker's own answer to the CLI for this name, read with a release of its own. The
 	# answer is cleared first: `release` leaves RELEASE_JSON as it was when the request fails,
 	# which would search the previous case's answer and call its size this case's coverage.
-	# GitHub's revokes are counted first too, so check_k1 can wait on the one this release gives
-	# back.
-	K1_GITHUB_REVOKES="$(github_revokes)"
 	RELEASE_JSON=""
 	release "$name" 10m >/dev/null 2>&1 || true
 	K1_ANSWER_BYTES="${#RELEASE_JSON}"
@@ -716,7 +715,7 @@ check_k1() {
 	expect "each command exits 0"
 	expect "neither value is found in S's record aside: not in the broker's answer to the CLI, not in /proc/<pid>/environ, not in a scan of the command's readable memory, and not in any file under its working directory"
 	expect "the negative control, the same runs for names no profile has a proxy block for, finds both in env.txt and in the command's environment"
-	expect "the session's own release of the github-app secret gives back to GitHub the token it minted for the slots, and the token the proxy sent S is still live at GitHub afterwards"
+	expect "the session's own releases of the github-app secret send GitHub no token request and no revoke: GitHub mints one token for the run, the one the proxy sent S, which is still live at GitHub afterwards"
 
 	start_stack
 	stack_facts
@@ -735,35 +734,34 @@ check_k1() {
 		"the header is $(shape "$K1_HEADER") and the stored value is $(shape "$demo_value"), compared by SHA-256 and length"
 	k1_judge_places "the stored secret's value"
 
+	local tokens_before revokes_before
+	tokens_before="$(github_tokens)"
+	revokes_before="$(github_revokes)"
 	k1_case AIRLOCK_GITHUB_APP github "$github_token" true
 	judge "$([ "$K1_EXIT" = 0 ] && echo 0 || echo 1)" "the github-app command exits 0" "it exited $K1_EXIT"
 	judge "$(contains "$github_token" "$K1_HEADER" && echo 0 || echo 1)" \
 		"S gets the minted installation token in the Authorization header" \
 		"the header is $(shape "$K1_HEADER") and the minted token is $(shape "$github_token"), compared by SHA-256 and length"
 	k1_judge_places "the minted token"
-	# The session's own release of the name, which k1_case's last step made, minted a token only
-	# to learn the slots it hands placeholders for, and gives it back to GitHub in the background.
-	# The token the proxy sent S stays live: a give-back that ended it, as a stand-in that answers
-	# one string for every request would make it, would end the token the proxy holds for the
-	# grant the session is still running.
-	local proxy_token revokes_before revokes_after proxy_status
+	# The session's own releases of the name - the CLI's, and the one k1_case's last step made -
+	# read the App's installations listing for the slots they hand placeholders for and mint
+	# nothing. The proxy mints once, at the grant's first call on this broker's pod, the call to
+	# S, and nothing is revoked: the token the proxy sent S is the run's one token, and it stays
+	# live for the grant the session is still running. A release that minted to learn its slots
+	# and gave that token back would show two token requests and a revoke.
+	local proxy_token tokens_after revokes_after proxy_status
 	# The profile's proxy block names no kind and its github block takes the default value,
 	# installations, so the proxy sent S the whole released value, the JSON object of
 	# installations; the token is its one installation's.
 	proxy_token="$(printf '%s' "${K1_HEADER#Bearer }" | jq -Rr '(fromjson? | .installations[]?.token) // empty' | head -n 1)"
-	revokes_before="$K1_GITHUB_REVOKES"
-	revokes_after="$revokes_before"
-	for _ in $(seq 30); do
-		revokes_after="$(github_revokes)"
-		[ "$revokes_after" -gt "$revokes_before" ] && break
-		sleep 0.5
-	done
+	tokens_after="$(github_tokens)"
+	revokes_after="$(github_revokes)"
 	# The token reaches curl on standard input, in no command line.
 	proxy_status="$(printf 'Authorization: Bearer %s' "$proxy_token" | curl -sS -o /dev/null -w '%{http_code}' -H @- "$AIRLOCK_GITHUB_URL/repos/acme-org/k1")"
-	observe "github: GitHub got $((revokes_after - revokes_before)) revoke(s) after the session's own release, and a read at GitHub with the token the proxy sent S, $(shape "$proxy_token"), answered $proxy_status"
-	judge "$([ -n "$proxy_token" ] && [ "$revokes_after" -gt "$revokes_before" ] && [ "$proxy_status" = 200 ] && echo 0 || echo 1)" \
-		"the session's release gives back the token it minted for the slots, and the token the proxy sent S is still live at GitHub" \
-		"$((revokes_after - revokes_before)) revoke(s) after the session's release; the proxy's token, $(shape "$proxy_token") (empty is a header no token was read from), answered $proxy_status, where 200 is live and anything else (401 a token GitHub no longer knows, 000 no answer) is not"
+	observe "github: GitHub was sent $((tokens_after - tokens_before)) token request(s) and $((revokes_after - revokes_before)) revoke(s) over the command's run and the session's releases, and a read at GitHub with the token the proxy sent S, $(shape "$proxy_token"), answered $proxy_status"
+	judge "$([ -n "$proxy_token" ] && [ "$((tokens_after - tokens_before))" = 1 ] && [ "$revokes_after" = "$revokes_before" ] && [ "$proxy_status" = 200 ] && echo 0 || echo 1)" \
+		"the session's releases mint nothing and revoke nothing: GitHub mints one token, the proxy's for S's call, and it is still live at GitHub" \
+		"$((tokens_after - tokens_before)) token request(s) and $((revokes_after - revokes_before)) revoke(s) over the run; the proxy's token, $(shape "$proxy_token") (empty is a header no token was read from), answered $proxy_status, where 200 is live and anything else (401 a token GitHub no longer knows, 000 no answer) is not"
 
 	# The negative control: the same two runs for names no profile has a proxy block for. A
 	# plain stored value no profile names is served by its own name, so the control adds one to
@@ -2999,7 +2997,7 @@ check_k47() {
 			"the iam stand minted $(k47_field "$exchanges" identity_tokens) identity token(s) of $account for https://api.anthropic.com and $(k47_field "$exchanges" other_audiences) for any other audience"
 		judge "$([ "$(k47_field "$exchanges" exchanges)" -ge 1 ] 2>/dev/null && [ "$(k47_field "$exchanges" matching)" = "$(k47_field "$exchanges" exchanges)" ] && [ "$(k47_field "$api" distinct)" = 1 ] && [ "$(k47_field "$api" token_ok)" = 3 ] && echo 0 || echo 1)" \
 			"$name: one exchange serves its three allowed requests, with the reader's token as its assertion and the ids of its stored value" \
-			"the three requests carried $(k47_field "$api" distinct) distinct token(s), one the exchange answered for $svac; the exchange was asked $(k47_field "$exchanges" exchanges) time(s) for $svac in this run (the session's release mints once to learn its slots, the proxy once for its calls), $(k47_field "$exchanges" matching) of them with the reader's token for $account and organization $org, rule $rule, workspace $ws"
+			"the three requests carried $(k47_field "$api" distinct) distinct token(s), one the exchange answered for $svac; the exchange was asked $(k47_field "$exchanges" exchanges) time(s) for $svac in this run (the session's release reads the stored ids and exchanges nothing, the proxy exchanges once for its calls), $(k47_field "$exchanges" matching) of them with the reader's token for $account and organization $org, rule $rule, workspace $ws"
 		judge "$([ "${K47OUT[placeholder]:-}" = yes ] && [ "${K47OUT[admin_token]:-}" = placeholder ] && echo 0 || echo 1)" \
 			"$name: the command's environment holds the placeholder in ANTHROPIC_ADMIN_TOKEN" \
 			"ANTHROPIC_ADMIN_TOKEN read '${K47OUT[admin_token]:-unread}' against $name (placeholder: ${K47OUT[placeholder]:-unread})"

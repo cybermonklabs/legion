@@ -36,15 +36,17 @@ func sha256Hex(token string) string {
 
 // TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken: a release writes one
 // MintMessage line for each token a minter made for it, at INFO, so a scan that finds a token on a
-// pod can tell, by its hash, which grant it was minted for. A github-app release behind the proxy
-// writes one line for each installation's token, naming its slot and account and the App it was
-// minted as; a github-app profile of one account that releases a bare token writes one line of the
-// value slot, naming that account and the repositories of it the mint asked for; a github-app
-// profile of value app writes one line of the value slot naming the App alone, since the App's
-// JSON Web Token has no account, repository or permission, whatever the profile names; an
-// anthropic-federation release writes one line naming the service account it was minted as. Each
+// pod can tell, by its hash, which grant it was minted for. The proxy's read of a github-app name
+// behind the proxy (AirlockValues) writes one line for each installation's token, naming its slot
+// and account and the App it was minted as; a github-app profile of one account that releases a
+// bare token to the session writes one line of the value slot, naming that account and the
+// repositories of it the mint asked for; the proxy's read of a github-app profile of value app
+// writes one line of the value slot naming the App alone, since the App's JSON Web Token has no
+// account, repository or permission, whatever the profile names; and its read of an
+// anthropic-federation name writes one line naming the service account it was minted as. Each
 // line names the enrollment, the grant, the secret, the way and the type, and its sha256 is the
-// hex SHA-256 of the token. No line holds a token: the whole captured log is searched for each,
+// hex SHA-256 of the token. A session's release of a name behind the proxy mints nothing, so it
+// writes no line of that name. No line holds a token: the whole captured log is searched for each,
 // and the same search finds one logged on purpose, so it can see a token where one is. A release
 // of stored values alone writes no such line.
 func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.T) {
@@ -89,6 +91,9 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 			return secrets.Minted{Value: anthropicToken}, nil
 		},
 	}
+	// The session's release of a github-app name behind the proxy reads the App's installations,
+	// as its metadata reader answers them, and mints nothing.
+	m.Metadata[policy.TypeGitHubApp] = installationsMetadata(secrets.Installation{Account: "Acme", ID: 41}, secrets.Installation{Account: "Ada", ID: 42})
 
 	// Stored values alone: no line.
 	_, stored := grantOf(t, m, enr, key, "read the stored token", "SECOND_TOKEN")
@@ -117,6 +122,15 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	}
 	if release, err := m.Values(t.Context(), decided.GrantID, enr, ReleaseCall{}); err != nil || release.Airlock == nil {
 		t.Fatalf("Values(FEDERATION_KEY) = %+v, %v; want it released behind the anthropic kind", release, err)
+	}
+	if lines := mintLines(t, capture); len(lines) != 1 || lines[0]["sha256"] != sha256Hex(bareToken) {
+		t.Fatalf("the sessions' releases wrote the mint lines %v; want the bare token's alone: a name behind the proxy is minted by the proxy", lines)
+	}
+	// The proxy's reads of the three grants, which mint each name behind it.
+	for _, grantID := range []string{apps, jwt, decided.GrantID} {
+		if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
+			t.Fatalf("AirlockValues(%s): %v", grantID, err)
+		}
 	}
 
 	want := map[string]map[string]any{

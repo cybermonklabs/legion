@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -45,10 +46,13 @@ var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection"}
 
 // boundResult belongs to one forwarded call. The transport records the service's status
 // before a conditional response can replace it. The body reader finishes the cache result
-// before serveBound writes the call's line.
+// before serveBound writes the call's line. installation is the GitHub App installation whose
+// token the call carries, from the slot the call was handled for
+// (requests.AirlockSecret.Installations), and zero for a call of any other value.
 type boundResult struct {
 	upstreamStatus int
 	cache          string
+	installation   secrets.Installation
 }
 
 type boundStatusTransport struct {
@@ -519,7 +523,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the transport above.
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
-	result := &boundResult{}
+	result := &boundResult{installation: secret.Installations[chosen.slot]}
 	transport = &boundStatusTransport{base: transport, result: result}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
@@ -627,6 +631,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	if result.cache != "" {
 		fields = append(fields, "cache", result.cache)
+	}
+	if result.installation.ID != 0 {
+		fields = append(fields, "installation", result.installation.ID)
 	}
 	s.log.Info(callMessage, fields...)
 }

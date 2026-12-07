@@ -107,8 +107,12 @@ type GrantSource interface {
 	AirlockConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, error)
 	// AirlockValues runs the full release checks and answers the real value of every slot of
 	// every name, with when each name must be read or minted again, and the policy version it
-	// ran under. The proxy calls it on a grant's first connection on this pod and keeps what
-	// it answered, that version with it.
+	// ran under. The proxy calls it once for each value generation of a grant on this pod -
+	// the grant's first request here, and each read after its held values stopped being usable -
+	// and keeps what it answered, that version with it (valuesFor). A generation a session's
+	// release on this pod handed a value it minted for its check is read through that hand-off
+	// instead (requests.HandedValues.Read, Server.HandOff), which is the in-process memory of
+	// this pod and no part of this interface.
 	AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error)
 	// PolicyVersion is the version of the policy the broker holds now. The values a pod holds
 	// are the ones a read made under one version, and a version that has moved since is what

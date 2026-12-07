@@ -190,15 +190,18 @@ func newProfileRig(t *testing.T, file string, world profileWorld, o Options) *pr
 }
 
 // machine is a broker serving file over the rig's store and stored App key, as cmd/cipherd wires
-// one: the live policy's rules as its airlock's, and a github-app minter, the production one,
-// aimed at the plain stand-in.
+// one: the live policy's rules as its airlock's, and a github-app minter and metadata reader, the
+// production ones, aimed at the plain stand-in. It has no AirlockPod: a release whose check mints
+// gives that token back, and the proxy's first call mints the token the rows read for itself.
 func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 	t.Helper()
+	app := secrets.GitHubApp{Base: pr.minting.URL()}
 	m := &requests.Machine{
 		Store: pr.st, Policy: policytest.ProfiledCurrent(t, pr.local, file, profileServices...), Secrets: pr.local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
-		Replay:  (&enroll.Service{Store: pr.st}).Replay,
-		Minters: map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: pr.minting.URL()}.Mint},
+		Replay:   (&enroll.Service{Store: pr.st}).Replay,
+		Minters:  map[string]requests.Minter{policy.TypeGitHubApp: app.Mint},
+		Metadata: map[string]requests.MetadataReader{policy.TypeGitHubApp: app.Metadata},
 		// Two strings the release carries to the session unread: the session in these rows is
 		// the rig's own client, which is pointed at the rig's proxy and trusts its authority.
 		AirlockProxyURL: "http://127.0.0.1:13381", ProxyRoots: func() string { return "-----BEGIN CERTIFICATE-----\nprofile-rig\n-----END CERTIFICATE-----\n" },

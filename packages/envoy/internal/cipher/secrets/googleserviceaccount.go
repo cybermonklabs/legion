@@ -290,3 +290,18 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 	}
 	return minted, nil
 }
+
+// Metadata is what Mint would release for req without minting it: the refusals Mint makes before
+// it resolves any credential, of a stored value the decoder does not read and of a secret the
+// deployment binds to no account or to another one than the stored value names (boundAccount).
+// The release is one bare access token, so it answers nothing else, and asks Google nothing.
+func (m *GoogleServiceAccount) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	parsed, err := ParseValue(typeGoogleServiceAccount, req.Value)
+	if err != nil {
+		return Metadata{}, err
+	}
+	if _, err := boundAccount(m.Accounts, req, parsed.GoogleServiceAccount.ServiceAccount); err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{}, nil
+}

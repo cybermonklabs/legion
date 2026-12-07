@@ -310,7 +310,10 @@ of `1h` and an `allow` of `GET`, `POST` and `DELETE` under `/v1/organizations/`,
 reaches Anthropic's Admin API alone and never the token exchange or the Messages API on the same
 host. The kind also declares the variable `ANTHROPIC_ADMIN_TOKEN`: each release names it for the
 secret, and `agent-secrets` puts the placeholder in `ANTHROPIC_ADMIN_TOKEN` and in the variable
-named as the secret. A secret narrowed further
+named as the secret. A session's release of such a secret reads no identity token and makes no
+exchange: it reads the stored value and the account binding, makes their refusals, and hands the
+placeholder over. The proxy makes the one exchange at the grant's first call on its pod. A secret
+narrowed further
 carries `proxy-narrowed=true` and one profile with an `allow` of its own inside the kind's. The
 local stack mints at stand-ins:
 `BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL` names the origin of the `generateIdToken` it reads the

@@ -42,14 +42,10 @@ type azureLoginRelease struct {
 // malformed or expired projected token is an upstream failure for the broker's operator. Errors
 // never quote stored fields, token bytes or file paths.
 func (m AzureLogin) Mint(_ context.Context, req MintRequest) (Minted, error) {
-	if m.SecretName == "" || req.Source != m.SecretName || !req.HumanTier {
-		return Minted{}, fmt.Errorf("%w: Azure login requires the configured human-tier secret", ErrMintRefused)
-	}
-	parsed, err := ParseValue(typeAzureLogin, req.Value)
+	identity, err := m.identity(req)
 	if err != nil {
 		return Minted{}, err
 	}
-	identity := parsed.AzureLogin
 	data, err := os.ReadFile(cmp.Or(m.TokenFile, DefaultAzureTokenFile))
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: read Azure projected token file", ErrMintUpstream)
@@ -84,4 +80,30 @@ func (m AzureLogin) Mint(_ context.Context, req MintRequest) (Minted, error) {
 		return Minted{}, fmt.Errorf("%w: Azure projected token expiry cannot be encoded", ErrMintUpstream)
 	}
 	return Minted{Value: string(encoded), Expires: expires}, nil
+}
+
+// Metadata is the tenant and client ids Mint would release for req, read from the stored value
+// alone (ParseValue), with every refusal Mint makes before it reads the projected token file: the
+// configured human-tier secret, and an identity the decoder reads. It reads no file: the ids are
+// what the release's document names beside the federated token, and the airlock's proxy reads
+// the token itself when it first carries a call.
+func (m AzureLogin) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	identity, err := m.identity(req)
+	if err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{Azure: identity}, nil
+}
+
+// identity is req's stored Entra identity, refused for any secret but the configured human-tier
+// one or a human-tier profile of it, and refused as the stored value where it does not decode.
+func (m AzureLogin) identity(req MintRequest) (AzureLoginValue, error) {
+	if m.SecretName == "" || req.Source != m.SecretName || !req.HumanTier {
+		return AzureLoginValue{}, fmt.Errorf("%w: Azure login requires the configured human-tier secret", ErrMintRefused)
+	}
+	parsed, err := ParseValue(typeAzureLogin, req.Value)
+	if err != nil {
+		return AzureLoginValue{}, err
+	}
+	return parsed.AzureLogin, nil
 }

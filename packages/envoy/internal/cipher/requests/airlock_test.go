@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"errors"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
@@ -15,7 +17,9 @@ import (
 // newAirlockFixture is newFixture with a profiles file, file, whose profiles hold fixture names
 // behind the proxy, so the policy folds each profile's fingerprint into what a request records. It
 // is a fixture of its own because newFixture's loader has no profiles file at all, which is the
-// deployment every other row of this package is about.
+// deployment every other row of this package is about. Its machine reads each type's metadata
+// through fixtureMetadata, as a session's release of a minted name behind the proxy does in place
+// of a mint.
 func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey) {
 	t.Helper()
 	st := storetest.Open(t)
@@ -30,9 +34,38 @@ func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID stri
 		Skew:              time.Minute,
 		Replay:            replayer(st),
 		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
+		Metadata:          fixtureMetadata(),
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 	return m, enrollmentID, requesterKey
+}
+
+// fixtureMetadata is the metadata reader of each type a session's release behind the proxy reads
+// in place of a mint (Machine.Metadata), for the fixture's own values: the stored value decoded as
+// its type reads it, with an azure-login's ids, for each type whose release is one string or an
+// Entra identity, and the stored tokens' own for github-installations, whose reader asks nobody. A
+// github-app's installations are GitHub's to list, so a row that releases one behind the proxy
+// sets that type's reader itself (installationsMetadata).
+func fixtureMetadata() map[string]MetadataReader {
+	decoded := func(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+		value, err := secrets.ParseValue(req.Type, req.Value)
+		return secrets.Metadata{Azure: value.AzureLogin}, err
+	}
+	return map[string]MetadataReader{
+		policy.TypeGoogleLogin:          decoded,
+		policy.TypeGoogleServiceAccount: decoded,
+		policy.TypeAnthropicFederation:  decoded,
+		policy.TypeAzureLogin:           decoded,
+		policy.TypeGitHubInstallations:  secrets.GitHubInstallations{}.Metadata,
+	}
+}
+
+// installationsMetadata is a github-app metadata reader that answers installations as the ones the
+// App's listing selects for every release, as GitHubApp.Metadata answers them, and asks nobody.
+func installationsMetadata(installations ...secrets.Installation) MetadataReader {
+	return func(context.Context, secrets.MintRequest) (secrets.Metadata, error) {
+		return secrets.Metadata{Installations: installations}, nil
+	}
 }
 
 // rollProfiles serves file in m's place as the pod a profiles change rolls in does, with its own

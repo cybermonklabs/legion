@@ -149,6 +149,7 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 		// TestAnAppTheDeploymentDoesNotNameIsRefused holds.
 		d.Machine.GitHubAppFieldSecrets = "LEGION_IMPLEMENT_APP,GITHUB_APP_ADA"
 		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.Metadata = map[string]requests.MetadataReader{policy.TypeGitHubApp: s.metadata}
 	})
 	return s
 }
@@ -169,6 +170,18 @@ func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) 
 	}
 	value, err := json.Marshal(map[string]any{"installations": installations})
 	return secrets.Minted{Value: string(value), Expires: expires}, err
+}
+
+// metadata answers what mint would mint for req without minting it, as secrets.GitHubApp.Metadata
+// answers a release behind the airlock: an installation of each account its scope names, and a
+// check that must mint where the scope names repositories, which the release then mints through
+// mint. It records nothing, so take counts the mints alone.
+func (s *gitHubAppFieldServer) metadata(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+	var installations []secrets.Installation
+	for i, account := range req.GitHub.Accounts {
+		installations = append(installations, secrets.Installation{Account: account, ID: int64(7 + i)})
+	}
+	return secrets.Metadata{Installations: installations, Accounts: req.GitHub.Accounts, CheckMints: len(req.GitHub.Repositories) > 0}, nil
 }
 
 // take returns the requests the minter was handed since the last take, and forgets them.

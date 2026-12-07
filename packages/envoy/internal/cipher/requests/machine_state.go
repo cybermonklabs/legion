@@ -251,15 +251,22 @@ type Decision struct {
 // error never holds the stored value or a token.
 type Minter func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error)
 
+// MetadataReader answers what a release of a type secret would mint from its stored value and the
+// policy's facts about it, without minting it (secrets.GitHubApp.Metadata,
+// secrets.AzureLogin.Metadata): the non-secret metadata a session's release of a name behind the
+// airlock builds its placeholder slots from, with every refusal the type's minter makes before it
+// asks an upstream for a credential. It calls no minter, and its error never holds the stored
+// value.
+type MetadataReader func(ctx context.Context, req secrets.MintRequest) (secrets.Metadata, error)
+
 // GiveBack tries to undo, at its upstream, one minted value of a type that a release minted for the
 // secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
-// the mint, or a session's release of a name the airlock holds back, which mints the value only to
-// learn its slots. form is the value form of the GitHub profile the name is served as, which
-// says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
+// the mint, a value minted for a check that no pod's proxy took (HandedValues), or a proxy's read
+// that failed after the mint. form is the value form of the GitHub profile the name is served as,
+// which says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
 // githubname.ValueToken or githubname.ValueApp, a JSON Web Token nothing revokes), and "" for a
-// name of any other type. It runs to a bound of its own
-// whatever ctx does, logs what the upstream did not confirm, and answers nothing, since nothing
-// the release answers depends on it.
+// name of any other type. It runs to a bound of its own whatever ctx does, logs what the upstream
+// did not confirm, and answers nothing, since nothing the release answers depends on it.
 type GiveBack func(ctx context.Context, name, value, form string)
 
 // PendingRequest is one credential request Create has just written pending, as it hands it to
@@ -386,10 +393,23 @@ type Machine struct {
 	// Minters maps each policy type (policy.Types) to its Minter. A release never returns the
 	// stored value of a type secret.
 	Minters map[string]Minter
+	// Metadata maps each policy type (policy.Types) to its MetadataReader, which a session's
+	// release of a name of that type behind the airlock reads in place of the type's minter
+	// (airlockSlots, airlock_mint.go): such a release calls no minter to learn the slots it hands
+	// placeholders for. A type with none refuses such a release, as a type with no minter refuses
+	// its own.
+	Metadata map[string]MetadataReader
 	// GiveBacks maps a policy type whose minted value the upstream can take back to its GiveBack,
-	// which a release calls for each such value it read and hands to nobody (giveBack, heldBack,
+	// which a release calls for each such value it read and hands to nobody (giveBack,
 	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse.
 	GiveBacks map[string]GiveBack
+	// AirlockPod is this pod's airlock proxy (proxy.Server), which a session's release hands each
+	// value it minted for a check that must mint, as the first value generation of the grant on
+	// this pod (HandedValues), and asks whether it already holds a generation of the grant, which
+	// answers the check with no mint at all. nil is a broker with no proxy port: such a release
+	// gives the value it minted back. The hand-off is memory of this process alone, so it never
+	// reaches another pod, which mints its own value at its own first call.
+	AirlockPod AirlockPod
 	// AirlockProxyURL is BROKER_AIRLOCK_PROXY_URL, the URL a command reaches that port at, and
 	// ProxyRoots the PEM roots a command trusts it by (proxy.Authority.ReleaseRoots: the root of
 	// the proxy's own chain and BROKER_PROXY_RELEASE_ROOTS_FILE's), read at each release since a

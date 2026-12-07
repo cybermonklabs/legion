@@ -56,6 +56,16 @@ func googleSubtype(subtype string) string {
 	return "unknown"
 }
 
+// Metadata is what Mint would release for req without the refresh it makes: nothing but the
+// refusal of a stored value the decoder does not read, since a login releases one bare access
+// token and Google is asked nothing until the token is minted.
+func (m GoogleLogin) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	if _, err := ParseValue(typeGoogleLogin, req.Value); err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{}, nil
+}
+
 // Mint returns the bare Google access token and when it stops working: Google's own expires_in,
 // seconds from the moment of the answer, and no expiry at all for an answer that carries none.
 // It never puts a stored credential or returned token in an error, and every error wraps one of

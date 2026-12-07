@@ -165,3 +165,18 @@ func (m *AnthropicFederation) Mint(ctx context.Context, req MintRequest) (Minted
 	}
 	return Minted{Value: token.AccessToken, Expires: asked.Add(lifetime)}, nil
 }
+
+// Metadata is what Mint would release for req without the exchange: the refusals Mint makes
+// before any call, of a stored value the decoder does not read and of a secret the deployment
+// binds to no account or to another one than the stored value names (boundAccount). The release
+// is one bare token, so it answers nothing else, and reads no identity token.
+func (m *AnthropicFederation) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	parsed, err := ParseValue(typeAnthropicFederation, req.Value)
+	if err != nil {
+		return Metadata{}, err
+	}
+	if _, err := boundAccount(m.Accounts, req, parsed.AnthropicFederation.ServiceAccount); err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{}, nil
+}

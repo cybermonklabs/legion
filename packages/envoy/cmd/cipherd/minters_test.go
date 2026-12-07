@@ -66,7 +66,7 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": iamMinted})
 	}))
 	defer iam.Close()
-	minters := typeMinters(
+	minters, _ := typeMinters(
 		secrets.GitHubApp{Base: github.URL, HTTP: github.Client()},
 		secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client()},
 		secrets.AzureLogin{},
@@ -103,15 +103,19 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	}
 }
 
-// TestTypeMinters: the map typeMinters answers holds one minter for every type the policy serves
-// and nothing else, so a type added to policy.Types with no minter behind it, or a minter left
-// under a key no type names, fails here rather than when a session asks for that secret.
+// TestTypeMinters: the two maps typeMinters answers hold one minter and one metadata reader for
+// every type the policy serves and nothing else, so a type added to policy.Types with no minter or
+// no metadata reader behind it, or either left under a key no type names, fails here rather than
+// when a session asks for that secret, or releases it behind the airlock.
 func TestTypeMinters(t *testing.T) {
 	t.Parallel()
-	minters := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{})
+	minters, metadata := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{})
 	for _, secretType := range policy.Types {
 		if minters[secretType] == nil {
 			t.Errorf("typeMinters has no minter for type %q, which the policy serves", secretType)
+		}
+		if metadata[secretType] == nil {
+			t.Errorf("typeMinters has no metadata reader for type %q, which the policy serves", secretType)
 		}
 	}
 	for secretType := range minters {
@@ -119,8 +123,13 @@ func TestTypeMinters(t *testing.T) {
 			t.Errorf("typeMinters holds a minter under %q, which is no type the policy serves", secretType)
 		}
 	}
-	if len(minters) != len(policy.Types) {
-		t.Errorf("typeMinters has %d minters for %d types: %v", len(minters), len(policy.Types), minters)
+	for secretType := range metadata {
+		if !policy.ValidType(secretType) {
+			t.Errorf("typeMinters holds a metadata reader under %q, which is no type the policy serves", secretType)
+		}
+	}
+	if len(minters) != len(policy.Types) || len(metadata) != len(policy.Types) {
+		t.Errorf("typeMinters has %d minters and %d metadata readers for %d types", len(minters), len(metadata), len(policy.Types))
 	}
 }
 

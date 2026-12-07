@@ -2329,6 +2329,28 @@ something uses them: they leave the pod at the grant's end, one hour after a req
 them, and as soon as a read of the grant's connection finds it revoked, expired or of an ended
 enrollment ([The airlock's value cache](/legion/broker/operate/#the-airlocks-value-cache)).
 
+A session's release of a name behind the airlock mints nothing. It takes the slots of the value,
+and the placeholders it hands over, from the name's type and from what the broker reads without a
+credential: a `github-app` profile's installations from the App's installations listing
+(`GET /app/installations`, every page), which each broker process holds for 10 minutes and lists
+again at once when a release needs an account the held listing does not show; a
+`github-installations` secret's installations from its stored tokens; an `azure-login` secret's
+tenant and client ids from its stored value, with no read of the projected token file; a stored
+object's slots from its own fields; and one slot for each other type. The release makes each
+refusal the type's minter makes before it asks for a credential, so a release that a mint would
+refuse is refused, with no placeholder. The proxy mints a grant's values at the grant's first
+call on its pod, and again only for the grant's next value generation there, when the values it
+holds stop being usable; calls that arrive together share that one mint. One provider check needs
+a mint: GitHub says whether an installation reaches a repository only in its answer to a token
+request. So a release of a GitHub profile that names repositories mints that token, unless the
+release's pod already holds a value generation of the grant, and the proxy of that pod takes the
+token as the grant's first value generation there and swaps it into the first calls. A grant
+therefore costs one mint for each pod and value generation, and nothing revokes a token that a
+call spends. The token stays in the memory of that one pod: another pod mints its own at its first
+call. A token that no call spends goes back to GitHub when the grant's values leave the pod. The
+check that `Create` makes of a GitHub profile before it asks a person to approve the request still
+mints the token and revokes it at once, since no grant exists yet to hand it to.
+
 What the airlock does not stop is as much of the design as what it does:
 
 - A service that sends the credential back in its answer, or that makes a new credential and

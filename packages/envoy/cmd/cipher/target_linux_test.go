@@ -100,9 +100,11 @@ func TestTheExecFormReleasesAGitHubProfileNarrowedByItsTarget(t *testing.T) {
 		`{"name": "APP_KEY_PROOFS", "source": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 		`{"name": "APP_KEY_MISSING", "source": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/missing"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 	)
-	rig := ciphertest.NewRig(t, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.Minter{
-		policy.TypeGitHubApp: secrets.GitHubApp{Base: github.URL, HTTP: github.Client()}.Mint,
-	}))
+	app := secrets.GitHubApp{Base: github.URL, HTTP: github.Client()}
+	rig := ciphertest.NewRig(t, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(
+		map[string]requests.Minter{policy.TypeGitHubApp: app.Mint},
+		map[string]requests.MetadataReader{policy.TypeGitHubApp: app.Metadata},
+	))
 	_, appKey := githubapptest.Key(t)
 	value, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": appKey})
 	if err != nil {

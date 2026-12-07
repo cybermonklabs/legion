@@ -856,6 +856,10 @@ func main() {
 			GitHubAPIHost:  cfg.AirlockTestGitHubAPIHost,
 		})
 		airlockProxy.Store(proxyServer)
+		// A session's release on this pod hands the proxy here the value it minted for a check
+		// that must mint, as the grant's first value generation on this pod, rather than giving
+		// it back; the API serves no release before this is set.
+		reqMachine.AirlockPod = proxyServer
 	}
 	// The edge's own server, for a deployment that has one, on the socket the boot bound: the
 	// device login's two routes and the health check (api.RegisterEdge), on the same request
@@ -1534,11 +1538,42 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // groupReader is the broker's one reader of group members (newGroupReader), which the machine's
 // decisions, revokes and lists and its chain check ask who is a member of a group.
 func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, dispatch *judge.Dispatch, groupReader record.Directory) *requests.Machine {
-	githubApp := secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry}
+	// The installations listing every github-app release behind the airlock reads its slots from
+	// (secrets.GitHubApp.Metadata), one for the process, held ten minutes and read again at a
+	// release that names an account it does not show.
+	githubApp := secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry, Listings: &secrets.InstallationListings{}}
 	// The grant re-checks compare a frozen source under the two prefixes in the store's own source
 	// form (secretstore.Config.SourcePrefixes), the second one a store move leaves or reaches
 	// (BROKER_SECRETS_SECOND_PREFIX), and nothing else of the broker reads the second.
 	sourcePrefix, secondSourcePrefix := cfg.Secrets.SourcePrefixes()
+	// The three types whose minter calls an endpoint of its own carry the local stack's stand-in
+	// endpoints when it named them, and the real ones otherwise: a minter left zero mints against
+	// GitHub, Google and Anthropic themselves. Each type's metadata reader comes from the same
+	// minter: what a session's release of a name behind the airlock reads in place of a mint.
+	minters, metadata := typeMinters(
+		githubApp,
+		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
+		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret},
+		// The google-service-account minter takes the deployment's binding of each such
+		// secret to the one account it may mint for (BROKER_SERVICE_ACCOUNT_SECRETS): the
+		// broker holds Token Creator on every bound account, so the binding and not the
+		// secret's stored value is what chooses the account, and a secret the deployment
+		// binds to none mints nothing. It still impersonates with the broker pod's own
+		// Workload Identity credentials, which it finds on its first mint and keeps, and
+		// asks Google's own IAM endpoint. It is passed by pointer because that is where it
+		// keeps those credentials.
+		&secrets.GoogleServiceAccount{Accounts: cfg.ServiceAccountSecrets, Retry: retry},
+		// The anthropic-federation minter takes the same binding: the broker may mint the
+		// identity token of every bound account, so the binding chooses the account. Each
+		// exchange presents an identity token read for it alone (no cache), which it sends
+		// once, and counts that one attempt on the same Retry. The local stack names its
+		// stand-ins of the exchange and of IAM's generateIdToken; empty, each is the real one.
+		&secrets.AnthropicFederation{
+			Accounts:      cfg.ServiceAccountSecrets,
+			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
+			TokenURL:      cfg.AirlockTestAnthropicTokenURL,
+			Retry:         retry,
+		})
 	m := &requests.Machine{
 		Store: st, Policy: current, Secrets: secretStore, PendingTTL: agentSecretPendingTTL,
 		SourcePrefix: sourcePrefix, SecondSourcePrefix: secondSourcePrefix,
@@ -1546,37 +1581,13 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServicesByAccount: cfg.ServicesByAccount,
 		ServiceEnrollers:  cfg.ServiceEnrollers,
 		PodOperators:      cfg.PodOperators,
-		// The three types whose minter calls an endpoint of its own carry the local stack's
-		// stand-in endpoints when it named them, and the real ones otherwise: a minter left
-		// zero mints against GitHub, Google and Anthropic themselves.
-		Minters: typeMinters(
-			githubApp,
-			secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
-			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret},
-			// The google-service-account minter takes the deployment's binding of each such
-			// secret to the one account it may mint for (BROKER_SERVICE_ACCOUNT_SECRETS): the
-			// broker holds Token Creator on every bound account, so the binding and not the
-			// secret's stored value is what chooses the account, and a secret the deployment
-			// binds to none mints nothing. It still impersonates with the broker pod's own
-			// Workload Identity credentials, which it finds on its first mint and keeps, and
-			// asks Google's own IAM endpoint. It is passed by pointer because that is where it
-			// keeps those credentials.
-			&secrets.GoogleServiceAccount{Accounts: cfg.ServiceAccountSecrets, Retry: retry},
-			// The anthropic-federation minter takes the same binding: the broker may mint the
-			// identity token of every bound account, so the binding chooses the account. Each
-			// exchange presents an identity token read for it alone (no cache), which it sends
-			// once, and counts that one attempt on the same Retry. The local stack names its
-			// stand-ins of the exchange and of IAM's generateIdToken; empty, each is the real one.
-			&secrets.AnthropicFederation{
-				Accounts:      cfg.ServiceAccountSecrets,
-				IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
-				TokenURL:      cfg.AirlockTestAnthropicTokenURL,
-				Retry:         retry,
-			}),
+		Minters:           minters,
+		Metadata:          metadata,
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
-		// the mint, or a name behind the airlock - goes back to GitHub through the same minter's
-		// endpoint and retry. A github-installations token has no give-back: it is the token the
-		// secret stores, which every other release of it hands over too.
+		// the mint, or a value minted for a check that no pod's proxy took - goes back to GitHub
+		// through the same minter's endpoint and retry. A github-installations token has no
+		// give-back: it is the token the secret stores, which every other release of it hands over
+		// too.
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack},
 		AirlockProxyURL: cfg.AirlockProxyURL,
 		ProxyRoots:      ca.ReleaseRoots,
@@ -1820,25 +1831,37 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	return oidc.NewKeys(discovery, issuer)
 }
 
-// typeMinters is the broker's minter for each type. Its arguments are the production minters in
-// newRequestMachine; a test passes ones aimed at its own endpoints and projected token file, and
-// its own binding of each google-service-account and anthropic-federation secret to the account
-// that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given
-// no binding at all mints no secret of that type. The google-service-account and
-// anthropic-federation minters are pointers: a method value would otherwise copy the credentials
-// each caches away from the minter every later mint reads. The other two are copied, and each
-// Retry they hold is a pointer, so minters given one Retry still draw from its one budget. The
-// github-installations minter takes no setting and calls no endpoint: it reads the tokens the
-// secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) map[string]requests.Minter {
-	return map[string]requests.Minter{
+// typeMinters is the broker's minter for each type, and beside it each type's metadata reader,
+// which answers from the same minter's settings what its release would mint without minting it
+// (requests.Machine.Metadata). Its arguments are the production minters in newRequestMachine; a
+// test passes ones aimed at its own endpoints and projected token file, and its own binding of
+// each google-service-account and anthropic-federation secret to the account that minter may mint
+// for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given no binding at all
+// mints no secret of that type. The google-service-account and anthropic-federation minters are
+// pointers: a method value would otherwise copy the credentials each caches away from the minter
+// every later mint reads. The other two are copied, and each Retry and the github-app listing
+// cache they hold are pointers, so minters given one Retry still draw from its one budget and
+// read one cache. The github-installations minter takes no setting and calls no endpoint: it
+// reads the tokens the secret stores, so it is built here.
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) (map[string]requests.Minter, map[string]requests.MetadataReader) {
+	installations := secrets.GitHubInstallations{}
+	minters := map[string]requests.Minter{
 		policy.TypeGitHubApp:            githubApp.Mint,
-		policy.TypeGitHubInstallations:  secrets.GitHubInstallations{}.Mint,
+		policy.TypeGitHubInstallations:  installations.Mint,
 		policy.TypeGoogleLogin:          googleLogin.Mint,
 		policy.TypeAzureLogin:           azureLogin.Mint,
 		policy.TypeGoogleServiceAccount: googleServiceAccount.Mint,
 		policy.TypeAnthropicFederation:  anthropicFederation.Mint,
 	}
+	metadata := map[string]requests.MetadataReader{
+		policy.TypeGitHubApp:            githubApp.Metadata,
+		policy.TypeGitHubInstallations:  installations.Metadata,
+		policy.TypeGoogleLogin:          googleLogin.Metadata,
+		policy.TypeAzureLogin:           azureLogin.Metadata,
+		policy.TypeGoogleServiceAccount: googleServiceAccount.Metadata,
+		policy.TypeAnthropicFederation:  anthropicFederation.Metadata,
+	}
+	return minters, metadata
 }
 
 // The sign-in client check's lines (checkSignInClient). Each says that a pass found other than

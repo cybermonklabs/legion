@@ -93,12 +93,16 @@ type GitHubScope struct {
 // "<permission>" for a permission the installation holds none of, and "<permission>:<level>" for
 // one it holds at a lower level, which was asked for in place of the higher one. An account whose
 // cut left nothing out is not in it, and it is nil when the cut left nothing out on any account,
-// and for every other type.
+// and for every other type. Installations is each GitHub App installation a github-app or
+// github-installations token of installations was minted or served for, in account order: for a
+// value-token profile its one installation, beside the bare token of it. It is nil for every other
+// type and for an App's own JSON Web Token, which no installation holds.
 type Minted struct {
-	Value    string
-	Expires  time.Time
-	Accounts []string
-	LeftOut  map[string][]string
+	Value         string
+	Expires       time.Time
+	Accounts      []string
+	LeftOut       map[string][]string
+	Installations []Installation
 }
 
 // The classes of a minter's failure. Every error a minter returns wraps exactly one, so the

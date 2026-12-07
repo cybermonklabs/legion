@@ -26,12 +26,15 @@ const githubAPIBase = "https://" + githubname.APIHost
 // Base, HTTP and Now let tests replace GitHub, its transport and the clock. Retry is the policy
 // each of a mint's calls is retried under, and the process-wide budget it draws from; nil makes
 // one attempt of each. It is a pointer, so every copy of the minter (typeMinters takes it by
-// value) draws from the one budget.
+// value) draws from the one budget. Listings is the installations listing each App's Metadata
+// answers from for InstallationListingLife, a pointer for the same reason; nil holds none, so
+// every metadata read lists the App's installations. Mint lists them for itself on every mint.
 type GitHubApp struct {
-	Base  string
-	HTTP  *http.Client
-	Now   func() time.Time
-	Retry *Retry
+	Base     string
+	HTTP     *http.Client
+	Now      func() time.Time
+	Retry    *Retry
+	Listings *InstallationListings
 }
 
 type githubInstallation struct {
@@ -303,9 +306,9 @@ const unrevokableMessage = "broker: GitHub minted a token the broker cannot revo
 
 // revokedUnreleasedMessage is logged, at WARN, when a release that minted a token hands it to
 // nobody - because it failed at a later installation (followed by app=), or, through GiveBack
-// (followed by name=), because it failed after that name or holds that name behind the airlock,
-// whose session gets placeholders - and GitHub does not confirm the revoke of that token, followed
-// by installation=, expires_at= and error=, which never holds the token.
+// (followed by name=), because it failed after that name, or minted it for a check that no proxy
+// took or spent - and GitHub does not confirm the revoke of that token, followed by
+// installation=, expires_at= and error=, which never holds the token.
 const revokedUnreleasedMessage = "broker: GitHub did not revoke a token a release minted and handed to nobody; it lapses at its expiry"
 
 // revokeInstallationToken asks GitHub to revoke token, as the token itself
@@ -434,10 +437,10 @@ func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID 
 
 // revokeUnreleased tries to revoke, under the detached bound a release's revoke has, every token
 // in minted, which a release minted and hands to nobody: one that failed at a later installation
-// (Mint), or one whose grant's release failed after this name or holds it behind the airlock
-// (GiveBack). A revoke GitHub does not confirm is logged (revokedUnreleasedMessage) after named,
-// the key and value that say whose token it was. A check holds no token here, having revoked each
-// one at GitHub's answer and blanked it.
+// (Mint), or one whose grant's release failed after this name, or that a release minted for a
+// check and no proxy took or spent (GiveBack). A revoke GitHub does not confirm is logged
+// (revokedUnreleasedMessage) after named, the key and value that say whose token it was. A check
+// holds no token here, having revoked each one at GitHub's answer and blanked it.
 func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted githubMintedInstallations, named ...any) {
 	for _, owner := range slices.Sorted(maps.Keys(minted.Installations)) {
 		installation := minted.Installations[owner]
@@ -453,17 +456,18 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 // GiveBack tries to revoke every installation token in value, a github-app release as Mint
 // answered it, which the caller minted for the secret name and hands to nobody
 // (requests.Machine.GiveBacks): the broker's release of a grant that failed after this name was
-// minted, or that holds this name behind the airlock, whose session gets placeholders while the
-// proxy mints a value of its own. form is the github.value of the profile the value was minted
-// for, which says what the value is, so nothing is read off the value's text: for
+// minted, a value a session's release minted for a check that no pod's proxy took, or one the
+// proxy took and never spent. A session's release of a name behind the airlock that needs no such
+// check mints nothing, and gives nothing back. form is the github.value of the profile the value
+// was minted for, which says what the value is, so nothing is read off the value's text: for
 // githubname.ValueToken the one account's bare token, for githubname.ValueApp a JSON Web Token
 // that cannot be revoked, and otherwise a JSON object of installations. A value that does not
 // decode as an installations object names no installation token to revoke.
 // Each revoke runs under the detached bound a release's revoke has, whatever ctx does, in one
 // attempt (startOnce): nobody waits on it, and a retry would draw on the process-wide budget the
-// mints a caller waits on retry from, which a GitHub outage leaves short while every airlock
-// release of a github-app name gives a token back. A revoke GitHub does not confirm is logged
-// with name= (revokedUnreleasedMessage) and leaves its token live until it lapses.
+// mints a caller waits on retry from, which a GitHub outage leaves short. A revoke GitHub does not
+// confirm is logged with name= (revokedUnreleasedMessage) and leaves its token live until it
+// lapses.
 func (m GitHubApp) GiveBack(ctx context.Context, name, value, form string) {
 	var minted githubMintedInstallations
 	switch {
@@ -575,44 +579,9 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 	if err != nil {
 		return Minted{}, err
 	}
-	// Every installation's cut first, so an empty one refuses the release before any token is
-	// asked for, rather than after a token the release would then hand to nobody.
-	var each []installationMint
-	for _, installation := range installations {
-		// JSON decoding leaves a missing or null id 0: no installation GitHub mints for, so the
-		// record is left out rather than failing the release before a valid one is reached.
-		if installation.SuspendedAt != nil || installation.ID <= 0 {
-			continue
-		}
-		// An account with neither a login nor a slug names nothing a scope can name, so the
-		// accounts filter leaves it out like any account the scope does not name.
-		owner := cmp.Or(installation.Account.Login, installation.Account.Slug)
-		account := strings.ToLower(owner)
-		if !slices.Contains(scope.Accounts, account) {
-			continue
-		}
-		asked, leftOut := cut(scope.Permissions, installation.Permissions)
-		if emptyCut(scope.Permissions, asked) {
-			return Minted{}, fmt.Errorf("%w: github app %s: its installation on %s holds none of %s", ErrMintEmptyCut, secret.AppID, owner, permissionWords(lacked(scope.Permissions, asked)))
-		}
-		each = append(each, installationMint{installation: installation, owner: owner, account: account, repositories: scope.repositoriesOf(account), asked: asked, leftOut: leftOut})
-	}
-	if len(each) == 0 {
-		// ErrMintNoInstallation, not the ErrMintRefused it wraps: this is one of the two refusals
-		// the broker's check refuses a request for, and it is told apart from every other 4xx by
-		// this sentinel alone.
-		return Minted{}, fmt.Errorf("%w: github app %s has no installation on %s", ErrMintNoInstallation, secret.AppID, strings.Join(scope.Accounts, " or "))
-	}
-	if scope.Value == githubname.ValueToken && len(each) > 1 {
-		// The caller holds a value-token scope to one account (requests' gitHubScope), so these
-		// are that account's installations, whose logins differ only in case: the release hands
-		// over one bare token, and minting each would leave the others live with nobody holding
-		// them. A scope of several accounts that came here anyway is refused the same way.
-		owners := make([]string, 0, len(each))
-		for _, one := range each {
-			owners = append(owners, fmt.Sprintf("%s (installation %d)", one.owner, one.installation.ID))
-		}
-		return Minted{}, fmt.Errorf("%w: github app %s: its installations on %s: %s", ErrMintSeveralInstallations, secret.AppID, each[0].account, strings.Join(owners, ", "))
+	each, err := selectInstallations(secret.AppID, scope, installations)
+	if err != nil {
+		return Minted{}, err
 	}
 	minted := githubMintedInstallations{Installations: make(map[string]githubMintedInstallation, len(each))}
 	// A release that fails at an installation after minting for an earlier one hands over none of
@@ -686,13 +655,171 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 	if scope.Value == githubname.ValueToken {
 		// The check above has refused a value-token scope of more than one installation, so the
 		// one installation minted is the release.
-		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each)}, nil
 	}
 	encoded, err := json.Marshal(minted)
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: encode GitHub App installations: %w", ErrMintUpstream, err)
 	}
-	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each)}, nil
+}
+
+// selectInstallations is each installation of installations, an App's listing, that a release of
+// scope mints for, with what the cut asks of it and leaves out, in the listing's order: the rules
+// Mint and Metadata share, so the slots a session's release hands placeholders for are the ones
+// the proxy's mint fills. Every installation's cut is made before anything is asked of GitHub, so
+// an empty one refuses the release before any token is asked for, rather than after a token the
+// release would then hand to nobody. Its refusals are an empty cut (ErrMintEmptyCut), no
+// installation on any account in effect (ErrMintNoInstallation) and a value-token scope that
+// reaches more than one installation (ErrMintSeveralInstallations).
+func selectInstallations(appID string, scope *GitHubScope, installations []githubInstallation) ([]installationMint, error) {
+	var each []installationMint
+	for _, installation := range installations {
+		owner, usable := usableInstallation(installation)
+		account := strings.ToLower(owner)
+		if !usable || !slices.Contains(scope.Accounts, account) {
+			continue
+		}
+		asked, leftOut := cut(scope.Permissions, installation.Permissions)
+		if emptyCut(scope.Permissions, asked) {
+			return nil, fmt.Errorf("%w: github app %s: its installation on %s holds none of %s", ErrMintEmptyCut, appID, owner, permissionWords(lacked(scope.Permissions, asked)))
+		}
+		each = append(each, installationMint{installation: installation, owner: owner, account: account, repositories: scope.repositoriesOf(account), asked: asked, leftOut: leftOut})
+	}
+	if len(each) == 0 {
+		// ErrMintNoInstallation, not the ErrMintRefused it wraps: this is one of the two refusals
+		// the broker's check refuses a request for, and it is told apart from every other 4xx by
+		// this sentinel alone.
+		return nil, fmt.Errorf("%w: github app %s has no installation on %s", ErrMintNoInstallation, appID, strings.Join(scope.Accounts, " or "))
+	}
+	if scope.Value == githubname.ValueToken && len(each) > 1 {
+		// The caller holds a value-token scope to one account (requests' gitHubScope), so these
+		// are that account's installations, whose logins differ only in case: the release hands
+		// over one bare token, and minting each would leave the others live with nobody holding
+		// them. A scope of several accounts that came here anyway is refused the same way.
+		owners := make([]string, 0, len(each))
+		for _, one := range each {
+			owners = append(owners, fmt.Sprintf("%s (installation %d)", one.owner, one.installation.ID))
+		}
+		return nil, fmt.Errorf("%w: github app %s: its installations on %s: %s", ErrMintSeveralInstallations, appID, each[0].account, strings.Join(owners, ", "))
+	}
+	return each, nil
+}
+
+// usableInstallation is the account installation is on, as GitHub names it, and whether a token
+// can be asked of it at all. A suspended installation is not usable, since GitHub refuses its
+// token. Nor is a record with no positive id: JSON decoding leaves a missing or null id 0, which
+// names no installation GitHub mints for, so the record is left out rather than failing the
+// release before a valid one is reached. Nor is an account with neither a login nor a slug,
+// which names nothing a scope can name.
+func usableInstallation(installation githubInstallation) (owner string, usable bool) {
+	owner = cmp.Or(installation.Account.Login, installation.Account.Slug)
+	return owner, installation.SuspendedAt == nil && installation.ID > 0 && owner != ""
+}
+
+// missesAnAccount reports whether installations, an App's listing, holds no usable installation
+// on some account scope names: the target miss a held listing is read again for (Metadata).
+func missesAnAccount(scope *GitHubScope, installations []githubInstallation) bool {
+	listed := make(map[string]bool, len(installations))
+	for _, installation := range installations {
+		if owner, usable := usableInstallation(installation); usable {
+			listed[strings.ToLower(owner)] = true
+		}
+	}
+	for _, account := range scope.Accounts {
+		if !listed[account] {
+			return true
+		}
+	}
+	return false
+}
+
+// installationsOf is the identity of each installation of each, in account order and then by id.
+func installationsOf(each []installationMint) []Installation {
+	installed := make([]Installation, 0, len(each))
+	for _, one := range each {
+		installed = append(installed, Installation{Account: one.owner, ID: one.installation.ID})
+	}
+	slices.SortFunc(installed, func(a, b Installation) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a.Account), strings.ToLower(b.Account)), cmp.Compare(a.ID, b.ID))
+	})
+	return installed
+}
+
+// Metadata is what Mint would mint for req, without minting it: the installations Mint would mint
+// a token of, their accounts and what each cut leaves out, selected by Mint's own rules
+// (selectInstallations) from the App's installations listing. It makes every refusal Mint makes
+// before a token request - the stored value, the scope's own refusal, an empty cut, no
+// installation on any account in effect, a suspended installation or one with no id or no
+// account left out, more than one installation for a value-token scope - and asks GitHub for no
+// token.
+//
+// The listing is the one m.Listings holds while it is younger than InstallationListingLife.
+// Where none is held, where it is that old, or where it holds no usable installation on an
+// account the scope names, Metadata lists the App's installations again, as Mint lists them,
+// every page of them, and holds that listing in its place. So a miss is read again once and
+// answered from what GitHub says now.
+//
+// A scope whose value is app answers no installation and asks GitHub nothing: the App's JSON Web
+// Token is one string the airlock's proxy signs for itself. A scope that names repositories
+// answers CheckMints, since GitHub says whether an installation reaches a repository only to a
+// token request; its caller mints once instead, and hands on the token it minted.
+func (m GitHubApp) Metadata(ctx context.Context, req MintRequest) (Metadata, error) {
+	scope := req.GitHub
+	if scope == nil {
+		// The programming error Mint refuses in the same words and class.
+		return Metadata{}, fmt.Errorf("%w: a github app mint needs the profile's scope it mints", ErrMintRefused)
+	}
+	parsed, err := ParseValue(typeGitHubApp, req.Value)
+	if err != nil {
+		return Metadata{}, err
+	}
+	secret := parsed.GitHubApp
+	if err := scope.refusal(secret.AppID); err != nil {
+		return Metadata{}, err
+	}
+	if scope.Value == githubname.ValueApp {
+		return Metadata{}, nil
+	}
+	now := time.Now
+	if m.Now != nil {
+		now = m.Now
+	}
+	read := now()
+	installations, held := m.Listings.held(secret.AppID, read)
+	if !held || missesAnAccount(scope, installations) {
+		jwt, err := githubappjwt.Sign(secret.AppID, secret.Key, read)
+		if err != nil {
+			return Metadata{}, fmt.Errorf("%w: sign GitHub App JWT: %w", ErrMintStoredValue, err)
+		}
+		// Retried as a mint's calls are, and counted in no mint attempt: a listing mints nothing.
+		if installations, err = m.installations(ctx, m.Retry.startUncounted(), jwt); err != nil {
+			return Metadata{}, err
+		}
+		m.Listings.keep(secret.AppID, read, installations)
+	}
+	each, err := selectInstallations(secret.AppID, scope, installations)
+	if err != nil {
+		return Metadata{}, err
+	}
+	var accounts []string
+	var leftOut map[string][]string
+	for _, one := range each {
+		accounts = append(accounts, one.account)
+		if len(one.leftOut) > 0 {
+			if leftOut == nil {
+				leftOut = map[string][]string{}
+			}
+			leftOut[one.account] = one.leftOut
+		}
+	}
+	slices.Sort(accounts)
+	return Metadata{
+		Installations: installationsOf(each),
+		Accounts:      slices.Compact(accounts),
+		LeftOut:       leftOut,
+		CheckMints:    len(scope.Repositories) > 0,
+	}, nil
 }
 
 func (m GitHubApp) base() string {
