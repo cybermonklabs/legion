@@ -209,7 +209,8 @@ func (handle recoveryHandle[T]) resumedStatusChange(ctx context.Context) (*T, er
 // (KEY_COMMITTED, or its recovery point). A key no row holds, one past its window and one whose
 // holder died with nothing committed report false: a repeat of the first request runs the handler
 // there. It judges no digest, since it runs before the body is spooled. It is how a check ahead of
-// this layer (refuseUploadToAClosedIssue) leaves a repeat to be answered as its first request was.
+// this layer (withinGoingRun, refuseUploadToAClosedIssue) leaves a repeat to be answered as its
+// first request was, through lookUpRequestKeyAnswers.
 func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string) (bool, error) {
 	var answers bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `
