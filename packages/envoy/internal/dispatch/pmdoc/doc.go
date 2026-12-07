@@ -16,6 +16,14 @@
 //   - FindQuote, FindMark, MarkRange, Unmark, and Splice locate and edit ranges
 //     within a tree by quoted text or existing marks.
 //
+// Core node and mark attributes have typed fields. Each field distinguishes a
+// missing value from an explicit null so a document can be sent back as read.
+// Unrecognized values from Yjs are retained for re-encoding. A typed block's
+// values follow the installed manifest instead of the fixed core schema.
+// Go callers read and write ask and check values through AskView and CheckView,
+// generated from schema/blocks.json. Regenerate them with
+// go generate ./internal/dispatch/pmdoc/ from packages/envoy.
+//
 // The three record marks a suggestion, comment or ask anchors to
 // (proofSuggestion, proofComment, dispatchAsk) do not exclude their own type,
 // so two of one type may cover one character: each is stored under its own
@@ -48,7 +56,7 @@
 // the browser row of each markdown parity family whose shapes the corpus holds
 // (seven of the eight) read the same file through
 // packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts, and none of the three
-// keeps a copy of a shape but for two, each of which the table cannot hold:
+// keeps a copy of a shape but for three, each of which the table cannot hold:
 //
 //   - writer_spelling_test.go spells its rows itself - corpus blocks among
 //     them, and the bodies two deleted browser rows wrote - because what
@@ -63,6 +71,13 @@
 //     generator's writing parse refuses such a document outright, as the document
 //     service does. A Conversation body is drawn by the read-only engine instead,
 //     so no corpus file can hold them.
+//   - packages/dispatch/e2e/header-only-table.e2e.ts keeps two tables with a
+//     short body row, as packages/proof-editor/tests/live-headless-parity.test.ts
+//     does without a browser, because Go's parse pads a short row and the browser
+//     engine reads it as written, while TestParseMatchesMilkdownForFixtures and
+//     TestRenderParseRoundTrip hold every corpus file to the engine's parse. A
+//     priority's description, which the editor loads with setMarkdown, holds
+//     them as written.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in
@@ -94,3 +109,5 @@
 //
 //	bash gen/engine-answers.sh   # needs go and bun
 package pmdoc
+
+//go:generate sh -c "cd ../../.. && go run ./internal/dispatch/pmdoc/genviews"
