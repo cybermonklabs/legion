@@ -145,6 +145,9 @@ test("a quiet issue page receives no body: every agents, credential and count re
     await reads.settle(RECORDED);
     const loaded = reads.mark();
 
+    // Polls on the page's clock until three answers of each are in, or 60 s. Before each, one
+    // session the page does not draw joins and another leaves, and the drawn ones' heartbeats move
+    // on every read of the listener.
     const from = await pageNow(page);
     for (
       let round = 1;

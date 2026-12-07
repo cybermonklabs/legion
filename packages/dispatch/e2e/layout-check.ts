@@ -306,6 +306,8 @@ export async function loadRetryingNetworkChange(
  *  page. It moves the pointer only at a load, so a state's reading keeps the pointer where the
  *  state's own action left it. */
 async function parkPointer(page: Page): Promise<void> {
+  // One read of the document as drawn now is enough: the load before it has settled, and nothing
+  // moves a link under a corner or an edge until the next load or the state's own action.
   const point = await page.evaluate(() => {
     const width = document.documentElement.clientWidth;
     const height = document.documentElement.clientHeight;
