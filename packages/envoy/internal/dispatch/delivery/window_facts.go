@@ -55,30 +55,33 @@ type PullRequestReview struct {
 // a queued row's QueueHead that differs from the head row's head adds mergewindow.UnreadQueue to
 // Unread, so Ready finds no queued basis on it. ChecksHead is the head row's head when a checks
 // settlement or a CI record of that head was read, and "" while none was; FailedChecks are every
-// failed check name there (window_checks.go), and Unread holds mergewindow.UnreadChecks while the
+// failed check name there and PassedChecks every name GitHub concluded a success there
+// (window_checks.go), and Unread holds mergewindow.UnreadChecks while the
 // last read of that head's CI record failed or found none. The stack is known at a head when
 // StackHead and StackBase are that head and its base_ref, and StackNumber nil there means no
 // stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
 // or, in a row an event created, that no event or read has given yet, until a read or an event
 // carries it, and holds mergewindow.UnreadReviews while the snapshot ReadWindow read the pull
 // request's reviews in holds an approval no writers-only read has returned (readWindowPullRequests);
-// it is sorted, each name once. Conflicting is whether the newest read of GitHub that answered
-// the pull request's mergeable CONFLICTING or MERGEABLE answered CONFLICTING, at the head row's
-// head and base_ref (conflicting_head and conflicting_base_ref, WindowReconcile.writePull): an
-// UNKNOWN answer changes nothing, and a conflict at another head or on another base is none.
+// it is sorted, each name once. Mergeable is GitHub's mergeable answer for the head row's head
+// and base_ref as the newest read that answered either CONFLICTING or MERGEABLE gave it
+// (mergewindow.MergeableConflicting or mergewindow.MergeableYes, from conflicting_head and
+// mergeable_head with their base branches, WindowReconcile.writePull); it is
+// mergewindow.MergeableUnknown where no read has answered either for that pair, which an UNKNOWN
+// answer, an answer at another head or base, and a head no read has answered all leave.
 type WindowFacts struct {
-	HeadSHA              string
-	Draft                *bool
-	Queued               bool
-	QueueHead            string
-	queueStay            bool // unread place at this head on the repository's queue, with no pending move
-	FailedChecks         []string
-	ChecksHead           string
-	StackHead, StackBase string
-	StackNumber          *int
-	StackBaseRef         *string
-	Unread               []string
-	Conflicting          bool
+	HeadSHA                    string
+	Draft                      *bool
+	Queued                     bool
+	QueueHead                  string
+	queueStay                  bool // unread place at this head on the repository's queue, with no pending move
+	FailedChecks, PassedChecks []string
+	ChecksHead                 string
+	StackHead, StackBase       string
+	StackNumber                *int
+	StackBaseRef               *string
+	Unread                     []string
+	Mergeable                  string
 }
 
 // WindowRepository is a repository's row of merge_window_repositories: its default branch and
@@ -657,7 +660,7 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // head's: the checks of the head row's head
 // (pull_request_window_checks), with that head's checks unread while its last CI read failed or
 // found none, the queue place unread while a queue move waits for a read of the queue, and
-// GitHub's conflict answer only where it was given at the head row's head and base. The
+// GitHub's mergeable answer only where it was given at the head row's head and base. The
 // reviews leave out every approval no writers-only read returned (pull_request_reviews.write_access),
 // which counts for nothing until one does. The head rows and the reviews are two statements. The
 // head-row statement reads no reviews. LoadWindowSnapshot and ReadWindowTail run both statements
@@ -685,13 +688,18 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 						and f.stack_number is not null and f.stack_base_ref = w.default_branch)), false),
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
-			coalesce(f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref, false),
-			c.head_sha, c.failed_checks, coalesce(c.unread, true)
+			case
+				when f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref then $3::text
+				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
+				else $5::text
+			end,
+			c.head_sha, c.failed_checks, c.settlement, coalesce(c.unread, true)
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
 		left join pull_request_window_checks c on c.repo = $1 and c.number = h.number and c.head_sha = h.head_sha
-		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`, repo, mergewindow.UnreadQueue)
+		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`,
+		repo, mergewindow.UnreadQueue, mergewindow.MergeableConflicting, mergewindow.MergeableYes, mergewindow.MergeableUnknown)
 	if err != nil {
 		return nil, err
 	}
@@ -701,12 +709,13 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 		var factsHead, checksHead *string
 		var queueWaits, checksUnread bool
 		var failed []string
+		var settlement []byte
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
-			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Conflicting,
-			&checksHead, &failed, &checksUnread); err != nil {
+			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Mergeable,
+			&checksHead, &failed, &settlement, &checksUnread); err != nil {
 			return p, err
 		}
 		if factsHead == nil {
@@ -714,7 +723,11 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, repo string) ([
 		}
 		f.HeadSHA = *factsHead
 		if checksHead != nil {
-			f.ChecksHead, f.FailedChecks = *checksHead, failed
+			passed, err := windowPassedChecks(settlement)
+			if err != nil {
+				return p, fmt.Errorf("the window checks of %s#%d at %s: %w", repo, p.Head.Number, *checksHead, err)
+			}
+			f.ChecksHead, f.FailedChecks, f.PassedChecks = *checksHead, failed, passed
 		}
 		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)

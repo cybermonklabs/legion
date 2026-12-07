@@ -29,6 +29,11 @@ func TestReadyPullRequest(t *testing.T) {
 		{"old checks", func(p *PullRequest) { p.FailedChecks = []string{"ci-ok"}; p.ChecksHead = "old" }, true, ""},
 		{"code scanning failed", func(p *PullRequest) { p.FailedChecks = []string{"CodeQL"} }, false, ""},
 		{"window does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{"merge-window"} }, true, ""},
+		// The merge bot's check passes on
+		// a head only after that head's group passed, so no readiness read before a group counts
+		// it. A failed merge-bot at the head leaves the pull request ready, as a failed
+		// merge-window does.
+		{"the merge bot's check does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{BotCheckRunName} }, true, ""},
 		{"optional failed", func(p *PullRequest) { p.FailedChecks = []string{"Large PR label"} }, true, ""},
 		{"required running", func(*PullRequest) {}, true, ""},
 		{"queued without approval", func(p *PullRequest) { p.Queued = true; p.Approvals = nil; p.Unread = []string{"reviews", "checks"} }, true, ""},
@@ -45,17 +50,22 @@ func TestReadyPullRequest(t *testing.T) {
 		{"not queued, its queue place unread, not approved", func(p *PullRequest) { p.Approvals = nil; p.Unread = []string{"queue"} }, false, "the queue of #7"},
 		{"queued, draft, its queue place unread", func(p *PullRequest) { p.Queued = true; p.Draft = true; p.Unread = []string{"queue"} }, false, "the queue of #7"},
 		{"queued, queue head differs from head, not approved", func(p *PullRequest) { p.Queued = true; p.Approvals = nil; p.QueueHead = "old" }, false, "the queue of #7"},
-		// GitHub's CONFLICTING answer at the head and base (Conflicting) makes an unqueued pull
+		// GitHub's CONFLICTING answer at the head and base (Mergeable) makes an unqueued pull
 		// request not ready, after the head's state and before its reviews; a MERGEABLE answer at
 		// the same head clears it. A queue place that was read keeps the queued basis, and one that
 		// was not read is unread whatever GitHub answers.
-		{"conflicting, not queued", func(p *PullRequest) { p.Conflicting = true }, false, ""},
-		{"conflicting, reviews unread", func(p *PullRequest) { p.Conflicting = true; p.Unread = []string{"reviews"} }, false, ""},
-		{"conflicting, facts at old head", func(p *PullRequest) { p.Conflicting = true; p.FactsHead = "old" }, false, "the state of #7 at abcdef0"},
-		{"queued, conflicting", func(p *PullRequest) { p.Queued = true; p.Conflicting = true }, true, ""},
+		{"conflicting, not queued", func(p *PullRequest) { p.Mergeable = MergeableConflicting }, false, ""},
+		{"conflicting, reviews unread", func(p *PullRequest) {
+			p.Mergeable, p.Unread = MergeableConflicting, []string{"reviews"}
+		}, false, ""},
+		{"conflicting, facts at old head", func(p *PullRequest) {
+			p.Mergeable, p.FactsHead = MergeableConflicting, "old"
+		}, false, "the state of #7 at abcdef0"},
+		{"queued, conflicting", func(p *PullRequest) { p.Queued = true; p.Mergeable = MergeableConflicting }, true, ""},
+		{"mergeable", func(p *PullRequest) { p.Mergeable = MergeableYes }, true, ""},
 		{"queued, its queue place unread, conflicting", func(p *PullRequest) {
 			p.Queued = true
-			p.Conflicting = true
+			p.Mergeable = MergeableConflicting
 			p.Unread = []string{"queue"}
 		}, false, "the queue of #7"},
 	}
@@ -64,7 +74,7 @@ func TestReadyPullRequest(t *testing.T) {
 			p := approved
 			p.Approvals = append([]Approval(nil), approved.Approvals...)
 			row.change(&p)
-			got := Ready(p, []string{"ci-ok", "pr-title", "CodeQL"})
+			got := Ready(p, []string{"ci-ok", "pr-title", "CodeQL", BotCheckRunName})
 			if got.Ready != row.ready || got.Unread != row.unread {
 				t.Fatalf("Ready = %+v, want ready=%v unread=%q", got, row.ready, row.unread)
 			}
@@ -77,7 +87,7 @@ func TestReadyPullRequest(t *testing.T) {
 			if got.Reason != "" && basisText(got) != "not ready: "+got.Reason {
 				t.Fatalf("basisText = %q, want the refusal reason", basisText(got))
 			}
-			if p.Conflicting && !got.Ready && got.Unread == "" && !strings.Contains(got.Reason, "conflicts with main") {
+			if p.Mergeable == MergeableConflicting && !got.Ready && got.Unread == "" && !strings.Contains(got.Reason, "conflicts with main") {
 				t.Fatalf("Ready = %+v: the refusal does not name GitHub's conflict with main", got)
 			}
 			// A queue place that was not read is never the "queued" basis: a queued pull request
@@ -106,7 +116,7 @@ func TestReadyPullRequest(t *testing.T) {
 			}
 			return p
 		}
-		conflicting := func(p *PullRequest) { p.Conflicting = true }
+		conflicting := func(p *PullRequest) { p.Mergeable = MergeableConflicting }
 		queued := func(p *PullRequest) { p.Queued, p.QueueHead = true, p.Head }
 		verdicts := func(prs ...PullRequest) map[string]string {
 			s := Snapshot{Repo: "acme/widgets", DefaultBranch: "main", BaseSHA: "base", RequiredChecks: []string{"ci-ok"}, PullRequests: prs}

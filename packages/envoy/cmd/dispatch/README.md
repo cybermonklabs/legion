@@ -958,14 +958,14 @@ If the head write commits first, the pass sees the open or merged head and does 
 A refresh whose attribution a later link change overtook before its write leaves the head row unread again and owes the window one more read (`leaveUnreadIfOvertaken`).
 GraphQL's `stack` field supplies stack membership.
 A refused stack field marks the stack unread.
-GraphQL's `mergeable` field supplies GitHub's conflict answer in the same read, under the same write fence.
-`CONFLICTING` records the answered head and base branch.
-`MERGEABLE` clears that pair.
-An `UNKNOWN`, null or absent answer retains the last pair while GitHub computes the next answer.
-Only a pair matching the head row's current head and base applies.
-A push or retarget therefore does not reuse a conflict from a different pair.
+GraphQL's `mergeable` field supplies GitHub's mergeable answer in the same read, under the same write fence.
+`CONFLICTING` records the answered head and base branch, and clears the mergeable pair.
+`MERGEABLE` records its own pair of that head and base, and clears the conflicting pair.
+An `UNKNOWN`, null or absent answer retains both pairs while GitHub computes the next answer.
+Only a pair matching the head row's current head and base applies, and a head that neither pair matches has no answer, which the merge bot reads as no evidence that the pull request merges.
+A push or retarget therefore does not reuse a conflict, or a mergeable answer, from a different pair.
 A reconcile write does not replace head or review facts an event wrote after the read began.
-The listener's CI record supplies the failed checks of approved heads without a GitHub check rollup.
+The listener's CI record supplies the failed checks of approved heads, and the checks GitHub concluded a success there, without a GitHub check rollup.
 An absent, expired or failed CI read does not establish readiness.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
@@ -4576,6 +4576,17 @@ The migration adds no default or check and rewrites no rows.
 The runner bounds acquisition of the table lock.
 The migration holds it through commit.
 Older builds ignore the columns, and the window reads what they leave only at the head and base it was answered at.
+Its census answers `0`.
+
+Migration `20261207204505_pull_request_window_facts_mergeable_head` adds the nullable `mergeable_head` and `mergeable_base_ref` columns.
+The window records the head and base branch of a `MERGEABLE` answer under the same event fence as its other facts, as it records those of a `CONFLICTING` one.
+A `CONFLICTING` answer clears both columns.
+An `UNKNOWN`, null or absent answer leaves them unchanged.
+The recorded answer applies only while both match the head row's current head and base, so the window answers one of `MergeableConflicting`, `MergeableYes` and `MergeableUnknown` for that pair.
+The migration adds no default or check and rewrites no rows.
+The runner bounds acquisition of the table lock.
+The migration holds it through commit.
+Older builds ignore the columns, so a head only an older build read has no mergeable answer and the merge bot leaves its pull request out of the group it prints until a read of this release answers.
 Its census answers `0`.
 
 Migration `20261129203708_pull_request_heads_open_unread` sets `checked_at` to null on every open row of `pull_request_heads`, once.

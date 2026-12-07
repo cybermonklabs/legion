@@ -56,6 +56,38 @@ func windowCheckRuns(s cistore.Summary) map[string]windowRun {
 	return runs
 }
 
+// windowPassedChecks names every check of a head's reduced view (the settlement column of
+// pull_request_window_checks) that GitHub concluded a success there: each check run whose newest
+// run carries the conclusion word "success", and each commit status in state "success", sorted
+// and each name once, as Summary.FailedChecks names the failures. Nothing else is a success: a
+// run still running, one the record holds no conclusion of, a skipped one and a cancelled one
+// each leave their name out, which is what the merge bot's readiness reads, where a check that
+// has not passed at the head holds the pull request out of a group. A view of no bytes, the
+// column of a head with no row,
+// has no name.
+func windowPassedChecks(view []byte) ([]string, error) {
+	if len(view) == 0 {
+		return nil, nil
+	}
+	var s cistore.Summary
+	if err := json.Unmarshal(view, &s); err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, ref := range s.CheckRuns {
+		if ref.Conclusion == "success" {
+			names = append(names, ref.Name)
+		}
+	}
+	for _, status := range s.Statuses {
+		if status.State == "success" {
+			names = append(names, status.Context)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
 // reduceWindowChecks is the view of a head's checks once the observation in is applied to held,
 // the view kept so far (nil before the first). An observation can be an incomplete view of the
 // head: a webhook the listener missed, or a record its bucket's TTL removed and the reconcile

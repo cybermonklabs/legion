@@ -1106,11 +1106,15 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 // row does not settle it (headRow): it writes nothing in pull_request_heads, and says nothing of
 // a merge.
 //
-// The read's mergeable answer goes in the same fenced write: CONFLICTING records the head and the
-// base branch it was answered at (conflicting_head, conflicting_base_ref), MERGEABLE clears them,
-// and UNKNOWN, or no answer, leaves them as they are, so GitHub's last answer for a head and base
-// stands while GitHub computes the next one. The window reads the pair only at the head row's
-// head and base (readWindowPullRequests), so an answer at one head or base never holds another.
+// The read's mergeable answer goes in the same fenced write, as two pairs of a head and a base
+// branch: CONFLICTING records the pair it was answered at (conflicting_head,
+// conflicting_base_ref) and clears the mergeable pair, MERGEABLE records its own pair
+// (mergeable_head, mergeable_base_ref) and clears the conflicting pair, and UNKNOWN, or no
+// answer, leaves both as they are, so GitHub's last answer for a head and base stands while
+// GitHub computes the next one. The window reads each pair only at the head row's head and base
+// (readWindowPullRequests), so an answer at one head or base never holds another, and a head
+// neither pair names has no answer (mergewindow.MergeableUnknown), which is what the merge bot
+// reads where GitHub has not answered that it merges.
 func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time) (wrote bool, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -1189,6 +1193,8 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			closed_head = case when $14 then null else $3 end,
 			conflicting_head = case $15::text when 'CONFLICTING' then $3 when 'MERGEABLE' then null else conflicting_head end,
 			conflicting_base_ref = case $15::text when 'CONFLICTING' then $7 when 'MERGEABLE' then null else conflicting_base_ref end,
+			mergeable_head = case $15::text when 'MERGEABLE' then $3 when 'CONFLICTING' then null else mergeable_head end,
+			mergeable_base_ref = case $15::text when 'MERGEABLE' then $7 when 'CONFLICTING' then null else mergeable_base_ref end,
 			unread = `+unreadEdit("$11", "$12")+`
 		where repo = $1 and number = $2`,
 		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, p.Mergeable); err != nil {
