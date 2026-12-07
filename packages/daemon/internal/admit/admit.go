@@ -2174,6 +2174,10 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
+		// Keep all production checks with the carried run without changing their opening times.
+		if err := a.store.CarryProductionChecks(ctx, tx, stored.Key, stored.Tree, oldGeneration, stored.Generation); err != nil {
+			return fmt.Errorf("carry the production checks to re-admitted orphan %s: %w", stored.Key, err)
+		}
 		if oldBinding != nil {
 			moved := *oldBinding
 			moved.Tree, moved.Generation = stored.Tree, stored.Generation
