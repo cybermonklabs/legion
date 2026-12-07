@@ -2,7 +2,7 @@
 # The report of a run's Dispatch browser targets: //packages/dispatch:e2e_report_merge, which
 # ci.yaml's browser-report job and dispatch-browser.yaml's merge job run with `bazel run`.
 #
-#   bazel run //packages/dispatch:e2e_report_merge -- <out> <downloads>...
+#   bazel run //packages/dispatch:e2e_report_merge -- [--source <run id>=<dir>]... <out> <downloads>...
 #
 # Each <downloads> is a directory actions/download-artifact filled with results artifacts of the
 # run: each artifact in a directory named for it, with its attempt as the final number.
@@ -20,6 +20,18 @@
 # directories of one target at one attempt are a failure, not a choice
 # (.github/ci-notes/dispatch-browser.md#why-only-the-newest-attempt-of-each-leg-is-merged).
 #
+# A replacement run's browser-report reads a family of runs (Decision 36): its own <downloads>,
+# and, for each --source, the downloads of the replaced run or of another validated replacement of
+# it, each in a directory of that run's own (.github/scripts/ci-replacement-family.sh writes them
+# and their --source lines). Then every blob report must be a packed one, whose invocation manifest
+# bazel-cache ran validates, and its origin must name the run its directory was downloaded as (one
+# run for all of <downloads>, which no --source names), with one head and repository across them
+# all, or the step fails: no artifact of one run is read as another's, whatever its name. Of each
+# target it takes the newest complete source: the highest run id that holds the target's blob
+# report, and that run's newest attempt. A target's blob report from another run that it passes
+# over is merged apart, and a failed row there fails the step too, so a later run never clears a
+# test failure.
+#
 # Then it merges them into one report, prints its rows with the list reporter, reads the flake
 # rate (reading two) and the row durations (reading four) into $GITHUB_STEP_SUMMARY and the log,
 # and fails where the merged report holds a failed row. Where no target's blob report is there,
@@ -36,11 +48,19 @@ if [ -z "${DISPATCH_BROWSER_REPORT_TOOLS:-}" ]; then
   export RUNFILES_DIR=$runfiles DISPATCH_BROWSER_REPORT_TOOLS=1
   exec "$runfiles/_main/bazel/tools/with_tools" "$0" "$@"
 fi
-
+sources=()
+while [ "${1:-}" = --source ]; do
+  [[ ${2:-} =~ ^[1-9][0-9]*=.+$ ]] || {
+    echo "::error::dispatch-browser-report.sh takes each --source as <run id>=<dir>, not '${2:-}'" >&2
+    exit 2
+  }
+  sources+=("$2")
+  shift 2
+done
 [ "$#" -ge 2 ] || {
   echo "::error::dispatch-browser-report.sh takes the directory to write and the directories the" \
     "run's results artifacts were downloaded into: bazel run //packages/dispatch:e2e_report_merge" \
-    "-- <out> <downloads>... It was given: $*" >&2
+    "-- [--source <run id>=<dir>]... <out> <downloads>... It was given: $*" >&2
   exit 2
 }
 from() {
@@ -54,15 +74,22 @@ shift
 root=$(dirname "$(readlink -f "$runfiles/_main/.bazelrc")")
 scripts=$runfiles/_main/.github/scripts
 mkdir -p "$out/blob-report"
-
 declare -A taken=()       # target -> the attempt selected, as a number
+declare -A taken_run=()   # target -> the run of that attempt: 0 outside a family
 declare -A taken_dir=()   # target -> the blob-report directory of that attempt
 declare -A passed_over=() # target -> the other attempts, in the order they were read
 declare -A validated=()   # invocation -> its manifest/report associations passed the native reader
+older=()                  # the blob-report directories of other runs a target passed over
+older_names=()            # the target and run of each
+self_run='' family_head='' family_repository=''
+inputs=()
+for downloads in "$@"; do inputs+=("=$downloads"); done
+inputs+=("${sources[@]}")
 listing=$(mktemp)
 trap 'rm -f "$listing"' EXIT
-for downloads in "$@"; do
-  downloads=$(from "$downloads")
+for input in "${inputs[@]}"; do
+  declared=${input%%=*}
+  downloads=$(from "${input#*=}")
   [ -d "$downloads" ] || continue
   find "$downloads" -type d -path '*/test.outputs/blob-report' -print0 | LC_ALL=C sort -z > "$listing"
   while IFS= read -r -d '' blobs; do
@@ -70,6 +97,7 @@ for downloads in "$@"; do
     target_dir=${outputs%/test.outputs}
     target=${target_dir##*/}
     invocation=${target_dir%/testlogs/*}
+    run=0
     if [ -f "$invocation/manifest.json" ]; then
       if [ -z "${validated[$invocation]:-}" ]; then
         "$BAZEL_CACHE" ran "$invocation" >/dev/null
@@ -81,8 +109,32 @@ for downloads in "$@"; do
          | select(.directory == $directory) | $result.result.label] | unique
         | if length == 1 then .[0] else error("blob report has no unique target association") end
       ' "$invocation/manifest.json")
+      if [ "${#sources[@]}" -gt 0 ]; then
+        IFS=$'\t' read -r run origin_head origin_repository < <(jq -r '.origin | [.run_id, .head_sha, .repository] | @tsv' "$invocation/manifest.json")
+        if [ -z "$declared" ]; then
+          [ -n "$self_run" ] || self_run=$run
+          named=''
+          for source in "${sources[@]}"; do [ "${source%%=*}" != "$run" ] || named=yes; done
+          if [ "$run" != "$self_run" ] || [ -n "$named" ]; then
+            echo "::error::$invocation, in this run's downloads, is of run $run: this run's downloads hold this run's invocations alone, of one run that no --source names" >&2
+            exit 1
+          fi
+        elif [ "$run" != "$declared" ]; then
+          echo "::error::$invocation was downloaded as run $declared's, and its invocation is of run $run: a run's download holds its own artifacts alone" >&2
+          exit 1
+        fi
+        if [ -z "$family_head" ]; then
+          family_head=$origin_head family_repository=$origin_repository
+        elif [ "$origin_head" != "$family_head" ] || [ "$origin_repository" != "$family_repository" ]; then
+          echo "::error::$invocation is of $origin_repository at $origin_head, and the family's other invocations are of $family_repository at $family_head" >&2
+          exit 1
+        fi
+      fi
     elif [[ "$target" =~ ^d[0-9]{6}$ ]]; then
       echo "::error::packed blob report has no invocation manifest" >&2
+      exit 1
+    elif [ "${#sources[@]}" -gt 0 ]; then
+      echo "::error::$blobs is no packed blob report, so the run it is of cannot be told, which a replacement's family reads" >&2
       exit 1
     fi
     top=${blobs#"$downloads"/}
@@ -90,25 +142,39 @@ for downloads in "$@"; do
     attempt=${top##*[!0-9]}
     # Base 10 explicitly: an attempt written 08 is eight, and `$((08))` is a refusal.
     number=$((10#${attempt:-0}))
+    label=$number
+    [ "${#sources[@]}" -eq 0 ] || label="$number of run $run"
     if [ -z "${taken[$target]:-}" ]; then
       taken[$target]=$number
+      taken_run[$target]=$run
       taken_dir[$target]=$blobs
-    elif [ "$number" -eq "${taken[$target]}" ]; then
-      echo "::error::$target has two blob reports at attempt $number: ${taken_dir[$target]} and $blobs" >&2
+    elif [ "$run" -eq "${taken_run[$target]}" ] && [ "$number" -eq "${taken[$target]}" ]; then
+      echo "::error::$target has two blob reports at attempt $label: ${taken_dir[$target]} and $blobs" >&2
       exit 1
-    elif [ "$number" -gt "${taken[$target]}" ]; then
-      passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }${taken[$target]}"
+    elif [ "$run" -gt "${taken_run[$target]}" ] || { [ "$run" -eq "${taken_run[$target]}" ] && [ "$number" -gt "${taken[$target]}" ]; }; then
+      previous=${taken[$target]}
+      [ "${#sources[@]}" -eq 0 ] || previous="$previous of run ${taken_run[$target]}"
+      if [ "$run" -ne "${taken_run[$target]}" ]; then
+        older+=("${taken_dir[$target]}")
+        older_names+=("$target (run ${taken_run[$target]})")
+      fi
+      passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }$previous"
       taken[$target]=$number
+      taken_run[$target]=$run
       taken_dir[$target]=$blobs
     else
-      passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }$number"
+      if [ "$run" -ne "${taken_run[$target]}" ]; then
+        older+=("$blobs")
+        older_names+=("$target (run $run)")
+      fi
+      passed_over[$target]="${passed_over[$target]:-}${passed_over[$target]:+, }$label"
     fi
   done < "$listing"
 done
 
 if [ "${#taken[@]}" -eq 0 ]; then
-  echo "No browser target's blob report is in $*: each browser target of this run was served from" \
-    "the cache with no outputs, so there is no report to merge."
+  echo "No browser target's blob report is in $*${sources[*]:+ or ${sources[*]}}: each browser target of" \
+    "this run was served from the cache with no outputs, so there is no report to merge."
   exit 0
 fi
 archive_index=0
@@ -117,12 +183,36 @@ while IFS= read -r target; do
     archive_index=$((archive_index + 1))
     cp -- "$archive" "$out/blob-report/$(printf '%06d' "$archive_index").zip"
   done
+  taken_label=${taken[$target]}
+  [ "${#sources[@]}" -eq 0 ] || taken_label="$taken_label of run ${taken_run[$target]}"
   if [ -n "${passed_over[$target]:-}" ]; then
-    echo "$target: attempt ${taken[$target]}, passing over attempt(s) ${passed_over[$target]}"
+    echo "$target: attempt $taken_label, passing over attempt(s) ${passed_over[$target]}"
   else
-    echo "$target: attempt ${taken[$target]}"
+    echo "$target: attempt $taken_label"
   fi
 done <<< "$(printf '%s\n' "${!taken[@]}" | LC_ALL=C sort)"
+
+# The blob reports of other runs that a target passed over, merged apart: a failed row there fails
+# the step below, so no later run clears it.
+older_unexpected=0
+if [ "${#older[@]}" -gt 0 ]; then
+  mkdir -p "$out/older-blob-report"
+  archive_index=0
+  for blobs in "${older[@]}"; do
+    for archive in "$blobs"/*.zip; do
+      archive_index=$((archive_index + 1))
+      cp -- "$archive" "$out/older-blob-report/$(printf '%06d' "$archive_index").zip"
+    done
+  done
+  (cd "$root/packages/dispatch" &&
+    PLAYWRIGHT_JSON_OUTPUT_FILE="$out/older-report.json" \
+      bunx playwright merge-reports --reporter=json "$out/older-blob-report") > /dev/null || true
+  if [ ! -f "$out/older-report.json" ]; then
+    echo "::error::merge-reports wrote no JSON report of the other runs' blob reports that the targets passed over (${older_names[*]}), so whether they hold a failed row is unknown" >&2
+    exit 1
+  fi
+  older_unexpected=$(jq '.stats.unexpected' "$out/older-report.json")
+fi
 
 # merge-reports exits 1 on a report holding a failed row as much as on a blob it could not read,
 # so the exit alone does not say which happened: this fails here only where no report was
@@ -146,5 +236,8 @@ export GITHUB_STEP_SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 unexpected=$(jq '.stats.unexpected' "$out/report.json")
 if [ "$unexpected" -gt 0 ]; then
   echo "::error::the merged report holds $unexpected failed rows" >&2
-  exit 1
 fi
+if [ "$older_unexpected" -gt 0 ]; then
+  echo "::error::the blob reports of other runs that a newer run's passed over (${older_names[*]}) hold $older_unexpected failed rows: a later run clears no test failure" >&2
+fi
+[ "$unexpected" -eq 0 ] && [ "$older_unexpected" -eq 0 ] || exit 1

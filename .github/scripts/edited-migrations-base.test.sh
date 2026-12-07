@@ -424,7 +424,8 @@ echo "case: a main bypass dispatch connects its shallow head to the pinned base 
 for pinned_base in "$main_parent" "$early"; do
   dir=$(checkout main)
   pick "$dir" workflow_dispatch refs/heads/main "$main_tip" "$pinned_base" --require-ancestor
-  check "it returns the pinned base" "$(is "$status" 0)" "$(is "$out" "$pinned_base")"
+  check "it answers" "$(is "$status" 0)"
+  check "  and returns the pinned base" "$(is "$out" "$pinned_base")"
   check "the registry check can read the merge base" \
     "$(is "$(git -C "$dir" merge-base HEAD "$pinned_base" || true)" "$pinned_base")"
 done
@@ -444,7 +445,8 @@ check "the base is already visible on the short side of a 64-deep checkout" \
   "$(is "$(git_fixture -C "$origin" rev-list --count "$early..$no_ff_side")" 3)"
 dir=$(checkout no-ff)
 pick "$dir" workflow_dispatch refs/heads/no-ff "$no_ff" "$early" --require-ancestor
-check "it returns the first-parent base" "$(is "$status" 0)" "$(is "$out" "$early")"
+check "it answers" "$(is "$status" 0)"
+check "  and returns the first-parent base" "$(is "$out" "$early")"
 check "the checkout can walk the required first-parent range" \
   "$(is "$(git -C "$dir" rev-list --first-parent --count "$early..HEAD")" 151)"
 check "it leaves the history shallow after it finds the first-parent base" \
@@ -457,8 +459,8 @@ check "the off-line base is not on the merge's first-parent line" \
   "$(is "$(contains "$(git_fixture -C "$origin" rev-list --first-parent "$no_ff")" "^$no_ff_side\$")" false)"
 dir=$(checkout no-ff)
 pick "$dir" workflow_dispatch refs/heads/no-ff "$no_ff" "$no_ff_side" --require-ancestor
-check "it returns the off-line ancestor for the registry check to refuse by domain rule" \
-  "$(is "$status" 0)" "$(is "$out" "$no_ff_side")"
+check "it answers" "$(is "$status" 0)"
+check "  and returns the off-line ancestor for the registry check to refuse by domain rule" "$(is "$out" "$no_ff_side")"
 check "every record in the required range has its expected parents" \
   "$(is "$(git -C "$dir" rev-list --first-parent --parents "$no_ff_side..HEAD")" \
     "$(git_fixture -C "$origin" rev-list --first-parent --parents "$no_ff_side..$no_ff")")"
@@ -496,7 +498,8 @@ check "  both entries of the range, E1 and E2, read from the base to the group's
   "$(is "$(git -C "$dir" rev-list --first-parent --reverse "$group_base..HEAD" | tr '\n' ' ')" "$entry $entry2 ")"
 dir=$(checkout "$queue2_ref")
 keyed "$dir" "$group_base"
-check "without --require-ancestor it answers the same base" "$(is "$status" 0)" "$(is "$out" "$group_base")"
+check "without --require-ancestor it answers" "$(is "$status" 0)"
+check "  with the same base" "$(is "$out" "$group_base")"
 check "  and fetches the base alone, not the range" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
 
 echo "case: the keyed mode reads no event: a dispatch of main with no migration-base still takes CI_BASE_SHA"
@@ -504,7 +507,8 @@ dir=$(checkout main)
 KEYED_ENV=(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main "GITHUB_SHA=$main_tip" MIGRATION_BASE=)
 keyed "$dir" "$main_parent"
 KEYED_ENV=()
-check "it answers the commit CI_BASE_SHA names" "$(is "$status" 0)" "$(is "$out" "$main_parent")"
+check "it answers" "$(is "$status" 0)"
+check "  with the commit CI_BASE_SHA names" "$(is "$out" "$main_parent")"
 check "it raises no error" "$(is "$(contains "$err" '::error::')" false)"
 
 echo "case: an explicitly empty CI_BASE_SHA is malformed"

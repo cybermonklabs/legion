@@ -105,6 +105,12 @@ func (f fixture) blob(t *testing.T, name string, pass bool, retries int) []byte 
 // collector. Each invocation's first directory is d000001, but its target association differs.
 func (f fixture) pack(t *testing.T, downloads, job, token, label string, attempt int, blob []byte) string {
 	t.Helper()
+	return f.packAs(t, downloads, 7, job, token, label, attempt, blob)
+}
+
+// packAs is pack of an invocation of run.
+func (f fixture) packAs(t *testing.T, downloads string, run int64, job, token, label string, attempt int, blob []byte) string {
+	t.Helper()
 	native := t.TempDir()
 	shape := filepath.Join(f.repo, "tools", "bazelci", "testdata", "bazel", "cold")
 	if err := os.CopyFS(native, os.DirFS(shape)); err != nil {
@@ -166,7 +172,7 @@ func (f fixture) pack(t *testing.T, downloads, job, token, label string, attempt
 	m, err := bep.Bundle(bep.BundleInput{
 		BEP: filepath.Join(native, "bep.json"), ExecLog: filepath.Join(native, "execution-log.binpb.zst"),
 		Results: results, Cache: filepath.Join(t.TempDir(), token),
-		Origin: bep.Origin{Repository: "example/legion", HeadSHA: strings.Repeat("a", 40), Event: "pull_request", RunID: 7, Attempt: attempt, Job: job, Invocation: token, Architecture: "x64", Command: "test"},
+		Origin: bep.Origin{Repository: "example/legion", HeadSHA: strings.Repeat("a", 40), Event: "pull_request", RunID: run, Attempt: attempt, Job: job, Invocation: token, Architecture: "x64", Command: "test"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -180,12 +186,74 @@ func (f fixture) pack(t *testing.T, downloads, job, token, label string, attempt
 	return results
 }
 
-func (f fixture) merge(t *testing.T, downloads string) (string, string, int) {
+func (f fixture) merge(t *testing.T, downloads ...string) (string, string, int) {
+	t.Helper()
+	return f.mergeWith(t, nil, downloads...)
+}
+
+// mergeWith merges the downloads as one run's, with a --source of each of sources (<run id>=<dir>).
+func (f fixture) mergeWith(t *testing.T, sources []string, downloads ...string) (string, string, int) {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "merged")
+	args := []string{"bash", filepath.Join(f.repo, ".github", "scripts", "dispatch-browser-report.sh")}
+	for _, source := range sources {
+		args = append(args, "--source", source)
+	}
 	text, code := run(t, f.root, []string{"RUNFILES_DIR=" + f.runfiles, "DISPATCH_BROWSER_REPORT_TOOLS=1", "GITHUB_STEP_SUMMARY=" + filepath.Join(t.TempDir(), "summary")},
-		"bash", filepath.Join(f.repo, ".github", "scripts", "dispatch-browser-report.sh"), out, downloads)
+		append(append(args, out), downloads...)...)
 	return out, text, code
+}
+
+// stats is the merged report's row counts.
+type stats struct{ Expected, Flaky, Unexpected int }
+
+func statsOf(t *testing.T, out string) stats {
+	t.Helper()
+	var report struct{ Stats stats }
+	if err := json.Unmarshal(read(t, filepath.Join(out, "report.json")), &report); err != nil {
+		t.Fatal(err)
+	}
+	return report.Stats
+}
+
+// A replacement run's report reads its family (Decision 36): the replaced run 7 completed
+// browser-second and uploaded no blob report of browser-first, which this run, 12, replaced. The
+// report takes each target from the newest run that holds its blob report, so it holds both. Where
+// run 7 also holds a failed browser-first, run 12's pass is the merged row, and run 7's failure
+// still fails the report. Read as one run's, the two runs' artifacts of one name collide and are
+// refused; a download that holds another run's invocation is refused.
+func TestFamilyReportsTakeTheNewestCompleteSourceAndKeepOlderFailures(t *testing.T) {
+	f := setup(t)
+	pass := f.blob(t, "first", true, 0)
+	failure := f.blob(t, "first", false, 0)
+	flaky := f.blob(t, "second", false, 1)
+	replaced, own := t.TempDir(), t.TempDir()
+	f.packAs(t, replaced, 7, "browser-second", "second-0000", "//browser:second", 1, flaky)
+	f.packAs(t, own, 12, "browser-first", "first-0000", "//browser:first", 1, pass)
+	out, text, code := f.mergeWith(t, []string{"7=" + replaced}, own)
+	if s := statsOf(t, out); code != 0 || s != (stats{Expected: 1, Flaky: 1}) {
+		t.Fatalf("the family of runs 7 and 12: exit %d, %+v:\n%s", code, s, text)
+	}
+	if out, text, code := f.merge(t, own); code != 0 || statsOf(t, out) != (stats{Expected: 1}) {
+		t.Fatalf("run 12's downloads alone: exit %d:\n%s", code, text)
+	}
+
+	failed := t.TempDir()
+	f.packAs(t, failed, 7, "browser-first", "first-0000", "//browser:first", 1, failure)
+	f.packAs(t, failed, 7, "browser-second", "second-0000", "//browser:second", 1, flaky)
+	out, text, code = f.mergeWith(t, []string{"7=" + failed}, own)
+	if s := statsOf(t, out); code != 1 || s != (stats{Expected: 1, Flaky: 1}) || !strings.Contains(text, "a later run clears no test failure") {
+		t.Fatalf("run 7's failed browser-first beside run 12's pass: exit %d, %+v:\n%s", code, s, text)
+	}
+	if _, text, code := f.merge(t, own, failed); code != 1 || !strings.Contains(text, "has two blob reports at attempt 1") {
+		t.Fatalf("the two runs' downloads read as one run's: exit %d:\n%s", code, text)
+	}
+
+	other := t.TempDir()
+	f.packAs(t, other, 9, "browser-second", "second-0000", "//browser:second", 1, flaky)
+	if _, text, code := f.mergeWith(t, []string{"8=" + other}, own); code != 1 || !strings.Contains(text, "was downloaded as run 8's, and its invocation is of run 9") {
+		t.Fatalf("run 8's download holding run 9's invocation: exit %d:\n%s", code, text)
+	}
 }
 
 func TestPackedReportsKeepDistinctRowsAndNewestAttempts(t *testing.T) {
