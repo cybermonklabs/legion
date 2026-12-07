@@ -897,7 +897,7 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 
 			run := memorySnapshotRunKey(t)
 			margin := memorySnapshot(t, "margin "+shape.name+" "+run, &stored.built, func(t *testing.T, h *memoryHarness) int {
-				writer := h.start(t)
+				writer := h.startWriter(t)
 				taken := 0
 				for {
 					body, err := json.Marshal(map[string]any{

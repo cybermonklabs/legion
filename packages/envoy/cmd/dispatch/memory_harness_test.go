@@ -158,6 +158,9 @@ type memoryServer struct {
 	// database is the harness's own handle on the database this server serves, which a measured
 	// window takes the block-index lease on (holdBlockIndexLease).
 	database *store.Store
+	// writer is a server startWriter started, at Go's default GOGC: it only brings a template to
+	// its state, so a measured window refuses it (refuseWriter).
+	writer bool
 
 	// The lifecycle lines describe this process from launch to its last signal.
 	pid       int
@@ -213,6 +216,19 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	return server
 }
 
+// startWriter starts a server as start does, but at Go's default GOGC, stated as GOGC=100 so its
+// start line logs gogc=100, for a writer that only brings a template to its state and opens no
+// measured window. A measured window refuses such a server (refuseWriter).
+func (h *memoryHarness) startWriter(t *testing.T) *memoryServer {
+	t.Helper()
+	server := h.launch(t, "GOGC=100")
+	server.writer = true
+	if err := server.awaitReady(t, nil); err != nil {
+		t.Fatal(err)
+	}
+	return server
+}
+
 // launch takes a slot before draining the database, then passes a held port to the server so
 // nothing else can take it before the server serves. It does not wait for readiness.
 func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
@@ -243,7 +259,10 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		// production shows at Go's default GOGC=100, where the collector lets the heap grow to
 		// twice the live set before it collects and an edit can raise resident memory by up to
 		// about twice what it holds. A test that needs another value sets GOGC in
-		// memoryHarness.env, which is appended after this and wins.
+		// memoryHarness.env, which is appended after this and wins. A server that opens no
+		// measured window, a writer that only brings a template to its state, starts with
+		// startWriter at Go's default instead, whatever memoryHarness.env sets, and a measured
+		// window refuses such a server (refuseWriter).
 		"GOGC=25",
 		// Every server collects and gives its free memory back to the system when it is sent
 		// SIGUSR1 (collectOnSignal), which start asks for before it reads the server's idle.
@@ -826,6 +845,9 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 // tryPeakAboveIdle runs inside measureWindow, which holds the block-index lease from before it
 // starts to after it returns.
 func (p *memoryServer) tryPeakAboveIdle(during func() error, onClose func()) (int64, error) {
+	if err := p.refuseWriter(); err != nil {
+		return 0, err
+	}
 	// The window opens once the lease is held, so no block-index pass runs from here to the end.
 	opened := time.Now()
 	// Writing 5 to clear_refs resets the peak (VmHWM) to the memory resident now.
@@ -839,6 +861,16 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error, onClose func()) (in
 		onClose()
 	}
 	return peak - p.idle, errors.Join(operationErr, err, noBlockIndexPass(p.outputFrom(written), opened))
+}
+
+// refuseWriter answers an error where the server is a writer (startWriter), which a measured
+// window refuses: every measured server collects at GOGC=25 (launch), and a writer runs at Go's
+// default, so a reading of it would not be one the bounds were set against.
+func (p *memoryServer) refuseWriter() error {
+	if !p.writer {
+		return nil
+	}
+	return fmt.Errorf("%s opens a measured window on a server started with startWriter, which runs at Go's default GOGC and takes no reading: start a measured server with start", p.testName)
 }
 
 // noBlockIndexPass returns an error where window, what the server logged during a measured

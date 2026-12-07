@@ -90,6 +90,9 @@ func collections(output string) ([]collection, error) {
 // collection between the two must be read from the trace: one the trace lost would leave the most
 // live heap unknown, which fails the test rather than reading lower.
 func (p *memoryServer) tryLiveHeapAboveIdle(during func() error, onClose func()) (int64, error) {
+	if err := p.refuseWriter(); err != nil {
+		return 0, err
+	}
 	// The window opens once the lease is held: measureWindow takes it before this runs
 	// (noBlockIndexPass).
 	opened := time.Now()

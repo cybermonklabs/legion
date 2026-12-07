@@ -26,11 +26,12 @@ import (
 // replace_with in its margin record, so their 889 KB is the document itself, which compaction
 // must keep whole, and what a cold read of it costs is the size of the live document, which no
 // fold of the log bounds; their reads are logged rather than held to the bound. The writer is
-// killed rather than stopped, so its shutdown compacts nothing. Each row snapshots the log the
-// writes left, as a reader might meet before LEGION-496. The cold text read and websocket load
-// run on separate copies of that history. A cold edit starts from the websocket load's snapshot;
-// then a server holds the edited room and stops as in a deploy. This compacts the room after the
-// test backdates its rows past the two-minute tail that compaction leaves as written.
+// killed rather than stopped, so its shutdown compacts nothing. The parent builds each history's
+// log first, one after another, and snapshots the log the writes left, as a reader might meet
+// before LEGION-496, and each row reads it on its own clones. The cold text read and websocket
+// load run on separate copies of that history. A cold edit starts from the websocket load's
+// snapshot; then a server holds the edited room and stops as in a deploy. This compacts the room
+// after the test backdates its rows past the two-minute tail that compaction leaves as written.
 func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	t.Parallel()
 	requireMemoryLinux(t)
@@ -39,7 +40,7 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 		words = append(words, fmt.Sprintf("w%03d", index))
 	}
 	spec := "Before sentinel.\n\n" + strings.Join(words, " ") + "\n"
-	for _, history := range []struct {
+	histories := []struct {
 		name  string
 		write func(t *testing.T, server *memoryServer) createdIssue
 		// holds reports what the compacted document should still hold beyond its text.
@@ -117,19 +118,28 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			},
 			live: true,
 		},
-	} {
+	}
+	// The parent builds every history's log, one after another, before any row starts: a row waits
+	// for its go test slot behind the other tests, so a build inside it ran late and its writes
+	// ended the run alone. The parent's own clone of each log is not used.
+	templates := make([]memoryTemplate[createdIssue], len(histories))
+	for index, history := range histories {
+		templates[index] = memorySnapshotFromSeed(t, "writes "+memorySnapshotRunKey(t), func(t *testing.T, memory *memoryHarness) createdIssue {
+			writer := memory.startWriter(t)
+			issue := history.write(t, writer)
+			artifactID := issue.PrimaryArtifactID
+			memory.waitForSettled(t, artifactID)
+			writer.kill(t)
+			t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
+			return issue
+		})
+		templates[index].open(t)
+	}
+	for index, history := range histories {
+		writes := templates[index]
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
 			run := memorySnapshotRunKey(t)
-			writes := memorySnapshotFromSeed(t, "writes "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
-				writer := memory.start(t)
-				issue := history.write(t, writer)
-				artifactID := issue.PrimaryArtifactID
-				memory.waitForSettled(t, artifactID)
-				writer.kill(t)
-				t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
-				return issue
-			})
 			textDB, issue := writes.open(t)
 			artifactID := issue.PrimaryArtifactID
 			dispatchSlots.reserve(t, 2)
