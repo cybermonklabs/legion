@@ -289,6 +289,14 @@ test("a session's live view offers no Quote reply", async () => {
       read_through: input.read_through ?? undefined,
       unread_replies: 0,
     })),
+    // The live view reads the session's earlier turns (`useAgentStream`); it has none, so the
+    // view holds the one streamed turn alone.
+    spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+      frames: [],
+      kind: "history",
+      session_id: SESSION,
+      v: 1,
+    }),
   ];
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
