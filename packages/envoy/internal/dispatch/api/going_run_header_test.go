@@ -176,7 +176,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 
 	before := map[string]runReads{alice: read(alice), bob: read(bob)}
 
-	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: alice}, "", words)
+	run, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: alice}, "", words)
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 	// under the same title with no run header takes the removed one's node, and neither
 	// document's references hold a changed_by_run, to either run: the removal retracted the
 	// earlier run's and appended none of its own, and the remake holds none.
-	earlier, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: alice}, "", "Make a notes document on the issue.")
+	earlier, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: alice}, "", "Make a notes document on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's earlier run: %v", err)
 	}
@@ -455,7 +455,7 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	issue := createTestIssue(t, handler, "RFS", "The issue no refused run writes on")
 	record := func(asker string) goingRequest {
 		t.Helper()
-		run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: asker}, "", "What may "+asker+" write for?")
+		run, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: asker}, "", "What may "+asker+" write for?")
 		if err != nil {
 			t.Fatalf("record %s's run: %v", asker, err)
 		}
@@ -621,7 +621,7 @@ func TestAWriteNamingARunInAnotherUuidSpellingIsAdmittedAsTheCanonicalID(t *test
 	server := directServer(deps)
 	ctx := context.Background()
 	issue := createTestIssue(t, handler, "RUU", "The issue a run named in every spelling writes on")
-	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "", "Write for me, however my run is spelled.")
+	run, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "alice"}, "", "Write for me, however my run is spelled.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
@@ -664,7 +664,7 @@ func TestAVersionWrittenForARunNamesTheBlocksItChanged(t *testing.T) {
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "RVB", "A spec a run edits",
 		":::requirement{#kept}\nThe kept words stay.\n:::\n\n:::requirement{#edited}\nThe first words.\n:::\n\n:::requirement{#dropped}\nThe dropped words.\n:::\n")
-	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "", "Edit the spec for me.")
+	run, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "alice"}, "", "Edit the spec for me.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}

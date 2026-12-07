@@ -280,7 +280,9 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 	pool := database.Pool
 	installInteractionWriteProbes(t, database)
 	asker := model.Actor{Kind: "user", ID: "alice"}
-	record := func(words string) (goingRequest, error) { return server.recordGoingRequest(ctx, asker, "TEST", words) }
+	record := func(words string) (goingRequest, error) {
+		return server.recordGoingRequest(store.WithSystemWork(ctx), asker, "TEST", words)
+	}
 
 	// The record, failed before its row and after it.
 	for _, moment := range []string{"before", "after"} {
@@ -433,7 +435,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 // the other, with no gap, each held as a frame value.
 func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *server, database *store.Store) {
 	ctx := context.Background()
-	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "TEST", "Which writer takes which frame?")
+	run, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "alice"}, "TEST", "Which writer takes which frame?")
 	if err != nil {
 		t.Fatalf("record the run two writers append to: %v", err)
 	}
