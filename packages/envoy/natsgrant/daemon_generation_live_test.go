@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,7 +73,11 @@ func TestTheDaemonsGenerationConnectionReachesThatGenerationAloneOnTheHub(t *tes
 	}); err != nil {
 		t.Fatalf("create %s: %v", bus.Stream, err)
 	}
-	privateDispatch := func(c natsgrant.DaemonConsumer) bool { return c.Dispatch && c.Private }
+	// The private Dispatch consumer of issues: of the two private Dispatch kinds, the one named
+	// -private-dispatch, beside -private-project.
+	privateDispatch := func(c natsgrant.DaemonConsumer) bool {
+		return c.Dispatch && c.Private && strings.HasSuffix(c.Name, "-private-dispatch")
+	}
 	consumer := tableConsumer(t, reachPrivate, privateDispatch)
 	foreign := tableConsumer(t, reachOther, privateDispatch)
 	h.store(t, ctx, sampleOf(t, consumer), reachPrivate+"'s message for "+consumer.Name)
