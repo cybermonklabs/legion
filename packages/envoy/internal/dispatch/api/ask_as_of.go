@@ -97,11 +97,32 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 }
 
 // inboxAtTheCut names what the inbox at a cut leaves out of each of rows (decision 10): the
-// caller's snooze, which keeps no history, the fields of askFieldsAtTheCut, and of the row's
-// thread what threadsAtTheCut names. trees is whether the rows carry display trees.
+// caller's snooze, which keeps no history, what approvalGateAtTheCut names of the row's approval
+// gate, the fields of askFieldsAtTheCut, and of the row's thread what threadsAtTheCut names. trees
+// is whether the rows carry display trees. One statement reads which documents of the gates'
+// lines that give an approval have a kind that no record at the cut gives
+// (asof.ArtifactKindsNotGivenStatement), each document once, and none is sent where no line gives
+// an approval.
 func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool) error {
-	if _, atCut := asof.CutFrom(ctx); !atCut {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
 		return nil
+	}
+	var gated []string
+	for index := range rows {
+		for _, line := range rows[index].ApprovalGate {
+			if line.ArtifactID != nil && line.Approval != nil {
+				gated = append(gated, *line.ArtifactID)
+			}
+		}
+	}
+	var kindUnknown map[string]bool
+	if len(gated) > 0 {
+		slices.Sort(gated)
+		var err error
+		if kindUnknown, err = s.idsReadAtTheCut(ctx, asof.ArtifactKindsNotGivenStatement, slices.Compact(gated), cut); err != nil {
+			return fmt.Errorf("read which documents of the inbox's approval gates have no kind at the cut: %w", err)
+		}
 	}
 	asks := make([]model.Ask, len(rows))
 	threads := make([]*askThread, len(rows))
@@ -110,7 +131,7 @@ func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool)
 	for index := range rows {
 		asks[index] = rows[index].Ask
 		leaveOut(ctx, at(index)+"/snoozed_until")
-		approvalGateAtTheCut(ctx, rows[index].ApprovalGate, at(index))
+		approvalGateAtTheCut(ctx, rows[index].ApprovalGate, at(index), kindUnknown)
 		threads[index], places[index] = &rows[index].Thread, at(index)+"/thread"
 	}
 	if err := s.threadsAtTheCut(ctx, threads, places, trees); err != nil {

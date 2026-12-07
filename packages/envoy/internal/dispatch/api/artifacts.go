@@ -1263,7 +1263,7 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	reads := []artifactRead{{Artifact: artifact}}
 	reads[0].shape(reader)
 	reader.resolve()
-	if err := s.documentsAtTheCut(r.Context(), reads, func(int) string { return "" }); err != nil {
+	if _, err := s.documentsAtTheCut(r.Context(), reads, func(int) string { return "" }); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -2291,7 +2291,7 @@ func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReads(artifacts, reader)
 	reader.resolve()
-	if err := s.documentsAtTheCut(r.Context(), reads, elementsOf("")); err != nil {
+	if _, err := s.documentsAtTheCut(r.Context(), reads, elementsOf("")); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

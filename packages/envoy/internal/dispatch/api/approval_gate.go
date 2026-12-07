@@ -180,9 +180,20 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 	return gates
 }
 
-func approvalGateAtTheCut(ctx context.Context, gate []model.ApprovalGateLine, place string) {
+// approvalGateAtTheCut names what a past-time answer leaves out of gate, the approval gate at
+// place. A line whose document is one of kindUnknown, the documents whose kind no record at the
+// cut gives, leaves out the approval it copies from the document, as documentsAtTheCut leaves it
+// out of the document: the document may have been a file then, whose line gave no approval. Of
+// every other line's approval it leaves out what approvalAtTheCut names.
+func approvalGateAtTheCut(ctx context.Context, gate []model.ApprovalGateLine, place string, kindUnknown map[string]bool) {
 	at := elementsOf(place + "/approval_gate")
 	for index, line := range gate {
+		if line.ArtifactID != nil && kindUnknown[*line.ArtifactID] {
+			if line.Approval != nil {
+				leaveOut(ctx, at(index)+"/approval")
+			}
+			continue
+		}
 		approvalAtTheCut(ctx, line.Approval, at(index))
 	}
 }

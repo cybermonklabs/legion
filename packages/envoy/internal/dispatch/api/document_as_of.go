@@ -255,11 +255,13 @@ func backfillPinned(approval *model.ArtifactApproval) bool {
 //     (model.StateFileTokens): read as a document, the answer gives no version a token;
 //   - what approvalAtTheCut leaves out of an approval the answer gives.
 //
-// A request at no cut leaves out nothing.
-func (s *server) documentsAtTheCut(ctx context.Context, reads []artifactRead, at func(index int) string) error {
+// It answers the ids of the documents whose kind no record at the cut gives, of which the issue
+// read's approval gate leaves out the approval a line copies (approvalGateAtTheCut). A request at
+// no cut leaves out nothing.
+func (s *server) documentsAtTheCut(ctx context.Context, reads []artifactRead, at func(index int) string) (map[string]bool, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
-		return nil
+		return nil, nil
 	}
 	var maybeFiles []string
 	for index := range reads {
@@ -271,7 +273,7 @@ func (s *server) documentsAtTheCut(ctx context.Context, reads []artifactRead, at
 	if len(maybeFiles) > 0 {
 		var err error
 		if kindUnknown, err = s.idsReadAtTheCut(ctx, asof.ArtifactKindsNotGivenStatement, maybeFiles, cut); err != nil {
-			return fmt.Errorf("read which documents' kind no record gives at the cut: %w", err)
+			return nil, fmt.Errorf("read which documents' kind no record gives at the cut: %w", err)
 		}
 	}
 	for index := range reads {
@@ -298,7 +300,7 @@ func (s *server) documentsAtTheCut(ctx context.Context, reads []artifactRead, at
 			}
 		}
 	}
-	return nil
+	return kindUnknown, nil
 }
 
 // mayHaveBeenFile reports whether artifact, read at a cut, can be a document whose kind then no

@@ -5,13 +5,9 @@
     "/total"
   ],
   "GET /api/v1/agents/{session_id}/artifacts/{slug}": [
-    "/approval",
     "/approval/content_sha256",
     "/approval/content_sha256_source",
-    "/approval/documents",
-    "/kind",
-    "/role",
-    "/versions/*/token"
+    "/approval/documents"
   ],
   "GET /api/v1/artifacts/{id}": [
     "/approval",
@@ -143,6 +139,7 @@
     "/*/anchor/block_id",
     "/*/answer/id",
     "/*/approval/documents",
+    "/*/approval_gate/*/approval",
     "/*/approval_gate/*/approval/content_sha256",
     "/*/approval_gate/*/approval/content_sha256_source",
     "/*/approval_gate/*/approval/documents",
@@ -187,6 +184,7 @@
   ],
   "GET /api/v1/issues/resolve": [],
   "GET /api/v1/issues/{key}": [
+    "/approval_gate/*/approval",
     "/approval_gate/*/approval/content_sha256",
     "/approval_gate/*/approval/content_sha256_source",
     "/approval_gate/*/approval/documents",
@@ -394,13 +392,9 @@
     "/*/versions/*/token"
   ],
   "GET /api/v1/projects/{key}/artifacts/{slug}": [
-    "/approval",
     "/approval/content_sha256",
     "/approval/content_sha256_source",
-    "/approval/documents",
-    "/kind",
-    "/role",
-    "/versions/*/token"
+    "/approval/documents"
   ],
   "GET /api/v1/projects/{key}/artifacts/{slug}/blocks": [
     "/*/embedding",

@@ -1,9 +1,10 @@
 kind: Changed
 body: |-
-  The `/api/v1` OpenAPI document names four more members that a document's reads at a past time
-  (`as_of`) can leave out: `kind`, `role`, `approval` and each version's `token`. Dispatch leaves
-  them out only for a document whose kind no record at that time gives, and names each one it
-  leaves out in `Dispatch-As-Of-Absent`, as it does every other such member.
+  The `/api/v1` OpenAPI document names four more members that the reads of an issue's document at
+  a past time (`as_of`) can leave out: `kind`, `role`, `approval` and each version's `token`, and
+  the `approval` of each line of an issue's approval gate, in the issue read and in the inbox.
+  Dispatch leaves them out only for a document whose kind no record at that time gives, and names
+  each one it leaves out in `Dispatch-As-Of-Absent`, as it does every other such member.
 time: 2026-12-07T04:49:55Z
 custom:
   Issue: pr7727

@@ -15,8 +15,7 @@ export function newestVersion<T extends { readonly number: number }>(
   versions: readonly T[]
 ): T | undefined {
   let newest: T | undefined;
-  for (let index = 0; index < versions.length; index += 1) {
-    const version = versions[index];
+  for (const version of versions) {
     if (newest === undefined || version.number > newest.number) newest = version;
   }
   return newest;

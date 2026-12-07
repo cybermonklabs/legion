@@ -248,6 +248,86 @@ func TestAConvertedPlanWhoseKindNoRecordGivesLeavesItOutAtACut(t *testing.T) {
 	}
 }
 
+// TestAConvertedVerificationDocumentWhoseKindNoRecordGivesLeavesItsGateApprovalOutAtACut is the
+// Verification document's case of TestAConvertedPlanWhoseKindNoRecordGivesLeavesItOutAtACut, in a
+// project that gates criteria: a file at verification-md whose version 2, stored before the cut,
+// holds neither text nor bytes, which a Markdown upload under verification.md made the issue's
+// Verification document after the cut. No record gives whether it was a document at the cut, so
+// the issue read as of the cut leaves out its approval, and so does the criteria line of the
+// issue's approval gate, which copies that approval, in the issue read and in the inbox's row of
+// the issue's ask: at the cut the document may have been a file, whose line gave no approval
+// (approvalGateAtTheCut). Each answer names the approval it leaves out, and the spec keeps its
+// approval. The reads with no cut give both approvals.
+func TestAConvertedVerificationDocumentWhoseKindNoRecordGivesLeavesItsGateApprovalOutAtACut(t *testing.T) {
+	t.Parallel()
+	const project = "ASKV"
+	world, takeCut := newAsOfThreadWorld(t, project)
+	database := world.served.deps.Store
+	issue := asOfIssue(t, world.handler, map[string]any{
+		"project": project, "title": "A Verification document whose kind no record gives", "spec": "# Spec\n\nApprove this.\n",
+	})
+	owner := "/api/v1/issues/" + issue.Key
+	publishGatedSteps(t, world.handler, project, []string{model.GatedStepCriteria, model.GatedStepSpec})
+	createIssueAsk(t, world.handler, issue.Key, "Do the checks hold?")
+	verification := seedRoleFileAsAnEarlierUpload(t, database, world.served.deps.Events, nil, issue.Key, "verification.md", "file",
+		"text/plain; charset=utf-8", []byte("The checks, typed in an editor.\n"), false, true)
+	seedExec(t, database, "verification.md's version 2, which holds neither text nor bytes",
+		`insert into artifact_versions (artifact_id, number, authors) values ($1, 2, '[{"kind":"user","id":"alice"}]')`, verification)
+	cut := takeCut()
+	awaitDatabasePast(t, database, cut.Time())
+
+	converted := dispatchRequest(t, world.handler, http.MethodPost, owner+"/artifacts", map[string]string{
+		"name": "verification.md", "content": "# Verification\n\nThe checks as Markdown.\n",
+	}, "alice")
+	if converted.Code != http.StatusCreated {
+		t.Fatalf("a Markdown upload under verification.md onto the file: status=%d body=%s; want 201",
+			converted.Code, converted.Body.String())
+	}
+	world.settle(t)
+
+	for _, read := range []struct{ target, list, prefix string }{
+		{target: owner, list: "artifacts", prefix: "/artifacts/*"},
+		{target: owner, list: "approval_gate", prefix: "/approval_gate/*"},
+		{target: "/api/v1/inbox?project=" + project, list: "approval_gate", prefix: "/*/approval_gate/*"},
+	} {
+		t.Run(read.target+" "+read.list, func(t *testing.T) {
+			// documents is the spec and verification.md in doc's list, by id.
+			documents := func(t *testing.T, doc any) map[string]map[string]any {
+				t.Helper()
+				found := map[string]map[string]any{}
+				for _, candidate := range approvalDocumentsInAnswer(t, doc, read.list) {
+					document, _ := candidate.(map[string]any)
+					if id, _ := approvalDocumentID(document, read.list).(string); id == issue.PrimaryArtifactID || id == verification {
+						found[id] = document
+					}
+				}
+				if len(found) != 2 {
+					t.Fatalf("the answer's %s holds %d of the spec and verification.md, want both: %s", read.list, len(found), abbreviateValue(doc))
+				}
+				return found
+			}
+			for id, document := range documents(t, world.readNow(t, read.target)) {
+				if _, given := document["approval"].(map[string]any); !given {
+					t.Fatalf("the approval of %s in %s now is %s, want one: the fixture leaves no approval out", id, read.list, abbreviateValue(document["approval"]))
+				}
+			}
+			doc, absent := world.readAt(t, read.target, cut)
+			atCut := documents(t, doc)
+			if value, given := atCut[verification]["approval"]; given {
+				t.Errorf("the approval of verification.md in %s at the cut is %s, which no record at the cut gives: the answer leaves it out",
+					read.list, abbreviateValue(value))
+			}
+			if _, given := atCut[issue.PrimaryArtifactID]["approval"].(map[string]any); !given {
+				t.Errorf("the approval of the spec in %s at the cut is %s, want the approval the read at the cut gives",
+					read.list, abbreviateValue(atCut[issue.PrimaryArtifactID]["approval"]))
+			}
+			if pointer := read.prefix + "/approval"; !slices.Contains(absent, pointer) {
+				t.Errorf("the answer at the cut names %v absent, want %s among them", absent, pointer)
+			}
+		})
+	}
+}
+
 // requireArtifactKind fails the test unless answer, a read of one artifact, answers 200 with kind
 // and role, an absent role for "".
 func requireArtifactKind(t *testing.T, what string, answer asOfAnswer, kind, role string) {
