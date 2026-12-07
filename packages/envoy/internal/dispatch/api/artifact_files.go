@@ -22,8 +22,10 @@ import (
 
 // The file store's touchpoints on the artifact routes: an upload's object write before the
 // transaction (putUploadedFile), whether its row keeps the bytes too (fleetServesFilesFromRows),
-// and a version's download (serveFileVersion). storeArtifact and getArtifactVersion
-// (artifacts.go) call them; the rows they read and write are theirs.
+// a version's download (serveFileVersion), and the refusal of a version whose row holds no bytes
+// that no store read can serve (bytelessVersionRefusal), which the change set answers too.
+// storeArtifact and getArtifactVersion (artifacts.go) call them; the rows they read and write are
+// theirs.
 
 // putUploadedFile writes an upload's bytes to the file store under sha before storeArtifact opens
 // its transaction, and answers the request itself when the upload is refused or the store refuses
@@ -227,14 +229,8 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		_, _ = w.Write(content)
 		return
 	}
-	if s.deps.Files == nil {
-		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", deref(sha))
-		writeError(w, r, apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
-		return
-	}
-	if sha == nil {
-		slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
-		writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
+	if refusal := s.bytelessVersionRefusal(artifactID, number, sha); refusal != nil {
+		writeError(w, r, refusal.code, refusal.message)
 		return
 	}
 	object, err := s.deps.Files.Get(r.Context(), *sha)
@@ -271,6 +267,26 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		slog.Error("dispatch: stream a file version from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// bytelessVersionRefusal is the refusal of a version whose row holds no bytes, where the row alone
+// says no read of a file store can serve it: no file store is configured (FileStoreUnconfigured,
+// 503 FILE_STORE_UNAVAILABLE on /api/v1 and FILE_STORE_UNCONFIGURED on /api/v2), or one is and the
+// row records no hash to read the object by (500 FILE_MISSING). It logs the row it refuses. It
+// answers nil for a row whose hash a configured store can be asked for, and so never for a row that
+// records no hash. serveFileVersion answers a version's download with it, and the change set a
+// version that stores no Markdown, no bytes and no hash (twoVersionsMarkdown), so the two routes
+// answer such a row alike.
+func (s *server) bytelessVersionRefusal(artifactID string, number int, sha *string) *apiError {
+	if s.deps.Files == nil {
+		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", deref(sha))
+		return errorf(apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
+	}
+	if sha == nil {
+		slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
+		return errorf(apicode.FileMissing, "this file's bytes cannot be found")
+	}
+	return nil
 }
 
 // versionETag is the entity-tag of the bytes GET /api/v2/artifacts/{id}/versions/{number} sends
