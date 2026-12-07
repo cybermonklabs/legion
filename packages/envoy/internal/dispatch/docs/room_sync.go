@@ -176,19 +176,21 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 }
 
 // documentEditorsChannel carries the id of each document whose document_room_editors rows an
-// insert or a delete touched, once per statement, and `*` for a server_processes row of an
-// earlier build (room_editors 0) that registers, renews from outside the live window, or leaves
-// (migration 20261204154738): each moves a document's editor count or whether any count is known.
+// insert or a delete touched, once per statement (migration 20261204154738): each moves that
+// document's editor count. A process of an earlier build that joins or leaves the registry, which
+// moves whether any count is known, sends no notice: the live document view reads that at its
+// reread (api's documentViewReread).
 const documentEditorsChannel = "dispatch_document_editors"
 
-// everyDocument is documentEditorsChannel's payload that concerns every document.
+// everyDocument is the key wake takes to wake the watches of every document, as each LISTEN of the
+// process's listener stands (wakeEveryWatch).
 const everyDocument = "*"
 
 // WatchDocument is a watch of artifactID's document for a reader of its text and its editors:
 // wake receives, coalesced into one token, after each notice that either may have moved, or that
 // the document is gone - documentHeadChannel, documentChangedChannel and documentRemovedChannel
-// for the document, documentEditorsChannel for it or for every document - and after each LISTEN
-// of the process's listener stands, since a notice sent while it had no connection reached nobody.
+// for the document, documentEditorsChannel for it - and after each LISTEN of the process's
+// listener stands, since a notice sent while it had no connection reached nobody.
 // stop ends the watch; wake is never closed.
 func (s *Service) WatchDocument(artifactID string) (wake <-chan struct{}, stop func()) {
 	watch := s.watches.add(artifactID)
@@ -280,7 +282,8 @@ func (s *Service) documentHeadNotified(ctx context.Context, payload string) {
 }
 
 // documentEditorsChanged is documentEditorsChannel's handler: it wakes the watches of the document
-// the payload names, or of every document (watchedNotice), and does nothing else.
+// the payload names, one whose editor rows a statement touched (watchedNotice), and does nothing
+// else.
 func (s *Service) documentEditorsChanged(ctx context.Context, payload string) {
 	s.watchedNotice(ctx, payload, func(context.Context, string) {})
 }

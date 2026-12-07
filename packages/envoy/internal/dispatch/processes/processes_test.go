@@ -191,6 +191,18 @@ func rowExists(t *testing.T, database *store.Store, id string) bool {
 	return exists
 }
 
+// reportsEditors reports whether id has its row in server_process_room_editors, which admit
+// writes beside its server_processes row.
+func reportsEditors(t *testing.T, database *store.Store, id string) bool {
+	t.Helper()
+	var exists bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select from server_process_room_editors where instance = $1)`, id).Scan(&exists); err != nil {
+		t.Fatalf("read process %s's row in server_process_room_editors: %v", id, err)
+	}
+	return exists
+}
+
 // A registered process is live and reads back as it registered: its build, its dashboard and its
 // key fingerprints, current first.
 func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
@@ -434,7 +446,8 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 }
 
 // The prune loop deletes the rows whose heartbeat the database dates more than ten minutes ago,
-// and keeps every newer one, live or not.
+// each with its process's row in server_process_room_editors, and keeps every newer one, live or
+// not, with its own.
 func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	// Not parallel: it writes the package variables HeartbeatInterval and PruneInterval
 	// (setInterval), which every registration's heartbeat and every prune loop read.
@@ -470,6 +483,12 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	}
 	if !rowExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's row")
+	}
+	if reportsEditors(t, database, old.ID) {
+		t.Error("the prune loop left the pruned process's row in server_process_room_editors")
+	}
+	if !reportsEditors(t, database, recent.ID) || !reportsEditors(t, database, live.ID) {
+		t.Error("the prune loop deleted the row in server_process_room_editors of a process whose row it kept")
 	}
 }
 
@@ -1233,35 +1252,55 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 	}
 }
 
+// The statement that admits a process (admit) writes, beside its server_processes row, its row in
+// server_process_room_editors: that it reports its document editors. A trigger the test adds on
+// each table records the statement each insert ran in (current_query()), so the row is the
+// admission's own, not a later write's. Deregister deletes both rows.
 func TestRegisterStatesThatItReportsItsEditors(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	// Capture the insert before a later update could change what it told the fleet.
 	if _, err := database.Pool.Exec(ctx, `
-		create table registration_inserts (instance uuid primary key, room_editors smallint);
+		create table registration_inserts (instance uuid not null, relation text not null, statement text not null);
 		create function record_registration_insert() returns trigger language plpgsql as $$
 		begin
-			insert into registration_inserts (instance, room_editors)
-			values (new.instance, (to_jsonb(new)->>'room_editors')::smallint);
+			insert into registration_inserts (instance, relation, statement)
+			values (new.instance, tg_table_name, current_query());
 			return null;
 		end;
 		$$;
 		create trigger record_registration_insert after insert on server_processes
+			for each row execute function record_registration_insert();
+		create trigger record_registration_insert after insert on server_process_room_editors
 			for each row execute function record_registration_insert()
 	`); err != nil {
-		t.Fatalf("record what Register writes in its insert: %v", err)
+		t.Fatalf("record the statement of each insert Register makes: %v", err)
 	}
 	registration := mustRegister(t, database, "c1", "K0")
-	var inserted *int16
-	if err := database.Pool.QueryRow(ctx,
-		`select room_editors from registration_inserts where instance = $1`, registration.ID).Scan(&inserted); err != nil {
-		t.Fatalf("read room_editors from the registration insert: %v", err)
+	var processInsert, editorsInsert *string
+	if err := database.Pool.QueryRow(ctx, `
+		select (select statement from registration_inserts where instance = $1 and relation = 'server_processes'),
+			(select statement from registration_inserts where instance = $1 and relation = 'server_process_room_editors')`,
+		registration.ID).Scan(&processInsert, &editorsInsert); err != nil {
+		t.Fatalf("read the statements of the registration's inserts: %v", err)
 	}
-	if inserted == nil {
-		t.Fatal("the registration insert has no room_editors value, want 1")
+	if processInsert == nil {
+		t.Fatal("Register inserted no server_processes row")
 	}
-	if *inserted != RoomEditors {
-		t.Errorf("the registration insert has room_editors = %d, want 1", *inserted)
+	if editorsInsert == nil {
+		t.Fatal("Register inserted no row in server_process_room_editors, want the statement that admits the process to state that it reports its editors")
+	}
+	if *editorsInsert != *processInsert {
+		t.Errorf("the row in server_process_room_editors was inserted by\n%s\nwant the statement that admitted the process:\n%s", *editorsInsert, *processInsert)
+	}
+
+	if err := registration.Deregister(ctx); err != nil {
+		t.Fatalf("deregister: %v", err)
+	}
+	if rowExists(t, database, registration.ID) {
+		t.Error("the deregistered process's server_processes row is still in the registry")
+	}
+	if reportsEditors(t, database, registration.ID) {
+		t.Error("the deregistered process's row in server_process_room_editors is still there")
 	}
 }

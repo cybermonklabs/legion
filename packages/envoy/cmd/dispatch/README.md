@@ -2223,10 +2223,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A refused view means that process serves no document view, not that there are no editors.
   A refused follow upgrade means that process admits no follower: a client writes nothing through a socket it opened to follow.
   A client never resends a refused quoted comment through `/comments`, whose quote and occurrence resolve against the current text instead.
-  On build N+1, `editors` is `null`, not 0, while any live `server_processes` row has `room_editors = 0`.
-  `processes.Register` inserts `room_editors = 1` (`processes.RoomEditors`); a build before the column leaves its default 0.
+  On build N+1, `editors` is `null`, not 0, while any live `server_processes` row has no row in `server_process_room_editors`.
+  `processes.Register` writes that row in the statement that admits the process, beside its `server_processes` row; a build before the table writes none.
   The count becomes known after the last earlier process deregisters or its heartbeat leaves `processes.LiveWindow` (15 s).
-  The document view reads that change on a notice or its next 5 s reread (`api/live_document.go`, `docs/editor_presence.go`).
+  No notice says so: the document view reads that change at its next 5 s reread (`api/live_document.go`, `docs/editor_presence.go`).
 
 - **Response members.**
   A new member is optional to every reader: a page or command of build N+1 works when build N answers without it.
@@ -3540,13 +3540,13 @@ The release before it names its columns in every statement on `dashboard_builds`
 
 Migration `20261204154738_document_room_editors` creates `document_room_editors`, one row per document, process and editing actor, with a foreign key to `artifacts` that cascades on deletion and an index on `(artifact_id, seen_at)`.
 Its statement-level insert and delete triggers call `notify_document_room_editors`, notifying `dispatch_document_editors` once per touched document; heartbeat updates of `seen_at` notify nothing.
-It also adds `server_processes.room_editors smallint not null default 0` and the row trigger `server_processes_room_editors`.
-That trigger calls `notify_earlier_build_room_editors`, notifying `*` when an earlier build's row is inserted, deleted or renewed after its 15 s live window.
-The renewal check uses `clock_timestamp()`, since a heartbeat may have waited for the registry lock after its transaction began.
-The constant default rewrites no row.
-The new editor table is empty when its index and foreign key are created; the column add takes `ACCESS EXCLUSIVE` on the small registry, and its trigger takes `SHARE ROW EXCLUSIVE`, for the migration's transaction.
+It also creates `server_process_room_editors`, a key-only table whose one column, `instance uuid primary key`, is where a process states that it reports its editors.
+The statement that admits a process (`processes.admit`) writes its row beside the process's `server_processes` row, and deregistration and the registry's prune delete both, `server_processes` first.
+A live `server_processes` row with no row in the table is a process of an earlier build, which leaves its editors out, so the count is `null` while one is live.
+The table has no foreign key to `server_processes`, since adding one would take `SHARE ROW EXCLUSIVE` on the registry, which every page reads and every heartbeat writes, and no statement of the migration names `server_processes`, so it takes no lock there.
+Both tables are new and empty when the editor table's index and foreign key are created.
 No stored row is refused or rewritten, and its census answers `0`.
-The previous release names its registry columns and neither reads nor writes editor rows, so it continues serving; rolling back is an image rollback alone, with the count unknown while that release serves.
+The previous release names its registry columns and neither reads nor writes either table, so it continues serving; rolling back is an image rollback alone, with the count unknown while that release serves.
 
 Migration `20261204154902_text_tree_sources` creates `text_tree_sources`, keyed like `text_trees` by `(sum, mode, version)`, its index on `version`, and `artifact_version_sources`, one live source record per document for a stored version.
 The latter's foreign key to `artifact_versions (artifact_id, number)` deletes the record when its version is deleted.

@@ -37,9 +37,9 @@ Only `roomConnection.editing` counts editors: the peer has joined, was admitted 
 `editor_presence.go` writes one `document_room_editors` row per document, process and distinct editing actor.
 Its state-based loop coalesces dirty rooms for 50 ms, writes each room's whole set, retries failures with a 1 s to 30 s backoff, heartbeats every 5 s and rewrites each held set every 15 s.
 It prunes rows unseen for 10 minutes and deletes its process's rows at shutdown.
-`EditorCount` counts distinct actors across processes whose rows were seen within 15 s of the database clock, but returns nil while any live `server_processes` row has `room_editors = 0`.
-`processes.Register` inserts `room_editors = 1` (`processes.RoomEditors`); a build before the column leaves its default 0.
-`WatchDocument` (`room_sync.go`) signals subscribers for document head, change, removal and editor notices and each listener reconnect, including `dispatch_document_editors`' `*` when an earlier process arrives or leaves.
+`EditorCount` counts distinct actors across processes whose rows were seen within 15 s of the database clock, but returns nil while any live `server_processes` row has no row in `server_process_room_editors`.
+`processes.Register` writes the process's row in `server_process_room_editors` in the statement that admits it, beside its `server_processes` row, and deregistration and the prune delete both; a build before the table writes none.
+`WatchDocument` (`room_sync.go`) signals subscribers for document head, change, removal and editor notices and each listener reconnect; no notice says an earlier process arrived or left, which the document live view reads at its 5 s reread.
 The API's document live view shares those signals without joining a room.
 
 `MarkPlace` (`marks.go`) finds and marks a quoted place inside one `applyLive` mutation, using `pmdoc.FindPlace`; a pinned version is checked first and can derive whole-block context for a zero-based occurrence.

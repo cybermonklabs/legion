@@ -44,8 +44,10 @@ const (
 	// documentViewLive is the bound on a frame while both processes are healthy (R1): the frame of
 	// an editor's join or leave and of a keystroke, steps 2, 5 and 6.
 	documentViewLive = 2 * time.Second
-	// documentViewRereadBound is the bound on the frame of a change whose every notice the
-	// subscriber's process dropped: the watch's 5 s reread, and 2 s for its read and its send.
+	// documentViewRereadBound is the bound on the frame of a change no notice brings the
+	// subscriber's process - one whose every notice it dropped (step 6), or an earlier build's
+	// row joining or leaving the registry (step 9): the watch's 5 s reread, and 2 s for its read
+	// and its send.
 	documentViewRereadBound = 7 * time.Second
 	// documentViewKilledBound is the bound on a killed process's editors leaving the count (R1,
 	// step 7).
@@ -787,12 +789,12 @@ func uploadNotADocument(t *testing.T, p *dispatchProcess, key string) string {
 	return created.Artifact.ID
 }
 
-// A server_processes row of an earlier build - room_editors at its default 0,
-// its heartbeat fresh, every other column copied from a live process of this pair - inserted
-// through the test's own database handle makes the reader on A read editors null within 2 s of
-// the insert's commit, and its delete a number within 2 s of the delete's. Such a row whose
-// heartbeat is 20 s old, outside the live window, makes no frame of null (the next frame is a
-// later edit's, with a number), and its renewal to now() makes one within 2 s.
+// d-document-view step (9): a server_processes row of an earlier build - its heartbeat fresh, every
+// column copied from a live process of this pair, and no row in server_process_room_editors, where a
+// process of this build states that it reports its editors - inserted through the test's own
+// database handle makes the reader on A read editors null, and its delete a number. No notice
+// says either: each frame comes at the view's next reread (documentViewReread), so each is waited
+// for within documentViewRereadBound of its write's commit.
 func TestADocumentViewSaysTheCountIsNotKnownBesideAnEarlierBuildsRow(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -811,43 +813,26 @@ func TestADocumentViewSaysTheCountIsNotKnownBesideAnEarlierBuildsRow(t *testing.
 	t.Cleanup(func() {
 		_, _ = pair.database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, earlier)
 	})
-	register := func(age time.Duration) time.Time {
-		t.Helper()
-		tag, err := pair.database.Pool.Exec(ctx, `
-			insert into server_processes (instance, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
-				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake)
-			select $1::uuid, commit, dashboard_build, signing_keys, now(), now() - make_interval(secs => $2),
-				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake
-			from server_processes where instance <> $1::uuid order by heartbeat_at desc limit 1`, earlier, age.Seconds())
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("step (9): insert an earlier build's row %v old: %v (%d rows)", age, err, tag.RowsAffected())
-		}
-		return time.Now()
+	tag, err := pair.database.Pool.Exec(ctx, `
+		insert into server_processes (instance, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake)
+		select $1::uuid, commit, dashboard_build, signing_keys, now(), now(),
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol, legion_state_intake
+		from server_processes where instance <> $1::uuid order by heartbeat_at desc limit 1`, earlier)
+	registered := time.Now()
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("step (9): insert an earlier build's row: %v (%d rows)", err, tag.RowsAffected())
 	}
-	unregister := func() time.Time {
-		t.Helper()
-		if tag, err := pair.database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, earlier); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("step (9): delete the earlier build's row: %v (%d rows)", err, tag.RowsAffected())
-		}
-		return time.Now()
-	}
-
-	frame := view.await(t, "doc", register(0), documentViewLive, "step (9): a live row of an earlier build inserted")
+	frame := view.await(t, "doc", registered, documentViewRereadBound, "step (9): a live row of an earlier build inserted")
 	requireDocumentFrame(t, "step (9): the insert", frame)
 	requireUnknownEditors(t, "step (9): the insert", frame)
-	frame = view.await(t, "doc", unregister(), documentViewLive, "step (9): the earlier build's row deleted")
+
+	tag, err = pair.database.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, earlier)
+	deregistered := time.Now()
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("step (9): delete the earlier build's row: %v (%d rows)", err, tag.RowsAffected())
+	}
+	frame = view.await(t, "doc", deregistered, documentViewRereadBound, "step (9): the earlier build's row deleted")
 	requireDocumentFrame(t, "step (9): the delete", frame)
 	requireEditorCount(t, "step (9): the delete", frame, 0)
-
-	register(20 * time.Second)
-	checkpointEdit(t, pair, view, "doc", artifactID, "zero", "one", 0,
-		"step (9): an edit beside an earlier build's row 20 s old, outside the live window (no frame with null before it)")
-	tag, err := pair.database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1::uuid`, earlier)
-	renewed := time.Now()
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("step (9): renew the earlier build's row: %v (%d rows)", err, tag.RowsAffected())
-	}
-	frame = view.await(t, "doc", renewed, documentViewLive, "step (9): the earlier build's lapsed row renewed")
-	requireDocumentFrame(t, "step (9): the renewal", frame)
-	requireUnknownEditors(t, "step (9): the renewal", frame)
 }
