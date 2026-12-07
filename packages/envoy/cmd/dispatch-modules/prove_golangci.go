@@ -185,18 +185,16 @@ func fixturePatterns(rows []*proofRow) []string {
 	return patterns
 }
 
-// fixtureImportPaths are fixturePatterns' packages, in its order, by their import paths in the
-// module modulePath that packages/envoy holds: the paths by which loadProblems reads them.
+// fixtureImportPaths are the import paths of the rows' packages, sorted, each once: envoyImportPath
+// of each row's directory in the module modulePath that packages/envoy holds, the key by which
+// loadProblems reads the package.
 func fixtureImportPaths(modulePath string, rows []*proofRow) []string {
-	paths := fixturePatterns(rows)
-	for i, pattern := range paths {
-		if pattern == "." {
-			paths[i] = modulePath
-		} else {
-			paths[i] = modulePath + "/" + strings.TrimPrefix(pattern, "./")
-		}
+	var paths []string
+	for _, r := range rows {
+		paths = append(paths, envoyImportPath(modulePath, path.Dir(r.File)))
 	}
-	return paths
+	slices.Sort(paths)
+	return slices.Compact(paths)
 }
 
 // command runs a command in dir with env added to the process's, and returns its standard output,

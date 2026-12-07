@@ -35,7 +35,6 @@ package main
 //
 // The three golist files were captured by go1.27.3 linux/amd64 outside that image, with
 // GOTOOLCHAIN=local GOFLAGS= GOWORK=off, over the same module made again from this description.
-// Each field they hold has the value that the image's go list -e -json -deps printed.
 //
 // typecheck.json.out is copied from tools/quality/internal/tools/testdata/golangci/, where
 // TestGolangciTypecheckIsUnreadable reads it: what `GOWORK=off golangci-lint run --config

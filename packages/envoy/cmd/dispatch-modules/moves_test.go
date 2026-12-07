@@ -677,16 +677,25 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		// it into a scratch tree of its own (copyTree). So checkBoth runs beside prove, and the test
 		// holds check's result from its own goroutine: checkBoth calls t.Helper alone, and FailNow
 		// must be called from the goroutine that runs the test (Go 1.27.3's testing (*common).FailNow).
+		// The scratch directory is made first and prove's error is kept, so that nothing ends the
+		// test before it waits for check, which reads the tree.
+		scratch := t.TempDir()
 		var check checkResult
 		var checking sync.WaitGroup
 		checking.Go(func() { check, _ = checkBoth(t, root) })
-		// A test that ends on a t.Fatal of mustProve still waits here for check, which reads the
-		// tree, before the tree is removed: the cleanup of the t.TempDir that proofRepo made was
-		// registered before this one, so it runs after it.
-		t.Cleanup(checking.Wait)
-		p := mustProve(t, root)
+		repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
+		var p *proof
+		if err == nil {
+			p, err = makeProof(repo, scratch)
+		}
+		// check's result is read after the wait, since the goroutine writes it until then, and held
+		// before prove's error, whose t.Fatal ends the test, so that a move that breaks both prints
+		// both failures.
 		checking.Wait()
 		requirePasses(t, check)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(p.problems) > 0 {
 			t.Errorf("prove at the move's head names the problems %q; want none", p.problems)
 		}
