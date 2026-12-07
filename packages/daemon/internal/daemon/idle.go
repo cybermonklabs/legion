@@ -510,15 +510,14 @@ func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, h
 }
 
 // heldSuspensions is each claim of view whose suspension holds (pods.IdleClaim.SuspensionHolds), as
-// `<agent> (<state>)`, the agent by the slot of its claim, else its role (claim.Token.SlotName), so
-// two agents of one role read apart: those the operator suspended, and those the project's
-// controller suspended.
+// `<agent> (<state>)`, the agent by the slot of its claim (agentName), so two agents of one role
+// read apart: those the operator suspended, and those the project's controller suspended.
 func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 	for _, c := range view.Claims {
 		if !c.SuspensionHolds() {
 			continue
 		}
-		held := fmt.Sprintf("%s (%s)", c.Token.SlotName(c.Role), c.State)
+		held := fmt.Sprintf("%s (%s)", agentName(c.Token), c.State)
 		if c.SuspendedBy == supervise.SuspendedByController {
 			byController = append(byController, held)
 		} else {
@@ -530,10 +529,13 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 
 // podWaitHeldWords is what the controller is told of the starts waiting, each named by the slot of
 // its claim (pods.PodWait.Slot), whose start waits for the pod of issue that a held suspension of
-// its claims keeps, for the controller agent in plain words: the pod was made without a slot for
-// each, before the deployment defined its role or without the slot of a second agent of a role. It
-// names each held claim by who suspended it: the operator (byOperator) or the controller
-// (byController).
+// its claims keeps, for the controller agent in plain words: the pod cannot start them. The view
+// does not say why each waits (pods.IdleView.StartsWaitingForPod), so the words name the three
+// ways a start comes to wait for its pod (the outbox's roleWaitsForItsPod and
+// taskBranchWaitsForItsPod): the pod was made without the slot of the start's agent, as of a second
+// agent of a role, before the deployment defined the role of its step, or, for a start on a task's
+// own branch, by a daemon whose shim cannot adopt that branch. It names each held claim by who
+// suspended it: the operator (byOperator) or the controller (byController).
 func podWaitHeldWords(issue string, waiting []pods.PodWait, byOperator, byController []string, idle time.Duration) string {
 	names := make([]string, len(waiting))
 	for i, start := range waiting {
@@ -547,7 +549,8 @@ func podWaitHeldWords(issue string, waiting []pods.PodWait, byOperator, byContro
 	if len(byController) > 0 {
 		held += fmt.Sprintf("The controller suspended %s. ", strings.Join(byController, ", "))
 	}
-	return fmt.Sprintf("%s of %s cannot start. The pod of %s was made without a slot for %s, and no role runs in it. "+
+	return fmt.Sprintf("%s of %s cannot start. The pod of %s cannot start %s, and no role runs in it: the pod was made without the agent's slot, "+
+		"before the deployment defined the role of its step, or by an earlier daemon that cannot give it a task's own branch. "+
 		"The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it. "+
 		"%sResume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.",
 		agents, issue, issue, agents, int(idle.Minutes()), held, agents)

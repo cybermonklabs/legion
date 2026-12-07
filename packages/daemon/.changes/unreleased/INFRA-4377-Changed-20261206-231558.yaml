@@ -12,7 +12,8 @@ body: |-
     deciding reviews over its own steps, that another reviewer agent's review never sets it, so a
     second reviewer agent's first round names `none`, and that only the agent of the reviewer
     step the task stands at is told of a merge forward; the reviewer tells the implementer agent
-    whose step runs next which threads it accepted. The notes of an agent the memory guard or the
+    of the step the task returns to, else of the task's latest implementer step, which threads it
+    accepted. The notes of an agent the memory guard or the
     pod's kernel stopped say that the processes of that agent's slot ended and those of every
     other agent, another agent of its role included, go on, and that the exit counts as a failed
     launch of its own claim. `docs/kubernetes.md` and the troubleshooting page say the same, add
@@ -22,8 +23,10 @@ body: |-
     held suspension keeps, and the log lines of an update round name each agent by the slot of its
     claim (`implementer`, `implementer-2`) where they named its role, which named two agents of one
     role alike, and call the claims they list agents; that `pod-wait-held` notice names each start
-    that waits by its slot and says the pod was made without a slot for it, where it said the pod
-    was made before the deployment defined its role.
+    that waits by its slot and says the pod cannot start it: the pod was made without the agent's
+    slot, before the deployment defined the role of its step, or by an earlier daemon that cannot
+    give it a task's own branch, where it said the pod was made before the deployment defined its
+    role.
 time: 2026-12-06T23:15:58Z
 custom:
     Issue: INFRA-4377

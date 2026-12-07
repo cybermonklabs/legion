@@ -190,36 +190,6 @@ var secondAgentPlan = []string{"implementer", "reviewer", "implementer"}
 // roleTwiceUnkeyedPlan: the role implementer is the name of the agent of step 1.
 const secondAgent claim.Agent = "implementer-2"
 
-// agentWorker is the claimant of the agent named agent on the walk's issue, whose first step is of
-// role: a name no role has, as `implementer-2`, is a claim of its own, which workerOf, the claimant
-// of a role's own name, does not reach. As workerOf's, it is the one already registered, or the
-// launch the daemon makes now, registered and ready under a session of its own, its shim counting
-// the agent's calls (dialCountingShim).
-func (r *stepRecordsRig) agentWorker(agent claim.Agent, role claim.Role) *stepClaimant {
-	t := r.t
-	t.Helper()
-	token, err := claim.AgentToken(r.project, r.key, agent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c, ok := r.claims[token]; ok {
-		return c
-	}
-	r.awaitLaunch(token)
-	launch := lastLaunch(t, r.rt, token)
-	r.built.mu.Lock()
-	address := r.built.address
-	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: r.key, tree: r.key, role: role, session: "ses_" + string(agent) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
-		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
-	c.secret = c.register(launch.BootToken)
-	sh, d := c.sh, r.d
-	sh.serve(func() { c.serve(sh, d) })
-	c.ready(launch.Generation)
-	r.claims[token] = c
-	return c
-}
-
 // walkSecondAgent gives the walk's issue steps, `implementer reviewer implementer` with or without
 // a key on step 1, and walks it to done: the implementer's completion; the reviewer's report and an
 // approving review; step 3, the launch of `…-implementer-2`, the second agent, as implementer and
@@ -236,7 +206,7 @@ func (r *ownerStepsRig) walkSecondAgent(steps []string) []stepRecordRead {
 	implementer := r.worker(claim.RoleImplementer)
 	r.work(claim.RoleImplementer, "implement", implementCompletion, phase.Reviewing)
 	r.reviewReported("APPROVED", phase.Implementing)
-	second := r.agentWorker(secondAgent, claim.RoleImplementer)
+	second := r.claimantOf(r.key, secondAgent, claim.RoleImplementer)
 	launches := launchesOf(r.rt, second.token)
 	if len(launches) != 1 {
 		t.Fatalf("the daemon launched %s %d times, want once", second.token, len(launches))

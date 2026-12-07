@@ -1103,20 +1103,24 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	// Each start is named by the slot of the claim it acts on, the claim its row names or, for a
-	// row that names none, its role's own, whose slot is the role (claim.Token.SlotName): two
-	// agents of one role are two starts.
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', '') from outbox
+	// Each start is named by the slot (claim.Token.Slot) of the claim it acts on, the claim its row
+	// names, else its role's own token built from the row (startOwnTokenSQL, as
+	// record.SuperviseRequest.ClaimOf reads it): two agents of one role are two starts.
+	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(nullif(payload->>'claim', ''), `+startOwnTokenSQL+`) from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
 	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWait, error) {
-		var role, claimed string
-		if err := row.Scan(&role, &claimed); err != nil {
+		var role, token string
+		if err := row.Scan(&role, &token); err != nil {
 			return pods.PodWait{}, err
 		}
-		return pods.PodWait{Role: claim.Role(role), Slot: claim.Token(claimed).SlotName(claim.Role(role))}, nil
+		slot, ok := claim.Token(token).Slot()
+		if !ok {
+			return pods.PodWait{}, fmt.Errorf("the claim %s a start acts on names no slot", token)
+		}
+		return pods.PodWait{Role: claim.Role(role), Slot: slot}, nil
 	})
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)

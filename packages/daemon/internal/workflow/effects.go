@@ -1644,19 +1644,30 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	now := record.PhaseRowOf(rows, role)
 	row := now
 	worker := role != claim.RoleArchitect
-	// Resolve the claim from the entered place, through the same rule as its start (entryClaim,
-	// stepRunsOn, PlaceClaim), before the row: the row of the step carries from that claim's own runs
-	// alone (stepRunRow).
+	// A phase worker's claim is resolved from the entered place, through the same rule as its start
+	// (entryClaim, stepRunsOn, PlaceClaim), before the row: the row of the step carries from that
+	// claim's own runs alone (stepRunRow). An issue whose key names no claim (recordsSteps) resolves
+	// none, and its row carries from every run of the role, each of which its one worker ran
+	// (record.RowsOfWorker). The row names a numbered or keyed claim only where it is not the role's
+	// own (claimNamed). Multi-task plans use each step's stored name, including cross-role keys;
+	// one-task plans retain RunsAsAgent's role-name rule. An unstored walk leaves the row's claim as
+	// it was: it reads no planned step.
 	var token claim.Token
 	agent := claim.RoleAgentName(role)
-	if worker && recordsSteps(issue) {
-		if token, agent, err = entryClaim(issue, w, role); err != nil {
-			return 0, "", err
-		}
-	}
 	if worker {
+		claims := recordsSteps(issue)
+		if claims {
+			if token, agent, err = entryClaim(issue, w, role); err != nil {
+				return 0, "", err
+			}
+		}
 		if row, err = e.stepRunRow(ctx, tx, issue, w, rows, now, role, token); err != nil {
 			return 0, "", err
+		}
+		if claims && w.Stored {
+			if row.Claim, err = claimNamed(issue, role, token); err != nil {
+				return 0, "", err
+			}
 		}
 	}
 	row.Issue, row.Role = issue.Key, role
@@ -1668,15 +1679,6 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 			return 0, "", err
 		}
 		row.Given = record.GivenTask{Task: work, Entry: row.Entry, Generation: issue.Generation}
-	}
-	// The row names a numbered or keyed claim only where it is not the role's own (claimNamed).
-	// Multi-task plans use each step's stored name, including cross-role keys; one-task plans retain
-	// RunsAsAgent's role-name rule. An unstored walk leaves the row's claim as it was: it reads no
-	// planned step.
-	if worker && recordsSteps(issue) && w.Stored {
-		if row.Claim, err = claimNamed(issue, role, token); err != nil {
-			return 0, "", err
-		}
 	}
 	// The entry's sentence is named only while the row holds the task of that entry, as the row
 	// written here does: raised is that row, read for the sentences alone, and the row is given its

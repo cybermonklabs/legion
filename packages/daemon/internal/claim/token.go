@@ -265,18 +265,6 @@ func (t Token) Slot() (Agent, bool) {
 	return agent, ok
 }
 
-// SlotName is how a message or a log line names the agent of a claim of role on t: t's slot
-// (Slot), which tells two agents of one role apart, the role's own `implementer` from
-// `implementer-2`, and role where t names no slot, as an empty token does for a row that names no
-// claim and so runs on its role's own claim, whose slot is the role. A name read from the role
-// alone would name two agents of one role alike.
-func (t Token) SlotName(role Role) Agent {
-	if slot, ok := t.Slot(); ok {
-		return slot
-	}
-	return Agent(role)
-}
-
 // ControllerToken is the project controller's role token, `legion-<project>-controller`
 // (controllerToken in packages/contracts/src/legion-roles.ts). project is already a ProjectToken.
 func ControllerToken(project string) Token { return Token("legion-" + project + "-controller") }

@@ -1211,13 +1211,25 @@ func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
 	return r.workerOf(r.key, role)
 }
 
-// workerOf is role's claimant on issue, an issue of the tree of the walk's issue: the one already
+// workerOf is role's claimant on issue, an issue of the tree of the walk's issue: the claimant of
+// the role's own agent, which takes the role as its name (claimantOf, claim.RoleAgentName).
+func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
+	r.t.Helper()
+	return r.claimantOf(issue, claim.RoleAgentName(role), role)
+}
+
+// claimantOf is the claimant of the agent named agent on issue, an issue of the tree of the walk's
+// issue, whose first step is of role: the role's own agent, or a name no role has, as
+// `implementer-2`, which is a claim of its own (claim.AgentToken). It is the one already
 // registered, or the launch the daemon makes now, registered and ready under a session of its own.
 // Its shim counts the agent's calls (dialCountingShim).
-func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
+func (r *stepRecordsRig) claimantOf(issue string, agent claim.Agent, role claim.Role) *stepClaimant {
 	t := r.t
 	t.Helper()
-	token := r.tokenOf(issue, role)
+	token, err := claim.AgentToken(r.project, issue, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if c, ok := r.claims[token]; ok {
 		return c
 	}
@@ -1226,7 +1238,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: r.key, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: r.key, role: role, session: "ses_" + string(agent) + "_" + randomSuffix(t)[:6], model: stepRecordsModel,
 		setModel: stepRecordsModel, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d

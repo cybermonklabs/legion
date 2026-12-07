@@ -200,8 +200,8 @@ func (c IdleClaim) SuspensionHolds() bool {
 }
 
 // PodWait is a start that waits for the issue's pod (IdleView.StartsWaitingForPod): the role of
-// its step, and the slot of the claim it acts on (claim.Token.SlotName), which tells two agents of
-// one role apart.
+// its step, and the slot (claim.Token.Slot) of the claim it acts on, the claim its row names, else
+// its role's own (record.SuperviseRequest.ClaimOf), which tells two agents of one role apart.
 type PodWait struct {
 	Role claim.Role
 	Slot claim.Agent

@@ -2229,7 +2229,7 @@ func holdNames(held []supervise.Claim) []string {
 	for _, holder := range holdWords {
 		for _, c := range held {
 			if c.Holder() == holder.by {
-				named = append(named, fmt.Sprintf("%s holds %s", holder.suspensionOf, agentName(c)))
+				named = append(named, fmt.Sprintf("%s holds %s", holder.suspensionOf, agentName(c.Token)))
 			}
 		}
 	}
@@ -5540,22 +5540,24 @@ func waitingOf(round string, claims []supervise.Claim) []record.UpdateWaiting {
 func namesOf(claims []supervise.Claim) []string {
 	names := make([]string, len(claims))
 	for i, c := range claims {
-		names[i] = agentName(c)
+		names[i] = agentName(c.Token)
 	}
 	return names
 }
 
-// agentName is how a message or a log line names the agent of c: the slot of its claim, else its
-// role (claim.Token.SlotName), so two agents of one role read apart.
-func agentName(c supervise.Claim) string {
-	return string(c.Token.SlotName(c.Role))
+// agentName is how a message or a log line names the agent of the claim token, its slot
+// (claim.Token.Slot), so two agents of one role read apart. Every claim of an issue's agent and the
+// controller's own claim have one.
+func agentName(token claim.Token) string {
+	slot, _ := token.Slot()
+	return string(slot)
 }
 
 // agentStates is each claim as a message names it: its agent (agentName) and the state it is in.
 func agentStates(claims []supervise.Claim) string {
 	named := make([]string, len(claims))
 	for i, c := range claims {
-		named[i] = fmt.Sprintf("%s (%s)", agentName(c), c.State)
+		named[i] = fmt.Sprintf("%s (%s)", agentName(c.Token), c.State)
 	}
 	return strings.Join(named, ", ")
 }

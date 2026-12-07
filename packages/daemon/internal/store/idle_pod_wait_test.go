@@ -24,14 +24,21 @@ func waitText(role claim.Role) string {
 // to the outbox through record.Store.RetryOutbox with lastError, as a try of the outbox leaves it
 // on its backoff. awaitsPod is whether that try ended in a wait for the issue's pod, which the
 // retry records in the row's awaits_pod_since: a row whose last error reads as such a wait but
-// whose try did not end in one waits for nothing.
+// whose try did not end in one waits for nothing. The row names no claim (queueTriedStartOf).
 func queueTriedStart(t *testing.T, st *Store, id int64, role claim.Role, lastError string, awaitsPod bool) {
+	t.Helper()
+	queueTriedStartOf(t, st, id, role, "", lastError, awaitsPod)
+}
+
+// queueTriedStartOf is queueTriedStart of a row that names claimed, the claim the start acts on
+// (record.SuperviseRequest.Claim), and no claim where claimed is "", as the role's own start does.
+func queueTriedStartOf(t *testing.T, st *Store, id int64, role claim.Role, claimed claim.Token, lastError string, awaitsPod bool) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := st.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-		values ($1, 'supervise', $2, jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1), 0, now(), '',
-			'tried', now() + interval '1 minute')`,
-		id, rootIssue, string(role)); err != nil {
+		values ($1, 'supervise', $2, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text,
+			'generation', 1, 'claim', nullif($4::text, ''))), 0, now(), '', 'tried', now() + interval '1 minute')`,
+		id, rootIssue, string(role), string(claimed)); err != nil {
 		t.Fatal(err)
 	}
 	var awaitsPodAt *time.Time
@@ -85,6 +92,37 @@ func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	}
 	if !slices.Equal(view.StartsWaitingForPod, []pods.PodWait{{Role: "checker", Slot: "checker"}}) {
 		t.Errorf("the view's starts waiting for the pod = %v, want [checker]: the tester's last error is no wait", view.StartsWaitingForPod)
+	}
+}
+
+// Two agents of one role whose starts both wait for the pod are two starts of the view, each named
+// by the slot (claim.Token.Slot) of the claim it acts on: the role's own agent, whose start names
+// no claim and so acts on the role's own token (record.SuperviseRequest.ClaimOf), and a second
+// agent, whose start names its `…-implementer-2` token. A start that names the role's own token
+// acts on the claim of the start that names none, so the view lists the two as one.
+//
+// The control is the view reading a start's slot from its role: both agents' starts then read
+// `implementer`, the view lists one start, and this test fails.
+func TestTheIdleViewListsTheWaitingStartsOfTwoAgentsOfOneRoleApart(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	openRunningTree(t, st)
+	suspendedImplementer(t, st, supervise.SuspendedByOperator)
+	own, err := claim.NewToken("legion", rootIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := claim.AgentToken("legion", rootIssue, "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queueTriedStartOf(t, st, 41, claim.RoleImplementer, "", waitText(claim.RoleImplementer), true)
+	queueTriedStartOf(t, st, 42, claim.RoleImplementer, second, waitText(claim.RoleImplementer), true)
+	queueTriedStartOf(t, st, 43, claim.RoleImplementer, own, waitText(claim.RoleImplementer), true)
+
+	want := []pods.PodWait{{Role: claim.RoleImplementer, Slot: "implementer"}, {Role: claim.RoleImplementer, Slot: "implementer-2"}}
+	if got := idleViewOf(t, st, rootIssue).StartsWaitingForPod; !slices.Equal(got, want) {
+		t.Errorf("the view's starts waiting for the pod = %v, want %v: the role's own agent and its second agent apart", got, want)
 	}
 }
 
