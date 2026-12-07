@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -163,11 +164,11 @@ func (p *deliveryRankProof) noRankOrder(what string, raw []byte) {
 
 // rankLogEvent is an event of GET /api/v1/events/log.
 type rankLogEvent struct {
-	ID         int64           `json:"id"`
-	Type       string          `json:"type"`
-	Project    string          `json:"project"`
-	CreatedAt  time.Time       `json:"created_at"`
-	Payload    json.RawMessage `json:"payload"`
+	ID        int64           `json:"id"`
+	Type      string          `json:"type"`
+	Project   string          `json:"project"`
+	CreatedAt time.Time       `json:"created_at"`
+	Payload   json.RawMessage `json:"payload"`
 }
 
 // noSettingProject is c-no-setting's "Project": project reads, as-of project reads and the
@@ -395,15 +396,15 @@ func (p *deliveryRankProof) noSettingEarlyRead() {
 	p.cliLineOf(earlier.legion, a, record.BoardRankAlone, roots.n2, roots.n1)
 }
 
-// lockedRead waits until a session of the step's database waits on a lock in a statement that
-// reads project_rank_orders: the earlier process's rank read behind the cutover's lock of that
-// table.
+// lockedRead waits until a session of the step's database waits on a table lock, pg_locks holding
+// its ungranted request of locktype relation, in a statement that reads project_rank_orders: the
+// earlier process's rank read behind the cutover's lock of that table.
 func (b *rankBoardRig) lockedRead() {
 	b.t.Helper()
 	var query string
 	testwait.WithinPolling(b.t, 30*time.Second, 20*time.Millisecond, "the earlier process's rank read to wait on the cutover's lock", func() bool {
 		err := b.pool.QueryRow(b.t.Context(), `select left(query, 160) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query like '%project_rank_orders%' limit 1`).Scan(&query)
+			where datname = current_database() and `+lockwaittest.WaitingOn("relation")+` and query like '%project_rank_orders%' limit 1`).Scan(&query)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			b.t.Fatal(err)
 		}
