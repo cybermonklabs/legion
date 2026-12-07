@@ -692,6 +692,7 @@ func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
 // error. A transaction that commits, or has already failed, hands nothing to that call; one that
 // has already failed takes neither step, and Commit answers pgx's rollback.
 func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
+	t.Parallel()
 	database := openEmptyTestStore(t)
 	if _, err := database.Pool.Exec(context.Background(), `create table seam_writes (n integer primary key)`); err != nil {
 		t.Fatalf("create the table the transactions write: %v", err)
