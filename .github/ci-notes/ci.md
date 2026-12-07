@@ -935,26 +935,37 @@ that run the tests: the chat client and the router.
 The gate (.github/ci-gates/model-fixture.py) reads the model's directory, tests/models/fixture,
 its planted fault among it, the install of the pinned tools and the rows of .github/ci-tools.yaml
 it reads, and the Go closure of its replay test, which holds the code path its README names,
-packages/envoy/modelreplay/fixturelock, and the replay harness it imports. A pull request whose
-changes select it needs no label (#what-model-fixture-runs).
+packages/envoy/modelreplay/fixturelock, and the replay harness it imports. It reads
+.github/scripts/quint-check.sh, which each Quint step calls, and for the outcomes and results
+steps .github/scripts/model-outcomes.sh, the spec files under .dispatch/spec, whose checks of the
+job the script lists with spec-check, the dispatch-results action, and the Go closure of the
+script's build of spec-check. A pull request whose changes select it needs no label
+(#what-model-fixture-runs).
 
 ## model_airlock: The Lean model of the airlock and the code it covers
 
 The gate (.github/ci-gates/model-airlock.py) reads the model's directory,
 packages/envoy/internal/cipher/proxyrules/lean, its lean-toolchain among it, the axioms script,
 the mutants, the install of elan and the rows it reads, and the Go closure of the comparison,
-which holds the code paths its README names, airlock.go and internal/fold. A pull request whose
-changes select it needs no label (#what-model-airlock-runs).
+which holds the code paths its README names, airlock.go and internal/fold. For the outcomes and
+results steps it reads .github/scripts/model-outcomes.sh, the spec files under .dispatch/spec,
+whose checks of the job the script lists with spec-check, the dispatch-results action, and the Go
+closure of the script's build of spec-check. A pull request whose changes select it needs no
+label (#what-model-airlock-runs).
 
 ## formal_models_deep: The deep parts of the formal models
 
 The gate (.github/ci-gates/formal-models-deep.py) reads what formal-models-deep's legs read: the
-fixture model's directory, the airlock model's directory, the installs of the model tools and of
-elan and the rows they read, and the Go closure of the deep fuzz run of FuzzAirlock. It selects
-no run of the job: the job runs on the daily schedule, whose every-job term sets this output, and
-on a deep dispatch, and on no pull request or merge group whatever this filter says
-(#what-formal-models-deep-runs). The gate is what holds the job's go command to the closure it
-compiles, as rule 4 of .github/scripts/check-ci-filters.sh holds every go command of ci.yaml's run.
+fixture model's directory and .github/scripts/quint-check.sh, which the fixture's legs call, the
+airlock model's directory, the installs of the model tools and of elan and the rows they read,
+the Go closure of the deep fuzz run of FuzzAirlock, and for the outcomes and results steps
+.github/scripts/model-outcomes.sh, the spec files under .dispatch/spec, whose checks of the job
+the script lists with spec-check, the dispatch-results action, and the Go closure of the script's
+build of spec-check. It selects no run of the job: the job runs on the daily schedule, whose
+every-job term sets this output, and on a deep dispatch, and on no pull request or merge group
+whatever this filter says (#what-formal-models-deep-runs). The gate is what holds the job's two go
+commands, the fuzz run and the outcomes step's build of spec-check, to the closures they compile,
+as rule 4 of .github/scripts/check-ci-filters.sh holds every go command of ci.yaml's run.
 
 ## envoy_smoke: Every file packages/envoy/docker/Dockerfile builds from
 
@@ -1690,7 +1701,7 @@ A dispatch with `two-builds-previous` selects only the two-build job
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone). A dispatch with
 `formal-models-deep` selects no job through an output, and formal-models-deep runs on the input
 itself (#a-dispatch-can-run-the-formal-models-at-deep-depth).
-The scope step writes `two_builds_alone` or `formal_models_deep` instead.
+The scope step writes `two_builds_alone` or `steps.scope.outputs.formal_models_deep` instead.
 When a scope output is off, the step writes an empty string, not `false`, which an expression reads as true.
 Every gated output opens with `steps.scope.outputs.every_job && 'true' ||`. The filter step runs on
 `${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep }}`.
@@ -1777,13 +1788,14 @@ dispatch-two-builds-same admits no dispatch, so the run skips it.
 on that branch's head, and `-f formal-models-models='<id> ...'` limits them to the models it names
 (every model when it is empty): the formal-models-deep job (#what-formal-models-deep-runs), the
 job the daily schedule runs on main. So a branch's own deep parts run before it merges, through
-the copy of the workflow on that branch. The scope step writes `formal_models_deep` for such a
-dispatch of a branch, and refuses tags and combinations with `every-job` or `two-builds-previous`;
-a refusal fails the changes job, which formal-models-deep needs, so no part runs then.
+the copy of the workflow on that branch. The scope step writes
+`steps.scope.outputs.formal_models_deep` for such a dispatch of a branch, and refuses tags and
+combinations with `every-job` or `two-builds-previous`; a refusal fails the changes job, which
+formal-models-deep needs, so no part runs then.
 A deep dispatch skips the base step, the paths filter and the slow-suite statement, and no output
-of the changes job reads `formal_models_deep`, so it runs no job a change selects, the fast check
-of no model among them (#what-model-fixture-runs, #what-model-airlock-runs): formal-models-deep
-runs on the input itself.
+of the changes job reads `steps.scope.outputs.formal_models_deep`, so it runs no job a change
+selects, the fast check of no model among them (#what-model-fixture-runs,
+#what-model-airlock-runs): formal-models-deep runs on the input itself.
 The router's always-run jobs and final checks still run, and none of them waits for the deep job.
 On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
 Each deep router dispatch has its own workflow-level group, keyed on its run id
@@ -1878,8 +1890,8 @@ event. A reopen within about a minute of the close can race tests-closed.yaml's 
 tests-closed.yaml says what happens and what to do. A merge group is a group of its own per
 commit (its head) and is never cancelled: the queue waits for its ci-ok. A `formal-models-deep`
 dispatch uses its run ID in the workflow-level concurrency key, so that group cancels nothing.
-See [the deep dispatch section](#a-dispatch-can-run-the-formal-models-at-deep-depth) for the
-legs' own groups. Other dispatches of a ref other than main key on that ref
+No leg of formal-models-deep has a concurrency group of its own. Other dispatches of a ref
+other than main key on that ref
 (`ci-refs/heads/<branch>`) and cancel the ref's older dispatched run, waiting or running:
 the newer dispatch tests the ref's newer state, and the
 older run's `ci-ok (dispatch)` is required by nothing
@@ -1937,9 +1949,10 @@ model-fixture, model-airlock and formal-models-deep (.github/workflows/ci-job-mo
 upload no go test events, end with the same step, given `outcomes` in place of `report`: the lines
 that the step before it, .github/scripts/model-outcomes.sh, writes from the job's steps context.
 Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
-selector is `<model id> <check id>`, and its line is `<check id>=<outcome>`, a skipped step's
-outcome written could_not_run; success gives a pass and failure a fail. The script fails the job,
-after it writes the lines, where a check step that ran has no check or a check of the job has no
+selector is `<model id> <check id>`, and its line is `<check id>=<outcome>`, its outcome as GitHub
+gives it; the results step gives success a pass, failure a fail, and any other outcome, skipped
+and cancelled among them, could_not_run. The script fails the job, after it writes the lines,
+where a check step that ran has no check or a check of the job has no
 step. Each leg of formal-models-deep runs it with `--leg <part>`, so it takes the leg's one check
 step, `check-<part>`, and none of the other legs', which the leg skips and whose lines would write
 could_not_run over the results of the legs that ran them; a skipped step of no check of the leg is

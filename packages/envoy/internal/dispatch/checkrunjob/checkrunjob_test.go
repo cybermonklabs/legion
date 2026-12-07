@@ -251,9 +251,10 @@ jobs:
 
 // A leg of a matrix job named <P> beside a job with no matrix named <P> would map to the name of
 // that job's own check run, so a check of the job would take the results of both: the leg maps to
-// no job, and the job's own check run maps to itself. The first file is the shape of
-// ci-job-formal-models.yaml, its job formal-models with no `name:` beside formal-models-legs, named
-// `formal-models (${{ matrix.model.id }})`; the second names its matrix job plainly.
+// no job, and the job's own check run maps to itself. The first file is an example of that shape,
+// which no workflow of this repository holds: a job formal-models with no `name:` beside
+// formal-models-legs, named `formal-models (${{ matrix.model.id }})`; the second names its matrix
+// job plainly.
 func TestJobOfRefusesALegOfAMatrixJobNamedAsAJobWithNoMatrix(t *testing.T) {
 	t.Parallel()
 	const yaml = `

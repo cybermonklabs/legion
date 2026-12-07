@@ -448,6 +448,16 @@ def install_model_tools(job, workflow="", step="Install pinned Quint for model r
     )
 
 
+def install_elan(job, workflow=""):
+    return reads(
+        (".github/actions/install-elan/**", at(job, "./.github/actions/install-elan", workflow)),
+        (".github/ci-tools.yaml", "`.github/actions/install-elan/install.sh#ci_tools_fetch` installs the tarball of the elan row, or "
+                                  "of elan-aarch64 on an arm64 runner"),
+        (".github/scripts/ci-tools.sh", "`.github/actions/install-elan/install.sh#source` sources it, and ci_tools_fetch "
+                                        "reads that row's two sources"),
+    )
+
+
 def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
 

@@ -20,7 +20,8 @@
 #
 # Each taken step, in the order the job ran them, is one of these:
 #   - the step of a declaration of the leg: the line `<check id>=<outcome>`, its outcome as GitHub
-#     gives it, but `skipped`, which is written `could_not_run`;
+#     gives it; the results step gives success a pass, failure a fail, and any other outcome,
+#     `skipped` and `cancelled` among them, `could_not_run`;
 #   - a step of no declaration of the leg whose outcome is `skipped`: no check of the leg, such as
 #     the step of another leg, so it gets no line, and the script prints that it passed it over;
 #   - a step of no declaration of the leg that ran: no line, and a failure that names it.
@@ -48,17 +49,17 @@ refuse() {
   exit 2
 }
 
-positional=() leg='' suffix='' given_leg='' given_suffix=''
+positional=() leg='' suffix=''
 while [ "$#" -gt 0 ]; do
   case $1 in
   --leg | --suffix)
     [ "$#" -ge 2 ] && [[ $2 =~ ^[A-Za-z0-9_-]+$ ]] || refuse "$1 takes a value of letters, digits, _ and -; $usage"
     if [ "$1" = --leg ]; then
-      [ -z "$given_leg" ] || refuse "--leg is given twice; $usage"
-      leg=$2 given_leg=yes
+      [ -z "$leg" ] || refuse "--leg is given twice; $usage"
+      leg=$2
     else
-      [ -z "$given_suffix" ] || refuse "--suffix is given twice; $usage"
-      suffix=$2 given_suffix=yes
+      [ -z "$suffix" ] || refuse "--suffix is given twice; $usage"
+      suffix=$2
     fi
     shift 2
     ;;
@@ -108,17 +109,16 @@ mapfile -t listed < <(jq -r --arg model "$model" --arg leg "$leg" --arg suffix "
 
 declare -A declared=() paired=()
 for entry in "${listed[@]}"; do
-  declared[${entry%%$'\t'*}]=${entry#*$'\t'}
+  declared[${entry%%$'\t'*}]=yes
 done
 
-where="the job $job, model $model${given_leg:+, leg $leg}${given_suffix:+, suffix $suffix}"
+where="the job $job, model $model${leg:+, leg $leg}${suffix:+, suffix $suffix}"
 lines=() problems=() passed=0
 for entry in "${taken[@]}"; do
   step=${entry%%$'\t'*} outcome=${entry#*$'\t'}
   check=${step#check-}$suffix
   if [ -n "${declared[$check]+set}" ]; then
     paired[$check]=yes
-    [ "$outcome" != skipped ] || outcome=could_not_run
     lines+=("$check=$outcome")
   elif [ "$outcome" = skipped ]; then
     echo "model-outcomes: passed over step $step: it was skipped, and no check of $where is $check"

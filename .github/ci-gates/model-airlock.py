@@ -48,9 +48,4 @@ GATE = gate("model_airlock", job, runs=[model_outcomes_run(job)], exact=[
     (f"{ENVOY}/internal/cipher/proxyrules/testdata/mutants/**",
      f"{at(job, 'Catch each Go mutant with the comparison')} and {at(job, 'Catch each Lean mutant with lake build')} "
      f"apply each patch"),
-    (".github/actions/install-elan/**", at(job, "./.github/actions/install-elan")),
-    (".github/ci-tools.yaml", "`.github/actions/install-elan/install.sh#ci_tools_fetch` installs the tarball of the elan row, or "
-                              "of elan-aarch64 on an arm64 runner"),
-    (".github/scripts/ci-tools.sh", "`.github/actions/install-elan/install.sh#source` sources it, and ci_tools_fetch "
-                                    "reads that row's two sources"),
-) + setup_go(job, f"{ENVOY}/go.mod") + model_outcomes_reads(job))
+) + install_elan(job) + setup_go(job, f"{ENVOY}/go.mod") + model_outcomes_reads(job))

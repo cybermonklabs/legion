@@ -179,15 +179,15 @@ run_script "$root" '{"check-fixture-simulate":{"outcome":"success","conclusion":
 check "exits 1 for a check of the leg whose step the job does not hold" "$(is "$status" 1)"
 check "names it" "$(contains "$out" 'check fixture-tlc of .dispatch/spec for the job formal-models-deep / formal-models-deep, model fixture, leg fixture has no step: the job has no step check-fixture-tlc$')"
 
-echo "case: a check of the leg whose step was skipped gets could_not_run"
+echo "case: a check of the leg whose step was skipped keeps skipped as its outcome"
 root=$(fixture skipped-declared "$fast_checks")
 run_script "$root" '{"check-fixture-typechecks":{"outcome":"failure","conclusion":"failure","outputs":{}},
   "check-fixture-mutex-holds":{"outcome":"skipped","conclusion":"skipped","outputs":{}},
   "check-fixture-agrees":{"outcome":"skipped","conclusion":"skipped","outputs":{}}}' \
   fixture 'model-fixture / model-fixture'
 check "exits 0" "$(is "$status" 0)"
-check "writes could_not_run for each skipped check step" \
-  "$(is "$(outcomes)" "$(joined fixture-typechecks=failure fixture-mutex-holds=could_not_run fixture-agrees=could_not_run)")"
+check "writes skipped for each skipped check step" \
+  "$(is "$(outcomes)" "$(joined fixture-typechecks=failure fixture-mutex-holds=skipped fixture-agrees=skipped)")"
 check "passes none of them over" "$(is "$(contains "$out" '^model-outcomes: passed over step')" false)"
 
 echo "case: a check whose selector names another check id fails, naming it"

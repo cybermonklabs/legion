@@ -375,8 +375,8 @@ jobs:
         with:
           name: fixture-hold-${{ steps.check-fixture-simulate.outputs.seed }}
           path: ${{ steps.check-fixture-simulate.outputs.itf }}
-      # Quint uses the Apalache server that answers on localhost:8822 for the transpile, and a server
-      # it started itself would write its log into the TLA+ Quint prints.
+      # Quint uses the Apalache server that answers on localhost:8822 and starts one of its own only
+      # where none does, so every transpile of the leg shares this one.
       - if: matrix.part == 'fixture-tlc'
         name: Start the pinned Apalache server
         run: |

@@ -96,8 +96,8 @@ usage() {
 }
 # A command as a shell would read it back, each word quoted where it needs to be.
 shown() {
-  local word line=
-  for word in "$@"; do line+="$(printf '%q' "$word") "; done
+  local line
+  printf -v line '%q ' "$@"
   printf '%s' "${line% }"
 }
 
@@ -312,13 +312,14 @@ simulate() {
   read_status "$work/run.json"
 }
 
-# One TLC run, which the tlc kind and violate's --tlc-fallback share: transpiles the module with the --invariant
-# its first argument gives, writes a .cfg with one line of the keyword its second gives (INVARIANT or PROPERTY) for
-# each name the rest give, keeps a violation's trace at trace, and passes only on the one exit status that expected
-# and the keyword name: 0 for hold, 12 for the violation of an invariant, 13 for that of a temporal property.
+# One TLC run, which the tlc kind and violate's --tlc-fallback share, with the arguments <expected> <trace>
+# <invariant> <keyword> <name>...: transpiles the module with that --invariant, writes a .cfg with one line of the
+# keyword (INVARIANT or PROPERTY) for each name, keeps a violation's trace at the trace file, and passes only on the
+# one exit status that expected (hold or violation) and the keyword name: 0 for hold, 12 for the violation of an
+# invariant, 13 for that of a temporal property.
 check_tlc() {
-  local invariant=$1 keyword=$2 entry pass=0
-  shift 2
+  local expected=$1 trace=$2 invariant=$3 keyword=$4 entry pass=0
+  shift 4
   if [[ $expected == violation && $keyword == INVARIANT ]]; then pass=12; fi
   if [[ $expected == violation && $keyword == PROPERTY ]]; then pass=13; fi
   trace=$(realpath -m -- "$trace")
@@ -437,7 +438,8 @@ case $kind in
     label=$(printf '%s' "$property" | tr -cs 'A-Za-z0-9_' '-')
     label=${label#-}
     label=${label%-}
-    itf=$temp/traces/$model-violate-${label:-property}-$seed.itf.json
+    label=${label:-property}
+    itf=$temp/traces/$model-violate-$label-$seed.itf.json
     simulate --invariant="$property"
     case $status in
       violation)
@@ -460,18 +462,16 @@ case $kind in
     fi
     say "so TLC decides (--tlc-fallback): the transpile writes $property as q_inv, the one INVARIANT TLC checks"
     need_tlc
-    expected=violation
-    trace=$temp/traces/$model-violate-${label:-property}-tlc.json
-    check_tlc "$property" INVARIANT q_inv
+    check_tlc violation "$temp/traces/$model-violate-$label-tlc.json" "$property" INVARIANT q_inv
     ;;
 
   tlc)
     need_tlc
     # A temporal property is checked alone, with no INVARIANT line, so that no broken invariant stands for it.
     if [[ -n $temporal ]]; then
-      check_tlc true PROPERTY "${properties[@]}"
+      check_tlc "$expected" "$trace" true PROPERTY "${properties[@]}"
     else
-      check_tlc true INVARIANT "${properties[@]}"
+      check_tlc "$expected" "$trace" true INVARIANT "${properties[@]}"
     fi
     ;;
 esac

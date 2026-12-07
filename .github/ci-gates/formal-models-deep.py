@@ -19,7 +19,6 @@ GATE = gate("formal_models_deep", job, runs=[model_outcomes_run(job)], exact=[
     (".github/scripts/quint-check.sh", f"{at(job, simulate)} and {at(job, tlc)} run it"),
     (f"{ENVOY}/internal/cipher/proxyrules/lean/**", f"{at(job, 'Build the airlock model')} builds the model with the "
                                                     f"toolchain its lean-toolchain names, which {at(job, 'elan-cache')} hashes"),
-    (".github/actions/install-elan/**", at(job, "./.github/actions/install-elan")),
-) + setup_go(job, f"{ENVOY}/go.mod")
+) + install_elan(job) + setup_go(job, f"{ENVOY}/go.mod")
   + install_model_tools(job, step="Install the pinned Quint and its evaluator, and for TLC the JRE and Apalache")
   + model_outcomes_reads(job))
