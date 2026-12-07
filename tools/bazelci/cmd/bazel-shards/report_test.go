@@ -66,9 +66,9 @@ func TestPlantedSkip(t *testing.T) {
 const skipsConfigurations = `{
   "held_back_suites": {"envoy-go": "envoy_go", "envoy-go-race-api": "envoy_go_race_api"},
   "configurations": [
-    {"name": "arm64-envoy", "architecture": "arm64", "job": "shard", "command": "test", "flags": [],
+    {"name": "arm64-envoy", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--test_timeout=1200"],
      "pattern_sets": [{"from": "envoy-go/legs", "patterns": ["//packages/envoy/..."]}]},
-    {"name": "arm64-race-3000", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=race"],
+    {"name": "arm64-race-3000", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=race", "--test_timeout=3000"],
      "pattern_sets": [{"from": "envoy-go-race-api/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]}
   ]
 }

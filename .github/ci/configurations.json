@@ -24,7 +24,9 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [],
+      "flags": [
+        "--test_timeout=60,300,900,1800"
+      ],
       "pattern_sets": [
         {
           "from": "broker-client/broker-client",
@@ -225,6 +227,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=ACTIONLINT_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
       ],
       "pattern_sets": [
@@ -789,6 +792,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"
       ],
       "pattern_sets": [
@@ -830,6 +834,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=CI_BASE_SHA"
       ],
       "pattern_sets": [
@@ -867,6 +872,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=CI_BASE_SHA"
       ],
       "pattern_sets": [
@@ -890,6 +896,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012",
         "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333",
         "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files",
@@ -915,7 +922,9 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "build",
-      "flags": [],
+      "flags": [
+        "--test_timeout=60,300,900,1800"
+      ],
       "pattern_sets": [
         {
           "from": "envoy-go-build/compile-only",
@@ -990,6 +999,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=DATABASE_URL"
       ],
       "pattern_sets": [
@@ -1049,6 +1059,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=HOME"
       ],
       "pattern_sets": [
@@ -1067,6 +1078,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=MERGE_WINDOW_IMAGE=legion-merge-window:ci"
       ],
       "pattern_sets": [
@@ -1085,6 +1097,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"
       ],
       "pattern_sets": [
@@ -1417,6 +1430,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1200",
         "--test_env=HOME",
         "--test_env=LEGION_REVISION=0000000000000000000000000000000000000000",
         "--test_env=LEGION_CONTRACT_ORDER",

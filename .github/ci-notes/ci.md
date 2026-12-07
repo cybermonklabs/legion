@@ -210,8 +210,11 @@ The tests still fail rather than skip when their namespace prerequisites are ref
 
 Shard and browser jobs end within 60 minutes, the reader role's one-hour session.
 The plan places the shard labels by their cold seconds so that a run with no cache ends within it, and says where its prediction does not (#the-plan-places-each-shard-label-by-its-cold-seconds).
-A shard configuration's `--test_timeout` stays under the job's 3600 seconds, so Bazel's own deadline ends a hung test, and names it, before the runner cancels the job; `bazel-shards plan` refuses a value of 3600 or more (`tools/bazelci/configurations/configurations.go#shardJobSeconds`).
+Each shard configuration states a `--test_timeout`, each of whose values is under the job's 3600 seconds, so Bazel's own deadline ends a hung test, and names it, before the runner cancels the job: with none stated, an eternal test takes Bazel's default of 3600 seconds, the job's own end.
+`bazel-shards plan` refuses a shard configuration that states none and one with a value of 3600 or more (`tools/bazelci/configurations/configurations.go#shardJobSeconds`); the browser and lint configurations are not held to it.
 arm64-race-3000 gives the API's race tests 3000 seconds, about twice the 1,517.6 s that the longest of them, api_test, took in #6877's run 47738906071, and arm64-race-docs and arm64-memory give 1800, against 555.9 s for docs_test and 356.8 s for dispatch_test in that run (dispatch://INFRA-7803/comment/54d5d73e-10ca-4264-8d73-75b3c85300e5).
+The shard configurations that stated none take `--test_timeout=60,300,900,1800`: Bazel's own 60, 300 and 900 seconds for a short, moderate and long test, and 1800 for an eternal one, against 1,017 s for the longest test the cold-seconds file records of them, e2e_full_shard_5 of x86-64-browser-full (dispatch://INFRA-7803/comment/081ac675-0c1a-49e1-aea1-94faf39a33cc).
+The one exception is x86-64-worker-image, whose image build has no passing time on record in this layout: it takes `--test_timeout=60,300,900,1200`, 2.1 times the longest "Build and push" step of the 20 newest successful runs of worker-image.yaml on main, 566 s in run 41058486970 (then 491 s in run 41783484645 and 460 s in run 42082057976), and 2.0 times the longest of release.yaml's 20 newest successful calls of it, 589 s in run 47712476578.
 Lint keeps its 30-minute limit, including the quality report, which ends three minutes before that limit.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
 

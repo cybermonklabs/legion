@@ -80,7 +80,7 @@ func TestPlanRunPolicy(t *testing.T) {
 	// The worker image's configuration as .github/ci/configurations.json holds it: a pull
 	// request's plan leaves out its one set, and so the whole configuration.
 	image := configurations.Configuration{Name: "x86-64-worker-image", Architecture: "x86-64", Job: "shard", Command: "test",
-		Flags:       []string{"--test_env=HOME", "--test_env=LEGION_REVISION=0000000000000000000000000000000000000000"},
+		Flags:       []string{"--test_timeout=60,300,900,1200", "--test_env=HOME", "--test_env=LEGION_REVISION=0000000000000000000000000000000000000000"},
 		PatternSets: []configurations.PatternSet{{From: "worker-image/worker-image", Patterns: []string{"//packages/daemon:worker_image", "//.github/ci/jobs:worker-image_steps"}}}}
 	// Fast sets before, between and after the worker image's set and a held-back suite's set.
 	// Each event's query is of the sets it requests, in their order, so a set that is lost or

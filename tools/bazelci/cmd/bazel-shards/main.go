@@ -103,10 +103,11 @@
 // its value from the workflow (`${{ ... }}`) is refused, a bare --test_env passes only a variable
 // the job sets that names a service, a tool or the runner (the same string on every runner of one
 // architecture), and a tag's --test_filter is not written but computed (a --test_filter beside a
-// tag is refused). A shard configuration's --test_timeout, one whole number of seconds or Bazel's
-// four comma-separated ones, holds each under 3600, the shard job's timeout-minutes of 60, so
-// Bazel ends a hung test before the runner ends the job: a value of 3600 or more, or one that is
-// no whole number, is refused.
+// tag is refused). Each shard configuration states --test_timeout, one whole number of seconds or
+// Bazel's four comma-separated ones (short, moderate, long, eternal), each under 3600, the shard
+// job's timeout-minutes of 60, so Bazel ends a hung test before the runner ends the job: a shard
+// configuration that states none, whose eternal tests would take Bazel's default of 3600, one with
+// a value of 3600 or more, and one with a value that is no whole number are refused.
 //
 // # The cold-seconds file
 //
