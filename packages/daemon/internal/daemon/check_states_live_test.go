@@ -163,6 +163,7 @@ type statesProof struct {
 // daemon's worker socket is made under the test's own temporary directory, which carries the name,
 // and a unix socket's path holds 107 bytes.
 func TestCheckStatesLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and makes the CI record's bucket envoy_ci_state on the one NATS server LEGION_E2E_NATS_URL names, which a proof beside it would share.
 	fixtureenv.Live(t)
 	cases := statesSelected(t)
 	r := newStatesProof(t, cases)

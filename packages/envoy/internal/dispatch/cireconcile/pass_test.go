@@ -1072,6 +1072,24 @@ func (h *harness) requireMarks(after int64, want map[string]int, why string) {
 	}
 }
 
+// failMarkOnce makes the first mark of issue after it fail (check_states_owed refuses the insert),
+// and lets every later one through: a sequence moves whatever the transaction that draws from it
+// does, so the failure does not come back when that transaction rolls back.
+func (h *harness) failMarkOnce(issue string) {
+	h.t.Helper()
+	h.exec(`
+		create sequence fail_mark_once;
+		create function fail_mark_once() returns trigger language plpgsql as $$
+		begin
+			if nextval('fail_mark_once') = 1 then
+				raise exception 'the test fails the first mark of %', new.issue_key;
+			end if;
+			return new;
+		end $$;
+		create trigger fail_mark_once before insert on check_states_owed
+			for each row when (new.issue_key = '` + issue + `') execute function fail_mark_once();`)
+}
+
 // ciRow is what one pull request's head row says of its CI: the head stamped read (ci_read_sha),
 // the head given up for good (ci_gave_up_sha), when the head's record leaves the CI bucket
 // (ci_record_expires_at), and whether that time has passed on the database's clock.
@@ -1577,7 +1595,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 				"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 			},
 			Suites:      map[string]cistore.Suite{},
-			LastEventAt: time.Now().UnixMilli(),
+			LastEventAt: h.ciClock.Now().UnixMilli(),
 		})
 		h.issueInRepository(gitHubRepository, 7)
 		h.github.answerStatus(checkRunsPath, http.StatusInternalServerError)
@@ -1640,7 +1658,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		t.Run("a head GitHub refuses for good is given up and marked "+row.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, verdictAppID)
-			advance := h.clockAt(time.Now())
+			advance := h.clockAt(h.ciClock.Now())
 			if row.marking {
 				h.besideAListenerThatMarksRecords()
 			}
@@ -1651,7 +1669,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 						"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 					},
 					Suites:      map[string]cistore.Suite{},
-					LastEventAt: time.Now().UnixMilli(),
+					LastEventAt: h.ciClock.Now().UnixMilli(),
 				})
 			}
 			// The deadline a record watch kept for an earlier record of the head.
@@ -1691,6 +1709,53 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 			h.requireMarks(mark, map[string]int{issue: 1}, "the passes after the give-up")
 		})
 	}
+
+	// A give-up whose mark fails stamps nothing either: the stamp and its mark commit together or
+	// not at all, so the head stays one the next pass takes up, and that pass gives it up again
+	// with no read of GitHub, whose refusal no later read mends. It stamps the head given up, marks
+	// the issue that holds its pull request, so the check states settler withdraws the state it
+	// computed from the record that expired, and clears the deadline of that record. The control
+	// is a give-up that commits its stamp alone, after which no pass takes the head up again and
+	// the issue is never marked.
+	t.Run("a give-up whose mark fails is made again at the next pass with no read of GitHub", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, verdictAppID)
+		h.besideAListenerThatMarksRecords()
+		pull := head(39)
+		h.listHeads(pull)
+		h.post("check_run", webhookFor("check_run", runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"), pull.number), "d1")
+		issue := h.issueInRepository(gitHubRepository, pull.number)
+		h.pass()
+		if row := h.ciRow(gitHubRepository, pull.number); row.read != pull.sha {
+			t.Fatalf("the head its webhook recorded is %+v, want it stamped", row)
+		}
+		h.expireRecord(gitHubRepository, pull.number, pull.sha)
+		h.github.answerStatus(runsOf(pull), http.StatusNotFound)
+		h.failMarkOnce(issue)
+		mark, sent := h.lastMark(), h.github.count()
+
+		h.pass()
+
+		if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+			t.Fatalf("the pass read the expired head's check runs %d times, want once, which GitHub refused", len(asked))
+		}
+		failed := h.lines("ci reconcile did not mark the issues that hold a pull request whose head's record is gone")
+		if len(failed) != 1 || !strings.Contains(fmt.Sprint(failed[0]["error"]), "the test fails the first mark of "+issue) {
+			t.Fatalf("the lines that named a failed mark are %v, want one, of the mark the test failed", failed)
+		}
+		h.requireMarks(mark, map[string]int{}, "the give-up whose mark failed")
+		refused := h.github.count()
+
+		h.pass()
+
+		h.requireMarks(mark, map[string]int{issue: 1}, "the pass after the give-up whose mark failed")
+		if row := h.ciRow(gitHubRepository, pull.number); row.read != pull.sha || row.gaveUp != pull.sha || row.expires.Valid {
+			t.Fatalf("the refused head after the pass is %+v, want it stamped and given up at %s with no deadline", row, pull.sha)
+		}
+		if asked := h.requestedAt(refused, pull.sha); len(asked) != 0 {
+			t.Fatalf("the pass after the failed mark sent GitHub %d requests for the refused head, want none: %+v", len(asked), asked)
+		}
+	})
 
 	// Under a limit on the App already in force the pass reads GitHub nothing, and checks only the
 	// heads whose deadline has passed: 500 heads whose records live on, ahead of an expired 501st

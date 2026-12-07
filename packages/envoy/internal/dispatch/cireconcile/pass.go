@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -188,22 +189,21 @@ func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadH
 // ci_read_sha and ci_gave_up_sha both become its head, so neither read of the heads
 // (unreadHeadsQuery, openHeadsQuery) nor checkExpired takes it up again at that commit, while
 // every other stamped head stays one checkExpired reads again once its record expires. The pass
-// forgets any wait of the head. While the row that wins across the names of its repository still
-// holds the head as its open pull request's (markHead), it marks the issues that hold the pull
-// request, whether or not the bucket holds a record of the head: with none, the check states
-// settler withdraws a state it computed from a record that is gone; with one, a webhook's that came
-// before the refusal, the settler sees the head given up and keeps the expiry of that record
-// itself, which no pass reads again. Only where the bucket holds none, and once the mark is made,
-// is the row's deadline cleared (clearExpiry). A write that fails is logged.
+// forgets any wait of the head. In the stamp's own transaction, while the row that wins across the
+// names of its repository still holds the head as its open pull request's (markHead), it marks the
+// issues that hold the pull request, whether or not the bucket holds a record of the head: with
+// none, the check states settler withdraws a state it computed from a record that is gone; with
+// one, a webhook's that came before the refusal, the settler sees the head given up and keeps the
+// expiry of that record itself, which no pass reads again. The stamp and the mark commit together
+// or not at all (stampGivenUp), since nothing reads a head given up again: a write that fails is
+// logged, neither stands, and the head stays as the pass took it up, which a later pass takes up
+// again. The pass remembers it (givenUp), and that later pass gives it up again at once, with no
+// read of GitHub, whose refusal no read mends; the memory is this process's own, so after a
+// restart, or a move of the lease, the head costs one read more before it is given up again.
+// Only where the bucket holds no record of the head, which it asks before the stamp, and once the
+// stamp and the mark have committed, is the row's deadline cleared (clearExpiry).
 func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead) {
 	delete(r.headWaits, head.key())
-	if _, err := r.Pool.Exec(ctx, `
-		update pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3
-		where repo = $1 and number = $2 and head_sha = $3
-	`, head.repo, head.number, head.sha); err != nil {
-		r.Logger.Warn("ci reconcile did not stamp a head it gave up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
-		return
-	}
 	// A name GitHub does not allow names no record (recordName).
 	exists := false
 	if owner, name, ok := r.recordName(head); ok {
@@ -215,10 +215,53 @@ func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead)
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		}
 	}
-	if !r.markHead(ctx, head) || exists {
+	if !r.stampGivenUp(ctx, head) {
+		remember(&r.givenUp, head.key(), r.clock())
 		return
 	}
-	r.clearExpiry(ctx, head, false)
+	delete(r.givenUp, head.key())
+	if !exists {
+		r.clearExpiry(ctx, head, false)
+	}
+}
+
+// stampGivenUp writes giveUp's stamp of head and its mark of the issues that hold head's pull
+// request (markHead) in one transaction, and reports whether both committed. A write that fails
+// is logged, and the transaction is rolled back, so neither stands.
+func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
+	failed := func(err error) bool {
+		r.Logger.Warn("ci reconcile did not stamp a head it gave up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		return false
+	}
+	tx, err := r.Pool.Begin(ctx)
+	if err != nil {
+		return failed(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, `
+		update pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3
+		where repo = $1 and number = $2 and head_sha = $3
+	`, head.repo, head.number, head.sha); err != nil {
+		return failed(err)
+	}
+	if !r.markHead(ctx, tx, head) {
+		return false
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return failed(err)
+	}
+	return true
+}
+
+// forgetGivenUp forgets each head givenUp remembers from more than verifyForget before now, which
+// no pass has taken up since: its pull request closed or moved to another commit, or another
+// process gave it up.
+func (r *Reconciler) forgetGivenUp(now time.Time) {
+	for key, at := range r.givenUp {
+		if now.Sub(at) > verifyForget {
+			delete(r.givenUp, key)
+		}
+	}
 }
 
 // leftUnstamped is every way out of takeUpHead but a give-up that leaves head unstamped, and the
@@ -253,7 +296,7 @@ func (r *Reconciler) leftUnstamped(ctx context.Context, writer Writer, head unre
 		r.keepExpiry(ctx, writer, head, created)
 		return
 	}
-	if r.markHead(ctx, head) {
+	if r.markHead(ctx, r.Pool, head) {
 		r.clearExpiry(ctx, head, true)
 	}
 }
@@ -291,10 +334,11 @@ const markHeadQuery = `
 
 // markHead marks the issues that hold head's pull request, under the canonical name of its
 // repository, where the row that wins across the names of that repository still holds head as its
-// open pull request's head (markPullRequest), and reports whether the mark, or the finding that
-// none is owed, is made: false where the write failed, which is logged.
-func (r *Reconciler) markHead(ctx context.Context, head unreadHead) bool {
-	err := r.markPullRequest(ctx, head.repo, head.number, head.sha)
+// open pull request's head (markPullRequest), through q, the pool or a transaction, and reports
+// whether the mark, or the finding that none is owed, is made: false where the write failed, which
+// is logged.
+func (r *Reconciler) markHead(ctx context.Context, q execer, head unreadHead) bool {
+	err := r.markPullRequest(ctx, q, head.repo, head.number, head.sha)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head's record is gone",
 			"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
@@ -304,14 +348,14 @@ func (r *Reconciler) markHead(ctx context.Context, head unreadHead) bool {
 }
 
 // markPullRequest marks every issue that holds pull request number of repo, attributed or linked,
-// as owed a settle of its check states (markHeadQuery): under the canonical name of repo, where
-// the row that wins across its names is open and, unless sha is "", holds sha as its head.
-// A Reconciler with no Pool marks nothing.
-func (r *Reconciler) markPullRequest(ctx context.Context, repo string, number int, sha string) error {
+// as owed a settle of its check states (markHeadQuery), through q, the pool or a transaction:
+// under the canonical name of repo, where the row that wins across its names is open and, unless
+// sha is "", holds sha as its head. A Reconciler with no Pool marks nothing.
+func (r *Reconciler) markPullRequest(ctx context.Context, q execer, repo string, number int, sha string) error {
 	if r.Pool == nil {
 		return nil
 	}
-	_, err := r.Pool.Exec(ctx, markHeadQuery, r.Renames.Canonical(repo), number, repoSpellingsLower(r.Renames, repo), sha)
+	_, err := q.Exec(ctx, markHeadQuery, r.Renames.Canonical(repo), number, repoSpellingsLower(r.Renames, repo), sha)
 	return err
 }
 
@@ -336,6 +380,12 @@ func repoSpellingsLower(renames refs.Renames, repo string) []string {
 // (authoritativeHead).
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// execer is the pool or a transaction, either of which marks a pull request's issues
+// (markPullRequest).
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 // winningRow is the row of a pull request that wins across the names of its repository
@@ -678,8 +728,10 @@ func (r *Reconciler) Pass(ctx context.Context) {
 // process that does not know takes up the unread heads by the older listener's rule, which stamps
 // none that a marked record carries, and no stamped head. Each head it takes up leaves expired,
 // the heads whose record checkExpired found gone, so what is left there is the heads it did not
-// reach.
+// reach. It first forgets the give-ups that did not commit that no pass has taken up for long
+// enough (forgetGivenUp).
 func (r *Reconciler) takeUp(ctx context.Context, writer Writer, c *counts, stamped bool, expired map[headKey]unreadHead) (*stop, string) {
+	r.forgetGivenUp(r.clock())
 	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks, stamped)
 	c.held = held
 	if err != nil {
@@ -721,8 +773,15 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, c *counts, stamp
 // was. GitHub is read, and the record keyed, under the canonical name of the repository, since
 // GitHub answers 404 for the installation of a repository renamed away. Every way out that writes
 // the head no record and does not give it up checks whether the bucket holds a record of it at
-// all, and marks the issues that hold the pull request where it does not (leftUnstamped).
+// all, and marks the issues that hold the pull request where it does not (leftUnstamped). A head
+// this process gave up whose stamp and mark did not commit (givenUp) is given up again at once,
+// with no read of GitHub.
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
+	if _, held := r.givenUp[head.key()]; held {
+		c.gaveUp++
+		r.giveUp(ctx, writer, head)
+		return nil
+	}
 	canonical := r.Renames.Canonical(head.repo)
 	owner, name, err := refs.SplitGitHubRepo(r.githubName(canonical))
 	if err != nil {
@@ -941,7 +1000,7 @@ func (r *Reconciler) checkExpired(ctx context.Context, writer Writer, c *counts,
 			r.Logger.Warn("ci reconcile did not read whether a head's CI record is still in the bucket", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 			r.advanceExpiry(ctx, head, pgtype.Timestamptz{})
 			if head.expiresAt.Valid {
-				r.markHead(ctx, head)
+				r.markHead(ctx, r.Pool, head)
 			}
 		case exists:
 			r.advanceExpiry(ctx, head, r.recordExpiry(writer, created))
@@ -951,7 +1010,7 @@ func (r *Reconciler) checkExpired(ctx context.Context, writer Writer, c *counts,
 				remember(&expired, head.key(), left)
 			}
 		default:
-			if r.markHead(ctx, head) {
+			if r.markHead(ctx, r.Pool, head) {
 				r.clearExpiry(ctx, head, true)
 			}
 		}
