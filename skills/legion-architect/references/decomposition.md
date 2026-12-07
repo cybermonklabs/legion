@@ -41,7 +41,7 @@ A refused release is answered as `skill://legion-architect/references/release-re
 
 - Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.
 
-- When you file children as a child's architect, send one `envoy_publish` to the agent holding its plan: its planner if the task names one, else its implementer, at `notifications.role.<token>` (below).
+- When you file children as a child's architect, send one `envoy_publish` to the agent holding its plan: its planner if the task names one, else its implementer, at `notifications.role.<token>`.
   Name each child's key and repository.
   Say the plan now covers only this issue's part and its join with those children.
   Send this even if you stop the task or give a later plan: that agent retains the whole-issue context.
@@ -65,17 +65,16 @@ Review every spec and Verification version before its work uses it, whoever wrot
 1. Read the child's spec and its Verification document, at the versions you review, against your own spec (a root's at its approved version, a child's at the version its parent approved).
    Refuse gaps that break the rule in `skill://legion-worker/references/results.md#what-a-result-is`.
    Report first if the text omits why data cannot be recovered.
-   Ask whether the version serves each requirement of your spec that it names, whether it narrows or contradicts any of them, whether it adds scope your spec does not ask for, and whether each fact it states holds in the code, the docs or a read-only command.
+   Ask whether the version serves each requirement of your spec that it names, narrows or contradicts any, adds scope your spec does not ask for, and whether each fact it states holds in the code, the docs or a read-only command.
    Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.
 
 2. Approve or request changes, with a reason either way.
 
-3. Post one `dispatch comment` on the child whose first line is exactly one of these, and whose second line is `Verification document v<m>`;
+3. Post one `dispatch comment` on the child, its first line exactly this (`<verdict>` is `approved` or `changes requested`), its second line `Verification document v<m>`;
    then tell the child's architect with `envoy_publish`:
 
    ```text
-   Spec review of <child key> v<n> by <parent key>: approved
-   Spec review of <child key> v<n> by <parent key>: changes requested
+   Spec review of version <n> of the spec of the child issue that <what it delivers> (dispatch://<child key>), by the architect of the parent issue that <what it delivers> (dispatch://<parent key>): <verdict>
    ```
 
 As the child's architect: tell the architect above you of each new version, naming each document and its version;

@@ -35,7 +35,7 @@ Read each check and requirement against the goal:
 
 - A finding ask holds the acceptance: one a worker sent you, or one `dispatch read` lists under `Open asks:` whose question opens `Finding from ` or `Clear defect from `.
   Follow it (`dispatch follow --ask <id>`) and publish its reference to the controller topic.
-  Accept only once it is resolved, or carries the controller's reply (`Filed dispatch://` or `Not filed:`):
+  Accept only once it is resolved, or carries the controller's reply that starts `Filed` and holds a `dispatch://` link, or starts `Not filed:`:
   a closed issue hides its open questions from the controller.
 
 - No `after_merge` result is asked here; the production check records it after the merge.
@@ -47,7 +47,7 @@ Sign it off only on a head at which its checks pass.
 Each check needs a pass at that head; one in another repository needs a pass standing since the close of each child it needs, at a commit on the branch that issue's pull request merged into or on its default branch;
 a `default_branch` check needs the default branch.
 A criterion proven on a deployed system is proven after that child's deploy, as the repository's deploy skill says.
-A child's result proves no check of the parent: a child carrying part of a parent's requirement proves it with a check of its own whose `serves` names it.
+A child's result proves no check of the parent: a child carrying part of its requirement proves it with its own check whose `serves` names it.
 Nothing builds on the parent's merge, which comes last.
 Until those children close, leave it in `accepting`.
 Return to `testing` only for missing integration proof (**A head whose base moved**, case 1).
@@ -95,7 +95,7 @@ When the merger reports:
   Start nothing.
   Other bases merge as usual.
 
-- a squash into one of those other bases, a base other than the default branch:
+- a squash into a base other than the default branch:
   tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
   Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).
 

@@ -17,7 +17,7 @@ No Legion check compares the head that merges with a review's head.
 Never rebase the branch or make another branch or bookmark.
 Retro writes no handoff.
 In the workspace it changes nothing; outside it, it writes only step 4's `mktemp -d` directory, the PR body, the Dispatch comment and message, the `report_defect` calls, and, with no reviewer step, the review-thread replies and resolutions of step 1.
-It sets no GitHub or Dispatch label: Legion keeps phase state in the daemon.
+It sets no GitHub or Dispatch label; the daemon keeps phase state.
 What the work taught is a `dispatch comment` for the skill librarian; no role writes to `docs/solutions/`.
 
 ## Defects
@@ -34,12 +34,12 @@ Name each defect in step 5's message.
 
 When a step fails, do not call `handoff_complete`.
 A failure includes a body you cannot compute, read or write, a refused Dispatch write, or a refused `report_defect`.
-The exception is `DEFECT_ISSUE_CLOSED`, handled under *Defects*.
+`DEFECT_ISSUE_CLOSED` is the exception (*Defects*).
 Send the command and its output to the architect's topic on your `Legion addressing` line.
 
 ## Steps
 
-1. **Read the evidence**: the issue, `dispatch results --issue <issue>`, the pull request, and each plan task's thread in `plan.md`.
+1. **Read the evidence**: the issue, its check results (`dispatch results --issue <issue>`), the pull request, and each plan task's thread in `plan.md`.
    Also read the tester's handoff (`dispatch handoff-read --issue <issue> --phase test`) where it has a tester step.
    Read the GitHub review of the last worker step's head where it has a reviewer step.
    A pass must stand at the last worker step's head for every `before_merge` check, and the body's `Checks` block carries each.
@@ -80,7 +80,7 @@ Send the command and its output to the architect's topic on your `Legion address
    dispatch message --issue '<KEY>' --body-file - <<'EOF'
    ## Retro Complete
 
-   **Learnings:** the comment of step 3 (`dispatch://<KEY>/comment/<id>`), or none: <why no point qualified>.
+   **Learnings:** The retro comment records <what agents should do differently, in plain words> (dispatch://<KEY>/comment/<id>), or none: <why no point qualified>.
 
    **Key takeaways:**
    - <one to three reusable lessons>
@@ -111,4 +111,4 @@ Send the command and its output to the architect's topic on your `Legion address
 
 - The comment and the message are posted, and the pull request's head is the head you found, or one the merger's `forward merge <old> → <new>` PR comments lead to from it.
 
-- Your `handoff_complete` carries `plan_rating` and `plan_reason`, or neither where your `legion` tool's `handoff_complete` takes neither.
+- Your `handoff_complete` carries `plan_rating` and `plan_reason`, or neither where the tool takes neither.
