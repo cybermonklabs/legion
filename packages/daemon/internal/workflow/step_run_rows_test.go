@@ -79,8 +79,9 @@ func addedRuns(before, after []runRow) []runRow {
 	return added
 }
 
-// runAt is the run of runs at the place and count of starts key names, and whether runs hold one.
-func runAt(runs []runRow, key string) (runRow, bool) {
+// runOfKey is the run of runs at the place and count of starts key names (runRow.runKey), and
+// whether runs hold one.
+func runOfKey(runs []runRow, key string) (runRow, bool) {
 	at := slices.IndexFunc(runs, func(run runRow) bool { return run.runKey() == key })
 	if at < 0 {
 		return runRow{}, false
@@ -157,8 +158,8 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 		}
 	}
 	for _, place := range []string{"a/step/2", "a/step/3"} {
-		first, ran := runAt(runRows(t, pool, root.Key), place+"/1")
-		second, again := runAt(runRows(t, pool, root.Key), place+"/2")
+		first, ran := runOfKey(runRows(t, pool, root.Key), place+"/1")
+		second, again := runOfKey(runRows(t, pool, root.Key), place+"/2")
 		if !ran || !again || first.run != string(record.RunEnded) || second.run != string(record.RunEnded) {
 			t.Fatalf("the runs of %s = %+v (%t) and %+v (%t), want two, the counts 1 and 2, each ended", place, first, ran, second, again)
 		}
@@ -355,7 +356,7 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 	}
 	for _, issue := range issues {
 		ran := fmt.Sprintf("%s/%s/%d/1", task(issue), issue.place.Kind, issue.place.Position)
-		backfilled, ok := runAt(runRows(t, pool, issue.key), ran)
+		backfilled, ok := runOfKey(runRows(t, pool, issue.key), ran)
 		if token := treeRoleToken(t, issue.key, issue.runs); !ok || backfilled.claim != token || backfilled.run != string(record.RunOpen) ||
 			backfilled.branch != claim.IssueBranch(issue.key) {
 			t.Fatalf("the backfilled run %s of %s = %+v (found %t), want it open on %s's claim %s and the issue's branch", ran, issue.key, backfilled, ok, issue.runs, token)
@@ -372,7 +373,7 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			move(t, pool, engine, issue.key, issue.complete, record.TaskPlace{}, record.PhaseRow{})
 		}
 		after := runRows(t, pool, issue.key)
-		if ended, _ := runAt(after, ran); ended.run != string(record.RunEnded) || ended.claim != backfilled.claim {
+		if ended, _ := runOfKey(after, ran); ended.run != string(record.RunEnded) || ended.claim != backfilled.claim {
 			t.Fatalf("the backfilled run %s of %s after its step went on = %+v, want it ended on its claim %s", ran, issue.key, ended, backfilled.claim)
 		}
 		added := addedRuns(before, after)
