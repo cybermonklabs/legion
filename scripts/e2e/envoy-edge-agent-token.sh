@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# scripts/e2e/envoy-edge-agent-token.sh — the live proof of dispatch://INFRA-8301's check
-# c-edge-client (R5, with rows of R1 to R3): an outside person's agent, set up from the docs page
-# alone, sends and receives Envoy messages through the edge listener with only a Dispatch agent
-# token and the edge's address, and the edge serves that token only the projects Dispatch says it
-# sees now.
+# scripts/e2e/envoy-edge-agent-token.sh — the live proof that an outside person's agent, set up
+# from the docs page alone, sends and receives Envoy messages through the edge listener with only
+# a Dispatch agent token and the edge's address, and the edge serves that token only the projects
+# Dispatch says it sees now.
 #
 # The stack is packages/envoy/scripts/dev-stack.sh --callout --edge: the brokers running the NATS
 # auth service, the shared listener, Dispatch, nats-server behind the auth service, and the edge

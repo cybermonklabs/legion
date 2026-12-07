@@ -43,8 +43,8 @@ func (credential edgeAgentCredential) caller(askedAt time.Time) agenttoken.Calle
 }
 
 // edgeAgentDispatch is a stand-in Dispatch: GET /api/v1/whoami answers each token the test made
-// live with the body Dispatch writes for a person's agent token (whoamiAgent with task
-// a-dispatch's token_id and projects), a revoked one 401 TOKEN_REVOKED, a token it stops
+// live with the body Dispatch writes for a person's agent token (whoamiAgent with its token_id and
+// projects), a revoked one 401 TOKEN_REVOKED, a token it stops
 // answering, and every token while it is down, 503 with Retry-After, and every other bearer 401.
 // It counts the asks of each token.
 type edgeAgentDispatch struct {

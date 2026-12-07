@@ -138,10 +138,7 @@ type taskRelayed struct {
 // how the listener learns its NATS user holds the session consumers' calls. Only the grants of the
 // listeners no session shares a user with hold those calls, and they hold the task bucket's reads
 // beside them (natsgrant.Listener and natsgrant.ListenerHost), so a listener connecting as a host
-// or Dispatch user never opens the bucket, and logs nothing of it. A task frame of a session bound
-// to an agent token goes out on that session's own relay subject (deliverySubjectOf) with no reply,
-// and the edge's relay socket forwards only a frame whose reply is a receipt naming its session and
-// its token (edgeReceiptOf), so it reaches no edge session.
+// or Dispatch user never opens the bucket, and logs nothing of it.
 //
 // It opens the bucket and never creates it (bus.OpenKeyValue): the Legion daemons create it. A
 // bucket that does not exist yet is waited for quietly, looked up again every interval, with one

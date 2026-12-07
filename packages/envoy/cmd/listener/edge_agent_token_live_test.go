@@ -76,8 +76,8 @@ type edgeAgentPresented struct {
 	asks   bool
 }
 
-// TestEdgeAgentTokenRefusesEveryRouteWithoutAnAcceptedToken is the route inventory of plan task
-// a-edge, R1 over the class of routes: an edge started from its settings, forwarding to a
+// TestEdgeAgentTokenRefusesEveryRouteWithoutAnAcceptedToken is the route inventory, R1 over the
+// class of routes: an edge started from its settings, forwarding to a
 // recording stand-in of the shared listener, is sent every route of edgeAgentInventory with each
 // credential that is no agent token Dispatch accepts now: none, a malformed bearer, an unknown
 // dsp_ token, a revoked one, a read-only one, one whose answer lists no project, a broker DPoP

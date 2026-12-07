@@ -138,8 +138,8 @@ func (d *edgeDecisions) of(token string) []Decision {
 	return found
 }
 
-// edgeBoundConn is an edge connection for one session: the edge-session credential of task
-// a-callout (user edge-session/<session id>, the edge's platform token as the password, the agent
+// edgeBoundConn is an edge connection for one session: the edge-session credential (user
+// edge-session/<session id>, the edge's platform token as the password, the agent
 // token as the token), the server's asynchronous errors kept. It reconnects as the edge's does, so
 // a user that reaches the end of its life is decided again and its subscriptions sent again.
 type edgeBoundConn struct {
