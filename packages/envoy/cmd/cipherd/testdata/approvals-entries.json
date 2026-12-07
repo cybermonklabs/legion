@@ -220,15 +220,11 @@
     "insertId": "insert-8",
     "jsonPayload": {
       "call_reason": "the reason the session signed",
-      "command": [
-        "example-command"
-      ],
+      "command": ["example-command"],
       "enrollment": "00000000-0000-4000-8000-000000000013",
       "grant": "00000000-0000-4000-8000-000000000014",
       "message": "broker: released a grant",
-      "names": [
-        "EXAMPLE_KEY_D"
-      ],
+      "names": ["EXAMPLE_KEY_D"],
       "reason": "the reason the session signed",
       "request": "00000000-0000-4000-8000-000000000015",
       "time": "2026-11-26T18:38:37.552604341Z"
