@@ -32,7 +32,7 @@ import (
 // the person every case's close names.
 const (
 	turnStops          = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
-	retroFollows       = " The retro of %s follows as a task of its own: Legion keeps your agent and session for it."
+	retroFollows       = " The retro of %s follows as a task of its own: Legion keeps this role's claim for it."
 	sparesRetroAndLook = " This notice does not stop a task of this issue's retro or of a look of its production check: if you hold one, in this turn or a later one, do it and report it."
 	closedBy           = "the person alice"
 )

@@ -26,12 +26,12 @@ const closedTurnSparesRetroAndLook = "This notice does not stop a task of this i
 
 // closedTurnNotice is the body of the notice tellKeptTurns publishes to a kept claim's role topic:
 // that key left the workflow, who moved it (by) to status and when (at, in RFC 3339 UTC), then
-// closedTurnStops. retro adds that the issue's retro follows, for a claim the close keeps as the
-// agent of a retro. closedTurnSparesRetroAndLook ends every body.
+// closedTurnStops. retro adds that the issue's retro follows, for a claim the close keeps for a
+// retro. closedTurnSparesRetroAndLook ends every body.
 func closedTurnNotice(key, status, by string, at time.Time, retro bool) string {
 	body := fmt.Sprintf("%s left the workflow: %s moved it to %s at %s. %s", key, by, status, at.UTC().Format(time.RFC3339), closedTurnStops)
 	if retro {
-		body += fmt.Sprintf(" The retro of %s follows as a task of its own: Legion keeps your agent and session for it.", key)
+		body += fmt.Sprintf(" The retro of %s follows as a task of its own: Legion keeps this role's claim for it.", key)
 	}
 	return body + " " + closedTurnSparesRetroAndLook
 }
