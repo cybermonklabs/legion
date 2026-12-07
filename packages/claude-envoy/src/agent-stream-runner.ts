@@ -21,7 +21,7 @@ import type { ModLink } from "./mod-link"
 /** How long the live view waits for the mod to answer one of its reads (`$.session.model()`,
  *  `$.config.list()`, `$.command.list()`). Each is served out of the session's own memory, so a
  *  wait this long means the mod is gone rather than busy, and the header keeps its last values. */
-const AGENT_STREAM_CALL_TIMEOUT_MS = 5_000
+export const AGENT_STREAM_CALL_TIMEOUT_MS = 5_000
 
 export const LIVE_VIEW_READ_FAILED = "the live view could not read this session's "
 

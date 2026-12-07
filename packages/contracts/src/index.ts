@@ -17,6 +17,8 @@ export * from "./dispatch-tools";
 export * from "./dispatch-writing-boxes";
 export * from "./envelope";
 export * from "./envoy-session";
+export * from "./github-addresses";
+export * from "./github-repository-names";
 export * from "./going";
 export * from "./legion-handoff";
 export * from "./legion-roles";

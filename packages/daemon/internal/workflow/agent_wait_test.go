@@ -136,7 +136,7 @@ func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task,
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, s, TriggerBackward, s.walk.steps()[0], row, pr, reason)
+		return engine.transition(ctx, tx, s, TriggerBackward, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, row, pr, reason)
 	})
 }
 
@@ -714,7 +714,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 			if err != nil {
 				return err
 			}
-			return engine.transition(ctx, tx, s, TriggerTesterPassed, "", row, nil, "")
+			return engine.transition(ctx, tx, s, TriggerTesterPassed, record.TaskPlace{}, row, nil, "")
 		})
 		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
 			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)

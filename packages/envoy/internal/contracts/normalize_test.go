@@ -1922,13 +1922,63 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) 
 }
 
 // A run that a pull request names is published nowhere, on neither topic, whatever branch it ran
-// on: the pull request's checks settlement carries it.
+// on: the pull request's checks settlement carries it. A run of either CI-results workflow is the
+// one exception (TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed).
 func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestHasNeither(t *testing.T) {
 	t.Parallel()
 	body := githubFixture(t, "workflow-run-default-branch-schedule")
 	mapValue(body["workflow_run"])["pull_requests"] = []any{map[string]any{"number": float64(7)}}
 	if items := workflowRunEnvelopes(body); len(items) != 0 {
 		t.Fatalf("a run that names a pull request published on %q, want nothing", envelopeTopics(items))
+	}
+}
+
+// A run of CIResultsPath or CIResultsPushPath is published whatever pull requests it names, as a run
+// that names none is: Dispatch hears of a CI-results run from its workflow_run event. A scheduled
+// run of ci-results.yaml on the default branch has its default-branch copy first, and a push run of
+// ci-results-push.yaml on a branch of its own is published on its workflow topic alone. Each
+// payload names the run's pull requests.
+func TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, fixture, path, event, branch string
+		topics                             []string
+	}{
+		{
+			name: "a scheduled run of ci-results.yaml on main", fixture: "workflow-run-default-branch-schedule",
+			path: CIResultsPath, event: "schedule", branch: "main",
+			topics: []string{
+				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
+				"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
+			},
+		},
+		{
+			name: "a push run of ci-results-push.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
+			path: CIResultsPushPath, event: "push", branch: "acme-1-browser-shards",
+			topics: []string{"notifications.github.cybermonklabs.legion.workflow.ci-results-push_yaml.completed"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := githubFixture(t, tc.fixture)
+			run := mapValue(body["workflow_run"])
+			run["path"], run["event"], run["head_branch"] = tc.path, tc.event, tc.branch
+			run["pull_requests"] = []any{map[string]any{"number": float64(7)}, map[string]any{"number": float64(9)}}
+			items := workflowRunEnvelopes(body)
+			if got := envelopeTopics(items); !slices.Equal(got, tc.topics) {
+				t.Fatalf("topics = %q, want %q", got, tc.topics)
+			}
+			for _, item := range items {
+				if err := item.Validate(); err != nil {
+					t.Fatalf("the envelope on %s does not validate: %v", item.Topic, err)
+				}
+				payload := decodePayload(t, item.Payload)
+				if payload["path"] != tc.path || payload["pr_numbers"] != "7,9" || item.DedupeKey != "github.d-run" {
+					t.Errorf("the envelope on %s has path %q, pr_numbers %q and dedupe key %q; want %s, 7,9 and github.d-run",
+						item.Topic, payload["path"], payload["pr_numbers"], item.DedupeKey, tc.path)
+				}
+			}
+		})
 	}
 }
 
@@ -3096,22 +3146,32 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 	}
 }
 
+// A workflow run that names a pull request is published nowhere, unless its path is exactly one of
+// the two CI-results workflows' (TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed):
+// a file of another name, or of either name in another directory, is dropped.
 func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 	t.Parallel()
-	items := GithubEnvelopes(GithubEnvelopeInput{
-		Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
-		Body: map[string]any{
-			"action":     "completed",
-			"repository": map[string]any{"name": "example-repo", "owner": map[string]any{"login": "example-org"}},
-			"workflow_run": map[string]any{
-				"path":          ".github/workflows/checks.yml",
-				"head_branch":   "feature/add.payload",
-				"pull_requests": []any{map[string]any{"number": 30}},
+	for _, path := range []string{
+		".github/workflows/checks.yml",
+		".github/workflows/ci-results.yml",
+		".github/workflows/CI-Results.yaml",
+		"tools/.github/workflows/ci-results-push.yaml",
+	} {
+		items := GithubEnvelopes(GithubEnvelopeInput{
+			Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
+			Body: map[string]any{
+				"action":     "completed",
+				"repository": map[string]any{"name": "example-repo", "owner": map[string]any{"login": "example-org"}},
+				"workflow_run": map[string]any{
+					"path":          path,
+					"head_branch":   "feature/add.payload",
+					"pull_requests": []any{map[string]any{"number": 30}},
+				},
 			},
-		},
-	}, "@envoy")
-	if len(items) != 0 {
-		t.Fatalf("got %d envelopes, want none for a pull-request workflow run", len(items))
+		}, "@envoy")
+		if len(items) != 0 {
+			t.Errorf("%s: got %d envelopes, want none for a pull-request workflow run", path, len(items))
+		}
 	}
 }
 

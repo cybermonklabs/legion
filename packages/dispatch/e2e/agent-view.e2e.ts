@@ -1,3 +1,4 @@
+/** @stack real every row replays or streams session frames over the live relay */
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";

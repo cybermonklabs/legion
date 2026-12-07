@@ -24,11 +24,19 @@ import type {
   ChannelTopicSubscription,
 } from "../src/channel-topics"
 import type {
+  ChannelDelivery,
   ChannelNotification,
   ChannelNotifier,
   ChannelSessionOptions,
 } from "../src/envoy-channel-server"
 import type { SessionIdentity } from "../src/session-identity"
+
+/** Direct queue tests have no relay to close. */
+export const openDelivery = {
+  isOpen: () => true,
+  started: () => undefined,
+  replyOnClose: () => undefined,
+} satisfies Parameters<ChannelDelivery["enqueue"]>[1]
 
 interface Queue {
   readonly subject: string

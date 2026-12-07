@@ -1,3 +1,5 @@
+/** @stack real its claim is the number of embeddings the server asks the fake embedder for, counted
+ *  on the server's own calls */
 import { createIssue, createProject, search as searchByApi } from "./api";
 import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
 import { modKey } from "./keyboard-palette";

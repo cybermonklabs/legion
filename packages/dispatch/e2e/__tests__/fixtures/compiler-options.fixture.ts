@@ -1,6 +1,6 @@
 /** The planted rows of e2e/__tests__/no-browser-rows.test.ts that turn on WHICH COMPILER
- *  OPTIONS the scan's program is built with. `scanOptions` (e2e/no-browser-rows.ts) takes the
- *  package's `tsconfig.json` whole, and the two calls below are what that is worth: without `jsx`,
+ *  OPTIONS the scan's program is built with. `scanOptions` (e2e/no-browser-rows.ts) takes the e2e
+ *  program's `tsconfig.json` whole, and the two calls below are what that is worth: without `jsx`,
  *  or under a `types` list without `bun`, one of them is read wrong, and nothing else says so.
  *
  * Two rows' worth, one per option:

@@ -145,17 +145,19 @@ jobs:
       - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
 YAML
-  # The second shape IMAGE_FROM covers in the real tree, so this fixture holds its entries to a
-  # command each, as the check demands. It is outside ci.yaml: it lives in a called file of a
-  # job, where ci.yaml's job of that id holds the gate and the file the steps.
-  cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<YAML
+  # The stale-entry check rejects a fixture that leaves either smoke-job entry unused.
+  cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<'YAML'
 name: CI job envoy-smoke
 on: [workflow_call]
 jobs:
   envoy-smoke:
     runs-on: ubuntu-24.04
     steps:
-      - run: docker run --rm "\$ENVOY_SMOKE_IMAGE" ls
+      - run: docker run --rm "$ENVOY_SMOKE_IMAGE" ls
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: |
+            ${{ steps.base-images.outputs.images }}
 YAML
   cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
 name: Pull the images tests start
@@ -709,6 +711,31 @@ check "a tagged reference fails" "$(is "$status" 1)"
 check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
 check "names the service and its line" "$(contains "$out" "ci.yaml${colon}8: the nats service")"
 
+root=$(fixture action-images-tag-not-digest)
+cat >> "$root/.github/workflows/ci.yaml" <<YAML
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: |
+            $REGISTRY@$NATS
+            $REGISTRY:nats-2.10-0a1b2c3d
+YAML
+run_check tree "$root"
+check "a tagged literal in the action's images input fails" "$(is "$status" 1)"
+check "names the action input and the unpinned line" \
+  "$(contains "$out" "ci.yaml${colon}16: this pull-test-images action's images input")"
+check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
+
+root=$(fixture action-images-unreadable)
+cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: ${{ vars.TEST_IMAGE }}
+YAML
+run_check tree "$root"
+check "an unreadable image supplied through an expression fails" "$(is "$status" 1)"
+check "names the action input and asks for a digest" \
+  "$(contains "$out" "ci.yaml${colon}14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
+
 echo "case: rule 6 — a reference whose digest no row holds"
 root=$(fixture digest-unknown)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"
@@ -780,6 +807,30 @@ root=$(fixture published)
 MISSING=$UNKNOWN run_check package "$root"
 check "a 404 on a digest no row holds changes nothing" "$(is "$status" 0)"
 
+echo "case: a matrix flag can select one literal service image or no service"
+for variant in pinned unpinned opaque; do
+  root=$(fixture "conditional-service-$variant")
+  case "$variant" in
+    pinned) expr="\${{ matrix.model.postgres && '$REGISTRY@$NATS' || '' }}" ;;
+    unpinned) expr="\${{ matrix.model.postgres && '$REGISTRY@$UNKNOWN' || '' }}" ;;
+    opaque) expr="\${{ matrix.model.postgres && matrix.model.image || '' }}" ;;
+  esac
+  sed -i "s~image: $REGISTRY@$NATS~image: ${expr//&/\\&}~" "$root/.github/workflows/ci.yaml"
+  run_check tree "$root"
+  case "$variant" in
+    pinned) check "the pinned literal passes" "$(is "$status" 0)" ;;
+    unpinned)
+      check "an unlisted digest fails" "$(is "$status" 1)"
+      check "the service literal is checked against the image rows" \
+        "$(contains "$out" "the nats service's image names a digest no row of .github/ci-images.yaml holds")"
+      ;;
+    opaque)
+      check "any other expression fails" "$(is "$status" 1)"
+      check "it names the unreadable service image" "$(contains "$out" "the nats service's image is .*which this check cannot read")"
+      ;;
+  esac
+done
+
 echo "case: a docker command whose image this check cannot read"
 root=$(fixture opaque-docker)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
@@ -795,8 +846,18 @@ root=$(fixture image-from-stale)
 rm -r "$root/.github/actions/pull-test-images"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the variable" "$(contains "$out" 'IMAGE_FROM names \$image here')"
+check "names the variable" "$(contains "$out" 'IMAGE_FROM names image here')"
 check "says what to delete" "$(contains "$out" 'Delete the entry')"
+
+echo "case: an IMAGE_FROM expression is only part of the pull input"
+root=$(fixture image-from-step-input-stale)
+printf '            %s\n' "$REGISTRY@$NATS" >> "$root/.github/workflows/ci-job-envoy-smoke.yaml"
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "rejects the expression line as an unreadable image" \
+  "$(contains "$out" "this pull-test-images action's images input is .*steps\.base-images\.outputs\.images.*cannot read")"
+check "names the unused step input, its source, and what to delete" \
+  "$(contains "$out" "ci-job-envoy-smoke\.yaml${colon}1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
 
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)

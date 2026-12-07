@@ -1,9 +1,10 @@
-/** The preview card a `dispatch://` reference opens: what it draws, when it opens and closes,
+/** @stack stub
+ *  The preview card a `dispatch://` reference opens: what it draws, when it opens and closes,
  *  and which pointer gestures must not take it away.
  *
  *  Every row reads the card and the page around it against one fixed answer for the issue it
  *  previews, so each runs against a recording rather than against a harness
- *  (packages/dispatch/README.md, "The stubbed layer"). The phone row stayed in
+ *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The phone row stayed in
  *  `hover-preview.e2e.ts`: the `iphone` project runs no stubbed row.
  */
 import { expect, type Page } from "@playwright/test";

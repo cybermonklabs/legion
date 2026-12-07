@@ -30,6 +30,7 @@ import {
   directSubject,
   FakeNats,
   noInterest,
+  openDelivery,
   recordingClient,
   sessionOptions,
   settled,
@@ -420,7 +421,7 @@ test("a delivery queued before the stop that fails after the stop began says not
   const stderr = stderrWrites()
   try {
     const delivered = channel.delivery
-      .enqueue({ subject: directSubject, raw: deliveryRaw })
+      .enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
       .catch(() => false)
     await writing.promise
     booting.abort()
@@ -440,7 +441,7 @@ test("control: a delivery that fails with no stop begun says so on stderr", asyn
   const stderr = stderrWrites()
   try {
     const delivered = channel.delivery
-      .enqueue({ subject: directSubject, raw: deliveryRaw })
+      .enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
       .catch(() => false)
     await writing.promise
     failing.resolve()
@@ -499,8 +500,11 @@ async function heldFrameSession() {
     /** Queues a frame the notifier holds, then, behind it, the outage notice of a follow whose
      *  registration the listener refuses: the refusal tells the session as it is answered, so
      *  the notice is queued once the follow settles. Answers the frame's delivery. */
-    noticeBehindHeldFrame: async (): Promise<{ readonly delivered: Promise<boolean> }> => {
-      const delivered = channel.delivery.enqueue({ subject: directSubject, raw: deliveryRaw })
+    noticeBehindHeldFrame: async () => {
+      const delivered = channel.delivery.enqueue(
+        { subject: directSubject, raw: deliveryRaw },
+        openDelivery,
+      )
       await writing.promise
       refusing = true
       await channel.follow(["notifications.team.r24-queued-notice"]).catch(() => [])
