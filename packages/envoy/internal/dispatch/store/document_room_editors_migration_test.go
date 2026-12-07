@@ -10,7 +10,7 @@ import (
 func TestTheEditorsTriggersNotifyEachTouchedArtifactAndAnEarlierBuildsRow(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := migratedEmptyStore(t)
+	database := openMigratedTestStore(t, latestVersion)
 	const (
 		first   = "10000000-0000-4000-8000-000000000001"
 		second  = "10000000-0000-4000-8000-000000000002"
