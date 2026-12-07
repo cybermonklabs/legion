@@ -792,9 +792,10 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 //
 // An unpinned block of a document whose block index is owed is owedBlock's: the node the write
 // that accepted the owed version stated, with its whole text as the document stands
-// (owedBlockText), or 409 BLOCK_INDEX_OWED; a block who may not see answers as a block no current
-// version holds. A pinned one names the version it pins, whose record the index holds whatever
-// version it owes, so it is read as pinnedBlockNode reads any.
+// (owedBlockText) and the last change the reconciliation will record for it
+// (keepUnchangedVersion), or 409 BLOCK_INDEX_OWED; a block who may not see answers as a block no
+// current version holds. A pinned one names the version it pins, whose record the index holds
+// whatever version it owes, so it is read as pinnedBlockNode reads any.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -813,7 +814,10 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		case owed && !stated:
 			return s.movedBlockNode(ctx, who, query.ID, ref, document)
 		case owed:
-			node.Text, err = s.owedBlockText(ctx, document.ID, ref.Block)
+			if node.Text, err = s.owedBlockText(ctx, document.ID, ref.Block); err != nil {
+				return model.GraphNode{}, err
+			}
+			err = keepUnchangedVersion(ctx, pool, document.ID, &node)
 			return node, err
 		}
 	}
@@ -847,6 +851,51 @@ func (s *server) owedBlockText(ctx context.Context, artifactID, blockID string) 
 		}
 	}
 	return "", nil
+}
+
+// owedBlockRowQuery reads the row the block index holds of block $2 of the document $1 while the
+// document's block index is owed, an earlier indexed version's row (document_blocks): the sha256 of
+// its text, the version its text last changed in and that change's time, and that version's
+// authors, by which every read of the block answers its last change (loadBlockNodes).
+const owedBlockRowQuery = `
+	select b.text_sha256, b.changed_version, b.changed_at, v.authors
+	from document_blocks b
+	left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
+	where b.artifact_id = $1::uuid and b.block_id = $2`
+
+// keepUnchangedVersion gives node, a block of the document artifactID whose block index is owed,
+// read with its whole text at the owed version (owedBlockText), the last change the block-index
+// reconciliation will record for it once it indexes that version, so the references read answers
+// the same before that reconciliation and after it. Where the index holds a row of the block whose
+// text_sha256 is that text's sha256 (refs.BlockTextSum), the equality by which the reconciliation
+// keeps a row's changed version and time (refs' planBlockTexts), the block answers the row's
+// changed version, that change's time and that version's authors, and belongs to the document at
+// that version; a block the index holds no row of, or one whose text the owed version moved, keeps
+// the owed version owedBlock gave it. The reconciliation also keeps the changed version of a block
+// whose text only another renderer version's spelling moved (refs' BlockIndexing.KeepRespelled),
+// by reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown;
+// this read makes neither, so such a block answers the owed version until the reconciliation runs.
+func keepUnchangedVersion(ctx context.Context, q refs.Queryer, artifactID string, node *model.GraphNode) error {
+	var sum string
+	var changed int
+	var changedAt time.Time
+	var authors []byte
+	err := q.QueryRow(ctx, owedBlockRowQuery, artifactID, node.BlockID).Scan(&sum, &changed, &changedAt, &authors)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
+	}
+	if sum != refs.BlockTextSum(node.Text) {
+		return nil
+	}
+	changers, err := versionAuthors(authors)
+	if err != nil {
+		return fmt.Errorf("decode the authors of version %d of block %s: %w", changed, node.ID, err)
+	}
+	node.ChangedVersion, node.ChangedAt, node.ChangedBy, node.ParentVersion = changed, &changedAt, changers, &changed
+	return nil
 }
 
 // pinnedBlockNode is block nodeID of document read at the version ref pins (ref.Pin is not 0), as

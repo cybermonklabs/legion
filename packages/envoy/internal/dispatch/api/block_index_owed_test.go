@@ -398,10 +398,12 @@ func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 }
 
 // The references read of a spec whose block index is owed: the owed version's decision d1 reads,
-// with its words as the version holds them, as it reads once indexed, and so does d0, which version
-// 1 held too; its requirement r1, and r9, which the owed version dropped and whose version 1 row
-// still stands, are 409 BLOCK_INDEX_OWED, through GET /api/v2/references as well, until one pass of
-// the reconciliation, after which r1 reads and r9 is no block.
+// with its words as the version holds them, as it reads once indexed, at the owed version, which
+// wrote it; d0, which version 1 held with the same words, reads at version 1, the version its words
+// last changed in, before the reconciliation runs and after it. The owed version's requirement r1,
+// and r9, which the owed version dropped and whose version 1 row still stands, are 409
+// BLOCK_INDEX_OWED, through GET /api/v2/references as well, until one pass of the reconciliation,
+// after which r1 reads and r9 is no block.
 func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRig(t)
@@ -419,8 +421,9 @@ func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *te
 	}
 	kept := decodeBody[nodeRead](t, requireAnswered(t, "?to= d0, which both versions hold",
 		referencesAt(t, rig.handler, "to", rig.address("d0"), "alice"), http.StatusOK)).Node
-	if kept.ID != rig.refKey+"#d0" || !strings.Contains(kept.Text, "The spec keeps one decision.") {
-		t.Fatalf("?to= d0 while owed answers %+v, want the block d0 with its words", kept)
+	if kept.ID != rig.refKey+"#d0" || !strings.Contains(kept.Text, "The spec keeps one decision.") ||
+		kept.ChangedVersion != 1 || kept.ParentVersion == nil || *kept.ParentVersion != 1 {
+		t.Fatalf("?to= d0 while owed answers %+v, want the block d0 with its words, last changed at version 1, which wrote them", kept)
 	}
 	if read := decodeBody[nodeRead](t, requireAnswered(t, "GET /api/v2/references?to= d1", v2(rig.address("d1")), http.StatusOK)).Node; read.ID != before.ID {
 		t.Fatalf("GET /api/v2/references?to= d1 while owed answers %+v, want the block d1", read)
@@ -440,6 +443,16 @@ func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *te
 		before.ParentVersion != nil && after.ParentVersion != nil && *before.ParentVersion == *after.ParentVersion
 	if !same {
 		t.Fatalf("?to= d1 while owed answers %+v, and once indexed %+v: want the same node", before, after)
+	}
+	if after.ChangedVersion != rig.owed {
+		t.Fatalf("?to= d1 once indexed answers changed_version %d, want %d, the version that wrote it", after.ChangedVersion, rig.owed)
+	}
+	keptAfter := decodeBody[nodeRead](t, requireAnswered(t, "?to= d0 once indexed",
+		referencesAt(t, rig.handler, "to", rig.address("d0"), "alice"), http.StatusOK)).Node
+	if keptAfter.ChangedVersion != kept.ChangedVersion || keptAfter.ParentVersion == nil || *keptAfter.ParentVersion != *kept.ParentVersion ||
+		kept.ChangedAt == nil || keptAfter.ChangedAt == nil || !keptAfter.ChangedAt.Equal(*kept.ChangedAt) {
+		t.Fatalf("?to= d0 while owed answers changed_version %d at %v, and once indexed %d at %v: want the same last change",
+			kept.ChangedVersion, kept.ChangedAt, keptAfter.ChangedVersion, keptAfter.ChangedAt)
 	}
 	if read := decodeBody[nodeRead](t, requireAnswered(t, "?to= r1 once indexed",
 		referencesAt(t, rig.handler, "to", rig.address("r1"), "alice"), http.StatusOK)).Node; read.ID != rig.refKey+"#r1" {

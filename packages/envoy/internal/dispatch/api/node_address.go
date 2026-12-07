@@ -190,12 +190,14 @@ var owedBlockQuery = `
 // not see, and one of a document of another issue, is found false with no error, the answer
 // refs.Node gives a block nobody holds, which each caller answers with its own 404. The block then
 // resolves through its node where the accepting write stated that node (writeStatedBlock), built
-// as loadBlockNodes builds a block's node, at the owed version, whose authors and time are its
-// last change, and made as the node's row records it. Any other block is 409 BLOCK_INDEX_OWED
-// (blockIndexOwed), naming the document and the owed version, whether or not an earlier version's
-// row stands for it: that row says nothing of the owed version, and no write lands on a block the
-// owed version may not hold. Nothing here indexes the document; the reconciliation does, out of
-// the request.
+// as loadBlockNodes builds a block's node, made as the node's row records it. That node carries the
+// owed version as its ChangedVersion and its ParentVersion, with that version's time and authors as
+// its last change. No answer of the routes that read a block through nodeOf serializes those
+// fields; the references read, whose answer does, decides them from the block index's stored row
+// of the block (keepUnchangedVersion). Any other block is 409 BLOCK_INDEX_OWED (blockIndexOwed),
+// naming the document and the owed version, whether or not an earlier version's row stands for it:
+// that row says nothing of the owed version, and no write lands on a block the owed version may not
+// hold. Nothing here indexes the document; the reconciliation does, out of the request.
 func owedBlock(ctx context.Context, q refs.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
 	refKey, blockID, addressed := strings.Cut(address, "#")
 	if !addressed {
@@ -233,14 +235,9 @@ func owedBlock(ctx context.Context, q refs.Queryer, who model.Actor, key, addres
 	if maker != nil {
 		makers = []model.Actor{*maker}
 	}
-	var changers []model.Actor
-	if authors != nil {
-		if err := json.Unmarshal(authors, &changers); err != nil {
-			return model.GraphNode{}, false, true, fmt.Errorf("decode the authors of version %d of %s: %w", version, refKey, err)
-		}
-	}
-	if changers == nil {
-		changers = []model.Actor{}
+	changers, err := versionAuthors(authors)
+	if err != nil {
+		return model.GraphNode{}, false, true, fmt.Errorf("decode the authors of version %d of %s: %w", version, refKey, err)
 	}
 	node = model.GraphNode{
 		Kind: refs.BlockNodeKind, ID: address, BlockID: blockID, IssueKey: issueKey, Project: project,
@@ -251,4 +248,19 @@ func owedBlock(ctx context.Context, q refs.Queryer, who model.Actor, key, addres
 	}
 	node.State, node.Visibility = refs.StoredStateAndVisibility(stored)
 	return node, true, true, nil
+}
+
+// versionAuthors decodes a version's authors column as a node's actors: SQL NULL, JSON null and an
+// empty list are nobody recorded, the empty list.
+func versionAuthors(raw []byte) ([]model.Actor, error) {
+	var actors []model.Actor
+	if raw != nil {
+		if err := json.Unmarshal(raw, &actors); err != nil {
+			return nil, err
+		}
+	}
+	if actors == nil {
+		return []model.Actor{}, nil
+	}
+	return actors, nil
 }
