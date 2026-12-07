@@ -171,38 +171,70 @@ func readBacklog(t *testing.T, database *store.Store) BlockIndexBacklog {
 	return backlog
 }
 
-// On a database migration 20261120122600 has not reached, which holds no store_owed_rule, the
-// sizing reads a null version as the only debt (refs.OwedBlockIndexDebtsBeforeTheMark) and leaves
-// a retired document out of both figures, as the full text does, since the block index lists it
-// no more. On one migration 20261117002045 has not reached either, which holds no
-// artifact_retirements, it reads every null version, as it read them before
-// (refs.OwedBlockIndexDebtsBeforeTheRetirements). Three documents are owed, each through its
-// version 1, and the oldest of them is retired.
-func TestTheSizingBeforeTheMarkLeavesARetiredDocumentOut(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
+// The sizing reads the block-index backlog in each of the four states a database can hold of the
+// mark's rule (store_owed_rule, migration 20261120122600) and artifact_retirements (migration
+// 20261117002045), through the text of that state (refs.OwedBlockIndexDebtsOver), with no error in
+// any of them. Each state is a database of its own, migrated and then stripped of what the state
+// lacks, holding the same four documents, each owed through its version 1 and dated an hour apart:
+// the oldest is retired and holds a null version, the next holds an indexed version and the
+// census's mark, and the two newest hold a null version. With the mark's rule and
+// artifact_retirements the sizing counts the mark and the two null versions and leaves the retired
+// document out; with the mark's rule alone it counts every null version and the mark; with
+// artifact_retirements alone it counts the two null versions of the documents that are not retired
+// and no mark; with neither it counts every null version.
+func TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements(t *testing.T) {
 	clock := time.Now().UTC().Truncate(time.Microsecond)
-	ages := []time.Duration{3 * time.Hour, 2 * time.Hour, time.Hour}
-	seedOwedDocuments(t, database, clock, ages)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into artifact_retirements (artifact_id) select id from artifacts where slug = 'spec-0';
-		alter table document_block_versions drop column store_owed_rule cascade;
-	`); err != nil {
-		t.Fatalf("retire the oldest document and take the mark's rule out of the database: %v", err)
-	}
-	retiredLeftOut := clock.Add(-ages[1])
-	if backlog := readBacklog(t, database); backlog.Documents != int64(len(ages)-1) || !backlog.OldestOwedAt.Equal(retiredLeftOut) {
-		t.Errorf("before the mark's rule the sizing reads %d owed document(s), the oldest owed at %s, want %d, the oldest owed at %s: the retired document left out",
-			backlog.Documents, refs.OwedTimeText(backlog.OldestOwedAt), len(ages)-1, refs.OwedTimeText(retiredLeftOut))
-	}
+	// The retired document, the marked one and the two others, oldest first.
+	ages := []time.Duration{4 * time.Hour, 3 * time.Hour, 2 * time.Hour, time.Hour}
+	const (
+		dropTheRule        = `alter table document_block_versions drop column store_owed_rule cascade`
+		dropTheRetirements = `drop table artifact_retirements cascade`
+	)
+	for _, state := range []struct {
+		name  string
+		drops []string
+		// owed is each document the sizing counts, by its index in ages.
+		owed []int
+	}{
+		{"the mark's rule and artifact_retirements", nil, []int{1, 2, 3}},
+		{"the mark's rule and no artifact_retirements", []string{dropTheRetirements}, []int{0, 1, 2, 3}},
+		{"artifact_retirements and no mark's rule", []string{dropTheRule}, []int{2, 3}},
+		{"neither the mark's rule nor artifact_retirements", []string{dropTheRule, dropTheRetirements}, []int{0, 2, 3}},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := context.Background()
+			seedOwedDocuments(t, database, clock, ages)
+			if _, err := database.Pool.Exec(ctx, `
+				insert into artifact_retirements (artifact_id) select id from artifacts where slug = 'spec-0'
+			`); err != nil {
+				t.Fatalf("retire the oldest document: %v", err)
+			}
+			var marked string
+			if err := database.Pool.QueryRow(ctx, `
+				update document_block_versions b set version = 1
+				from artifacts a where a.id = b.artifact_id and a.slug = 'spec-1'
+				returning b.artifact_id::text
+			`).Scan(&marked); err != nil {
+				t.Fatalf("index the second document's version 1 as the block index records it: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, BlockBatchMarkStatement, []string{marked}, refs.BlockIndexMarkingRule); err != nil {
+				t.Fatalf("mark the second document owed a block index as the census's batch marks it: %v", err)
+			}
+			for _, drop := range state.drops {
+				if _, err := database.Pool.Exec(ctx, drop); err != nil {
+					t.Fatalf("take what the state lacks out of the database (%s): %v", drop, err)
+				}
+			}
 
-	if _, err := database.Pool.Exec(ctx, `drop table artifact_retirements cascade`); err != nil {
-		t.Fatalf("take artifact_retirements out of the database: %v", err)
-	}
-	every := clock.Add(-ages[0])
-	if backlog := readBacklog(t, database); backlog.Documents != int64(len(ages)) || !backlog.OldestOwedAt.Equal(every) {
-		t.Errorf("before artifact_retirements the sizing reads %d owed document(s), the oldest owed at %s, want every null version, %d, the oldest owed at %s",
-			backlog.Documents, refs.OwedTimeText(backlog.OldestOwedAt), len(ages), refs.OwedTimeText(every))
+			backlog := readBacklog(t, database)
+
+			oldest := clock.Add(-ages[state.owed[0]])
+			if backlog.Documents != int64(len(state.owed)) || !backlog.OldestOwedAt.Equal(oldest) {
+				t.Errorf("with %s the sizing reads %d owed document(s), the oldest owed at %s, want %d, the oldest owed at %s",
+					state.name, backlog.Documents, refs.OwedTimeText(backlog.OldestOwedAt), len(state.owed), refs.OwedTimeText(oldest))
+			}
+		})
 	}
 }
 

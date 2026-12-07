@@ -443,9 +443,10 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	// retired document, which the listing leaves out with the same keyed probe of
 	// artifact_retirements (refs.DocumentNotRetired), so a debt its row holds is no backlog either.
 	// `envoy-dispatch census --store --sizing` reads the same two figures from the database
-	// alone (graphcensus's blockIndexBacklogQuery), so an operator who cannot read the server's
-	// log can still read the backlog; both derive the debts from one text
-	// (refs.OwedBlockIndexDebts).
+	// alone (graphcensus's readBlockIndexBacklog), so an operator who cannot read the server's
+	// log can still read the backlog; both derive the debts from one function
+	// (refs.OwedBlockIndexDebtsOver), whose text over a migrated database is
+	// refs.OwedBlockIndexDebts.
 	var oldestOwed *time.Time
 	if err := s.store.Pool.QueryRow(ctx, `
 		select (select count(*) from document_block_versions n
@@ -535,6 +536,9 @@ func (s *Service) windowOwners() []windowOwner {
 // statement - an item's in comment_block_state, message_block_state or ask_block_state, a
 // document's in document_block_versions (refs.WriteItemWindows, refs.WriteDocumentWindows) -
 // so an owner this arm has served is no longer listed.
+// A retired document that holds no block row and no indexed version owes no windows: the arm
+// settles its marker alone, writes nothing else for it and counts it in no window
+// (windowDocument, refs.SettleUnindexedDocumentWindows).
 //
 // An owner the index holds at no block is served here too, and its windows are none: a
 // document whose markdown is empty, as the spec.md of an issue created with no spec is, a
@@ -620,13 +624,20 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // settlement wrote the next version. This arm is the one reader of that rendering: the
 // owed-document arm leaves such a document owed, for its settlement to index at the version it
 // writes or, with none pending, for a later pass whose read is the version's text, and leaves a
-// retired one out, writing nothing for it (owedDocuments, indexOwedDocument). This
-// arm windows a retired document as it windows any. An empty read of a document that has stored
-// state is a read like any other (textWithBlocksAndState): one that is not the version's markdown
-// takes the version's own rendering too. A version this build cannot read back is windowed as
-// whole text under no block, and a document the server cannot read at all, or that has no stored
-// state, is windowed the same way, as indexOwedDocument indexes one: its blocks came from its
-// version's own markdown, which is what is embedded.
+// retired one out, writing nothing for it (owedDocuments, indexOwedDocument). An empty read of a
+// document that has stored state is a read like any other (textWithBlocksAndState): one that is
+// not the version's markdown takes the version's own rendering too. A version this build cannot
+// read back is windowed as whole text under no block, and a document the server cannot read at
+// all, or that has no stored state, is windowed the same way, as indexOwedDocument indexes one:
+// its blocks came from its version's own markdown, which is what is embedded.
+//
+// This arm windows a retired document (artifactOwner.Retired, read beside the owner's lock) that
+// holds block rows or an indexed version as it windows any, from its latest version. A retired
+// document that holds neither, which the listing lists for this (refs.DocumentsOwedWindows),
+// owes no windows, since a retired document takes no new text and no pass indexes it: under the
+// owner's lock, before the latest version is read, its marker is settled and nothing else is
+// written for it, no window row and no stamp (refs.SettleUnindexedDocumentWindows), and the pass
+// answers that it windowed nothing.
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
 	unreadable := false
@@ -643,11 +654,20 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	switch _, _, err := lockArtifactOwner(ctx, tx, artifactID); {
+	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
 	case err != nil:
 		return false, err
+	}
+	if owner.Retired {
+		switch unindexed, err := refs.SettleUnindexedDocumentWindows(ctx, tx, artifactID); {
+		case err != nil:
+			return false, err
+		case unindexed:
+			return false, tx.Commit(ctx)
+		}
 	}
 	var stored string
 	err = tx.QueryRow(ctx, `
@@ -879,10 +899,12 @@ func (liveAhead liveAheadDocuments) forgetUnlisted(after string, owed []owedDocu
 // owes: the block index's owed-document pass leaves it out and writes nothing for it
 // (indexOwedDocument, which reads the retirement again under the owner's lock for one that commits
 // after this read), so any debt its document_block_versions row holds stays there, where no reader
-// of the backlog counts it (ReconcileBlockIndex, refs.OwedBlockIndexDebts); the window pass still
-// windows it from its latest version (windowDocument). Each arm reads the retirement as one keyed
-// probe of artifact_retirements' primary key for each row it takes (refs.DocumentNotRetired), so
-// each still walks its partial index in key order.
+// of the backlog counts it (ReconcileBlockIndex, refs.OwedBlockIndexDebts). The window pass
+// windows a retired document that holds block rows or an indexed version, from its latest
+// version, and settles the window marker of one with neither, writing nothing else for it
+// (windowDocument, refs.DocumentsOwedWindows). Each arm reads the retirement as one keyed probe
+// of artifact_retirements' primary key for each row it takes (refs.DocumentNotRetired), so each
+// still walks its partial index in key order.
 //
 // A document is owed in either of two ways, and each is read through its own partial index in key
 // order before the two are merged: its version is null (document_block_versions_owed), which every

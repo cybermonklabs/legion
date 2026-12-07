@@ -428,6 +428,7 @@
   - TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt  # 0.7 s
   - TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHorizonRanIt  # 0.2 s
   - TestTheFormsDrainSettlesAGoneDocument
+  - TestTheFormsDrainSettlesTheRowOfADocumentRetiredAfterItWasRememberedLiveAhead
   - TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown  # 0.0 s
   - TestTheMarkingRuleNamesTheStatementsItMarksWith  # 0.0 s
   - TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock

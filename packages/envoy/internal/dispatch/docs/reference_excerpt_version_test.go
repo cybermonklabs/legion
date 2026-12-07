@@ -372,7 +372,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 // document's latest version stands, already due on the loop's fake clock (Deps.Clock), and the
 // loop runs on its own, with no wake.
 //
-// Once its first pass has ended, the drift lists the document no more, every mention row is as it
+// Once its first pass has ended, the drift does not list the document, every mention row is as it
 // was before the loop ran - its stamp and its excerpt - and none holds the typing, the freshness
 // and the owed row are as they were, the backoff row is gone and both retry reads answer none. The
 // loop then rests (excerptSchedule.idle), holding no timer: it ran one pass in all, owed no mention
@@ -626,7 +626,7 @@ func assertNothingDue(t *testing.T, fail func(string, ...any), database *store.S
 //
 // Once its first pass has ended and the loop rests (excerptSchedule.idle), holding no timer, every
 // mention row is as it was before the loop ran, the freshness and the owed row are as they were,
-// the drift lists the document no more, the backoff row is gone and both retry reads answer none.
+// the drift does not list the document, the backoff row is gone and both retry reads answer none.
 // The loop ran one pass in all, read the document once and recorded nothing.
 //
 // A record that reads no retirement under the owner lock finds the read to be version 1's text,

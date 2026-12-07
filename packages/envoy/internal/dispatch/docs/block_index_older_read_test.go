@@ -468,8 +468,9 @@ func derefOrNil[T any](v *T) any {
 }
 
 // A retired document is left out of the block index's owed-document pass, which writes nothing for
-// it; the window pass still windows it from its latest version (windowDocument). A retired
-// document's typing that a save kept, versioning nothing
+// it; the window pass windows a retired document that holds block rows or an indexed version, from
+// its latest version (windowDocument), and settles the window marker of one with neither, writing
+// nothing else for it. A retired document's typing that a save kept, versioning nothing
 // (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion), leaves the document's stored
 // state ahead of its latest version with no settlement pending, and no later save writes a version
 // of it, so no read of it need ever be that version's text; and an index of a read that is would
@@ -485,18 +486,26 @@ func derefOrNil[T any](v *T) any {
 // take a debt (a null version or a mark), which no reader counts. Its rows of the forms queues
 // are settled with no index.
 //
-// Seven documents are retired, each citing CORE-2 in a version 1 the block index indexed. Two keep
-// typing a save kept at their retirement (retireKeepingTyping), and each holds the census's mark
-// and a row of the forms queue (refs_forms_owed): the first, whose windows are recorded too, and
-// the second, whose version 2, a list too long to index in its own request (deferredItems), is
-// left owed. The other five are retired with no typing, so a read of each is its latest version's
-// text: the third holds the census's mark and owes nothing else; the fourth holds a version 2 of
-// version 1's text that no pass indexed (nextVersionRow), written as a build without the block
-// index writes one, which owes it to the forms queue too; the fifth holds a row of the forms queue,
-// as a version an older build indexed without the forms this build reads leaves it; the sixth holds
-// a row of the store forms queue (refs_store_forms_owed); and the seventh holds a version 2 as the
-// fourth does, and is retired after the tick's listing (owedDocuments) lists it and before the pass
-// for it (indexOwedDocument) takes its owner's lock, and that pass writes nothing.
+// Eight documents are retired, and seven of them cite CORE-2 in a version 1 the block index
+// indexed. Two keep typing a save kept at their retirement (retireKeepingTyping), and each holds
+// the census's mark and a row of the forms queue (refs_forms_owed): the first, whose windows are
+// recorded too, and the second, whose version 2, a list too long to index in its own request
+// (deferredItems), is left owed. The other five are retired with no typing, so a read of each is
+// its latest version's text: the third holds the census's mark and owes nothing else; the fourth
+// holds a version 2 of version 1's text that no pass indexed (nextVersionRow), written as a build
+// without the block index writes one, which owes it to the forms queue too; the fifth holds a row
+// of the forms queue, as a version an older build indexed without the forms this build reads
+// leaves it; the sixth holds a row of the store forms queue (refs_store_forms_owed); and the
+// seventh holds a version 2 as the fourth does, and is retired after the tick's listing
+// (owedDocuments) lists it and before the pass for it (indexOwedDocument) takes its owner's lock,
+// and that pass writes nothing. The eighth holds no block row and no indexed version, as a build
+// without the block index leaves a document it wrote (createOwedDocument), and its window marker
+// (windows_owed_at) is set: the window listing lists it (refs.DocumentsOwedWindows), and after one
+// window pass (windowDocument) the listing does not list it, its marker is settled, no window row
+// of it is written or deleted, its embedding_window_states row is as it was, and nothing else of it
+// changes - its document_block_versions row apart from the marker, its block rows, block texts,
+// block references and mention rows. To the end of the test it stays settled, with no window
+// written, its row taking at most a debt, as each retired document's may.
 //
 // The forms duty's passes (formsDutyPass) settle each row of the forms queues as gone, with the
 // row the settle of a forms queue's row relays into the decisions and the store forms queues
@@ -629,6 +638,87 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 			racedPass, raced.name, racedStand, stand)
 	}
 
+	// The eighth document is retired holding no block row and no indexed version, as a build
+	// without the block index leaves a document it wrote, its window marker set.
+	blockless := &retiredDocument{name: "the eighth document",
+		id: createOwedDocument(t, database, service, "CORE-1", "", "retired-no-block-index", first, "")}
+	if err := database.Pool.QueryRow(ctx, `
+		update document_block_versions set windows_owed_at = coalesce(windows_owed_at, now())
+		where artifact_id = $1 and version is null returning true
+	`, blockless.id).Scan(new(bool)); err != nil {
+		t.Fatalf("mark %s, owed a block index, owed its windows: %v", blockless.name, err)
+	}
+	retireAsItStands(t, database, blockless.id, blockless.name)
+	// windowHeld is what the window pass may touch of the eighth document: whether the window
+	// listing lists it, whether its window marker stands, the rest of its document_block_versions
+	// row, its embedding_window_states row (nil: none) and its window rows.
+	type windowHeld struct {
+		listed, marked bool
+		row            string
+		stamp          *string
+		windows        map[string]string
+	}
+	windowHeldOf := func() windowHeld {
+		t.Helper()
+		var held windowHeld
+		owed, err := refs.DocumentsOwedWindows(ctx, database.Pool, "", 1000)
+		if err != nil {
+			t.Fatalf("list the documents owed windows: %v", err)
+		}
+		held.listed = slices.Contains(owed, blockless.id)
+		if err := database.Pool.QueryRow(ctx, `
+			select v.windows_owed_at is not null, row(v.version, v.store_version, v.store_owed_at, v.store_owed_rule)::text,
+			       (select row(w.*)::text from embedding_window_states w where w.kind = $2::text and w.owner_key = $1::uuid::text)
+			from document_block_versions v where v.artifact_id = $1::uuid
+		`, blockless.id, refs.DocumentWindowKind).Scan(&held.marked, &held.row, &held.stamp); err != nil {
+			t.Fatalf("read the window state of %s: %v", blockless.name, err)
+		}
+		held.windows = windowTextsOf(t, database, refs.DocumentWindowKind, blockless.id)
+		return held
+	}
+	blocklessWindows := windowHeldOf()
+	blockless.held = indexHeldOf(t, database, blockless.id)
+	blockless.stand = blockRowOf(t, database, blockless.id)
+	if !blocklessWindows.listed || !blocklessWindows.marked || len(blockless.held.blocks) != 0 || blockless.held.at != nil {
+		t.Fatalf("before the window pass %s is listed owed windows %t, marked %t, and holds %d block rows at version %v; want it listed and marked, with no block row and no indexed version: this test proves nothing of its marker",
+			blockless.name, blocklessWindows.listed, blocklessWindows.marked, len(blockless.held.blocks), derefOrNil(blockless.held.at))
+	}
+	// assertWindowSettled fails for each way pass left the eighth document other than with its
+	// window marker settled and nothing else of it written. With debtTaken, its
+	// document_block_versions row may have taken a debt, as any retired document's may, which no
+	// reader of the backlog counts (assertStandKept).
+	assertWindowSettled := func(pass string, debtTaken bool) {
+		t.Helper()
+		got := windowHeldOf()
+		if got.listed || got.marked {
+			t.Errorf("after %s %s is listed owed windows %t and its window marker stands %t, want neither: a retired document with no block index owes no windows",
+				pass, blockless.name, got.listed, got.marked)
+		}
+		if !maps.Equal(got.windows, blocklessWindows.windows) {
+			t.Errorf("after %s %s holds the windows %v, want %v, the ones it held: a window row of it was written or deleted",
+				pass, blockless.name, got.windows, blocklessWindows.windows)
+		}
+		if derefOrNil(got.stamp) != derefOrNil(blocklessWindows.stamp) {
+			t.Errorf("after %s %s's embedding_window_states row is %v, want %v, as it was",
+				pass, blockless.name, derefOrNil(got.stamp), derefOrNil(blocklessWindows.stamp))
+		}
+		switch {
+		case debtTaken:
+			assertStandKept(t, blockless.stand, blockRowOf(t, database, blockless.id), pass, blockless.name)
+		case got.row != blocklessWindows.row:
+			t.Errorf("after %s %s's document_block_versions row, its window marker aside, is %s, want %s, as it was",
+				pass, blockless.name, got.row, blocklessWindows.row)
+		}
+		assertIndexHeldAsBefore(t, database, blockless.id, blockless.held, pass, blockless.name+"'s")
+	}
+	if windowed, err := service.windowDocument(ctx, blockless.id); err != nil || windowed {
+		t.Errorf("the window pass over %s answered windowed=%t (%v), want nothing windowed and no error", blockless.name, windowed, err)
+	}
+	assertWindowSettled("the window pass", false)
+	// formsDocuments is every retired document a forms pass settles a row of: the eighth's version
+	// owed it to the forms queue.
+	formsDocuments := append(slices.Clone(documents), blockless)
+
 	var marked []string
 	for _, document := range documents {
 		if document.marked {
@@ -656,7 +746,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		return stands
 	}
 	stands := standRows()
-	gone := formsRowsGone(t, database, documents)
+	gone := formsRowsGone(t, database, formsDocuments)
 	assertFormsSettledAsGone(t, formsDutyPass(t, service), gone, "the forms duty's pass")
 	for _, document := range documents {
 		if queues := formsQueuesHolding(t, database, document.id); len(queues) != 0 {
@@ -699,7 +789,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 
 	stands = standRows()
 	oweForms("after its retirement")
-	gone = formsRowsGone(t, database, documents)
+	gone = formsRowsGone(t, database, formsDocuments)
 	assertFormsSettledAsGone(t, formsDutyPass(t, service), gone, "the later forms duty's pass")
 	for _, document := range documents {
 		if queues := formsQueuesHolding(t, database, document.id); len(queues) != 0 {
@@ -714,6 +804,7 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		}
 		document.assertKept(t, database, "the later forms pass", typed)
 	}
+	assertWindowSettled("the forms drain, the block index's ticks, the window passes and the later forms pass", true)
 }
 
 // retireKeepingTyping keeps typing in document as the save of a retired document keeps it

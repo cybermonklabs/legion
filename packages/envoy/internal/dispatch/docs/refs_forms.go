@@ -202,7 +202,10 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain) bool {
 // not, and goes back to the start once a listing is not full, so the next walk of the queue
 // reads each such row again, once. liveAhead is the documents the calling loop's earlier passes
 // over this queue found live ahead, which this pass counts again without reading or owing them
-// an index while their version and their settlement's mark stand as found, and keeps up to date.
+// an index while their version and their settlement's mark stand as found and they are not
+// retired, and keeps up to date. The pass reads the retirement before the memo, so a retired
+// document an earlier pass remembered live ahead goes to drainFormsDocument, which settles its row
+// as gone and forgets it.
 func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead) (RefsFormsTick, error) {
 	// A caller outside the loop can pass a zero memo, as the block index's can pass none: a
 	// throwaway one costs no more than reading again the documents this one pass finds live ahead.
@@ -239,7 +242,7 @@ rows:
 			case err != nil:
 				s.log().Error("dispatch: refs forms index skipped a document it could not index",
 					"queue", queue.Table(), "artifact", source.ID, "error", err)
-			case s.stillLiveAhead(liveAhead.documents, document):
+			case !retired && s.stillLiveAhead(liveAhead.documents, document):
 				tick.LiveAhead++
 				liveAhead.rows[document.id] = source
 			case documents == blockIndexDocumentBatch:
@@ -389,18 +392,21 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // 20261206140100), so a removal leaves at worst a row this settles as gone.
 //
 // So is a retired document (retired, artifact_retirements, read by latestDocumentVersion), counted
-// as gone, whatever its read would be, in whichever of the four queues its row stands: the block
-// index's owed-document pass leaves a retired document out and writes nothing for it
+// as gone, whatever its read would be, in whichever of the four queues its row stands, and
+// whatever liveAhead remembers of it (ReconcileRefsForms reads the retirement before the memo): the
+// block index's owed-document pass leaves a retired document out and writes nothing for it
 // (owedDocuments, indexOwedDocument), so it is neither owed a block index here (oweDocumentIndex)
-// nor indexed, and its row is settled with no index (refs.SettleOwed); the window pass still
-// windows it from its latest version (windowDocument). The settle of a refs_forms_owed row relays
-// it into refs_decisions_forms_owed and refs_store_forms_owed (migrations 20261126040100 and
-// 20261206140100), and the passes over those queues, which the duty runs after this one in the
-// same tick (refsFormsTick), settle the relayed rows here again, and relay nothing. A retirement
-// that commits after latestDocumentVersion's read goes on to indexOwedDocument, whose check under
-// the owner's lock writes nothing, so the row stays owed for a later pass, which reads the
-// retirement and settles it here; the debt oweDocumentIndex marked on the document's row then
-// stays, and no reader of the block index's backlog counts it.
+// nor indexed, and its row is settled with no index (refs.SettleOwed). The window pass windows a
+// retired document that holds block rows or an indexed version, from its latest version, and
+// settles the window marker of one with neither, writing nothing else for it (windowDocument).
+// The settle of a refs_forms_owed row relays it into refs_decisions_forms_owed and
+// refs_store_forms_owed (migrations 20261126040100 and 20261206140100), and the passes over those
+// queues, which the duty runs after this one in the same tick (refsFormsTick), settle the relayed
+// rows here again, and relay nothing. A retirement that commits after latestDocumentVersion's read
+// goes on to indexOwedDocument, whose check under the owner's lock writes nothing, so the row stays
+// owed for a later pass, which reads the retirement and settles it here; the debt
+// oweDocumentIndex marked on the document's row then stays, and no reader of the block index's
+// backlog counts it.
 func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, document owedDocument, retired bool, liveAhead formsLiveAhead) (formsDocumentDrain, error) {
 	liveAhead.forget(document.id)
 	if document.version == 0 || retired {

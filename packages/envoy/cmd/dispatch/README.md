@@ -2494,7 +2494,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   With no settlement pending, its owed-document pass indexes a document only from a read that holds that text, compared as the reconciliation compares its read, and otherwise writes nothing and leaves the document owed for a later tick, which reads it again.
   Its window pass writes the windows of the version's own stored rendering for a read that is not that text, an empty one included.
   Its owed-document pass leaves a retired document out of its owed listing and the backlog and writes nothing for it, so each recorded block keeps its text, references and excerpts.
-  Its window pass still windows a retired document from its latest version.
+  Its window pass windows a retired document that holds block rows or an indexed version from its latest version, and settles only the window marker of one with neither.
   The reference forms drain settles a retired document's rows without owing it a block index.
 
 - The edit notice sweep (`docs.Service.RunEditNotices`, lease `edit-notices`) is woken by a row trigger on `document_edit_notices` (`0157`) that notifies `dispatch_edit_notices` each time a writer gives a notice a due time:
