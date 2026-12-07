@@ -188,7 +188,7 @@ type goroutine struct {
 
 var (
 	traceHeader  = regexp.MustCompile(`^goroutine (\d+)(?: [^\[]*)? \[(.*)\]:$`)
-	traceCreator = regexp.MustCompile(`(?m)^created by (.*) in goroutine (\d+)$`)
+	traceCreator = regexp.MustCompile(`^created by (.*) in goroutine (\d+)$`)
 	waitedFor    = regexp.MustCompile(`, \d+ minutes?`)
 	frameArgs    = regexp.MustCompile(`\([^()]*\)$`)
 	frameOffset  = regexp.MustCompile(` \+0x[0-9a-f]+( fp=.*)?$`)
@@ -203,9 +203,7 @@ func readTrace(trace string) *goroutine {
 		key = append(key, waitedFor.ReplaceAllString(header[2], ""))
 		lines = lines[1:]
 	}
-	if created := traceCreator.FindStringSubmatch(g.trace); created != nil {
-		g.creator, _ = strconv.Atoi(created[2])
-	}
+	creatorRead := false
 	for _, line := range lines {
 		switch {
 		case strings.HasPrefix(line, "testing.tRunner("):
@@ -214,6 +212,10 @@ func readTrace(trace string) *goroutine {
 			g.runner = true
 		}
 		if created := traceCreator.FindStringSubmatch(line); created != nil {
+			if !creatorRead {
+				g.creator, _ = strconv.Atoi(created[2])
+				creatorRead = true
+			}
 			line = "created by " + created[1]
 		}
 		key = append(key, frameOffset.ReplaceAllString(frameArgs.ReplaceAllString(line, "()"), ""))
@@ -306,10 +308,11 @@ func dumpStacks(name, when string, traces []string) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "testwait: %s: the goroutine stacks %s: %d goroutines: the waiting one, %d this test started, %d whose creator is no longer running, %d of the test binary, and %d other running tests started, which are not printed\n",
 		name, when, len(goroutines), counts[ownedByTest], counts[ownedByNone], counts[ownedByBinary], counts[ownedByOtherTest])
-	out.WriteString(goroutines[0].trace + "\n\n")
+	out.WriteString(goroutines[0].trace)
+	out.WriteString("\n\n")
 	printed, printedGoroutines, size := 1, 1, 0
 	cutGroups, cutGoroutines := 0, 0
-	for _, group := range groups {
+	for i, group := range groups {
 		var text strings.Builder
 		if n := len(group.goroutines); n > 1 {
 			ids := make([]string, 0, min(n, groupIDs))
@@ -322,11 +325,16 @@ func dumpStacks(name, when string, traces []string) string {
 			}
 			fmt.Fprintf(&text, "testwait: the stack below is that of %d goroutines: %s%s\n", n, strings.Join(ids, " "), more)
 		}
-		text.WriteString(group.goroutines[0].trace + "\n\n")
-		if cutGroups > 0 || size+text.Len() > stackBound {
-			cutGroups++
-			cutGoroutines += len(group.goroutines)
-			continue
+		text.WriteString(group.goroutines[0].trace)
+		text.WriteString("\n\n")
+		if size+text.Len() > stackBound {
+			// This group and every later one are cut, though a later one might fit: the stacks
+			// printed stay the first groups in owner order.
+			cutGroups = len(groups) - i
+			for _, cut := range groups[i:] {
+				cutGoroutines += len(cut.goroutines)
+			}
+			break
 		}
 		out.WriteString(text.String())
 		size += text.Len()
