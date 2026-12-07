@@ -800,39 +800,50 @@ func everyRun(t *testing.T, tx pgx.Tx) []string {
 	return runs
 }
 
-// Every typed task and run operation refuses an identity no store read supplied, before SQL.
+// zeroControlPlace and zeroControlClaim are the place and the claim of the control run the
+// zero-identity tests start: an open run and its stored task, which every refusal leaves unchanged.
+var zeroControlPlace = StepPlace{Task: "default", Kind: "step", Place: 3}
+
+const zeroControlClaim claim.Token = "legion-legion-legion-1-tester"
+
+// zeroIdentityControl starts the control run of the zero-identity tests at at and answers it, with
+// a check that fails t, naming the call, where any run or the plan changed since.
+func zeroIdentityControl(t *testing.T, tx pgx.Tx, at time.Time) (Run, func(name string)) {
+	t.Helper()
+	open := start(t, tx, "LEGION-1", zeroControlPlace, zeroControlClaim, at)
+	before := everyRun(t, tx)
+	planned := readPlan(t, tx, "LEGION-1", 1)
+	return open, func(name string) {
+		t.Helper()
+		if after := everyRun(t, tx); !reflect.DeepEqual(after, before) {
+			t.Fatalf("%s changed runs:\n%s\nwant:\n%s", name, strings.Join(after, "\n"), strings.Join(before, "\n"))
+		}
+		if after := readPlan(t, tx, "LEGION-1", 1); !reflect.DeepEqual(after, planned) {
+			t.Fatalf("%s changed the plan: %+v, want %+v", name, after, planned)
+		}
+	}
+}
+
+// Every typed task operation refuses a TaskID no store read supplied, before SQL.
 // The control is an open run and its stored task, which remain unchanged after every refusal.
 // Removing an operation's zero-identity guard must fail its case, even for a read.
-func TestAZeroStepRefIsRefused(t *testing.T) {
+func TestAZeroTaskIDIsRefused(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
-	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
-	const tester claim.Token = "legion-legion-legion-1-tester"
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
-		open := start(t, tx, "LEGION-1", testing3, tester, at)
-		before := everyRun(t, tx)
-		planned := readPlan(t, tx, "LEGION-1", 1)
-		unchanged := func(name string) {
-			t.Helper()
-			if after := everyRun(t, tx); !reflect.DeepEqual(after, before) {
-				t.Fatalf("%s changed runs:\n%s\nwant:\n%s", name, strings.Join(after, "\n"), strings.Join(before, "\n"))
-			}
-			if after := readPlan(t, tx, "LEGION-1", 1); !reflect.DeepEqual(after, planned) {
-				t.Fatalf("%s changed the plan: %+v, want %+v", name, after, planned)
-			}
-		}
-		place := TaskPlace{Kind: testing3.Kind, Position: testing3.Place}
+		open, unchanged := zeroIdentityControl(t, tx, at)
+		place := TaskPlace{Kind: zeroControlPlace.Kind, Position: zeroControlPlace.Place}
 		for _, op := range []struct {
 			name string
 			call func(pgx.Tx) error
 		}{
 			{"StartRun", func(tx pgx.Tx) error {
-				_, err := store.StartRun(t.Context(), tx, TaskID{}, place, runStart(testing3, tester, at))
+				_, err := store.StartRun(t.Context(), tx, TaskID{}, place, runStart(zeroControlPlace, zeroControlClaim, at))
 				return err
 			}},
 			{"OpenUncountedStep", func(tx pgx.Tx) error {
-				_, err := store.OpenUncountedStep(t.Context(), tx, TaskID{}, place, runStart(testing3, tester, at))
+				_, err := store.OpenUncountedStep(t.Context(), tx, TaskID{}, place, runStart(zeroControlPlace, zeroControlClaim, at))
 				return err
 			}},
 			{"MoveTask", func(tx pgx.Tx) error {
@@ -866,6 +877,22 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 			}
 			unchanged(op.name)
 		}
+		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref); err != nil || !ended {
+			t.Fatalf("EndRun of the open run = %t, %v; want it ended: the refusals are of the identities alone", ended, err)
+		}
+	})
+}
+
+// Every typed run operation refuses a StepRef no store read supplied, the zero StepRef and one of
+// the zero TaskID, before SQL. The control is an open run and its stored task, which remain
+// unchanged after every refusal. Removing an operation's zero-reference guard must fail its case,
+// even for a read.
+func TestAZeroStepRefIsRefused(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		open, unchanged := zeroIdentityControl(t, tx, at)
 		noTask := open.Ref
 		noTask.task = TaskID{}
 		for _, ref := range []StepRef{{}, noTask} {
