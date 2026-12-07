@@ -614,7 +614,9 @@ func (r *renderer) takesCodeLineIndent(rest string) bool {
 // browser's engine did before this change, and such a reader ends the paragraph, the containers
 // around it and the code with it: writing the prefix makes the stored bytes read the same there
 // too, at no cost here, since the containers take the prefix off the code's text again. A line
-// the span's closing backticks end holds them after the tag, which opens no block.
+// the span's closing backticks end holds them after the tag, which opens no block. Only code
+// holding a blank line still has such a line here: elsewhere its line ending is a space
+// (codeSpanAsWritten).
 func codeLineOpensHTML(rest string) bool {
 	line, _, whole := strings.Cut(rest, "\n")
 	if !whole || !strings.HasPrefix(strings.TrimLeft(line, " \t"), "<") {
@@ -638,10 +640,12 @@ func (r *renderer) writeText(value string) {
 
 func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix string, context escapeContext) {
 	if HasMark(node, "inlineCode") {
-		// A code span's text is written as it is; a line feed in it still ends a line. In a table
-		// cell each pipe is written `\|`, which both parsers read back as the code's pipe. Code
-		// holding an odd run of backslashes before a pipe has no spelling there, and tableRow takes
-		// each such pipe out of the code before it reaches here (codePipesOutOfCode).
+		// A code span's text is written as asWritten gives it, each line ending before a line that
+		// would open a block already a space (codeSpanAsWritten); a line feed left in it still ends
+		// a line. In a table cell each pipe is written `\|`, which both parsers read back as the
+		// code's pipe. Code holding an odd run of backslashes before a pipe has no spelling there,
+		// and tableRow takes each such pipe out of the code before it reaches here
+		// (codePipesOutOfCode).
 		value := escapeTablePipes(node.Text, context.tableCell)
 		endsLine := false
 		for {
