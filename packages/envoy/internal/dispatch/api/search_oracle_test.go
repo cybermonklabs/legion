@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 // This file holds search's statements as main ran them at commit 497581c7, frozen for this
@@ -46,6 +47,9 @@ import (
 // statement is the concatenation of its pieces in the order the package's builders join them,
 // so every statement is still a constant whose every byte is in this file.
 //
+// The one piece that is not main's text is the headline's columns (mainHeadlineColumns), since
+// the columns a hit carries grew and headlineOptions ($5) no longer holds the sentinels.
+//
 // These are not the main* oracles of document_search_oracle_test.go, which are the release
 // before document_search and keep their names; the mainAt4975 and mainAt588a prefixes say whose
 // these are. They are frozen: they never follow an edit to the package's statements, since that
@@ -56,6 +60,16 @@ import (
 // corpus whose word matches more items of each kind than any arm's limit.
 // TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's two statements at a cut
 // to main's at 588af9ce over a corpus written through the routes, so a cut has events to read.
+
+// mainHeadlineColumns is main's headline and the text it is cut from, with main's sentinels,
+// U+E000 and U+E001, written into the options before headlineOptions ($5), which no longer holds
+// them, and after them the three columns this change adds: the hit's sentinel pair and whether it
+// is free (searchSentinelLateralSQL). They are written as that lateral answers for a text that
+// holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
+// wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
+const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
+         'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
+       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null`
 
 // mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
 // to its comparison with the acting credential: the read of the node's graph_nodes row and the
@@ -194,7 +208,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ts_headline('english', src.text, q.tsq, $5) as headline, src.text
+       ` + mainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
@@ -727,7 +741,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ts_headline('english', src.text, q.tsq, $5) as headline, src.text
+       ` + mainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
@@ -1375,7 +1389,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ts_headline('english', src.text, q.tsq, $5) as headline, src.text
+       ` + mainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
@@ -1889,7 +1903,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ts_headline('english', src.text, q.tsq, $5) as headline, src.text
+       ` + mainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
@@ -2220,7 +2234,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ts_headline('english', src.text, q.tsq, $5) as headline, src.text
+       ` + mainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut,
@@ -2888,26 +2902,30 @@ type statementAnswer struct {
 func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) statementAnswer {
 	t.Helper()
 	answer := statementAnswer{rows: []string{}}
-	runSearchStatement(t, ctx, database, statement, arguments, settings, func(row pgx.CollectableRow) error {
-		values, err := row.Values()
-		if err != nil {
-			return err
-		}
-		answer.rows = append(answer.rows, fmt.Sprint(values...))
-		// The columns scanSearchRows reads: the totals first, the kind third and the id fifteenth.
-		// The kind and the id are null on a page past the last row.
-		var kind, id *string
-		columns := make([]any, len(values))
-		columns[0], columns[1], columns[2], columns[14] = &answer.total, &answer.reachable, &kind, &id
-		if err := row.Scan(columns...); err != nil {
-			return err
-		}
-		if kind != nil {
-			answer.items = append(answer.items, *kind+"/"+*id)
-		}
-		return nil
-	})
+	runSearchStatement(t, ctx, database, statement, arguments, settings, answer.read)
 	return answer
+}
+
+// read adds row, one row of a search statement, to the answer: the row as text, the totals, and
+// the item it names.
+func (a *statementAnswer) read(row pgx.CollectableRow) error {
+	values, err := row.Values()
+	if err != nil {
+		return err
+	}
+	a.rows = append(a.rows, fmt.Sprint(values...))
+	// The columns scanSearchRows reads: the totals first, the kind third and the id fifteenth.
+	// The kind and the id are null on a page past the last row.
+	var kind, id *string
+	columns := make([]any, len(values))
+	columns[0], columns[1], columns[2], columns[14] = &a.total, &a.reachable, &kind, &id
+	if err := row.Scan(columns...); err != nil {
+		return err
+	}
+	if kind != nil {
+		a.items = append(a.items, *kind+"/"+*id)
+	}
+	return nil
 }
 
 // searchFilterTotal is what a filter row of R3 requires of the total its answer counts.
@@ -2983,9 +3001,11 @@ const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan
 // searchQueryMeaningScoped and searchQueryMeaningJoined over the vector the fake embedder answers
 // for the word - runs for each project form its caller binds it with (every project and one),
 // with no filter and with each of status, author, updated_since and kinds alone, at offsets 0
-// and 50, this build's text and main's over the same arguments and under the settings the route
-// runs it under (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second
-// bound among them (D3). The kinds are no kind named, each of the five kinds alone, and two
+// and 50, this build's text and main's over the same arguments. The live statement uses the
+// route's settings (searchScanSettings over searchKeywordScan or searchMeaningScan), including
+// its 15-second bound (D3). The meaning reference disables index scans and its SQL timeout to
+// find candidates exactly; the test harness still bounds the whole test.
+// The kinds are no kind named, each of the five kinds alone, and two
 // pairs of kinds, one holding the word's kind and one not (searchKindFilters). Each search runs
 // its set's statement (searchKinds.statements) against main's statement for the same set
 // (mainAt4975Statements). Set 0 gives the unkinded texts on both sides. The two answers must be
@@ -3012,8 +3032,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		// (searchGenericPlanSetting). The joined shape's custom plan for one project, the plan a
 		// text takes for its first five runs, runs for about 16 seconds on this corpus - main's
 		// text and this build's alike, with no kind named too - past the 15-second bound, and
-		// its generic plan for about a quarter of a second. An answer does not depend on the
-		// plan, and both sides run under the same one.
+		// its generic plan for about a quarter of a second. The live statement keeps that
+		// generic plan; the reference still disables index scans for an exact candidate sort.
 		generic    bool
 		selectText func(*searchStatements) string
 	}{
@@ -3056,17 +3076,26 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								if filter.narrow != nil {
 									filter.narrow(&parameters)
 								}
-								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan)
+								arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
 								if statement.meaning {
 									arguments = searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
-									settings = searchScanSettings(searchMeaningScan)
+									settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 								}
 								if statement.generic && project != every {
 									settings = append(settings, searchGenericPlanSetting)
 								}
 								live := statement.selectText(parameters.kinds.statements())
 								main := statement.selectText(mainAt4975Statements(uint8(parameters.kinds)))
-								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, settings)
+								referenceSettings := settings
+								if statement.meaning {
+									// Exact reference work is not a production latency check.
+									// Keep the live settings bounded; the test harness bounds this read.
+									referenceSettings = append(slices.Clone(settings),
+										"set local statement_timeout = 0",
+										"set local enable_indexscan = off",
+										"set local enable_bitmapscan = off")
+								}
+								want := readStatementAnswer(t, ctx, fixture.database, main, arguments, referenceSettings)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 								if !slices.Equal(got.rows, want.rows) {
 									t.Fatalf("this build's statement answered\n%s\nwant main's\n%s",
@@ -3099,29 +3128,43 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 }
 
-// TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds R3 at a cut: each of search's two
-// statements at a cut, searchAsOfQuery and searchAsOfMeaningQuery, built for a search that ranks
-// each post kind first and for one that reads them whole, answers the rows, the order, the total
-// and the reachable main's at 588af9ce answer (mainAt588aAsOfStatement), for each set of kinds a
-// filter row names, over the same arguments, at the same cut and under the settings the route
-// runs them under (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second
-// bound among them, each sent in an Exec of its own as beginSearchScan sends them at a cut.
+// TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds R3 at a cut: each of search's
+// three statements at a cut, searchAsOfQuery, searchAsOfMeaningQuery and
+// searchAsOfMeaningScopedQuery, built for a search that ranks each post kind first and for one
+// that reads them whole, answers the rows, the order, the total and the reachable main's at
+// 588af9ce answer (mainAt588aAsOfStatement), for each set of kinds a filter row names, over the
+// same arguments, at the same cut and under the settings the route runs them under
+// (searchScanSettings over searchKeywordScan or searchMeaningScan), the 15-second bound among them,
+// each sent in an Exec of its own as beginSearchScan sends them at a cut. Main had one meaning
+// statement at a cut, so both meaning statements answer as it does; the scoped one runs only for
+// the filter rows that name the project, since with $2 empty its walks keep no window and no
+// search naming no project runs it (meaningStatementAtACut).
 //
 // The corpus is written through the routes, so each item has the events the keyword table and
-// the shadows read at a cut: an issue whose title and spec hold the word, two comments, a message
-// and an ask that hold it, and a window of each comment and of the message embedded before the
-// cut. After the cut one comment is edited to drop the word and another is written with it, and
-// the keyword table is filled past the cut. A statement that ranks first serves only a search that
-// narrows by no status, author or time, so it runs with no filter, with a project and with each
-// kinds row; one that reads whole runs with every filter row. Each runs for two pages: the first
-// of the default limit, and two rows from the second. The unfiltered first page of each must hold
-// the comment edited after the cut, by the word it held then, and not the comment written after
-// the cut, so each pair compared is of statements that read the cut.
+// the shadows read at a cut: an issue whose title and spec hold the word, with a second version of
+// its spec before the cut, two comments, a message and an ask that hold it, and a window of each
+// comment and of the message embedded before the cut. After the cut one comment is edited to drop
+// the word and another is written with it, the spec gets a third version, and the keyword table is
+// filled past the cut. A statement that ranks first serves only a search that narrows by no
+// status, author or time, so it runs with no filter, with a project and with each kinds row; one
+// that reads whole runs with every filter row. Each runs for two pages: the first of the default
+// limit, and two rows from the second. The unfiltered first page of each must hold the comment
+// edited after the cut, by the word it held then, and not the comment written after the cut, so
+// each pair compared is of statements that read the cut.
+//
+// It runs in two phases, since main's statements match and rank on the vector each row of
+// public.search_text_versions stores, which the keyword fill's background pass narrows. First the
+// table is filled with no sweep, every row whole, as main's fill writes it, and main's answer is
+// read for every statement, filter and page. Then one whole sweep of the pass runs
+// (textversions.SweepToEnd), which must narrow at least one issue row, the issue's version at the
+// cut among them, since the spec's third version replaced it; and this build's answer for each
+// statement, filter and page on the table under the rule must be main's.
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	const word, project = "wombat", "ORACUT"
 	w := newSearchAtCutWorld(t, project, "Wombat census", "The wombat count for the season.")
 	w.embedder.vectors[word] = queryVector()
+	agentEdit(t, w.handler, w.spec, 2, map[string]string{"op": "insert", "after": "end", "markdown": "The wombat burrows by the creek hold two litters.\n"})
 	kept := w.comment(t, "A wombat sighting at the creek.")
 	edited := w.comment(t, "Two wombat burrows by the fence.")
 	message := w.message(t, "The wombat survey starts at dawn.")
@@ -3131,9 +3174,10 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	w.embedPost(t, "message", message, angledVector(0.8, 4))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/comments/"+edited, "Two burrows by the fence.")
 	late := w.comment(t, "A late wombat sighting.")
+	agentEdit(t, w.handler, w.spec, 3, map[string]string{"op": "insert", "after": "end", "markdown": "A second count is planned for the spring.\n"})
 	processAllPending(t, w.database, w.embedder)
 	w.fill(t, cut)
 
@@ -3144,14 +3188,16 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Fatalf("embed %q: %v", word, err)
 	}
 	statements := []struct {
-		name                string
-		meaning, ranksFirst bool
-		main                string
+		name                        string
+		meaning, ranksFirst, scoped bool
+		main                        string
 	}{
-		{"searchAsOfQuery ranking first", false, true, mainAt588aAsOfKeywordRanksFirst},
-		{"searchAsOfQuery reading whole", false, false, mainAt588aAsOfKeywordReadWhole},
-		{"searchAsOfMeaningQuery ranking first", true, true, mainAt588aAsOfMeaningRanksFirst},
-		{"searchAsOfMeaningQuery reading whole", true, false, mainAt588aAsOfMeaningReadWhole},
+		{"searchAsOfQuery ranking first", false, true, false, mainAt588aAsOfKeywordRanksFirst},
+		{"searchAsOfQuery reading whole", false, false, false, mainAt588aAsOfKeywordReadWhole},
+		{"searchAsOfMeaningQuery ranking first", true, true, false, mainAt588aAsOfMeaningRanksFirst},
+		{"searchAsOfMeaningQuery reading whole", true, false, false, mainAt588aAsOfMeaningReadWhole},
+		{"searchAsOfMeaningScopedQuery ranking first", true, true, true, mainAt588aAsOfMeaningRanksFirst},
+		{"searchAsOfMeaningScopedQuery reading whole", true, false, true, mainAt588aAsOfMeaningReadWhole},
 	}
 	since := cut.Time().Add(-time.Hour)
 	type cutFilter struct {
@@ -3163,6 +3209,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		{"no filter", nil, false},
 		{"project " + project, func(p *searchParameters) { p.project = project }, false},
 		{"status todo", func(p *searchParameters) { p.status = "todo" }, true},
+		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true},
 		{"author alice", func(p *searchParameters) { p.author = "alice" }, true},
 		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true},
 		{"kinds comment and message", func(p *searchParameters) { p.kinds = searchNoKind &^ (1<<2 | 1<<4) }, false},
@@ -3171,38 +3218,86 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		filters = append(filters, cutFilter{"kind " + kind, func(p *searchParameters) { p.kinds = searchNoKind &^ (1 << index) }, false})
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
+
+	// The first phase: main's answer to each statement, filter and page, on the table as the fill
+	// wrote it, every row whole.
+	type cutCase struct {
+		name       string
+		unfiltered bool
+		live       string
+		arguments  []any
+		settings   []string
+		main       statementAnswer
+	}
+	var cases []cutCase
 	for _, statement := range statements {
 		for _, filter := range filters {
 			if statement.ranksFirst && filter.filtered {
 				continue
 			}
 			for _, page := range pages {
-				t.Run(fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset), func(t *testing.T) {
-					parameters := searchParameters{text: word, limit: page.limit, offset: page.offset}
-					if filter.narrow != nil {
-						filter.narrow(&parameters)
-					}
-					arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan)
-					live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds.exclusion())
-					if statement.meaning {
-						arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
-						settings = searchScanSettings(searchMeaningScan)
-						live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds.exclusion())
-					}
-					main := mainAt588aAsOfStatement(statement.main, statement.meaning, cut.Time(), uint8(parameters.kinds))
-					want := readStatementAnswer(t, ctx, w.database, main, arguments, settings)
-					got := readStatementAnswer(t, ctx, w.database, live, arguments, settings)
-					if !slices.Equal(got.rows, want.rows) {
-						t.Fatalf("this build's statement at the cut answered\n%s\nwant main's\n%s",
-							strings.Join(got.rows, "\n"), strings.Join(want.rows, "\n"))
-					}
-					if filter.narrow == nil && page.offset == 0 &&
-						(!slices.Contains(got.items, "comment/"+edited) || slices.Contains(got.items, "comment/"+late)) {
-						t.Fatalf("the unfiltered first page at the cut holds %v, want the comment %s edited after the cut and not "+
-							"the comment %s written after it", got.items, edited, late)
-					}
+				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset}
+				if filter.narrow != nil {
+					filter.narrow(&parameters)
+				}
+				if statement.scoped && parameters.project == "" {
+					continue
+				}
+				arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+				live := searchAsOfQuery(versions, statement.ranksFirst, parameters.kinds)
+				if statement.meaning {
+					arguments = searchMeaningQueryArguments(parameters, vectors[0], w.embedder.Identity())
+					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
+				}
+				if statement.scoped {
+					live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
+				}
+				main := mainAt588aAsOfStatement(statement.main, statement.meaning, cut.Time(), uint8(parameters.kinds))
+				cases = append(cases, cutCase{
+					name:       fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset),
+					unfiltered: filter.narrow == nil && page.offset == 0,
+					live:       live,
+					arguments:  arguments,
+					settings:   settings,
+					main:       readStatementAnswer(t, ctx, w.database, main, arguments, settings),
 				})
 			}
 		}
+	}
+
+	// The second phase: the sweep narrows the replaced issue versions, the one at the cut among
+	// them, and this build's statements read the table under the rule.
+	swept, err := textversions.SweepToEnd(context.Background(), w.database)
+	if err != nil {
+		t.Fatalf("sweep the keyword table: %v", err)
+	}
+	if swept.Narrowed == 0 {
+		t.Fatalf("the sweep narrowed no issue row (%+v), so the second phase would read the table as the first did", swept)
+	}
+	t.Logf("the sweep examined %d issue rows, narrowed %d and kept %d whole", swept.Examined, swept.Narrowed, swept.KeptWhole)
+	var atTheCut string
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		select coalesce((select s.spec_vector from public.search_text_versions_spec s
+		                  where s.id = v.id and s.event_seq = v.event_seq), 'none')
+		  from `+versions.SQL()+` v
+		 where v.kind = 'issue' and v.id = $1`, w.issue).Scan(&atTheCut); err != nil {
+		t.Fatalf("read the mark of %s's version at the cut: %v", w.issue, err)
+	}
+	if atTheCut != "version" {
+		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := readStatementAnswer(t, ctx, w.database, c.live, c.arguments, c.settings)
+			if !slices.Equal(got.rows, c.main.rows) {
+				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
+					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
+			}
+			if c.unfiltered && (!slices.Contains(got.items, "comment/"+edited) || slices.Contains(got.items, "comment/"+late)) {
+				t.Fatalf("the unfiltered first page at the cut holds %v, want the comment %s edited after the cut and not "+
+					"the comment %s written after it", got.items, edited, late)
+			}
+		})
 	}
 }

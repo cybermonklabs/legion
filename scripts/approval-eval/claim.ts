@@ -24,7 +24,6 @@
  * This file is outside the run digest, so a registration does not change the digest it registers.
  */
 
-/** One registered read of the reserve: one command of the claim run, as its digest names it. */
 export interface ReserveRead {
   /**
    * The claim run's registration, written before the read: a Dispatch comment, as
@@ -35,7 +34,6 @@ export interface ReserveRead {
   run: string;
 }
 
-/** Each registered read. None today: no run reads the reserve. */
 export const RESERVE_READS: readonly ReserveRead[] = [];
 
 /**

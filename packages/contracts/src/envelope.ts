@@ -130,7 +130,6 @@ export function dedupeKeyNamesItsEvent(envelope: {
   switch (envelope.source) {
     case "github":
     case "slack":
-    case "ghostwispr":
       return (
         envelope.source_event_id !== undefined &&
         envelope.source_event_id !== "" &&

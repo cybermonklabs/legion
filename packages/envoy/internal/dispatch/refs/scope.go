@@ -4,43 +4,47 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// askScope is the document an ask (aliased k) belongs to: the one its block is on, the one it is
-// anchored to, or the one that owns it, else its issue's spec (ks, askScopeJoin).
-const askScope = `coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid, k.artifact_id, ks.id)`
+// askScope is the document an ask (aliased k) belongs to, its issue's spec joined as ks
+// (askScopeJoin): AskScopeColumn, the one statement of an ask's scope that every read of a
+// stored ask and of a queued one shares.
+var (
+	askScope     = AskScopeColumn("k", "ks")
+	askScopeJoin = AskScopeJoin("k", "ks")
+)
 
-const askScopeJoin = `left join artifacts ks on ks.issue_key = k.issue_key and ks.is_primary`
-
-// commentOwnScope is the document a comment (aliased c) names itself: the one it is anchored to,
-// the one that owns it, or, for a reply to an ask, that ask's scope (commentOwnScopeJoin). A
-// comment naming none is in its parent's scope when it is a reply in a thread, else in its issue's
-// spec.
-const commentOwnScope = `coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id, ` + askScope + `)`
-
-const commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoin
+// commentOwnScope is the document a comment (aliased c) names itself: the one its anchor names,
+// read through store.CastableUUID as an ask's anchor is (askDocuments), the one that owns it, or,
+// for a reply to an ask, that ask's scope (commentOwnScopeJoin). A comment naming none is in its
+// parent's scope when it is a reply in a thread, else in its issue's spec.
+var (
+	commentOwnScope     = `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askScope + `)`
+	commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoin
+)
 
 // commentScopeSelect reads, of one comment (aliased c), the three things its scope is decided
 // from (scopeStep): the document it names itself, the comment it replies to, and its issue's
-// spec (cs, commentSpecJoin). A comment's row and a pending comment's fields are read through
-// this one select, so the rules are stated once (pendingScope).
-const commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
+// spec (cs, commentSpecJoin). A pending comment's fields are read through it
+// (pendingCommentScopeQuery); a stored comment's walk states the same rules in one recursive
+// statement (commentScope).
+var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
 
 const commentSpecJoin = `left join artifacts cs on cs.issue_key = c.issue_key and cs.is_primary`
 
 // messageScopeJoin is the document an issue message (aliased m) belongs to: its issue's spec.
 const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is_primary`
 
-// ScopeOf is the id of the document the text of one reference source belongs to, the document a
-// `#id` in that text resolves against (QuestionMap), or "" when it belongs to none:
+// ScopeOf is the document the text of one reference source belongs to, the document a `#id` in
+// that text resolves against (QuestionMap), with the owner and walk metadata the question map's
+// validator (api's question_map_etag.go) reads in the same statement. Its Document is "" when the
+// source belongs to none:
 //
 //   - a document version (kind "artifact"): that document;
 //   - an ask: the document its block is on, else the one it is anchored to, else the one that owns
@@ -64,16 +68,89 @@ const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is
 // ends at a document who may not see: a document's id is answered only to who may see it. A
 // document's own id is answered as it is given, read or not, as an id no row holds is, and
 // QuestionMap answers it nothing where who may not see it.
-func ScopeOf(ctx context.Context, q Queryer, who model.Actor, kind, id string) (string, error) {
+func ScopeOf(ctx context.Context, q Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
 	return scopeOf(ctx, q, &who, kind, id)
 }
 
-// scopeOf is ScopeOf for who, or for no person at all where who is nil: the index-time
-// resolver's read (Reader.Questions), which answers no reader.
-func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) (string, error) {
+// ScopeMeta is the document a reference source's text belongs to together with the owner and
+// walk metadata the question map's validator (api's question_map_etag.go) reads in the same
+// statement.
+type ScopeMeta struct {
+	// Document is the canonical uuid of the resolved document, or "" when the source belongs to
+	// none or is not visible to the reader.
+	Document string
+	// OwnerIssueKey and OwnerArtifactID name the source's own owner (exactly one is non-empty for
+	// a stored ask or comment; OwnerIssueKey alone for an issue message; both empty for kind
+	// "artifact", whose owner comes from QuestionMapMeta, or when no source row was found).
+	OwnerIssueKey   string
+	OwnerArtifactID string
+	// OwnerRev is the source's owner revision from question_owner_revisions.
+	OwnerRev int64
+	// CrossedOwner is true when a comment's scope walk read any comment or ask whose owner
+	// (issue_key, artifact_id) differs from the starting comment's own owner, a shape no route
+	// writes: the map route answers 200 with no ETag.
+	CrossedOwner bool
+}
+
+// askDocuments are the documents an ask aliased ask stands on, in the order its scope reads them:
+// the one its block is on, the one its anchor names (read through store.CastableUUID, so an
+// anchor whose artifact_id is no uuid names none and the read goes on), the one that owns it.
+// AskScopeColumn reads them with its issue's spec last, and a copy's source (copySourceDocument)
+// without it.
+func askDocuments(ask string) string {
+	return ask + `.block_artifact_id, ` + store.CastableUUID(ask+`.anchor->>'artifact_id'`) + `, ` + ask + `.artifact_id`
+}
+
+// AskScopeColumn is the scope of the ask aliased ask, its issue's spec joined as spec
+// (AskScopeJoin): the documents it stands on (askDocuments), else that spec. It is the document a
+// stored ask belongs to as the index reads it for no reader, a uuid, null for an ask on no
+// document. A stored anchor whose artifact_id is no uuid names no document, and the read goes on.
+// Every ask.* event a write of a stored ask appends names it as scope_artifact_id, read with the
+// row the write holds (model.AskEventPayload), and so does every /api/v2 ask row (api's
+// askV2Columns), so neither states the order the scope coalesces in for itself.
+func AskScopeColumn(ask, spec string) string {
+	return `coalesce(` + askDocuments(ask) + `, ` + spec + `.id)`
+}
+
+// AskScopeJoin joins, as spec, the primary document of the issue of the ask aliased ask, the last
+// document AskScopeColumn reads: a left join on artifacts_one_primary, the one primary document an
+// issue has (store/migrations/0001_init.up.sql:24), so it answers no ask twice.
+func AskScopeJoin(ask, spec string) string {
+	return `left join artifacts ` + spec + ` on ` + spec + `.issue_key = ` + ask + `.issue_key and ` + spec + `.is_primary`
+}
+
+// IssueSpec is the id, as text, of the primary document of the issue issueKey names (an SQL
+// expression of type text), the document AskScopeJoin joins, as a scalar a write can read beside
+// a value its statement already reads; null for no issue and for an issue that holds none.
+func IssueSpec(issueKey string) string {
+	return `(select s.id::text from artifacts s where s.issue_key = ` + issueKey + ` and s.is_primary)`
+}
+
+// AskScopeOf is AskScopeColumn's rule over the fields of an ask in hand, for a write whose ask
+// row is only queued or whose read of the row selected no scope: the document its block is on,
+// else the one its anchor names where that names a uuid, else the one that owns it, else spec, the
+// primary document of its issue as the caller read it (IssueSpec), "" for none.
+func AskScopeOf(ask model.Ask, spec string) string {
+	if ask.BlockArtifactID != nil {
+		return *ask.BlockArtifactID
+	}
+	if ask.Anchor != nil {
+		if anchored, ok := canonicalUUID(ask.Anchor.ArtifactID); ok {
+			return anchored
+		}
+	}
+	if ask.ArtifactID != nil {
+		return *ask.ArtifactID
+	}
+	return spec
+}
+
+// scopeOf is ScopeOf for who, or for no person at all where who is nil: the index-time resolver's
+// read (Reader.scope), which answers no reader.
+func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) (ScopeMeta, error) {
 	id, ok := canonicalUUID(id)
 	if !ok {
-		return "", nil
+		return ScopeMeta{}, nil
 	}
 	// Each statement is built before the call that sends it: the predicates append the acting
 	// credential to args as they render, and Go does not order the read of args.values among
@@ -83,81 +160,136 @@ func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) 
 	var query string
 	switch kind {
 	case "artifact":
-		return id, nil
+		return ScopeMeta{Document: id}, nil
 	case "ask":
 		query = `
-			select ` + askScope + `::text from asks k ` + askScopeJoin + `
+			select (` + askScope + `)::text,
+			       k.issue_key,
+			       k.artifact_id::text,
+			       ` + ownerRevisionSQL(`k.issue_key`, `k.artifact_id`) + `
+			from asks k ` + askScopeJoin + `
 			left join artifacts s on s.id = ` + askScope + `
 			where k.id = ` + key + args.andVisible(who, "ask", `k.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
 	case "comment":
 		return commentScope(ctx, q, who, id)
 	case "message":
 		query = `
-			select s.id::text from messages m ` + messageScopeJoin + `
+			select s.id::text,
+			       m.issue_key,
+			       null::text,
+			       ` + ownerRevisionSQL(`m.issue_key`, `null::uuid`) + `
+			from messages m ` + messageScopeJoin + `
 			where m.id = ` + key + args.andVisible(who, "message", `m.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
 	default:
-		return "", nil
+		return ScopeMeta{}, nil
 	}
-	return scopeRow(q.QueryRow(ctx, query, args.values...))
+	var (
+		doc, ownerIssue, ownerArtifact *string
+		ownerRev                       int64
+	)
+	err := q.QueryRow(ctx, query, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ScopeMeta{}, nil
+	}
+	if err != nil {
+		return ScopeMeta{}, fmt.Errorf("read a reference source's scope: %w", err)
+	}
+	return scopeMetaOf(doc, ownerIssue, ownerArtifact, ownerRev), nil
+}
+
+// scopeMetaOf is the ScopeMeta of a scope statement's row, each null column read as "".
+func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMeta {
+	meta := ScopeMeta{OwnerRev: ownerRev}
+	if doc != nil {
+		meta.Document = *doc
+	}
+	if ownerIssue != nil {
+		meta.OwnerIssueKey = *ownerIssue
+	}
+	if ownerArtifact != nil {
+		meta.OwnerArtifactID = *ownerArtifact
+	}
+	return meta
 }
 
 // commentScope walks a comment's chain of parents up to the first comment that names a document
-// (commentOwnScope), or to the thread's root, whose issue's spec it then is. A comment who may
-// not see ends the walk as a comment no row holds does, and a document who may not see is
-// answered as none.
-func commentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (string, error) {
-	seen := map[string]struct{}{}
-	for {
-		if _, loops := seen[id]; loops {
-			return "", nil
-		}
-		seen[id] = struct{}{}
-		own, parent, spec, err := commentScopeRow(ctx, q, who, id)
-		if err != nil {
-			return "", err
-		}
-		scope, next, resolved := scopeStep(own, parent, spec)
-		if resolved {
-			return scope, nil
-		}
-		id = next
-	}
-}
-
-// commentScopeRow is what one stored comment's row says about its scope (commentScopeSelect),
-// each of the three nil where the row holds none. A comment that does not exist, or that who may
-// not see, reads as a row naming none, which has no scope; a document of the row's that who may
-// not see reads as the empty document, which scopeStep answers as none.
-func commentScopeRow(ctx context.Context, q Queryer, who *model.Actor, id string) (own, parent, spec *string, err error) {
-	var ownVisible, specVisible bool
+// (commentOwnScope), or to the thread's root, whose issue's spec it then is, in one recursive SQL
+// statement. A comment who may not see ends the walk as a comment no row holds does, and a
+// document who may not see ends the walk as none rather than falling through to a visible ancestor.
+// The same statement reads the starting comment's owner with its revision, and whether the walk
+// read a comment or an ask of another owner (ScopeMeta.CrossedOwner).
+func commentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (ScopeMeta, error) {
 	var args queryArgs
 	key := args.param(id)
-	query := commentScopeSelect + `, ` + args.visible(who, "artifact", `own.ref_key`) + `, ` + args.visible(who, "artifact", `cs.ref_key`) + `
-		from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		left join artifacts own on own.id = ` + commentOwnScope + `
-		where c.id = ` + key + args.andVisible(who, "comment", `c.id::text`)
-	err = q.QueryRow(ctx, query, args.values...).Scan(&own, &parent, &spec, &ownVisible, &specVisible)
+	ownVisible := args.visible(who, "artifact", `own.ref_key`)
+	specVisible := args.visible(who, "artifact", `cs.ref_key`)
+	commentVisible := args.andVisible(who, "comment", `c.id::text`)
+	query := `
+		with recursive walk (
+			depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
+			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path
+		) as (
+			select 1, c.id, ` + commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, ` + specVisible + `,
+			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, array[c.id]
+			from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
+			left join artifacts own on own.id = ` + commentOwnScope + `
+			where c.id = ` + key + commentVisible + `
+			union all
+			select w.depth + 1, c.id, ` + commentOwnScope + `, ` + ownVisible + `, c.reply_to, cs.id, ` + specVisible + `,
+			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, w.path || c.id
+			from walk w
+			join comments c on c.id = w.reply_to ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
+			left join artifacts own on own.id = ` + commentOwnScope + `
+			where w.own_doc is null
+			  and w.reply_to is not null
+			  and not (w.reply_to = any(w.path))` + commentVisible + `
+		),
+		start_row as (
+			select issue_key, artifact_id from walk where depth = 1
+		),
+		ending as (
+			select own_doc, own_visible, reply_to, spec_doc, spec_visible
+			from walk
+			order by depth desc
+			limit 1
+		),
+		resolved as (
+			select case
+			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
+			         when e.reply_to is not null then null::uuid
+			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
+			       end as doc_id
+			from ending e
+		)
+		select r.doc_id::text,
+		       s.issue_key,
+		       s.artifact_id::text,
+		       ` + ownerRevisionSQL(`s.issue_key`, `s.artifact_id`) + `,
+		       exists (
+		           select 1 from walk w
+		           where w.issue_key is distinct from s.issue_key
+		              or w.artifact_id is distinct from s.artifact_id
+		              or (w.ask_present and (w.ask_issue_key is distinct from s.issue_key or w.ask_artifact_id is distinct from s.artifact_id))
+		       )
+		from start_row s
+		cross join resolved r`
+	var (
+		doc, ownerIssue, ownerArtifact *string
+		ownerRev                       int64
+		crossedOwner                   bool
+	)
+	err := q.QueryRow(ctx, query, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev, &crossedOwner)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, nil, nil
+		return ScopeMeta{}, nil
 	}
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("read the scope of comment %s: %w", id, err)
+		return ScopeMeta{}, fmt.Errorf("read the scope of comment %s: %w", id, err)
 	}
-	none := ""
-	if own != nil && !ownVisible {
-		own = &none
-	}
-	if spec != nil && !specVisible {
-		spec = &none
-	}
-	return own, parent, spec, nil
+	meta := scopeMetaOf(doc, ownerIssue, ownerArtifact, ownerRev)
+	meta.CrossedOwner = crossedOwner
+	return meta, nil
 }
 
-// scopeStep is the one rule a comment's scope follows, over what its row says (commentScopeRow):
-// the document it names itself, else its parent's scope, else its issue's spec, else none. A
-// comment that names no document and replies to one is not resolved here: next is the parent
-// whose scope it then is, which commentScope walks to and pendingScope reads from the stored
-// parent.
 func scopeStep(own, parent, spec *string) (scope, next string, resolved bool) {
 	switch {
 	case own != nil:
@@ -208,19 +340,20 @@ type PendingSource struct {
 }
 
 // pendingAskScopeQuery is askScope over the fields a queued ask row will hold rather than over
-// the row: the same expression and the same join of its issue's spec, so the order an ask's
-// scope coalesces in is stated once (askScope).
-const pendingAskScopeQuery = `
+// the row, with the same join of its issue's spec: the expression a stored ask's scope is read
+// through (AskScopeColumn), so a queued anchor that names no uuid names no document, as a stored
+// one does.
+var pendingAskScopeQuery = `
 	with k (block_artifact_id, anchor, artifact_id, issue_key) as (
 		select $1::uuid, jsonb_build_object('artifact_id', $2::text), $3::uuid, $4::text
 	)
 	select ` + askScope + `::text from k ` + askScopeJoin
 
 // pendingCommentScopeQuery is commentScopeSelect over the fields a queued comment row will hold:
-// the document it names itself, the comment it replies to and its issue's spec, read as a stored
-// comment's are (commentScopeRow), with the ask of a reply to an ask joined from the asks table,
-// which holds it.
-const pendingCommentScopeQuery = `
+// the document it names itself, the comment it replies to and its issue's spec, in the order a
+// stored comment's walk reads them (commentScope), with the ask of a reply to an ask joined from
+// the asks table, which holds it.
+var pendingCommentScopeQuery = `
 	with c (anchor, artifact_id, ask_id, reply_to, issue_key) as (
 		select jsonb_build_object('artifact_id', $1::text), $2::uuid, $3::uuid, $4::uuid, $5::text
 	)
@@ -261,7 +394,8 @@ func pendingScope(ctx context.Context, q Queryer, kind string, source PendingSou
 		if resolved {
 			return scope, nil
 		}
-		return commentScope(ctx, q, nil, next)
+		meta, err := commentScope(ctx, q, nil, next)
+		return meta.Document, err
 	case "message":
 		return scopeRow(q.QueryRow(ctx, pendingMessageScopeQuery, source.IssueKey))
 	}
@@ -286,8 +420,6 @@ type PendingDocument struct {
 	read     bool
 }
 
-// NewPendingDocument is the document of a source of kind kind - "ask", "comment" or "message",
-// the kinds pendingScope answers for - whose row source says this transaction has queued.
 func NewPendingDocument(kind string, source PendingSource) *PendingDocument {
 	return &PendingDocument{kind: kind, source: source}
 }
@@ -326,7 +458,7 @@ func (d *PendingDocument) Scope(ctx context.Context, q Queryer) (string, error) 
 // comment's own scope is read through). Each is a left join on a unique key, asks' primary key
 // and artifacts_one_primary, the one primary document an issue has
 // (store/migrations/0001_init.up.sql:24), so none of them answers a comment twice.
-const commentSeedJoins = commentOwnScopeJoin + `
+var commentSeedJoins = commentOwnScopeJoin + `
 		` + commentSpecJoin
 
 // commentSeedScope is what every arm of the seed tests, and the whole of what makes a comment one
@@ -334,7 +466,7 @@ const commentSeedJoins = commentOwnScopeJoin + `
 // thread root of the issue whose spec the document is. It is scopeStep's rule written as one
 // predicate, over the same three things that rule reads. An arm narrows which comments are read,
 // never which of the read ones are answered.
-const commentSeedScope = `(` + commentOwnScope + ` = $1
+var commentSeedScope = `(` + commentOwnScope + ` = $1
 		       or (` + commentOwnScope + ` is null and c.reply_to is null and cs.id = $1))`
 
 // scopeSourcesQuery lists, by kind and id, every reference source whose ScopeOf is the document $1.
@@ -354,6 +486,14 @@ const commentSeedScope = `(` + commentOwnScope + ` = $1
 // (docs/block_index.go:858), was 28.1% of the database's time. One arm per index answers the same
 // rows there in 1.3 ms where the one select took 1,074 ms.
 //
+// The anchored arm, and the anchored term of scoped_asks, write their equality as the expression
+// of the index they are read through (comments_anchor_artifact, asks_anchor_artifact,
+// store/migrations/0032_refs_provenance.up.sql:44-47), which casts anchor->>'artifact_id'
+// unguarded: a guarded spelling is no index's expression, and would read the whole table again.
+// That expression raises on no stored row, since the index evaluates it on every write of its
+// table. The scope each term then tests is the guarded one every read of a scope shares (askScope,
+// commentOwnScope).
+//
 // The arms answer exactly what the one select answered, because each carries the whole of
 // commentSeedScope: their union is `(anchored or owned or replying to a scoped ask or in the
 // spec's issue) and commentSeedScope`, which is what the one select tested
@@ -368,7 +508,7 @@ const commentSeedScope = `(` + commentOwnScope + ` = $1
 // recursing on it again. That is why the walk down the replies cannot loop or repeat either: a
 // comment has one parent (comments.reply_to), and a cycle of replies naming no document reaches a
 // comment already answered, where the iteration stops with an empty working table.
-const scopeSourcesQuery = `
+var scopeSourcesQuery = `
 	with recursive
 	spec as (
 		select issue_key from artifacts where id = $1 and is_primary
@@ -410,10 +550,6 @@ const scopeSourcesQuery = `
 	) sources
 	order by kind, id`
 
-// ScopeSources is the inverse of ScopeOf: every reference source, by kind and id, whose text
-// belongs to the document doc, in kind then id order. A document that does not exist, or an id
-// that is not a uuid, has none; one written in another of uuid.Parse's spellings is read as the
-// canonical one (canonicalUUID).
 func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) {
 	doc, ok := canonicalUUID(doc)
 	if !ok {
@@ -424,301 +560,6 @@ func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) 
 		return nil, fmt.Errorf("list the sources in the scope of document %s: %w", doc, err)
 	}
 	return sources, nil
-}
-
-// QuestionMap is the question map of the document doc: each question block id its latest version
-// declares (a `:::ask{#id …}` line outside fenced code) to the reference a `dispatch://` address of
-// its ask makes, as text.Extract reads that address, so a `#id` edge is stored as that address's
-// edge is. The ask is the row settlement made for the block on doc, or, for a copied block, the ask
-// settlement wrote into it as copied_from. A block with neither (not settled yet) is absent. It
-// reads the latest version's directive lines (sourceText), never parsing the document, and takes
-// no lock.
-//
-// The map is the document's as the reading transaction leaves it: the version and the block asks
-// it has queued and not written yet are read from what those statements write (Pending), since
-// no read of the tables answers for them. A `#id` naming a block of the very version being
-// written, or one whose ask the same transaction opens - settlement makes the ask of every new
-// question block of an edit in one transaction - resolves to the ask it will name once the write
-// phase has run.
-//
-// It answers for who. A document who may not see has no question, as one no row holds has none,
-// so not even its block ids are answered, and an ask who may not see is no question of it, nor is
-// a copied ask whose own document who may not see. The asks this transaction has queued are the
-// writer's own, read by the index for no person.
-func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (map[string]text.Ref, error) {
-	return questionMap(ctx, q, &who, doc)
-}
-
-// questionMap is QuestionMap for who, or for no person at all where who is nil: the index-time
-// resolver's read (Reader.Questions), which answers no reader.
-func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (map[string]text.Ref, error) {
-	// Each statement is built before the call that sends it, as scopeOf's are.
-	if who != nil {
-		var args queryArgs
-		key := args.param(doc)
-		query := `select ` + args.visible(who, "artifact", `a.ref_key`) + ` from artifacts a where a.id = ` + key + `::uuid`
-		var visible bool
-		err := q.QueryRow(ctx, query, args.values...).Scan(&visible)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && !visible {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read whether the reader may see document %s: %w", doc, err)
-		}
-	}
-	pending := pendingOf(ctx)
-	markdown, queued := "", false
-	if pending != nil {
-		markdown, queued = pending.PendingMarkdown(doc)
-	}
-	if !queued {
-		stored, _, found, err := sourceText(ctx, q, "artifact", doc)
-		if err != nil {
-			return nil, fmt.Errorf("read the latest version of document %s: %w", doc, err)
-		}
-		if !found {
-			return nil, nil
-		}
-		markdown = stored
-	}
-	blocks := questionBlocks(markdown)
-	if len(blocks) == 0 {
-		return nil, nil
-	}
-	ids := make([]string, len(blocks))
-	for index, block := range blocks {
-		ids[index] = block.id
-	}
-	queuedBlocks, queuedAsks, queuedIssues := []string{}, []string{}, []*string{}
-	if pending != nil {
-		for _, ask := range pending.PendingBlockAsks(doc) {
-			queuedBlocks = append(queuedBlocks, ask.BlockID)
-			queuedAsks = append(queuedAsks, ask.ID)
-			queuedIssues = append(queuedIssues, ask.IssueKey)
-		}
-	}
-	// The queued rows are unioned into the one read, so a block's ask is read as the same three
-	// columns and answered as the same reference whether its row is stored or queued
-	// (scanQuestions); a block the transaction has queued a write of is read from that write
-	// alone, which is the row as it will stand.
-	settled := queryArgs{values: []any{doc, ids, queuedBlocks, queuedAsks, queuedIssues}}
-	query := `
-		with queued (block_id, id, issue_key) as (
-			select * from unnest($3::text[], $4::uuid[], $5::text[])
-		)
-		select b.block_id, b.id::text, b.issue_key, a.project_key, a.slug
-		from (
-			select k.block_id, k.id, k.issue_key from asks k
-			where k.block_artifact_id = $1 and k.block_id = any($2::text[])
-			  and k.block_id not in (select block_id from queued)` + settled.andVisible(who, "ask", `k.id::text`) + `
-			union all
-			select q.block_id, q.id, q.issue_key from queued q where q.block_id = any($2::text[])
-		) b join artifacts a on a.id = $1`
-	questions, err := scanQuestions(q.Query(ctx, query, settled.values...))
-	if err != nil {
-		return nil, fmt.Errorf("read the questions of document %s: %w", doc, err)
-	}
-	copiedBy := map[string][]string{}
-	sources := []string{}
-	for _, block := range blocks {
-		if _, own := questions[block.id]; own || block.copiedFrom == "" {
-			continue
-		}
-		if _, listed := copiedBy[block.copiedFrom]; !listed {
-			sources = append(sources, block.copiedFrom)
-		}
-		copiedBy[block.copiedFrom] = append(copiedBy[block.copiedFrom], block.id)
-	}
-	if len(sources) == 0 {
-		return questions, nil
-	}
-	var copiedArgs queryArgs
-	query = `
-		select k.id::text, k.id::text, k.issue_key, a.project_key, coalesce(a.slug, '')
-		from asks k
-		left join artifacts a on a.id = coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid, k.artifact_id)
-		where k.id = any(` + copiedArgs.param(sources) + `::uuid[])` +
-		copiedArgs.andVisible(who, "ask", `k.id::text`) + copiedArgs.andVisible(who, "artifact", `a.ref_key`)
-	copied, err := scanQuestions(q.Query(ctx, query, copiedArgs.values...))
-	if err != nil {
-		return nil, fmt.Errorf("read the copied questions of document %s: %w", doc, err)
-	}
-	for source, ref := range copied {
-		for _, blockID := range copiedBy[source] {
-			questions[blockID] = ref
-		}
-	}
-	return questions, nil
-}
-
-// AskRef is the `dispatch://` address of one ask a question map holds, as every writer of an
-// ask's address writes it (itemRef): under its issue, or under the project document that owns
-// it. It is "" for an ask no address names - one on an agent conversation's document - which is
-// still the ask the `#id` names, stored as the edge its id makes.
-func AskRef(ref text.Ref) string {
-	if ref.IssueKey != "" {
-		return itemRef("ask", &ref.IssueKey, "", "", ref.ID)
-	}
-	return itemRef("ask", nil, ref.Project, ref.Document, ref.ID)
-}
-
-// scanQuestions reads rows of (key, ask id, issue key, project key, document slug) into each
-// ask's reference by key: an ask on an issue as `dispatch://<KEY>/ask/<id>` reads, one on a
-// project document as `dispatch://<PROJECT>/artifact/<slug>/ask/<id>` does (itemRef writes
-// both, and the document of the second is the owner its reference names). An ask whose document
-// is an agent conversation's has no address (itemRef answers none); it is still the ask the
-// `#id` names, and the edge stored for it is the one its id makes.
-func scanQuestions(rows pgx.Rows, err error) (map[string]text.Ref, error) {
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	found := map[string]text.Ref{}
-	for rows.Next() {
-		var key, id, slug string
-		var issueKey, project *string
-		if err := rows.Scan(&key, &id, &issueKey, &project, &slug); err != nil {
-			return nil, err
-		}
-		ref := text.Ref{Kind: "ask", ID: id}
-		if issueKey != nil {
-			ref.IssueKey = *issueKey
-		} else if project != nil {
-			ref.Project, ref.Document = *project, slug
-		}
-		found[key] = ref
-	}
-	return found, rows.Err()
-}
-
-// questionBlock is one question block a document's text declares: its id and, for a copy, the
-// uuid of the ask settlement wrote into it as copied_from.
-type questionBlock struct {
-	id, copiedFrom string
-}
-
-// questionBlocks is every question block markdown declares, in document order, the first of each
-// id: each line that, past its containers' quote and list markers, opens a typed block named ask
-// holding an id, outside fenced code. A fenced example of a directive is code to pmdoc, so a
-// `copied_from` it carries names no question of this document.
-func questionBlocks(markdown string) []questionBlock {
-	blocks := []questionBlock{}
-	seen := map[string]struct{}{}
-	var fence codeFence
-	for line := range strings.Lines(markdown) {
-		rest := trimContainerMarkers(line)
-		if fence.run > 0 {
-			if fence.closedBy(rest) {
-				fence = codeFence{}
-			}
-			continue
-		}
-		if fence = openingFence(rest); fence.run > 0 {
-			continue
-		}
-		block, ok := askBlock(rest)
-		if !ok {
-			continue
-		}
-		if _, repeated := seen[block.id]; repeated {
-			continue
-		}
-		seen[block.id] = struct{}{}
-		blocks = append(blocks, block)
-	}
-	return blocks
-}
-
-// codeFence is the fence a fenced code block opened with: its character, a backtick or a tilde,
-// and how many of it the run holds, none when no fence is open.
-type codeFence struct {
-	char byte
-	run  int
-}
-
-// openingFence is the fence text, a line past its containers' markers, opens, as CommonMark reads
-// one: a run of three or more backticks or tildes, a backtick run followed by no other backtick
-// (such a line is an inline code span). Text that opens none is the zero codeFence.
-func openingFence(text string) codeFence {
-	fence := fenceRun(text)
-	if fence.run < 3 || fence.char == '`' && strings.ContainsRune(text[fence.run:], '`') {
-		return codeFence{}
-	}
-	return fence
-}
-
-// closedBy reports whether text, a line past its containers' markers, closes the fence: a run of
-// its character at least as long, followed by nothing but whitespace. A fence nothing closes runs
-// to the document's end.
-func (fence codeFence) closedBy(text string) bool {
-	closer := fenceRun(text)
-	return closer.char == fence.char && closer.run >= fence.run && strings.TrimRight(text[closer.run:], " \t\r\n") == ""
-}
-
-// fenceRun is the run of backticks or tildes text opens with, if any.
-func fenceRun(text string) codeFence {
-	if text == "" || text[0] != '`' && text[0] != '~' {
-		return codeFence{}
-	}
-	run := 1
-	for run < len(text) && text[run] == text[0] {
-		run++
-	}
-	return codeFence{char: text[0], run: run}
-}
-
-// askBlock is the question block one line opens, the line past its containers' markers
-// (trimContainerMarkers) and without its line ending, as pmdoc's parser is passed it: a typed
-// block named ask that holds an id, with the uuid of the ask its `copied_from` names where it
-// carries one. ok is false for every other line.
-//
-// The line is read by the one parser of a typed block's opening line
-// (pmdoc.ParseTypedDirectiveOpen), never by a grammar of its own, so this reads a line exactly
-// as the document's own parse reads it: an id written either way (`#id` and `id="…"`,
-// pmdoc.TypedBlockIDAttribute), and no block at all on a line that parser refuses. What stays
-// here is the line and fence scan alone (questionBlocks): refs parses no document.
-func askBlock(line string) (questionBlock, bool) {
-	name, attrs, ok := pmdoc.ParseTypedDirectiveOpen(strings.TrimRight(line, "\r\n"))
-	if !ok || name != "ask" {
-		return questionBlock{}, false
-	}
-	id, _ := attrs[pmdoc.BlockIDAttr].(string)
-	if id == "" {
-		return questionBlock{}, false
-	}
-	block := questionBlock{id: id}
-	// Only the one attribute carries an ask: every other value on the line - the state, the
-	// asker, the question's own wording - is left unread.
-	if copied, ok := attrs["copied_from"].(string); ok {
-		if parsed, err := uuid.Parse(copied); err == nil {
-			block.copiedFrom = parsed.String()
-		}
-	}
-	return block, true
-}
-
-// trimContainerMarkers drops the indentation, quote markers (`>`) and list markers (`-`, `*`, `+`,
-// or a number and `.` or `)`, each followed by a space) a block nested in a quote or a list item
-// is written after.
-func trimContainerMarkers(line string) string {
-	for {
-		line = strings.TrimLeft(line, " \t")
-		switch {
-		case strings.HasPrefix(line, ">"):
-			line = line[1:]
-		case len(line) > 1 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && (line[1] == ' ' || line[1] == '\t'):
-			line = line[2:]
-		default:
-			digits := 0
-			for digits < len(line) && line[digits] >= '0' && line[digits] <= '9' {
-				digits++
-			}
-			if digits == 0 || digits+1 >= len(line) || (line[digits] != '.' && line[digits] != ')') || (line[digits+1] != ' ' && line[digits+1] != '\t') {
-				return line
-			}
-			line = line[digits+2:]
-		}
-	}
 }
 
 // canonicalUUID is id in the one spelling the graph and Postgres read it by, and false for a

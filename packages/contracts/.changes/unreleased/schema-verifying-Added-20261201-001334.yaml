@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `legion-api.ts`: the daemon API's verifying entry (20261130235917). The workflow phase list gains
+  `verifying` after `merging`, the phase an issue whose work merged stands in while its close waits,
+  and each issue of the state may carry `closeWait` (`legionCloseWait`), what its close waits for:
+  its checks, its production check, the issues beneath it, its open children, its open defects, the
+  checks a person must approve, a read that does not count, and the count of the next changes it
+  started. Every member is optional and each word a string, since no plugin code reads one
+  (`LEGION_ANSWER_READS`), so a word a later daemon adds is read rather than refused. A caller whose
+  contract is below the entry is served `merging` in place of `verifying`, and every issue without
+  `closeWait`.
+time: 2026-12-01T00:13:34Z
+custom:
+    Issue: schema-verifying

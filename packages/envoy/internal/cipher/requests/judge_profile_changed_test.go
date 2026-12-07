@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // TestAProfileChangedRefusalNamesTheSourcesTagsItsFingerprintHolds: a profile behind the proxy
@@ -23,6 +23,7 @@ import (
 // behind its own proxy string whose source carries no judge tag, a profile behind no kind, and a
 // secret served by its own name behind no kind read as before.
 func TestAProfileChangedRefusalNamesTheSourcesTagsItsFingerprintHolds(t *testing.T) {
+	t.Parallel()
 	judgedSource := policytest.Judged(policytest.Secret("RELEASE_PAT", fixtureOperator, policy.TierHuman, "v"), 600, "")
 	plainSource := policytest.Secret("PLAIN_PAT", fixtureOperator, policy.TierHuman, "v")
 	taggedSource := policytest.Proxied(policytest.Secret("TAGGED_PAT", fixtureOperator, policy.TierHuman, "v"), "github")
@@ -30,7 +31,7 @@ func TestAProfileChangedRefusalNamesTheSourcesTagsItsFingerprintHolds(t *testing
 	stored := policytest.Secret("PLAIN_KEY", fixtureOperator, policy.TierHuman, "v")
 	taggedStored := policytest.Proxied(policytest.Secret("TAGGED_KEY", fixtureOperator, policy.TierHuman, "v"), "example")
 	app := policytest.TypeSecret("APP_KEY", fixtureOperator, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
-	set := policytest.ProfiledCurrent(t, secrets.NewLocal(judgedSource, plainSource, taggedSource, taggedJudgedSource, stored, taggedStored, app), policytest.KindsFile(
+	set := policytest.ProfiledCurrent(t, memory.New(judgedSource, plainSource, taggedSource, taggedJudgedSource, stored, taggedStored, app), policytest.KindsFile(
 		`{"name": "RELEASE_READ", "source": "RELEASE_PAT", "proxy": "github"}`,
 		`{"name": "PLAIN_READ", "source": "PLAIN_PAT", "proxy": "github"}`,
 		`{"name": "TAGGED_READ", "source": "TAGGED_PAT"}`,

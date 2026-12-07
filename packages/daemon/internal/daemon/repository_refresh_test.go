@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -412,7 +411,7 @@ func TestAnAdmissionWhosePreparationFailedIsPreparedAsDispatchNowShowsIt(t *test
 			w, client, _, _ := repositoryRig(t, map[string]bool{})
 			fact := intake.DispatchIssue{Key: "LEGION-305", Seq: 1, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: tc.now.ResolvedRepo}
 			client.mu.Lock()
-			client.failing = map[string]error{"LEGION-305": &dispatch.TransientError{Err: errors.New("Dispatch answered 502 to the issue's detail")}}
+			client.failing = map[string]error{"LEGION-305": &dispatch.TransientError{Err: errors.New("Dispatch answered 502 to the read of the issue's row")}}
 			client.mu.Unlock()
 			if _, err := w.prepareRepository(ctx, fact); err == nil {
 				t.Fatal("the delivery whose read of Dispatch failed was prepared, want it retried")
@@ -908,7 +907,7 @@ func applyTodo(t *testing.T, w *workflowRuntime, engine *workflow.Engine, admiss
 	}
 }
 
-// show makes Dispatch show each of issues as it is, in its issue detail and in the project's
+// show makes Dispatch show each of issues as it is, in its row of the issue and in the project's
 // listing, in place of what it showed of the same key.
 func (d *repositoryDispatch) show(issues ...dispatch.Issue) {
 	d.mu.Lock()
@@ -938,7 +937,7 @@ func prepareEvent(t *testing.T, w *workflowRuntime, client *repositoryDispatch, 
 	t.Helper()
 	client.show(issue)
 	fact := intake.DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, Type: "issue.updated", Status: issue.Status, Title: issue.Title, Rank: issue.Rank,
-		Parent: parentKey(issue.Parent), HandedOver: issue.HandedOver, ResolvedRepo: issue.ResolvedRepo}
+		Parent: intake.ParentKey(issue.Parent), HandedOver: issue.HandedOver, ResolvedRepo: issue.ResolvedRepo}
 	prepared, err := prepareAsDelivered(t, w, fact)
 	if err != nil {
 		t.Fatal(err)
@@ -1096,8 +1095,19 @@ func TestEventsDuringAnOutageEndWhereTheyWouldHaveServed(t *testing.T) {
 	if !strings.Contains(prepared.RepositoryRefusal, "the review App is not installed on zeta/tools") {
 		t.Fatalf("%s's prepared refusal = %q, want the review App zeta/tools lacks", z.Key, prepared.RepositoryRefusal)
 	}
-	installs.setMissing(false, "review zeta/tools")
+	// GitHub serves zeta/tools at no moment before serveAndRecover. The refresher reads zeta/tools
+	// again on its backoff while its review App is missing (badLive), asking for the implement App
+	// before the review App (readInstallations), and a read made across the two changes below would
+	// record on zeta/tools, its implement App answered before the outage and its review App after
+	// the install, or, having met the review App missing, drop the unread mark the delivery leaves
+	// (readAnswered). So the outage begins while the review App is still missing, and the App is
+	// installed only once a refresher read has met the outage: the refresher's reads of one
+	// repository run one after another, so every read begun before the outage has ended by then.
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
+	testwait.Eventually(t, "a refresher read of zeta/tools meeting the outage", func() bool {
+		return strings.Contains(w.repositories.entryOf("zeta/tools").readError, "the implement App's installation on zeta/tools could not be read")
+	})
+	installs.setMissing(false, "review zeta/tools")
 	deliver(t, w, client, issue(handed, "zeta/tools", "todo", true, "", 1))
 	if !w.repositoryUnread("zeta/tools") {
 		t.Fatal("zeta/tools is not unread after the preparation whose installation read failed")
@@ -1205,6 +1215,7 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	w, client, installs, _, js := repositoryRigJS(t, installs, quickInstallReads)
 	engine, admission := rigHandlers(w)
 	w.bootID, w.holdPollInterval = "behind-boot", 10*time.Millisecond
+	startFixtureRankReader(t, w)
 	const first, second, unrelated = "LEGION-1400", "LEGION-1401", "LEGION-1499"
 	client.show(issue(unrelated, "acme/widgets", "backlog", false, "", 1))
 	repo := "acme/widgets"
@@ -1224,7 +1235,9 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	polled := make(chan struct{})
 	go func() { w.pollHoldRelease(run); close(polled) }()
 	t.Cleanup(func() { cancel(); <-done; <-polled })
-	testwait.Eventually(t, first+" admitted once the consumer caught up", func() bool { return recordedIssue(t, w, first) != nil })
+	testwait.Eventually(t, first+" admitted once the consumer caught up", func() bool {
+		return recordedIssue(t, w, first) != nil && slices.Contains(slotHolders(t, w.pool), first)
+	})
 	if n := rowCount(t, w, "select count(*) from slots where issue = '"+first+"'"); n != 1 {
 		t.Fatalf("%s holds %d slots, want one", first, n)
 	}
@@ -1237,7 +1250,9 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 		t.Fatalf("%s recorded as %+v while orbit/gadgets' read fails", second, got)
 	}
 	installs.setFailing(nil, "implement orbit/gadgets")
-	testwait.Eventually(t, second+" admitted by the second recovery", func() bool { return recordedIssue(t, w, second) != nil })
+	testwait.Eventually(t, second+" admitted by the second recovery", func() bool {
+		return recordedIssue(t, w, second) != nil && slices.Contains(slotHolders(t, w.pool), second)
+	})
 }
 
 // The refresher reads GitHub again of its own for an issue's unread repository (its third job,
@@ -2297,31 +2312,19 @@ func TestARecoveryWhoseNoticeFailsPastItsBoundWaitsItsBackoff(t *testing.T) {
 	failPastTheBound(t, func(h *heldRecovery) { h.failNotice.Store(true) }, func(h *heldRecovery) { h.failNotice.Store(false) })
 }
 
-// The boot hears every repository a record of the project names and each configured rename's
-// partner of those (heardAtBoot, heardRepositories), and caches each repository a live record
-// names, with no partner (refreshCacheRepositories): here a live record on acme/widgets, the
-// `from` of a pair from acme/widgets to cybermonklabs/widgets, and a done record on
-// orbit/gadgets, against a Dispatch whose repository settings name zeta/extra for the project as
-// well. The partner cybermonklabs/widgets is heard and not cached, zeta/extra is in neither set,
-// and the boot asks Dispatch nothing under /api/v1/settings/repo-projects. Controls
-// (dispatch://INFRA-4401 check a-go, item 3): with the boot's sets read from those settings
-// again, zeta/extra is heard and cached, and the count of requests under the route is not 0; with
-// each pair's partner added to the cache set (refreshCacheRepositories storing the live
-// repositories with the partner of each pair whose `from` they hold), cybermonklabs/widgets is
-// cached. Its stand-in Dispatch serves the repo-projects route only to prove that the boot asks it
-// nothing (INFRA-4401 P5), and dispatch://INFRA-3532's own change deletes that route's case, with
-// the rename pass.
+// At boot the daemon hears every repository the project's records name and its configured
+// rename partner, if any (heardAtBoot, heardRepositories). It caches only the repositories
+// the live records name, without their rename partners (refreshCacheRepositories).
+// The live record names acme/widgets, which has the rename partner cybermonklabs/widgets.
+// The done record names orbit/gadgets. The daemon hears all three but caches only acme/widgets.
+//
+// The stand-in Dispatch fails the test on any request. If boot read either repository set from
+// Dispatch, the request would fail the test. If boot added rename partners to the cache set,
+// the test would find cybermonklabs/widgets in it.
 func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	var settings atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/v1/settings/repo-projects") {
-			settings.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `[{"repo":"acme/widgets","project":"LEGION","default":true},{"repo":"zeta/extra","project":"LEGION","default":false}]`)
-			return
-		}
 		t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 	}))
@@ -2343,16 +2346,13 @@ func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, want := repositoryNames(heard), []string{"acme/widgets", "cybermonklabs/widgets", "orbit/gadgets"}; !slices.Equal(got, want) {
-		t.Fatalf("the boot hears %v, want %v: every record's repository and its partner, and nothing Dispatch's settings name", got, want)
+		t.Fatalf("the boot hears %v, want %v: the records' repositories and their configured rename partners", got, want)
 	}
 	if got, want := repositoryNames(w.cacheRepositories()), []string{"acme/widgets"}; !slices.Equal(got, want) {
 		t.Fatalf("the boot caches %v, want %v: the live record's repository alone, with no partner", got, want)
 	}
 	if got := slices.Sorted(maps.Keys(w.repositories.liveNames())); !slices.Equal(got, []string{"acme/widgets"}) {
 		t.Fatalf("the live records name %v, want acme/widgets alone", got)
-	}
-	if n := settings.Load(); n != 0 {
-		t.Fatalf("Dispatch was asked %d times under /api/v1/settings/repo-projects, want 0", n)
 	}
 }
 

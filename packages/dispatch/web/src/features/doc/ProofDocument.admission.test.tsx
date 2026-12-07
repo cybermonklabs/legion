@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { deletePendingEdits, openPendingEdits } from "@legion/proof-editor/transport";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -21,7 +22,6 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { deletePendingEdits, openPendingEdits } from "./pending-edits";
 import { compiledSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -88,6 +88,7 @@ test("ProofDocument repairs a document outside the schema by an upload under its
       markdown: "repaired\n",
       token: "sha256:repaired",
       version: 2,
+      unsettled: false,
     });
     await user.click(await screen.findByRole("button", { name: "Upload" }));
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
@@ -156,6 +157,7 @@ test("ProofDocument waits for a fresh text read before reconnecting from cached 
   queryClient.setQueryData(["artifact", artifact.id, "text"], {
     markdown: "cached document",
     version: null,
+    unsettled: true,
   });
   let resolveText: (value: ArtifactText) => void;
   const textRead = new Promise<ArtifactText>((resolve) => {
@@ -169,7 +171,12 @@ test("ProofDocument waits for a fresh text read before reconnecting from cached 
     expect(connections).toHaveLength(0);
 
     await act(async () => {
-      resolveText({ markdown: "fresh document", token: "sha256:fresh-document", version: null });
+      resolveText({
+        markdown: "fresh document",
+        token: "sha256:fresh-document",
+        version: null,
+        unsettled: true,
+      });
       await textRead;
     });
     await waitFor(() => expect(connections).toHaveLength(1));
@@ -381,6 +388,7 @@ test("ProofDocument offers a rebuild for a history that cannot load and reconnec
       markdown: "The live document",
       token: "sha256:live-document",
       version: 1,
+      unsettled: false,
     });
     await user.click(screen.getByRole("button", { name: "Rebuild from the latest version" }));
     await waitFor(() => expect(rebuildArtifact).toHaveBeenCalledTimes(1));
@@ -492,6 +500,7 @@ test("ProofDocument shows content this build cannot show yet without a replace d
       markdown: "The live document",
       token: "sha256:live-document",
       version: 1,
+      unsettled: false,
     });
     await waitFor(() => expect(connections).toHaveLength(1));
     expect(
@@ -776,6 +785,45 @@ test("a reopened issue's document is admitted again and takes edits once that ad
     expect(connections).toHaveLength(1);
     expect(editors[0]?.destroyed).toBe(false);
   } finally {
+    view.unmount();
+  }
+});
+
+// An admission that arrives while `createEditor` is still building has no handle yet; once the
+// build resolves, the handle takes the access that admission decided.
+test("ProofDocument applies a read-only admission that arrives while the editor is building", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const buildStarted = Promise.withResolvers<void>();
+  const buildDone = Promise.withResolvers<void>();
+  let editorCreated: Promise<unknown> | undefined;
+  const innerCreateEditor = fake.runtime.createEditor;
+  fake.runtime.createEditor = (root, options) => {
+    const created = (async () => {
+      buildStarted.resolve();
+      await buildDone.promise;
+      return innerCreateEditor(root, options);
+    })();
+    editorCreated = created;
+    return created;
+  };
+  const { admit, connections, editors, status, sync, view } = renderProofDocument({ fake });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    act(() => status("connected"));
+    act(() => admit(false));
+    await sync();
+    await buildStarted.promise;
+    act(() => admit(true));
+
+    await act(async () => {
+      buildDone.resolve();
+      await editorCreated;
+    });
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(editors[0]?.access).toBe("read");
+  } finally {
+    buildDone.resolve();
     view.unmount();
   }
 });

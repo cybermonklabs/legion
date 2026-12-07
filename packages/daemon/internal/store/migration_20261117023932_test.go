@@ -23,7 +23,8 @@ const planRecordKindVersion = 20261117023932
 // the list whole and a kind left out would stop its own effect: the role-holders publication's
 // kind among them, whose row the release before left pending comes through the migration, which
 // would fail on it with the check's SQLSTATE if the list left that kind out. A kind that is none
-// is still refused, with the check's own SQLSTATE.
+// is still refused, after the whole set by the outbox kinds' foreign key (20261203030347, SQLSTATE
+// 23503), which replaces the check.
 func TestTheOutboxCheckTakesThePlanRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -59,7 +60,7 @@ func TestTheOutboxCheckTakesThePlanRecord(t *testing.T) {
 			t.Fatalf("queue a %s row after the migration: %v", kind, err)
 		}
 	}
-	if err := queue("nope"); !refusedByTheCheck(err) {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it (23514)", err)
+	if err := queue("nope"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
 }

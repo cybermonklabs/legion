@@ -52,8 +52,8 @@ func runPlannerCounts(cfg runConfig, sf seedFile) map[string]docVersions {
 	st.openWindow(time.Now().Add(-cfg.warmup - cfg.duration - time.Second))
 	counts := map[string]docVersions{}
 	var marker int64
-	openLoop(context.Background(), cfg.rngSeed, eventStream, cfg.events, st.start, st.winStart, st.winEnd,
-		func(r *rand.Rand, in bool) {
+	openLoop(context.Background(), cfg.rngSeed, eventStream, st.ratePlan(cfg.events), st.winStart, st.winEnd,
+		func(r *rand.Rand, _ time.Time, in bool) {
 			marker++
 			p := planEvent(r, st.pops[0], cfg, marker)
 			if !in || (p.kind != kindEdit && p.kind != kindUpload) {
@@ -119,6 +119,62 @@ func TestPlanDocsGivesTheRunsOwnCounts(t *testing.T) {
 	if docs := planVersionDocs(noEvents, sf); len(docs) != 0 {
 		t.Errorf("a step at 0 events/s plans %d documents", len(docs))
 	}
+}
+
+func TestPlanDocsScheduledCountsMatchRun(t *testing.T) {
+	sf := planFixtureSeed(20)
+	flat := planFixtureConfig()
+	cfg := flat
+	const scheduleFlag = "1x:2s,5x:6s"
+	var err error
+	cfg.schedule, err = parseSchedule(scheduleFlag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.duration = cfg.schedule.total()
+	want := runPlannerCounts(cfg, sf)
+	docs := planVersionDocs(cfg, sf)
+	if slices.Equal(docs, planVersionDocs(flat, sf)) {
+		t.Fatal("the scheduled and flat plans have the same counts")
+	}
+	if len(docs) != len(want) {
+		t.Fatalf("planVersionDocs names %d documents, the run plans versions for %d", len(docs), len(want))
+	}
+	for _, d := range docs {
+		if d != want[d.Artifact] {
+			t.Errorf("planVersionDocs gives %+v, the run's planner gives %+v", d, want[d.Artifact])
+		}
+	}
+
+	seedPath := filepath.Join(t.TempDir(), "seed.json")
+	b, err := json.Marshal(sf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(seedPath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-seed", seedPath, "-events", "40", "-sessions", "12", "-warmup", "2s",
+		"-schedule", scheduleFlag, "-json"}
+	var got []docVersions
+	if err := json.Unmarshal([]byte(planDocsOutput(t, args)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, docs) {
+		t.Errorf("plan-docs -schedule: planned %d versions, want %d (the run's plan)",
+			plannedVersionCount(got), plannedVersionCount(docs))
+	}
+	if err := runPlanDocs(append(args, "-duration", "9s")); err == nil || !strings.Contains(err.Error(), "-duration 9s differs from the -schedule total 8s") {
+		t.Errorf("plan-docs with a mismatched -duration returned %v, want a schedule duration error", err)
+	}
+}
+
+func plannedVersionCount(docs []docVersions) int {
+	var n int
+	for _, d := range docs {
+		n += d.Versions
+	}
+	return n
 }
 
 // TestPlanDocsCommandPrintsTheTopDocuments: the command reads the seed file, cuts the plan to

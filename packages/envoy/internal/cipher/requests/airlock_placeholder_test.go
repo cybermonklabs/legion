@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // The proxy the fixture's releases name, and the certificate they hand over: any two strings the
@@ -87,7 +88,7 @@ func bound(names ...proxyrules.Binding) proxyrules.Rules {
 
 // appNames is the name of each of stored that is a github-app secret, which newPlaceholderFixture
 // serves through a profile.
-func appNames(stored ...secrets.LocalSecret) []string {
+func appNames(stored ...memory.Secret) []string {
 	var apps []string
 	for _, secret := range stored {
 		if secret.Tags[policy.TagType] == policy.TypeGitHubApp {
@@ -182,6 +183,7 @@ func grantOf(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKe
 // the placeholder and the hosts of its kind for the name it holds back, and records which of the
 // two went out as a placeholder.
 func TestAReleaseHoldsBackTheAirlocksNameAndHandsOverTheRest(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	retag(t, m, policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"))
 	requestID, grantID := grantOf(t, m, enr, key, "read both", "AUTO_TOKEN", "SECOND_TOKEN")
@@ -224,6 +226,7 @@ func TestAReleaseHoldsBackTheAirlocksNameAndHandsOverTheRest(t *testing.T) {
 // for as long as it lives, so a session that releases twice — a retry, or a second process —
 // finds the strings already in its environment still working, and the table grows no row.
 func TestASecondReleaseHandsBackTheSamePlaceholders(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
 
@@ -251,6 +254,7 @@ func TestASecondReleaseHandsBackTheSamePlaceholders(t *testing.T) {
 // wherever its secret was and every other field as it was read or minted, and no answer carries a
 // real value anywhere.
 func TestTheReleasedShapeOfEachKind(t *testing.T) {
+	t.Parallel()
 	const (
 		awsStored   = `{"acc` + `ess_key_id":"AKI` + `AREALKEYID","sec` + `ret_acc` + `ess_key":"real-secret-access-key","session_token":"real-session-token","region":"us-west-2"}`
 		githubMint  = `{"installations":{"Acme":{"installation_id":42,"token":"ghs_realinstallationtoken","expires_at":"2100-01-01T00:00:00Z"}}}`
@@ -262,7 +266,7 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 		// none; secret the secret the fixture serves, and minted what its minter answers ("" for
 		// a stored secret, which has none).
 		kind   string
-		secret secrets.LocalSecret
+		secret memory.Secret
 		minted string
 		// real is the value that must appear nowhere in the answer, and want the slots the
 		// release must mint, each checked against where its placeholder landed.
@@ -383,6 +387,7 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 // person's approval before its minter ever runs (release refuses an automatic one), so it cannot
 // share that table's automatic grant.
 func TestTheReleasedShapeOfAnAzureLogin(t *testing.T) {
+	t.Parallel()
 	const azureMint = `{"tenant_id":"tenant","client_id":"client","federated_token":"real-federated-token","expires_at":"2100-01-01T00:00:00Z"}`
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AZURE_LOGIN", "example")))
 	retag(t, m, policytest.TypeSecret("AZURE_LOGIN", fixtureOperator, policy.TierHuman, policy.TypeAzureLogin, `{"tenant_id":"tenant","client_id":"client"}`))
@@ -424,6 +429,7 @@ func TestTheReleasedShapeOfAnAzureLogin(t *testing.T) {
 // ones the release mints placeholders for. The expiry a minter reported comes with them, which
 // is what the proxy mints again before.
 func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
+	t.Parallel()
 	const (
 		awsStored  = `{"acc` + `ess_key_id":"AKI` + `AREALKEYID","sec` + `ret_acc` + `ess_key":"real-secret-access-key","session_token":"real-session-token","region":"us-west-2"}`
 		githubMint = `{"installations":{"Acme":{"installation_id":42,"token":"ghs_acme_token","expires_at":"2100-01-01T00:00:00Z"},` +
@@ -435,7 +441,7 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 		name string
 		// kind is the kind of policytest.Kinds the secret is behind, example where it names none.
 		kind   string
-		secret secrets.LocalSecret
+		secret memory.Secret
 		mint   string
 		// approve is for a type whose release refuses an automatic grant (azure-login).
 		approve  bool
@@ -541,6 +547,7 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 // slot, so the command and the proxy agree on which of the grant's equally powerful placeholders
 // is the password.
 func TestTheProxyPasswordIsTheFirstPairInSortedOrder(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AWS_KEY", "aws"), rule("ZULU_TOKEN", "example")))
 	retag(t, m,
 		policytest.Secret("AWS_KEY", fixtureOperator, policy.TierAgent, `{"access_key_id":"AKIAONE","secret_access_key":"two"}`),

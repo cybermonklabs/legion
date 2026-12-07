@@ -319,7 +319,7 @@ func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
 		name   string
 		dir    string
 		caller []string
-		want   string // "" for a repository that passes
+		want   string
 	}{
 		{name: "a Legion clone", dir: repositoryWith(t, legion...)},
 		{name: "no repository", dir: t.TempDir()},

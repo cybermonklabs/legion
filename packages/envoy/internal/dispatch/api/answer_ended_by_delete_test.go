@@ -119,6 +119,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 		// afresh is a recovered row whose first answer holds the deleted text only in what the
 		// replay reads again, so its replay keeps the members the first answer carries.
 		recovered, carries, afresh bool
+		upload                     bool
 		// write makes what the route's write needs and returns that write, sent under a key, and
 		// the delete of the post whose text the first answer carries.
 		write func(t *testing.T, letter, match, phrase string) (send func(key string) *httptest.ResponseRecorder, withdraw func(first *httptest.ResponseRecorder))
@@ -166,14 +167,14 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 			return keyedSend(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "renamed-" + letter + "-again.md"}),
 				func(*httptest.ResponseRecorder) { deleteThreadComment(t, handler, comment, "alice") }
 		}},
-		{route: "POST /api/v1/issues/{key}/artifacts, to an existing document", write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+		{route: "POST /api/v1/issues/{key}/artifacts, to an existing document", recovered: true, carries: true, upload: true, write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			name := "uploaded-" + letter + ".md"
 			document := uploadIssueDocument(t, handler, holder.Key, name, "alpha bravo charlie")
 			comment := acceptSuggestion(t, handler, "/api/v1/issues/"+holder.Key+"/comments", document.Slug, "Say this instead, "+phrase+".", "alpha", "omega")
 			return keyedSend(t, handler, http.MethodPost, "/api/v1/issues/"+holder.Key+"/artifacts", map[string]any{"name": name, "content": "alpha bravo charlie delta", "precondition": uploadBase(t, handler, document.ID)}),
 				func(*httptest.ResponseRecorder) { deleteThreadComment(t, handler, comment, "alice") }
 		}},
-		{route: "POST /api/v1/projects/{key}/artifacts, to an existing document", write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+		{route: "POST /api/v1/projects/{key}/artifacts, to an existing document", recovered: true, carries: true, upload: true, write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			name := "Ledger " + letter
 			document := createProjectDocument(t, handler, "TEST", name, "# Ledger\n\nkilo lima mike\n")
 			comment := acceptSuggestion(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", document.Slug, "Say this instead, "+phrase+".", "kilo", "november")
@@ -237,7 +238,14 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 				}
 				return
 			}
-			if string(againMembers["id"]) != string(firstMembers["id"]) {
+			if row.upload {
+				landed := decodeBody[artifactUploadResponse](t, first)
+				repeat := decodeBody[artifactUploadResponse](t, again)
+				if repeat.Artifact.ID != landed.Artifact.ID || repeat.Version.Number != landed.Version.Number {
+					t.Fatalf("the repeat answers artifact %q version %d, want %q version %d",
+						repeat.Artifact.ID, repeat.Version.Number, landed.Artifact.ID, landed.Version.Number)
+				}
+			} else if string(againMembers["id"]) != string(firstMembers["id"]) {
 				t.Fatalf("the repeat answers %s, want %s, what the write made", againMembers["id"], firstMembers["id"])
 			}
 			carried := false
@@ -760,33 +768,31 @@ func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 }
 
 // answerEndedByDelete leaves out the block text a reply carries of the post it answers
-// (reply_block), as every repeat that could give it reads the post again: each keyed route whose
-// answer can hold a reply block, as its declaration's Shape names the answer's Go type, answers a repeat
-// with the post read again (keyedRereads) or from its recovery point (keyedReplays), and no
-// refusal, which every route replays as kept, holds one.
+// (reply_block), as every repeat that could give it reads the post again: each keyed route of
+// either version whose answer can hold a reply block, as its shape declares the answer's Go type,
+// answers a repeat with the post read again (routeRow.Reread) or from its recovery point
+// (routeRow.Replay), and no refusal, which every route replays as kept, holds one.
 func TestEveryKeyedAnswerThatCanHoldAReplyBlockIsReadAfresh(t *testing.T) {
 	t.Parallel()
-	replays := (&server{}).keyedReplays()
 	found := 0
-	for _, declared := range routeRegistry {
-		route, shape, method := declared.Method+" "+declared.Pattern, declared.Shape, declared.Method
-		if !keyedMethod(method) {
+	for _, route := range (&server{}).routes() {
+		if !keyedMethod(route) {
 			continue
 		}
-		_, rereads := keyedRereads[route]
-		_, recovers := replays[route]
+		name, shape := route.Method+" "+route.Pattern, route.shape()
+		rereads, recovers := route.Reread != nil, route.Replay != nil
 		for _, answer := range append([]routeAnswer{{Status: shape.Status, Body: shape.Response}, {Status: shape.Status, Body: shape.Advice}}, shape.Also...) {
 			if answer.Body == nil || !holdsReplyBlock(reflect.TypeOf(answer.Body)) {
 				continue
 			}
 			found++
 			if !rereads && !recovers {
-				t.Errorf("%s answers %T at %d, which can hold a reply block, and a repeat replays its kept bytes", route, answer.Body, answer.Status)
+				t.Errorf("%s answers %T at %d, which can hold a reply block, and a repeat replays its kept bytes", name, answer.Body, answer.Status)
 			}
 		}
 		for _, refusal := range shape.Refusals {
 			if holdsReplyBlock(reflect.TypeOf(refusal.Body)) {
-				t.Errorf("%s refuses with %T at %d, which can hold a reply block, and a refusal is replayed as kept", route, refusal.Body, refusal.Status)
+				t.Errorf("%s refuses with %T at %d, which can hold a reply block, and a refusal is replayed as kept", name, refusal.Body, refusal.Status)
 			}
 		}
 	}

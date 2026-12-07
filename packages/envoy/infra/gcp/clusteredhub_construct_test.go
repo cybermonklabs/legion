@@ -109,6 +109,7 @@ func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet boo
 // tailnetAuthKey are the inputs a consumer takes from its own resources (the cluster's
 // kubeconfig, a generated key), so they arrive as another resource's secret outputs.
 func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) {
+	t.Parallel()
 	inputs := clusteredPlainInputs()
 	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true).WithDependencies([]resource.URN{upstream})
 	inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true).WithDependencies([]resource.URN{upstream})
@@ -121,9 +122,32 @@ func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) 
 	requireClusteredOutputs(t, resp, true)
 }
 
+// A consumer can send the federated identity through Construct with no tailnetAuthKey. The
+// tailnet Deployment registers and the tailscale container receives the supplied identifiers.
+func TestConstructTakesAClusteredHubTailnetIdentity(t *testing.T) {
+	t.Parallel()
+	inputs := clusteredPlainInputs()
+	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
+	inputs["tailnetIdentity"] = property.New(property.NewMap(map[string]property.Value{
+		"clientId":             property.New(clusteredTailnetClientID),
+		"audience":             property.New(clusteredTailnetAudience),
+		"googleServiceAccount": property.New(clusteredTailnetGoogleAccount),
+	}))
+	m, resp, err := constructClustered(t, inputs, false)
+	require.NoError(t, err)
+	require.NotContains(t, m.Types(), kubeSecretType)
+	template := deploymentPodTemplate(t, m, clusteredTailnetName)
+	env := containerEnv(t, podContainer(t, template, "tailscale"))
+	require.Equal(t, clusteredTailnetClientID+"?ephemeral=true&preauthorized=true", env["TS_CLIENT_ID"])
+	require.Equal(t, clusteredTailnetAudience, env["TS_AUDIENCE"])
+	require.NotContains(t, env, "TS_AUTHKEY")
+	requireClusteredOutputs(t, resp, true)
+}
+
 // At preview the kubeconfig and the key may be unknown (the cluster and the key are created in
 // the same update): the resolver judges them by being set, and the outputs stay known.
 func TestConstructTakesAnUnknownKubeconfigAndAuthKeyUnderPreview(t *testing.T) {
+	t.Parallel()
 	inputs := clusteredPlainInputs()
 	inputs["kubeconfig"] = property.New(property.Computed).WithSecret(true).WithDependencies([]resource.URN{upstream})
 	inputs["tailnetAuthKey"] = property.New(property.Computed).WithSecret(true).WithDependencies([]resource.URN{upstream})
@@ -134,6 +158,7 @@ func TestConstructTakesAnUnknownKubeconfigAndAuthKeyUnderPreview(t *testing.T) {
 
 // Without tailnet the hub takes no tailnetAuthKey and outputs no tailnet URL.
 func TestConstructTakesAHubWithoutTailnet(t *testing.T) {
+	t.Parallel()
 	inputs := clusteredPlainInputs()
 	delete(inputs, "tailnet")
 	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true).WithDependencies([]resource.URN{upstream})
@@ -150,6 +175,7 @@ func TestConstructTakesAHubWithoutTailnet(t *testing.T) {
 // A plain field is for a literal: Construct refuses one whose input carries a dependency, before
 // the hub registers anything, the integer and nested ones too.
 func TestConstructRefusesAClusteredHubPlainFieldFromAnotherResource(t *testing.T) {
+	t.Parallel()
 	for input, value := range map[string]property.Value{
 		"name":         property.New("envoy-nats"),
 		"natsReplicas": property.New(3.0),
@@ -171,6 +197,7 @@ func TestConstructRefusesAClusteredHubPlainFieldFromAnotherResource(t *testing.T
 // the top-level inputs, does not send: the plugin refuses a fraction there too, naming its path,
 // before the component registers anything, and takes a whole number sent as a float.
 func TestConstructRefusesAFractionalTailnetReplicaCount(t *testing.T) {
+	t.Parallel()
 	for value, want := range map[float64]string{2.5: "tailnet.replicas 2.5 must be a whole number", 3.0: ""} {
 		inputs := clusteredPlainInputs()
 		inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
@@ -192,6 +219,7 @@ func TestConstructRefusesAFractionalTailnetReplicaCount(t *testing.T) {
 // the value, and the value stays secret. Each arrives as another resource's output under the
 // mocks, as a consumer's does.
 func TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves(t *testing.T) {
+	t.Parallel()
 	seed, _ := testnats.User(t)
 	for _, input := range clusteredResolvedSeedInputs {
 		for _, row := range []struct{ name, value, want string }{
@@ -230,6 +258,7 @@ func TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves(t *testing.T)
 // one holding an nkey seed, each another resource's secret output sent through Construct, fail
 // the update naming kubeconfig and never the value, and no registration carries the value.
 func TestConstructRefusesABlankOrSeededKubeconfig(t *testing.T) {
+	t.Parallel()
 	seed, _ := testnats.User(t)
 	for _, row := range []struct{ name, value, want string }{
 		{"blank", " \n\t", "kubeconfig is blank, which no credential is"},

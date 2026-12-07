@@ -3,9 +3,10 @@
 #
 # The scenarios of the gate's --listeners leg: the listener pins of the envoy, envoy-cluster and
 # dispatch stacks, and the verdict each read gives. The VM hub's own scenarios are in
-# lib/daemon-release-gate-cases-vm-hub.sh. daemon-release-gate.test.sh runs this file in a process
-# of its own (lib/daemon-release-gate-group.sh, which sources the harness and the client fixtures
-# first); it is not run on its own.
+# lib/daemon-release-gate-cases-vm-hub.sh and lib/daemon-release-gate-cases-vm-hub-archive.sh.
+# daemon-release-gate.test.sh runs this file in a process of its own through
+# lib/daemon-release-gate-group.sh, which sources the harness and the client fixtures first.
+# Do not run this file on its own.
 #
 # Negative control, run when this was written: make the gate read an index with
 # `{{json .Image.Config.Labels}}`, as a single image is read; every row below that expects a

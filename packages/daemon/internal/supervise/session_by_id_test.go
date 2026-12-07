@@ -523,10 +523,12 @@ func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.
 	r.wantBudgets(Budgets{})
 }
 
-// The forget is told once, at the forget and before the fresh agent's spawn, so a first fresh spawn
-// that fails still leaves the issue, its architect and the controller told. The spawn's failure is
-// the one charge, as any refused start's is, and the retry's spawn is built with the same cause, so
-// the agent that does start is told in its own prompt that it does not continue the session.
+// The forget is told once, by the launch's next claim write, so a first fresh spawn that fails
+// still leaves the issue, its architect and the controller told: the retry's launching write is
+// the first to record the forget, and it is told once that write lands, before the retry's own
+// Spawn, never before a write that could be refused (afterRecord.lost). The spawn's failure is the
+// one charge, as any refused start's is, and the retry's spawn is built with the same cause, so the
+// agent that does start is told in its own prompt that it does not continue the session.
 func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T) {
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
@@ -540,8 +542,8 @@ func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T
 	if len(starts) != 3 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" || starts[2].Method != "Spawn" {
 		t.Fatalf("the launch made %s; want a Resume of session %s by its id, the fresh Spawn the runtime refused, and its retry", startsText(starts), idSession)
 	}
-	if lost := r.wantLost(SessionLossGone); lost.spawns != 0 {
-		t.Errorf("the forget was told after %d Spawns; want it told at the forget, before the fresh agent's first Spawn", lost.spawns)
+	if lost := r.wantLost(SessionLossGone); lost.spawns != 1 {
+		t.Errorf("the forget was told after %d Spawns; want it told at the retry's launching write, after the fresh Spawn the runtime refused and before its retry", lost.spawns)
 	}
 	built := r.specs.last(t)
 	if built.Generation != starts[2].Spec.Generation {
@@ -597,7 +599,9 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 // recording no session, and a retry in a new session — the controller's fresh_session, or
 // `legion claims retry --fresh-session` — drops nothing: the session the claim abandoned is still
 // the one the cause is about. So the spawn of that retry is built with the cause, and the agent it
-// starts is told in its own prompt that it does not continue that session.
+// starts is told in its own prompt that it does not continue that session. That retry is a
+// person's (RequestAskedRetry), which starts the hour of the claim's failed launches over, so it
+// launches the claim at once.
 func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *testing.T) {
 	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
@@ -612,7 +616,7 @@ func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *t
 	}
 	from := len(r.rt.Calls())
 
-	r.must(RequestRetry{Claim: testToken, FreshSession: true})
+	r.must(RequestAskedRetry{Claim: testToken, FreshSession: true, By: SuspendedByOperator})
 
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Spawn" {

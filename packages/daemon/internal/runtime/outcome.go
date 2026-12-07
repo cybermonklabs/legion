@@ -40,9 +40,20 @@ const (
 	// OutcomeAdoptionRefused is the shim refusing to adopt the working copy (ErrAdoptRefused),
 	// which internal/stream mints on its refusal of that command.
 	OutcomeAdoptionRefused Outcome = "adoption_refused"
+	// OutcomeStartAtRefused is the shim refusing to start the working copy at the issue's branch
+	// (ErrStartAtRefused), which internal/stream mints on its refusal of that command. It charges
+	// nothing (supervise.Charges): what it waits for is a person's or the owning architect's act on
+	// the branch or on the working copy's work, and a charge that failed the claim would not wait
+	// for that act.
+	OutcomeStartAtRefused Outcome = "start_at_refused"
 	// OutcomeIdentityUnavailable is the daemon failing to mint the role's GitHub App identity
 	// before any frame left (ErrIdentityUnavailable, supervise's Machine.adopt).
 	OutcomeIdentityUnavailable Outcome = "identity_unavailable"
+	// OutcomeBranchStartMarkUnavailable is the daemon's store failing to read or to write the
+	// issue's mark that its generation's start of the working copy at the branch ran, before any
+	// prompt left (ErrBranchStartMarkUnavailable, supervise's Machine.branchStarted and
+	// Machine.markBranchStarted).
+	OutcomeBranchStartMarkUnavailable Outcome = "branch_start_mark_unavailable"
 	// OutcomeTransportLost is a send that failed with no answer from the agent: a closed
 	// connection, no answer within the RPC timeout, a frame lost on the way (sendOutcome).
 	OutcomeTransportLost Outcome = "transport_lost"
@@ -92,15 +103,16 @@ const (
 // can edit the one the next reads.
 func Outcomes() []Outcome {
 	return []Outcome{OutcomeUnrecognised, OutcomeAgentBusy, OutcomePromptRefused, OutcomeAdoptionRefused,
-		OutcomeIdentityUnavailable, OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun,
-		OutcomeProviderError, OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered,
-		OutcomeStalePlugin, OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
+		OutcomeStartAtRefused, OutcomeIdentityUnavailable, OutcomeBranchStartMarkUnavailable,
+		OutcomeTransportLost, OutcomeNoTurnStarted, OutcomeNoTurnRun, OutcomeProviderError,
+		OutcomeProcessDied, OutcomeLaunchFailed, OutcomeNeverRegistered, OutcomeStalePlugin,
+		OutcomeEarlierReleaseProcessEnded, OutcomeResumeByAgentUnregistered}
 }
 
 // RefusalOutcome is the member the error in err's chain that minted one carries — the stream's
-// refusal of a prompt or of an adoption (stream.RefusedError) — or OutcomeUnrecognised when none
-// does, as runtime/fake's refusal does not. It reads the member and never the refusal's words
-// (RefusalReason).
+// refusal of a prompt, of an adoption or of a start at the branch (stream.RefusedError) — or
+// OutcomeUnrecognised when none does, as runtime/fake's refusal does not. It reads the member and
+// never the refusal's words (RefusalReason).
 func RefusalOutcome(err error) Outcome {
 	var minted interface{ RefusalOutcome() Outcome }
 	if errors.As(err, &minted) {

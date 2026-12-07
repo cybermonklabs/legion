@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestNoProxyLineHoldsAValueOrPlaceholder: no line the broker writes about a request holds a value
@@ -437,7 +438,7 @@ func noLineABoundServicesBytesReachHoldsAValueOrPlaceholder(t *testing.T) {
 	endsInBytes := map[string]bool{"/v1/unsolicited": true, "/v1/echo-path": true, "/v1/echo-value": true, "/v1/echo-json": true}
 	answered := map[string]string{}
 	for _, path := range paths {
-		request, err := http.NewRequest(http.MethodGet, "https://"+boundHost+path, nil)
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://"+boundHost+path, nil)
 		if err != nil {
 			t.Fatalf("build the request for %s: %v", path, err)
 		}

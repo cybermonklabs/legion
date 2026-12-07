@@ -10,14 +10,23 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// formsOwedRows is every row of the forms queue as "kind id", with the enqueued_at each holds.
+// formsOwedRows is every row of the forms queue as "kind id", with the enqueued_at each holds
+// (owedRowsOf).
 func formsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select kind || ' ' || id::text, enqueued_at from refs_forms_owed`)
+	return owedRowsOf(t, database, "refs_forms_owed")
+}
+
+// owedRowsOf is every row of queue, a refs_*_owed table, as "kind id", with the enqueued_at each
+// holds.
+func owedRowsOf(t *testing.T, database *store.Store, queue string) map[string]time.Time {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select kind || ' ' || id::text, enqueued_at from `+queue)
 	if err != nil {
-		t.Fatalf("read refs_forms_owed: %v", err)
+		t.Fatalf("read %s: %v", queue, err)
 	}
 	defer rows.Close()
 	owed := map[string]time.Time{}
@@ -25,12 +34,12 @@ func formsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 		var row string
 		var at time.Time
 		if err := rows.Scan(&row, &at); err != nil {
-			t.Fatalf("scan refs_forms_owed: %v", err)
+			t.Fatalf("scan %s: %v", queue, err)
 		}
 		owed[row] = at
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs_forms_owed: %v", err)
+		t.Fatalf("iterate %s: %v", queue, err)
 	}
 	return owed
 }
@@ -39,7 +48,7 @@ func formsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 // has found no document live ahead before runs its first.
 func reconcileRefsForms(t *testing.T, service *Service) RefsFormsTick {
 	t.Helper()
-	tick, err := service.ReconcileRefsForms(context.Background(), refs.Owed{}, newFormsLiveAhead())
+	tick, err := service.ReconcileRefsForms(context.Background(), refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
 	if err != nil {
 		t.Fatalf("forms drain pass: %v", err)
 	}
@@ -237,35 +246,30 @@ func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service
 	if err := other.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
 		t.Fatalf("read the other index's backend: %v", err)
 	}
-	passed := make(chan RefsFormsTick, 1)
-	failed := make(chan error, 1)
+	type passResult struct {
+		tick RefsFormsTick
+		err  error
+	}
+	passed := make(chan passResult, 1)
 	go func() {
-		tick, err := service.ReconcileRefsForms(ctx, refs.Owed{}, newFormsLiveAhead())
-		if err != nil {
-			failed <- err
-			return
-		}
-		passed <- tick
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
+		passed <- passResult{tick: tick, err: err}
 	}()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var owedIndex bool
-		var waiting int
+	type progress struct {
+		owedIndex bool
+		waiting   int
+	}
+	testwait.Until(t, "the drain to owe the document a block index and wait on its owner row", func() (progress, bool) {
+		var read progress
 		if err := database.Pool.QueryRow(ctx, `
 			select (select version is null from document_block_versions where artifact_id = $1),
 			       (select count(*) from pg_stat_activity where datname = current_database()
 			          and $2 = any(pg_blocking_pids(pid)))
-		`, document, blocker).Scan(&owedIndex, &waiting); err != nil {
+		`, document, blocker).Scan(&read.owedIndex, &read.waiting); err != nil {
 			t.Fatalf("read the drain's progress: %v", err)
 		}
-		if owedIndex && waiting > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the drain never owed the document a block index and waited on its owner row (owed %v, waiting %d)", owedIndex, waiting)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return read, read.owedIndex && read.waiting > 0
+	})
 	written, err := other.Exec(ctx, record, arguments...)
 	if err != nil {
 		t.Fatalf("record the document indexed as the other process does: %v", err)
@@ -276,15 +280,11 @@ func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service
 	if err := other.Commit(ctx); err != nil {
 		t.Fatalf("commit the other process's index: %v", err)
 	}
-	select {
-	case tick := <-passed:
-		return tick
-	case err := <-failed:
-		t.Fatalf("forms drain pass: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the forms drain pass did not end once the owner row was free")
+	result := testwait.Receive(t, "the forms drain pass to finish once the owner row is free", passed)
+	if result.err != nil {
+		t.Fatalf("forms drain pass: %v", result.err)
 	}
-	return RefsFormsTick{}
+	return result.tick
 }
 
 // A document whose live text is ahead of its latest version, and differs from it, is not indexed
@@ -387,17 +387,24 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	stuck := make([]string, blockIndexDocumentBatch+1)
-	for index := range stuck {
-		stuck[index] = createIndexedDocument(t, database, service, fmt.Sprintf("stuck-%d", index), "The plan: dispatch://CORE-2/plan.\n")
-		if err := service.InjectUnknownElementForTest(ctx, stuck[index]); err != nil {
-			t.Fatalf("write an element this build does not know into %s: %v", stuck[index], err)
+	if !t.Run("stuck documents", func(t *testing.T) {
+		for index := range stuck {
+			slug := fmt.Sprintf("stuck-%d", index)
+			t.Run(slug, func(t *testing.T) {
+				stuck[index] = createIndexedDocument(t, database, service, slug, "The plan: dispatch://CORE-2/plan.\n")
+				if err := service.InjectUnknownElementForTest(ctx, stuck[index]); err != nil {
+					t.Fatalf("write an element this build does not know into %s: %v", stuck[index], err)
+				}
+				if err := service.Evict(ctx, stuck[index]); err != nil {
+					t.Fatalf("evict %s: %v", stuck[index], err)
+				}
+				if _, _, err := service.TextWithBlocks(ctx, stuck[index]); !errors.Is(err, ErrDocNewerContent) {
+					t.Fatalf("read %s: %v, want ErrDocNewerContent", stuck[index], err)
+				}
+			})
 		}
-		if err := service.Evict(ctx, stuck[index]); err != nil {
-			t.Fatalf("evict %s: %v", stuck[index], err)
-		}
-		if _, _, err := service.TextWithBlocks(ctx, stuck[index]); !errors.Is(err, ErrDocNewerContent) {
-			t.Fatalf("read %s: %v, want ErrDocNewerContent", stuck[index], err)
-		}
+	}) {
+		return
 	}
 	readable := createIndexedDocument(t, database, service, "readable", "The plan: dispatch://CORE-2/plan.\n")
 	// The stuck documents were owed first, one second apart, and the readable one after them all.
@@ -411,7 +418,7 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 	liveAhead := newFormsLiveAhead()
 	pass := func(after refs.Owed) RefsFormsTick {
 		t.Helper()
-		tick, err := service.ReconcileRefsForms(ctx, after, liveAhead)
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, after, liveAhead)
 		if err != nil {
 			t.Fatalf("forms drain pass: %v", err)
 		}
@@ -453,7 +460,7 @@ func TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) 
 	liveAhead := newFormsLiveAhead()
 	pass := func() RefsFormsTick {
 		t.Helper()
-		tick, err := service.ReconcileRefsForms(ctx, refs.Owed{}, liveAhead)
+		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, liveAhead)
 		if err != nil {
 			t.Fatalf("forms drain pass: %v", err)
 		}
@@ -542,7 +549,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil)
+		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil, nil)
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}

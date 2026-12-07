@@ -344,12 +344,12 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 		r.t.Fatalf("restore the claim of %s: %v", key, err)
 	}
 	r.conns.Register(token, fake.NewConn())
-	r.rt.ScriptPodDrift(token, podUpdateDrift)
+	r.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
 	return token
 }
 
-// machineClaim is the claim of token as its machine holds it, for a claim of an issue the rig's
-// roles do not name (driftingIssue).
+// machineClaim is the claim of token as its machine holds it: claimOf by token, which also reads a
+// claim of an issue the rig's roles do not name (driftingIssue, secondIssue).
 func (r *podUpdateRig) machineClaim(token claim.Token) supervise.Claim {
 	r.t.Helper()
 	m, ok := r.sup.Machine(token)
