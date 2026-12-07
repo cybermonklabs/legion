@@ -23,27 +23,16 @@
  *  again, so the `--ui` past that `--` is the mode and the file is left alone.
  *
  *  Every row is a command a person or CI can type, written as the whole `process.argv` the
- *  Playwright process reads: the executable, the script, the `test` command word and the rest.
+ *  Playwright process reads: the executable, the script, the `test` command word and the rest
+ *  (`playwrightArgv`, `playwright-listing.ts`).
  */
 import { describe, expect, test } from "bun:test";
 
 import { clockFileOnCommandLine, clockSpecPattern } from "../configurations";
 import { optionValueClasses } from "../playwright-argv";
+import { playwrightArgv } from "./playwright-listing";
 
 const clockFile = "e2e/heavy-bodies.e2e.ts";
-
-/** `bunx playwright test --config e2e/playwright.config.ts <rest>` as the process that evaluates
- *  the configuration reads it. */
-function playwrightArgv(...rest: readonly string[]): readonly string[] {
-  return [
-    "/usr/local/bin/bun",
-    "node_modules/.bun/playwright@1.64.1/node_modules/playwright/cli.js",
-    "test",
-    "--config",
-    "e2e/playwright.config.ts",
-    ...rest,
-  ];
-}
 
 const refused: readonly { title: string; argv: readonly string[]; answer: string }[] = [
   {
