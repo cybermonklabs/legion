@@ -45,8 +45,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
 # (`packages/daemon/**/*_test.go`, `packages/envoy/**/*_test.go`). An image target takes a
 # package's context_files only where its context drops every file CONTEXT_EXCLUDED matches in that
-# package, and .github/scripts/check-image-trigger-paths.sh holds the target's data to every file
-# the context keeps, so a package whose kept file this leaves out fails that check.
+# package, so the target's data hold every file the context keeps.
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
 def all_files():

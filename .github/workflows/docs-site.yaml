@@ -4,9 +4,9 @@ name: Docs site
 # manual dispatch. That workflow publishes what this one built to GitHub Pages.
 # upload-pages-artifact adds the two uploads of the site: the docs-site-dist artifact that
 # docs-pages.yaml's site_names job scans, and the Pages upload. The optional ci-ok-changes input
-# selects units and enables their ci-ok reports; docs-pages.yaml passes none, so it builds both
-# targets whole and reports no ci-ok. A pull request's and a merge group's run build and scan the
-# site as //docs/site:build, a target of ci.yaml's x86-64-docs-site configuration.
+# enables the job's ci-ok report; docs-pages.yaml passes none, so it reports no ci-ok. A pull
+# request's and a merge group's run build and scan the site as //docs/site:build, a target of
+# ci.yaml's x86-64-docs-site configuration.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -36,9 +36,8 @@ on:
         default: false
       ci-ok-changes:
         description: >-
-          Optional changes payload for selecting build units and reporting ci-ok
-          (.github/actions/ci-ok-report). Empty for docs-pages.yaml, which builds both targets
-          whole and reports nothing.
+          Optional changes payload for the job's ci-ok report (.github/actions/ci-ok-report).
+          Empty for docs-pages.yaml, which reports nothing.
         type: string
         default: ""
 
@@ -57,17 +56,6 @@ jobs:
       # The database the screenshots' Dispatch boots on (the postgres service below), which the
       # site's target reads through --test_env.
       DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      # The optional ci-ok-changes input selects the typecheck and skills generator's test with
-      # the step files, and the site's build and screenshots as a separate unit, so the uploads of
-      # what the build writes and the private-name check of the built site run where it ran.
-      # docs-pages.yaml passes none and builds the typecheck and site whole in the last Bazel step.
-      BAZEL_UNIT: docs/docs
-      BAZEL_TARGETS: >-
-        //docs/site:typecheck
-        //docs/site:bun_test
-        //.github/ci/jobs:docs_steps
-      BAZEL_UNIT_2: docs/site
-      BAZEL_TARGETS_2: //docs/site:build
     # The screenshots step boots Dispatch on the e2e harness, which needs a database it may
     # truncate. The service starts with crash safety off, and the step before it reads that back.
     services:
@@ -104,7 +92,6 @@ jobs:
       # waits at most 5 s for it: dispatch-browser.yaml's multiprocess job failed so, a read mark
       # holding user_document_reads while the disk was slow. This reads the settings back.
       - name: Read the service's settings back
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         timeout-minutes: 2
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
@@ -114,13 +101,6 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: docs
-      - name: Typecheck the docs site with Bazel
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
-        uses: ./.github/actions/bazel-test
-        with:
-          job: docs
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: docs
       # The pages' screenshots are made, not committed (docs/site/media/README.md): the site's
       # target builds the Dispatch dashboard the screenshots show, takes them (Dispatch on the e2e
       # harness, seeded with example data, captured in Chromium; a step of the run that hangs fails
@@ -129,17 +109,7 @@ jobs:
       # internal link and which writes dist/THIRD_PARTY_NOTICES.txt (docs/site/astro.config.mjs),
       # failing on a package whose license cannot be determined. All of it in the checkout, where
       # the uploads below read it.
-      - name: Build the docs site and its screenshots with Bazel
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null
-        uses: ./.github/actions/bazel-test
-        with:
-          job: docs
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: site
-          flags: --test_env=DATABASE_URL
-      # docs-pages.yaml passes no ci-ok-changes: it lists no unit and runs both targets whole.
       - name: Typecheck and build the docs site with Bazel for the caller's deploy
-        if: inputs.ci-ok-changes == ''
         run: bazel test --config=ci --test_env=DATABASE_URL //docs/site:typecheck //docs/site:build
       # Every shot this run took, on every run and not on a failure alone, with the time
       # elements of each beside it. The pages' images are made rather than committed, so nothing
@@ -153,8 +123,7 @@ jobs:
       # instant and its own capture instant too, which is the elapsed time every relative label
       # is a function of. Download this artifact from two runs and compare
       # (dispatch://INFRA-1443, which took Playwright's `tools` fonts off this runner).
-      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-screenshots-${{ github.run_attempt }}
           path: |
@@ -163,7 +132,7 @@ jobs:
           if-no-files-found: error
       # What each failed shot's page showed, and the harness's process logs: a hang leaves the
       # Dispatch server's goroutines at the end of dispatch.log.
-      - if: failure() && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '')
+      - if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: docs-failed-shots-${{ github.run_attempt }}
@@ -177,12 +146,9 @@ jobs:
       # merge group alike, and //docs/site:build runs this same check over the site it builds there.
       # This job runs dependency code (Bun, Astro, the Go builds), so it holds no secret and the
       # check runs public-only; docs-pages.yaml's site_names job checks the site it deploys for the
-      # deployment's own term list too, in a job of its own. The check runs where the site unit
-      # ran, or for a caller that lists no unit: a run that did not build the site changed none of
-      # the bytes it checks. It runs before both uploads below, so docs-pages.yaml's deploy
-      # publishes nothing it refused.
+      # deployment's own term list too, in a job of its own. It runs before both uploads below, so
+      # docs-pages.yaml's deploy publishes nothing it refused.
       - name: Check the built site has no private name, internal host or tailnet host
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         env:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |

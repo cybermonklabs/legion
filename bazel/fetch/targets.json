@@ -8,7 +8,6 @@
     {"label": "//.github/scripts:check_ci_images_package"},
     {"label": "//.github/scripts:check_daemon_api_contract"},
     {"label": "//.github/scripts:check_go_work_sum"},
-    {"label": "//.github/scripts:check_image_trigger_paths"},
     {"label": "//.github/scripts:check_legion_release_paths"},
     {"label": "//.github/scripts:check_private_names_port_test"},
     {"label": "//.github/scripts:ci_bazel_jobs_test"},

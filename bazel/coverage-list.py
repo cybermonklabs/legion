@@ -4,8 +4,8 @@ of the first list is in the second (the check that no test is lost when the jobs
 through Bazel).
 
     coverage-list.py --from-run <dir> [--root <checkout>]
-    coverage-list.py --from-bep <dir> [--root <checkout>] [--units <file>]
-    coverage-list.py --from-graph [--root <checkout>] [--units <file>]
+    coverage-list.py --from-bep <dir> [--root <checkout>]
+    coverage-list.py --from-graph [--root <checkout>]
     coverage-list.py --compare <run list> <head list> [--root <checkout>]
 
 Each list is one test a line, four tab-separated fields: its kind, the test, where it ran or is
@@ -21,12 +21,11 @@ held, and a detail. A test is, by kind:
 
 In a run's list the third field is the ci.yaml job id of the job that ran the test, and the fourth
 the job's name or the file that recorded the test. In the head's list the third field is the
-`<job>/<unit>` that runs the target
-(.github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan), or the job id
-of a job that runs in every merge group, and the fourth the target's label; a `job` line names
-each job of the head's ci.yaml that
-runs in a merge group, with why (its units, or the class ci-ok-classes.jq reads off its if:). A test
-target that no unit names runs in no job: --from-graph lists it on a `target` line, and each test it
+`<job>/<unit>` that the `from` of a pattern set of the head's .github/ci/configurations.json names
+for the set that holds the target, or the job id of a job that runs in every merge group, and the
+fourth the target's label; a `job` line names each job of the head's ci.yaml that runs in a merge
+group, with why (its units, or the class ci-ok-classes.jq reads off its if:). A test target that
+no pattern set holds runs in no job: --from-graph lists it on a `target` line, and each test it
 holds, with `no-unit` as the third field, which holds nothing in --compare.
 
 --from-run <dir>: the run's list, from what `gh run download` and `gh api` put in <dir> (the five
@@ -95,20 +94,23 @@ output shapes of the CI before Bazel chose the jobs' work):
   It exits 1, after the list, when a record is unreadable.
 
 --from-bep <dir>: the head's list from a run under Bazel, from what `gh run download -p
-'bazel-bep-*'` put in <dir>: each bazel-bep-<job>-<unit>-<leg>/bep.json that
-.github/actions/bazel-test wrote, its job and unit read against the units (a job id and a unit
-name both hold dashes). Its testResult events are the targets the leg ran; its canonical command
-line, which holds the build settings each --config expands to (`--@@rules_go+//go/config:race=true`),
-says the tags and race those Go targets ran under. The tests each target holds are read from the
-head's graph, as --from-graph reads them (`bazel query` of those labels).
+'bazel-bep-*'` put in <dir>: each bazel-bep-<job>-<unit>-<leg>/bep.json of a run whose jobs kept
+one such artifact for each leg of a unit, its job and unit read against the `<job>/<unit>` of the
+head's pattern sets (a job id and a unit name both hold dashes). A run of the shard plan keeps
+bazel-results-<job>-<attempt> artifacts instead, which this does not read. Its testResult events
+are the targets the leg ran; its canonical command line, which holds the build settings each
+--config expands to (`--@@rules_go+//go/config:race=true`), says the tags and race those Go
+targets ran under. The tests each target holds are read from the head's graph, as --from-graph
+reads them (`bazel query` of those labels).
 
 --from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto
-'tests("//...")'` (each test target's srcs, data and args) and `bazel/bazel-select.sh units`, the
-first job's reader of the units (the patterns of each, read as bazel test reads them, and the flags
-of each bazel-test step that runs it). A target holds, by its rule:
-  go_test              its package, under each tag set and race flag a step of its unit gives it
-                       (the configurations of .bazelrc its --config flags name, --config=ci among
-                       them);
+'tests("//...")'` (each test target's srcs, data and args) and each pattern set of the head's
+.github/ci/configurations.json (bazel_patterns.pattern_sets: its patterns, read as bazel test
+reads them, under the `<job>/<unit>` its `from` names, and the flags of the configuration that
+holds it). A target holds, by its rule:
+  go_test              its package, under the tag set and race flag the flags of each
+                       configuration whose pattern set holds it give it (the configurations of
+                       .bazelrc its --config flags name, --config=ci among them);
   bun_test             (bazel/bun/runner.sh with --junit) the test files of its data its `bun test`
                        picks, as bun does: the words after `bun test`, through the package.json
                        script `bun run <script>` runs, are path filters from its directory;
@@ -125,7 +127,8 @@ of each bazel-test step that runs it). A target holds, by its rule:
 and any test target, each lean_exe and lean_lib of a lakefile in its data. With them, each job
 that runs in every merge group (always_run of ci-ok-classes.jq) holds each test file its steps'
 run: lines name (a word that is a file of the checkout, from the step's working-directory or the
-root). --units reads the units from a file of `bazel/bazel-select.sh units` instead.
+root). --from-bep and --from-graph exit 2 when the configurations file cannot be read, or a
+pattern set's `from` is no `<job>/<unit>` or its patterns name no target.
 
 --compare <run list> <head list>: each test of the run, one a line: `held` with the head's holders
 (`<job>/<unit> <label>`, or the job), `deleted` with the reason, where the head has no such file,
@@ -399,7 +402,7 @@ class Checkout:
 
     def expand(self, flags):
         """The options a test command with these flags reads: the lines of no config, then
-        --config=ci's (bazel-test always passes it) and each --config's in its place."""
+        --config=ci's (bazel-shards passes it to each command) and each --config's in its place."""
         out = []
         seen = set()
 
@@ -889,13 +892,19 @@ def query_rules(text):
     return rules
 
 
-def load_units(checkout, units_file):
-    if units_file:
-        return json.loads(Path(units_file).read_text())
+def load_units(checkout):
+    """{job: {unit: [(patterns, flags), ...]}}: each pattern set of the checkout's
+    .github/ci/configurations.json (bazel_patterns.pattern_sets), under the `<job>/<unit>` its
+    `from` names, with the flags of the configuration that holds it. One unit may name sets of
+    several configurations, each run under its own flags."""
     try:
-        return bazel_patterns.read_units(cwd=checkout.root)
-    except bazel_patterns.UnitsFailed as error:
-        raise Failed(f"bazel/bazel-select.sh units failed: {error.stderr.strip()[-500:]}") from error
+        found = bazel_patterns.pattern_sets(checkout.root)
+    except bazel_patterns.ConfigurationsFailed as error:
+        raise Failed(str(error)) from error
+    units = {}
+    for job, unit, patterns, configuration in found:
+        units.setdefault(job, {}).setdefault(unit, []).append((patterns, configuration.get("flags") or []))
+    return units
 
 
 def file_kind(path):
@@ -903,13 +912,10 @@ def file_kind(path):
     return "bun" if BUN_FILE.search(path) else "harness"
 
 
-def unit_modes(checkout, entry):
-    """The (tags, race) of each bazel-test step that runs the unit, read through .bazelrc."""
-    modes = set()
-    for run in entry.get("runs", []):
-        for step in run.get("steps", []):
-            modes.add(go_mode(checkout.expand(step.get("flags", []))))
-    return modes or {go_mode(checkout.expand([]))}
+def set_mode(checkout, flags):
+    """The (tags, race) a configuration with these flags runs its Go targets under, read through
+    .bazelrc."""
+    return go_mode(checkout.expand(flags))
 
 
 def holds(label, rule, modes, checkout):
@@ -1044,7 +1050,7 @@ def harness_go_packages(checkout, args):
 
 def head_jobs(checkout, units, listing):
     """The `job` lines, and the tests the steps of each job that runs in every merge group name."""
-    import yaml  # the runners' and the pod's python3 carry PyYAML, as bazel-select.sh's reader does
+    import yaml  # the runners' and the pod's python3 carry PyYAML
 
     sys.path.insert(0, str(HERE.parent / ".github" / "scripts"))
     import ci_ok_classes
@@ -1103,36 +1109,38 @@ def job_steps(checkout, document, job, source, seen):
 
 
 def held_by_units(units, rules, checkout, listing):
-    """Each unit's tests, from its patterns read against every test target (bazel_patterns.Graph,
-    as the first job reads them), or bazel query where a pattern is of a shape Graph cannot read.
-    Returns the labels some unit holds."""
+    """Each unit's tests, from the patterns of each of its sets read against every test target
+    (bazel_patterns.Graph, as bazel-shards reads them), or bazel query where a pattern is of a
+    shape Graph cannot read, under the mode its configuration's flags give. Returns the labels
+    some unit holds."""
     graph = Graph(rules)
     covered = set()
     for job, job_units in units.items():
-        for unit, entry in job_units.items():
-            tests = graph.evaluate(entry["patterns"], every_positive_names=True)
-            if tests is None:
-                try:
-                    tests = set(bazel_patterns.query(f"tests({expression(entry['patterns'])})"))
-                except bazel_patterns.QueryFailed as error:
-                    raise Failed(str(error)) from error
-            modes = unit_modes(checkout, entry)
-            for label in sorted(tests):
-                if label in rules:
-                    covered.add(label)
-                    for kind, test in holds(label, rules[label], modes, checkout):
-                        listing.add(kind, test, f"{job}/{unit}", label)
+        for unit, sets in job_units.items():
+            for patterns, flags in sets:
+                tests = graph.evaluate(patterns, every_positive_names=True)
+                if tests is None:
+                    try:
+                        tests = set(bazel_patterns.query(f"tests({expression(patterns)})"))
+                    except bazel_patterns.QueryFailed as error:
+                        raise Failed(str(error)) from error
+                modes = {set_mode(checkout, flags)}
+                for label in sorted(tests):
+                    if label in rules:
+                        covered.add(label)
+                        for kind, test in holds(label, rules[label], modes, checkout):
+                            listing.add(kind, test, f"{job}/{unit}", label)
     return covered
 
 
-def from_graph(checkout, units_file):
-    units = load_units(checkout, units_file)
+def from_graph(checkout):
+    units = load_units(checkout)
     rules = query_rules('tests("//...")')
     listing = Listing()
     covered = held_by_units(units, rules, checkout, listing)
     # A test target no unit names runs in no job: it is listed, and so is each test it holds, under
     # NO_UNIT, which --compare counts as no holder, so the gap shows in the comparison.
-    plain = unit_modes(checkout, {})
+    plain = {set_mode(checkout, [])}
     for label in sorted(set(rules) - covered):
         listing.add("target", label, NO_UNIT, "a test target in no job's unit")
         for kind, test in holds(label, rules[label], plain, checkout):
@@ -1177,8 +1185,8 @@ def read_bep(path):
     return options, labels
 
 
-def from_bep(directory, checkout, units_file):
-    units = load_units(checkout, units_file)
+def from_bep(directory, checkout):
+    units = load_units(checkout)
     legs = [(where, *read_bep(bep)) for where, bep in bep_legs(directory, units)]
     if not legs:
         raise Failed(f"{directory} holds no bazel-bep-*/bep.json")
@@ -1312,7 +1320,6 @@ def main(argv):
     mode.add_argument("--from-graph", action="store_true")
     mode.add_argument("--compare", nargs=2, metavar=("RUN_LIST", "HEAD_LIST"))
     parser.add_argument("--root", default=str(DEFAULT_ROOT), help="the checkout at the head (default: this script's)")
-    parser.add_argument("--units", help="the units, as `bazel/bazel-select.sh units` prints them (default: run it)")
     args = parser.parse_args(argv)
     checkout = Checkout(args.root)
     try:
@@ -1321,9 +1328,9 @@ def main(argv):
         if args.from_run:
             listing = from_run(args.from_run, checkout)
         elif args.from_bep:
-            listing = from_bep(args.from_bep, checkout, args.units)
+            listing = from_bep(args.from_bep, checkout)
         else:
-            listing = from_graph(checkout, args.units)
+            listing = from_graph(checkout)
     except Failed as error:
         print(f"coverage-list: {error}", file=sys.stderr)
         return 2

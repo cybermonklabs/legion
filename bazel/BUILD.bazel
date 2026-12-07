@@ -1,31 +1,14 @@
 load("//bazel/sh:defs.bzl", "NESTED_BAZEL_ENV", "NESTED_BAZEL_ENV_INHERIT", "harness_test")
 
-# The shared target-pattern / `bazel query` module and the scripts beside it: affected.sh asks
-# bazel-diff which test targets a change reaches (no job runs it any more), bazel-select.sh reads
-# the units the workflows write and each leg's targets for .github/actions/bazel-test, and
-# bazel_patterns.py is imported by bazel-select.sh and the CI checks.
+# The shared target-pattern / `bazel query` module and the script beside it: affected.sh asks
+# bazel-diff which test targets a change reaches (no job runs it any more), and bazel_patterns.py
+# is imported by bazel/coverage-list.py and the CI checks.
 exports_files(
     [
         "affected.sh",
-        "bazel-select.sh",
         "bazel_patterns.py",
     ],
     visibility = ["//visibility:public"],
-)
-
-# Job test: bazel-select.sh's units and leg verbs, with a stand-in Bazel that answers bazel query
-# over the test targets testdata/select/tests.txt lists, and .github/actions/bazel-test's run step
-# over a leg file and with none.
-harness_test(
-    name = "bazel_select_test",
-    src = "bazel-select.test.sh",
-    data = [
-        "bazel-select.sh",
-        "bazel_patterns.py",
-        "testdata/select/tests.txt",
-        "//.github/actions/bazel-test:all_files",
-        "//.github/scripts:test-lib.sh",
-    ],
 )
 
 # Job test: coverage-list.py, which compares the tests a run ran with the tests the head's targets
@@ -33,8 +16,9 @@ harness_test(
 # shape of a run's record, the lines of the first daily run's logs and records that only a log
 # shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
 # Lake library, a Bun file with no test case, a shell harness a step runs by its path), a run's BEP
-# files with a stand-in Bazel that answers its one query from
-# testdata/coverage-list/bep/query.jsonl, and --compare over lists and checkouts the harness writes.
+# files and the head's graph over a .github/ci/configurations.json the harness writes, with a
+# stand-in Bazel that answers their queries from testdata/coverage-list/bep/query.jsonl, and
+# --compare over lists and checkouts the harness writes.
 harness_test(
     name = "coverage_list_test",
     src = "coverage-list.test.sh",

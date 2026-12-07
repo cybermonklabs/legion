@@ -4,8 +4,11 @@
 # artifact holds (a go test without -json, a Bun file with no test case, a Lake library, a harness
 # a step runs by its path), a Go run keeps every tag it ran under, a record it cannot read fails the
 # list and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran
-# under the race flag and tags they ran with, and --compare passes when every test is held, fails
-# naming a test no target of a unit holds, and lists a test the head deleted with its reason.
+# under the race flag and tags they ran with, the head's graph lists the tests of each target of a
+# pattern set of .github/ci/configurations.json under the race flag its configuration's flags give,
+# a configurations file a list cannot read is refused, and --compare passes when every test is
+# held, fails naming a test no target of a unit holds, and lists a test the head deleted with its
+# reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
@@ -41,13 +44,12 @@
 #   bep/  a pull-request run (`gh run download 47158748266 -p 'bazel-bep-text-checks-*'`): the
 #         two legs of text-checks, each bep.json cut to its started event, its
 #         canonical command line and its testResult events (the text-checks leg's for six of its
-#         targets); units.json, text-checks' units as `bazel/bazel-select.sh units` printed them;
-#         query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
-#         rule cut to its name, rule class, srcs, data and args.
-# The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml) are
-# written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. A stand-in Bazel
-# answers the one query --from-bep asks from query.jsonl, so nothing here reaches Bazel or the
-# network.
+#         targets); query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the
+#         head, each rule cut to its name, rule class, srcs, data and args.
+# The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml,
+# .github/ci/configurations.json) are written here by hand, under $TMPDIR (mktemp -d honours it),
+# never /tmp by name. A stand-in Bazel answers the queries --from-bep and --from-graph ask from
+# query.jsonl, so nothing here reaches Bazel or the network.
 #
 # Run from anywhere: bazel/coverage-list.test.sh
 set -euo pipefail
@@ -308,10 +310,51 @@ check "names the log, the job and the reports" \
 # --------------------------------------------------------------------------------- --from-bep
 
 # The checkout the head's jobs are read from: lint and changes run on every change, ci-ok is
-# exempt, text-checks is selected by its output; lint runs a test file in a step of its own.
+# exempt, text-checks is selected by its output; lint runs a test file in a step of its own. Its
+# configurations file holds text-checks' two units as two configurations, one under --config=race,
+# each unit's patterns cut to the targets query.jsonl holds, so the graph names each of them.
 root="$work/root-bep"
-mkdir -p "$root/.github/workflows" "$root/scripts"
+mkdir -p "$root/.github/workflows" "$root/.github/ci" "$root/scripts"
 echo 'test("own", () => {});' > "$root/scripts/own.test.ts"
+printf 'build:race --@rules_go//go/config:race\n' > "$root/.bazelrc"
+cat > "$root/.github/ci/configurations.json" <<'JSON'
+{
+  "configurations": [
+    {
+      "name": "arm64-race-900",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--config=race", "--test_timeout=900"],
+      "pattern_sets": [
+        {
+          "from": "text-checks/repository-walks",
+          "patterns": ["//packages/envoy/internal/dispatch/api:api_repository_walk_test"]
+        }
+      ]
+    },
+    {
+      "name": "arm64-timeout-900",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=900"],
+      "pattern_sets": [
+        {
+          "from": "text-checks/text-checks",
+          "patterns": [
+            "//packages/daemon/internal/textcheck:textcheck_test",
+            "//packages/daemon/internal/textcheck:textcheck_go_list_test",
+            "//tools/...",
+            "//packages/daemon/internal/supervise:supervise_table_pins_test",
+            "//.github/ci/jobs:text-checks_steps"
+          ]
+        }
+      ]
+    }
+  ]
+}
+JSON
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: [merge_group]
@@ -362,7 +405,7 @@ chmod +x "$work/bazel"
 echo "case: a run's BEP files list the tests of the targets its legs ran"
 status=0
 list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$data/bep" --root "$root" --units "$data/bep/units.json" 2> "$work/err") || status=$?
+  python3 "$tool" --from-bep "$data/bep" --root "$root" 2> "$work/err") || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "a leg run under --config=race lists its package with race on (the canonical command line)" \
@@ -386,10 +429,66 @@ mkdir -p "$work/bep-odd"
 cp -r "$data/bep/bazel-bep-text-checks-text-checks-1" "$work/bep-odd/bazel-bep-text-checks-gone-1"
 status=0
 BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-odd" --root "$root" --units "$data/bep/units.json" > /dev/null 2> "$work/err" || status=$?
+  python3 "$tool" --from-bep "$work/bep-odd" --root "$root" > /dev/null 2> "$work/err" || status=$?
 check "exits 2" "$(is "$status" 2)"
 check "names the directory" \
   "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
+
+echo "case: the head's graph lists each test under its pattern set's unit and its configuration's race flag"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "a set whose configuration passes --config=race lists its package with race on" \
+  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}text-checks/repository-walks${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test")"
+check "a set whose configuration passes no race config lists its packages with race off" \
+  "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test")"
+check "a wildcard of a set holds the targets under it" \
+  "$(has "$list" "go${tab}tools/moves/registry tags=- race=off${tab}text-checks/text-checks${tab}//tools/moves/registry:registry_test")"
+check "every test target is in a set, so none is listed under no unit" "$(lacks "$list" "${tab}no-unit${tab}")"
+check "the selected job has a job line with its units" \
+  "$(has "$list" "job${tab}text-checks${tab}text-checks${tab}units repository-walks, text-checks")"
+
+# odd_configurations <name> <from> <patterns JSON>: a copy of the checkout above whose
+# configurations file holds one configuration with one pattern set.
+odd_configurations() {
+  cp -r "$root" "$work/$1"
+  printf '{"configurations": [{"name": "odd", "architecture": "arm64", "job": "shard", "command": "test", "flags": [], "pattern_sets": [{"from": "%s", "patterns": %s}]}]}\n' \
+    "$2" "$3" > "$work/$1/.github/ci/configurations.json"
+  echo "$work/$1"
+}
+
+echo "case: a pattern set whose from is no <job>/<unit> is refused"
+odd=$(odd_configurations root-odd-from text-checks '["//tools/..."]')
+status=0
+BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-graph --root "$odd" > /dev/null 2> "$work/err" || status=$?
+check "--from-graph exits 2" "$(is "$status" 2)"
+check "  naming the configuration and the set" \
+  "$(contains "$(cat "$work/err")" "coverage-list: .github/ci/configurations.json: configuration 'odd' pattern set from 'text-checks': its from is no <job>/<unit>")"
+status=0
+BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-bep "$data/bep" --root "$odd" > /dev/null 2> "$work/err" || status=$?
+check "--from-bep exits 2 too" "$(is "$status" 2)"
+
+echo "case: a pattern set that names no target is refused"
+odd=$(odd_configurations root-odd-patterns text-checks/text-checks '["-//tools/..."]')
+status=0
+BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-graph --root "$odd" > /dev/null 2> "$work/err" || status=$?
+check "exits 2" "$(is "$status" 2)"
+check "  naming the set" \
+  "$(contains "$(cat "$work/err")" "configuration 'odd' pattern set from 'text-checks/text-checks': its patterns name no target")"
+
+echo "case: a checkout with no configurations file is refused"
+cp -r "$root" "$work/root-no-configurations"
+rm "$work/root-no-configurations/.github/ci/configurations.json"
+status=0
+BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$tool" --from-graph --root "$work/root-no-configurations" > /dev/null 2> "$work/err" || status=$?
+check "exits 2" "$(is "$status" 2)"
+check "  naming the file" "$(contains "$(cat "$work/err")" "coverage-list: .github/ci/configurations.json cannot be read")"
 
 # --------------------------------------------------------------------------------- --compare
 
@@ -492,4 +591,4 @@ python3 "$tool" --compare "$work/bad.list" "$work/head.list" --root "$root" > /d
 check "exits 2" "$(is "$status" 2)"
 check "names the line" "$(contains "$(cat "$work/err")" "bad.list:1: a list line is four tab-separated fields, this one has 2")"
 
-summary "coverage-list.py reads each shape of a run's record, a run's BEP files, and compares the two lists"
+summary "coverage-list.py reads each shape of a run's record, a run's BEP files and the head's graph, and compares the two lists"

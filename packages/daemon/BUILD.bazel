@@ -25,17 +25,17 @@ filegroup(
 # directory by its tree, so a change to any of them reaches this target. A directory whose Go test
 # files or testdata the .dockerignore drops is held by its context_tree (bazel/go/defs.bzl,
 # context_files), so a change to those alone reaches no image target, as it reaches no build's
-# context. .github/scripts/check-image-trigger-paths.sh holds an image target's data to the build's
-# inputs only for a build that ci.yaml's changes job's Bazel answer gates, and no job of ci.yaml
-# runs worker-image.yaml: release.yaml's push to main calls it, so that check holds release.yaml's
-# paths, not this list, to every file the build reads. The job keeps its step for the push: the
+# context. No job of ci.yaml runs worker-image.yaml: release.yaml's push to main calls it, so
+# .github/scripts/check-image-trigger-paths.sh holds release.yaml's paths, not this list, to every
+# file the build reads. The job keeps its step for the push: the
 # same workflow pushes release.yaml's images, and that step's provenance, metadata and cache
 # settings guard what a release pins. This target runs the same build (the context, the
-# Dockerfile, the platform, the build arguments) with no output, so it proves the build; after the
-# push, on the job's builder (--test_env=HOME), it reads that build's cache.
-# The unit passes four build arguments with --test_env, as the step computes them: the built
-# commit, the contract entries' merge order (scripts/daemon-contract-order.sh over git history,
-# an input no file holds) and the two plugin versions. The rest are the pins the image shares with
+# Dockerfile, the platform, the build arguments) with no output, so it proves the build; a shard
+# job of ci.yaml runs it under .github/ci/configurations.json's x86-64-worker-image.
+# That configuration passes four build arguments with --test_env: LEGION_REVISION as forty zeroes
+# and the two plugin versions empty, each a fixed value, and the contract entries'
+# merge order (scripts/daemon-contract-order.sh over git history, an input no file holds) bare,
+# from the environment of the job that runs it. The rest are the pins the image shares with
 # CI, which the Dockerfile declares with no default: bazel-pins
 # prints them all from the checkout's
 # .github/ci-tools.yaml, go.work, MODULE.bazel.lock and .bun-version, as the push step's pins

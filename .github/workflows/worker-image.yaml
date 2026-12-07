@@ -137,12 +137,6 @@ jobs:
       # head term serves a pull-request call, which no caller makes (github.sha would be the
       # ephemeral merge commit there).
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      # A ci-ok-changes payload that lists this unit runs the image target's steps below. No caller
-      # passes one: release.yaml's calls pass none, and a dispatch has no such input.
-      BAZEL_UNIT: worker-image/worker-image
-      BAZEL_TARGETS: >-
-        //packages/daemon:worker_image
-        //.github/ci/jobs:worker-image_steps
     outputs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
@@ -353,37 +347,6 @@ jobs:
             echo
             echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
           } >> "$GITHUB_STEP_SUMMARY"
-
-      # The image target: the same build as the push above (the context, the Dockerfile, the
-      # platform, the four build arguments and the pins, which the target reads with the same
-      # bazel-pins) with no output, whose data hold every file the build copies and every file
-      # bazel-pins reads, so the change that reached it is the one the push built. It runs after
-      # the push, on the job's builder (--test_env=HOME, where setup-buildx-action left it), so it
-      # reads that build's cache. The push step stays the image's build: release.yaml's calls run
-      # no Bazel, and its provenance, metadata and cache settings guard what a release pins. These
-      # two steps run only where a ci-ok-changes payload lists the unit, and no caller passes one:
-      # CI runs the image target in a shard job instead, on a merge group's plan and no pull
-      # request's.
-      - name: Set up Bazel
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: worker-image
-      - name: Build the image target with Bazel
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
-        uses: ./.github/actions/bazel-test
-        env:
-          LEGION_REVISION: ${{ steps.meta.outputs.built_sha }}
-          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
-          PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
-          PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
-        with:
-          job: worker-image
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: worker-image
-          flags: >-
-            --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER
-            --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
 
       # An optional ci-ok-changes payload whose pull_request output is true enables the report
       # steps below. release.yaml's calls pass none and a dispatch has no such input, so every run

@@ -92,8 +92,8 @@ harness_test(
 
 # Job test: the Go CPU record's reader. It reads fixtures captured from real runs, served by a
 # stand-in gh, with bash, Python, jq and yq, and reads no network. Its cases run the reader on
-# fixture Go modules it writes, and its R0 cases hold the targets and the line the reader reads a
-# Bazel run's verdicts by to the BUILD files and .github/actions/bazel-test.
+# fixture Go modules it writes, and its R0 cases hold the targets the reader reads a Bazel run's
+# verdicts by to the BUILD files.
 harness_test(
     name = "go_cpu_record_test",
     src = "go_cpu_record.test.sh",
@@ -102,7 +102,6 @@ harness_test(
         "go_build_tags.py",
         "go_cpu_record.py",
         "test-lib.sh",
-        "//.github/actions/bazel-test:action.yml",
         "//packages/envoy/cmd/cipher:BUILD.bazel",
         "//packages/envoy/internal/cipher/api:BUILD.bazel",
         "//packages/envoy/scripts:BUILD.bazel",
@@ -193,7 +192,6 @@ harness_test(
         "check-image-trigger-paths.sh",
         "test-lib.sh",
         "workflow_paths.py",
-        "//bazel:bazel_patterns.py",
     ],
 )
 
@@ -1144,20 +1142,17 @@ harness_test(
     tags = ["manual"],
 )
 
-# "Check image triggers cover every image input": it walks the tree, and asks Bazel for the image
-# target of a build a Bazel answer gates, through a server of its own (bazel/sh/nested-bazel.sh).
+# "Check image triggers cover every image input": it walks the tree and reads the workflows and
+# Dockerfiles in it, and asks Bazel nothing.
 harness_test(
     name = "check_image_trigger_paths",
     timeout = "long",
     src = "check-image-trigger-paths.sh",
     checkout = True,
     data = ["//:tree"],
-    env = NESTED_BAZEL_ENV,
-    env_inherit = NESTED_BAZEL_ENV_INHERIT,
     tags = [
         "manual",
         "no-sandbox",
-        "requires-network",
     ],
 )
 

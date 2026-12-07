@@ -112,7 +112,6 @@ arm64	//.github/scripts:select_e2e_proofs_test	8.6	#6877 run 47738906071, job 14
 arm64	//.github/scripts:testcontainers_links_test	1.4	#6877 run 47738906071, job 146369378585: its row (line 1424) PASSED in 1.9 s, times arm64's ratio 0.720
 arm64	//.github/scripts:worker_image_contract_order_test	0.2	#6877 run 47738906071, job 146369378585: its row (line 1425) PASSED in 0.3 s, times arm64's ratio 0.720
 arm64	//.github/scripts:workflow_paths_test	1.4	#6877 run 47738906071, job 146369378585: its row (line 1426) PASSED in 2 s, times arm64's ratio 0.720
-arm64	//bazel:bazel_select_test	11.7	#6877 run 47738906071, job 146369378585: its row (line 1427) PASSED in 16.2 s, times arm64's ratio 0.720
 arm64	//bazel:cache_fill_test	0.5	#6877 run 47738906071, job 146369378585: its row (line 1428) PASSED in 0.7 s, times arm64's ratio 0.720
 arm64	//bazel:coverage_list_test	1.0	#6877 run 47738906071, job 146369378585: its row (line 1429) PASSED in 1.4 s, times arm64's ratio 0.720
 arm64	//packages/cipher-client:bun_test	18.7	#6877 run 47738906071, job 146369379538: its row (line 728) PASSED in 25.9 s, times arm64's ratio 0.720
