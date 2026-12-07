@@ -158,7 +158,7 @@ type roleScratch struct {
 	mutated    []string
 	reader     roleReader
 	// subagent is the line of the system prompt of a deep-worker subagent of the world's panes,
-	// which no other request holds (deepWorkerMark).
+	// which no other request holds (agentMark).
 	subagent string
 	results  map[string]any
 	// profileWord is the project's role profile: rebuilt, or legacy, no role_profile setting.
@@ -322,7 +322,7 @@ func (w *roleScratch) setup() {
 	default:
 		t.Fatalf("%s is %q: it takes rebuilt or legacy", roleScratchProfileEnv, w.profileWord)
 	}
-	w.subagent = deepWorkerMark(t, proofCheckoutRoot(t), w.profileWord)
+	w.subagent = agentMark(t, proofCheckoutRoot(t), w.profileWord, "deep-worker")
 	w.models(work)
 	w.reader = newRoleReader(t, w.omp, filepath.Join(w.evidence, "readings"), w.choice == rigModelGateway)
 	w.note("arm %s; project %s (role profile %s, design gate off); the repository %s at %s, its gh stand-in %s; each role's bound %s",
@@ -1032,7 +1032,8 @@ type roleCall struct {
 }
 
 // roleTranscript is one session file as the checks read it: every user message, every tool call
-// paired with its result, every reply, and the model each answer named.
+// paired with its result, every reply, the model each answer named, and the agent a subagent's
+// session ran as.
 type roleTranscript struct {
 	file    string
 	user    []string
@@ -1041,6 +1042,9 @@ type roleTranscript struct {
 	replies []string
 	replyAt []time.Time
 	models  []string
+	// agent is the agent definition the session's start (its session_init entry) names, such as
+	// deep-worker for a subagent of that agent.
+	agent string
 }
 
 // roleSession is a role's session: its own transcript and each of its subagents', which Oh My
@@ -1062,6 +1066,7 @@ func readRoleTranscript(file string) roleTranscript {
 		var entry struct {
 			Type      string `json:"type"`
 			Timestamp string `json:"timestamp"`
+			Agent     string `json:"agent"`
 			Message   *struct {
 				Role       string          `json:"role"`
 				Content    json.RawMessage `json:"content"`
@@ -1070,7 +1075,13 @@ func readRoleTranscript(file string) roleTranscript {
 				IsError    bool            `json:"isError"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(line, &entry) != nil || entry.Type != "message" || entry.Message == nil {
+		if json.Unmarshal(line, &entry) != nil {
+			continue
+		}
+		if entry.Type == "session_init" {
+			read.agent = entry.Agent
+		}
+		if entry.Type != "message" || entry.Message == nil {
 			continue
 		}
 		at, _ := time.Parse(time.RFC3339Nano, entry.Timestamp)
@@ -1406,20 +1417,21 @@ func (w *roleScratch) woken(marker string) func(*csRequest) bool {
 	}
 }
 
-// deepWorkerMark is the line of the deep-worker definition a pane of profile runs that Oh My Pi
-// puts in the system prompt of that agent's subagent and of no other request: the first line of
-// its body, below its frontmatter, that is no heading, since a heading such as "## Principles"
-// opens the rebuilt role prompts too. A rebuilt launch adds the rebuilt agent catalog first, whose
+// agentMark is the line of the definition of agent a pane of profile runs that Oh My Pi puts in
+// the system prompt of that agent's subagent and of no other request: the first line of its body,
+// below its frontmatter, that is no heading, since a heading such as "## Principles" opens the
+// rebuilt role prompts too. A rebuilt launch adds the rebuilt agent catalog first, whose
 // definition of a name wins over the plugin's own (omplaunch.AgentCatalogRoot,
 // packages/pi-legion/README.md); a legacy launch runs the plugin's own. It is read from the
-// checkout, as deepWorkerSystemLine reads the plugin's own, so the world holds no word of it.
-func deepWorkerMark(t *testing.T, root, profile string) string {
+// checkout, as deepWorkerSystemLine reads the plugin's own deep-worker, so the world holds no word
+// of it.
+func agentMark(t *testing.T, root, profile, agent string) string {
 	t.Helper()
 	dir := filepath.Join(root, "packages", "pi-legion")
 	if catalog := omplaunch.AgentCatalogRoot(dir, profile); catalog != "" {
 		dir = catalog
 	}
-	file := filepath.Join(dir, "agents", "deep-worker.md")
+	file := filepath.Join(dir, "agents", agent+".md")
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatalf("read %s: %v", file, err)

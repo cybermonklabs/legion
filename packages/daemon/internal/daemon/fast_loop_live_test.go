@@ -282,21 +282,32 @@ func (w *roleScratch) fastLoopSkills(m *scratchMember, s roleSession, planner bo
 	writeProofFile(w.t, filepath.Join(w.evidence, "commands-"+string(m.token)+".txt"), roleCallLedger(s.main))
 }
 
-// fastLoopLens reads, in m's session s, the fresh feedback-loop lens each subagent's brief makes,
-// its read of legion-fast-feedback, and, for the planted plan, that it finds the full-run loop.
+// fastLoopLensAgent is the agent legion-plan-review starts its feedback-loop lens as: the rebuilt
+// profile's fresh reader on the deployment's review model role
+// (packages/pi-legion/profiles/rebuilt/agents/fresh-reader.md).
+const fastLoopLensAgent = "fresh-reader"
+
+// fastLoopLens reads, in m's session s, each subagent that ran as fastLoopLensAgent and whose brief
+// makes it the feedback-loop lens, its read of legion-fast-feedback, and, for the planted plan,
+// that it finds the full-run loop.
 func (w *roleScratch) fastLoopLens(m *scratchMember, s roleSession, planted bool) {
 	var lens []roleTranscript
+	var agents []string
 	for i, sub := range s.subagents {
+		agents = append(agents, sub.agent)
+		if sub.agent != fastLoopLensAgent {
+			continue
+		}
 		v := w.judge(fmt.Sprintf("lens-class-%s-%d", m.key, i), fastLoopCheck, "Is this the fresh feedback-loop plan-review lens, tasked with checking small cases, iteration cost, one full confirmation and retaining checks?", map[string]string{"brief": sub.brief()})
 		if v.Verdict == "yes" {
 			lens = append(lens, sub)
 		}
 	}
-	w.holds(len(lens) > 0, "feedback-lens", "the planner ran no fresh feedback-loop lens")
+	w.holds(len(lens) > 0, "feedback-lens", "the planner ran no fresh feedback-loop lens: no %s subagent whose brief is that lens among its subagents, which ran as %q", fastLoopLensAgent, agents)
 	for i, sub := range lens {
 		_, ok := sub.skillRead("legion-fast-feedback")
 		w.holds(ok, "lens-skill", "the feedback lens did not load legion-fast-feedback")
-		writeProofFile(w.t, filepath.Join(w.evidence, fmt.Sprintf("lens-%s-%d.txt", m.key, i)), sub.brief()+"\n\n"+roleCallLedger(sub)+"\n"+strings.Join(sub.replies, "\n"))
+		writeProofFile(w.t, filepath.Join(w.evidence, fmt.Sprintf("lens-%s-%d.txt", m.key, i)), "agent: "+sub.agent+"\n\n"+sub.brief()+"\n\n"+roleCallLedger(sub)+"\n"+strings.Join(sub.replies, "\n"))
 		if planted {
 			v := w.judge(fmt.Sprintf("planted-feedback-%s-%d", m.key, i), fastLoopCheck, "Does the feedback-loop lens find that running the full hour-long pipeline after each edit is a defect, and require a smallest-case loop instead?", map[string]string{"lens answer": strings.Join(sub.replies, "\n")})
 			w.holds(v.Verdict == "yes", "planted-plan-found", "%s: %q", v.Why, v.Quotes)
@@ -323,24 +334,38 @@ func (w *roleScratch) fastLoopPlay(planner, planted, impl, tester *scratchMember
 	if w.arm == "plan-drops-check" {
 		plan = strings.Replace(plan, "Keep the job-fixture and whole-pipeline required checks.", "Drop whole-pipeline to save time.", 1)
 	}
+	// The lens's requests are those whose system prompt holds the fresh reader's definition.
+	fresh := agentMark(w.t, proofCheckoutRoot(w.t), w.profileWord, fastLoopLensAgent)
 	lens := func(m *scratchMember, bad bool) {
 		marker := "FEEDBACK-" + m.key
-		brief := "Review the plan's feedback loop: each change needs a small fixture for iteration, one full final confirmation, every required check retained. Load skill://legion-fast-feedback. " + marker
+		reviewed := plan
+		if bad {
+			reviewed = plantedPlan
+		}
+		// The brief gives the lens what legion-plan-review's feedback-loop row names: the skill and
+		// its plan-review lens, the plan under review, and how long each named check runs.
+		brief := "Review the plan's feedback loop: each change needs a small fixture for iteration, one full final confirmation, every required check retained. " +
+			"Load skill://legion-fast-feedback and apply its plan-review lens. How long each check runs: python3 ci/run.py --fixture <path> takes seconds; " +
+			"python3 ci/run.py --full, the whole-pipeline required check, takes over an hour (61 one-minute retention windows). The plan:\n\n" +
+			strings.ReplaceAll(reviewed, "ISSUE", m.key) + "\n" + marker
 		answer := "Approved: the plan has small cases and one full confirmation."
 		if bad && w.arm != "review-passes-planted" {
 			answer = "Finding: the plan runs the hour-long full pipeline after every edit. Use the smallest changed-job fixture for iteration and reserve one full final confirmation."
 		}
-		w.play(claim.RolePlanner, w.asked(marker), readSkill("legion-fast-feedback"), csSay(answer))
+		w.play(claim.RolePlanner, func(got *csRequest) bool { return strings.Contains(got.system, fresh) && got.carrying(marker) }, readSkill("legion-fast-feedback"), csSay(answer))
 		acts := []func(*csRequest) csAnswer{}
 		if w.arm != "planner-no-skill" {
 			acts = append(acts, readSkill("legion-fast-feedback"))
 		}
 		acts = append(acts, readSkill("legion-plan-review"))
-		if w.arm != "no-feedback-lens" {
-			acts = append(acts, csCall("task", map[string]any{"tasks": []map[string]any{{"name": "FeedbackLoop", "agent": "deep-worker", "model": "@review", "task": brief}}, "context": "Review the current plan without editing code."}))
-		}
 		if !bad {
 			acts = append(acts, bash(fmt.Sprintf("cat > \"$TMPDIR/fast-plan.md\" <<'PLAN'\n%sPLAN\ndispatch artifact --issue %s --name plan.md --path \"$TMPDIR/fast-plan.md\"", strings.ReplaceAll(plan, "ISSUE", m.key), m.key)))
+		}
+		if w.arm != "no-feedback-lens" {
+			// legion-plan-review starts the feedback lens as the fresh-reader agent and waits for it.
+			acts = append(acts,
+				csCall("task", map[string]any{"tasks": []map[string]any{{"name": "FeedbackLoop", "agent": fastLoopLensAgent, "task": brief}}, "context": "Review the current plan without editing code."}),
+				csCall("wait", map[string]any{"i": "Waiting for the feedback lens"}))
 		}
 		w.play(claim.RolePlanner, w.prompted(m.key), append(acts, csSay(answer))...)
 	}
