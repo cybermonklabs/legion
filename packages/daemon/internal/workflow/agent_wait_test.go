@@ -998,6 +998,74 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 	}
 }
 
+// A person's review that reaches a task's reviewer step while that step waits for its keyed agent,
+// before the step's first entry, writes its decision on a row that names the agent the plan names
+// for the step, the claim that step's entry records (reviewerRowOn, enter). Tasks a,
+// `implementer:k`, and b, `implementer reviewer:k`, run at their implementer's steps, and z, a
+// tester's, needs both, so claims go by task (record.ClaimsByTask). b's implementer passes: b's
+// reviewer's step waits for k, which does a's step, and no reviewer's row stands
+// (record.NoRowOfTheStep). A person's approval of b's pull request #44 during the wait is the
+// round's decision on the row of b's reviewer's step, and that row names k's claim, so the worker
+// of the step as reviewersClaim and tellStuckMergeState read it (scopeWorkerOf, ScopeWorker) is k.
+// Then a passes and frees k, and b's reviewer's step starts for k, raising entry 1 on that row,
+// which still names k and holds the approval.
+//
+// The fault it catches is a review that writes the row of a step not yet entered with no claim, so
+// that the step's worker reads as the reviewer's own token until its entry (its control: review
+// reading its row with e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer) in place of
+// e.reviewerRowOn(ctx, tx, s), under which b's reviewer's row names no claim during the wait and
+// the worker of b's reviewer's step is the reviewer's own token, not k).
+func TestAPersonsReviewBeforeAKeyedReviewersEntryLeavesItsStepToThatAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := waitEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"implementer", "reviewer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "b")
+	k := agentClaim(t, root.Key, "k")
+	assertRow := func(when string, entry int64) {
+		t.Helper()
+		row, found := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "b", 2)
+		switch {
+		case found != record.RowOfTheStep || row.Entry != entry:
+			t.Fatalf("b's reviewer's row %s is %+v (found %d), want the row of its step at entry %d", when, row, found, entry)
+		case row.Claim != k:
+			t.Fatalf("b's reviewer's row %s names the claim %q, want k's %s, the claim the step's entry records", when, row.Claim, k)
+		case row.Decision == nil || row.Decision.State != "approved" || !row.Decision.Person:
+			t.Fatalf("b's reviewer's row %s holds %+v, want the person's approval", when, row.Decision)
+		}
+		var worker claim.Token
+		onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) (err error) {
+			worker, err = engine.scopeWorkerOf(ctx, tx, s, claim.RoleReviewer, nil)
+			return err
+		})
+		if worker != k {
+			t.Fatalf("the worker of b's reviewer's step %s is %s, want k's claim %s", when, worker, k)
+		}
+	}
+
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitAgent)
+	if _, found := record.StepRowOf(issuePhases(t, pool, root.Key), claim.RoleReviewer, "b", 2); found != record.NoRowOfTheStep {
+		t.Fatalf("b's reviewer's step waits for k with its row found %d, want none: the step has not been entered", found)
+	}
+
+	mustTake(t, "a person's approval", applyFacts(t, pool, engine)("review-in-the-wait", intake.PullRequestReview{Repo: "sjawhar/legion",
+		Number: 44, ID: 1, State: "approved", CommitID: "head-b", Author: "a-writer", AuthorCanWrite: true,
+		Body: "Approved on the owner's account.", SubmittedAt: stepClock.Add(time.Hour)}))
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitAgent)
+	assertRow("during the wait", 0)
+
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
+	assertWaits(t, tasks, "b", stepPlace(2), record.StepWaitNone)
+	assertRow("in the round the hand-on started", 1)
+}
+
 // A review-App review that reaches a task while a step of it that is not the reviewer's waits for
 // its agent decides nothing, in the wait and in the reviewer's next round after it, and the pull
 // request records it as the newest deciding review it has had (record.PullRequest.ReviewSeen), as

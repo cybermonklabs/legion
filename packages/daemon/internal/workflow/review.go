@@ -1050,8 +1050,10 @@ func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, pr record.PullR
 // session the claims record holds for it (record.Store.ClaimSession). A copy read for a task
 // (Issue.ViewTask) reads that task's own scope and row; a copy with no task reads the role's row
 // now. ScopeWorker applies record.StepWorkerAt, so a missing step row uses the claim its entry
-// will record. enter records that claim before the first review. The session is empty when the
-// claim has no row or records none: only registration of the reviewer's agent writes one.
+// will record. enter records that claim, and so does a review that writes the step's row before
+// its entry (reviewerRowOn), as a person's review can while the step waits for its agent. The
+// session is empty when the claim has no row or records none: only registration of the reviewer's
+// agent writes one.
 // An issue whose key names no claim has no reviewer claim and no session to read.
 func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {
 	if !recordsSteps(issue) {
@@ -1091,7 +1093,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		return intake.Result{}, err
 	}
 	issue := &s.issue
-	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
+	reviewer, err := e.reviewerRowOn(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1239,6 +1241,30 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	_, err = e.settleReview(ctx, tx, s, reviewer, pr, before, by, reviewerAnswered)
 	return intake.Result{}, err
+}
+
+// reviewerRowOn is the reviewer's row where s's task stands (stepRowOn), the row review writes a
+// refusal or a decision on. Where the reviewer's step there has no row yet (record.NoRowOfTheStep),
+// as while that step waits for its agent before its first entry, the row names the claim the step's
+// entry will record (enter): the step's worker (stepWorkerOf, record.StepWorkerAt over
+// record.PlaceClaim), named as a row names it (claimNamed), none for the reviewer's own token. Once
+// written, the row is the step's own (record.RowOfTheStep), whose worker is the claim it names
+// (record.WorkerClaimOfRow), so a row written with no claim would read as the reviewer's own token
+// until the entry, not the keyed or numbered agent a plan of several tasks names for the step, and
+// reviewersClaim and tellStuckMergeState would reach that token.
+func (e *Engine) reviewerRowOn(ctx context.Context, tx pgx.Tx, s TaskScope) (record.PhaseRow, error) {
+	row, place, found, err := e.stepRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil || found != record.NoRowOfTheStep || !recordsSteps(s.issue) {
+		return row, err
+	}
+	worker, err := stepWorkerOf(s.issue, s.walk, claim.RoleReviewer, row, place, found)
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	if row.Claim, err = claimNamed(s.issue, claim.RoleReviewer, worker); err != nil {
+		return record.PhaseRow{}, err
+	}
+	return row, nil
 }
 
 // reviewedCommitStays is why review, a deciding review of the reviewer's own session (byReviewer)
