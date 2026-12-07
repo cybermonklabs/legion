@@ -1691,6 +1691,9 @@ go_test(
         "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
         "//packages/envoy-client:srcs",  # keep
+        # readBrokerReference runs cipher-refgen, whose parseDir follows imports and reads every
+        # non-test Go file. Hold the module's go_tree so its read directories need no hand-kept list.
+        "//packages/envoy:go_tree",  # keep
         "//packages/envoy/cmd/cipher:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/cipherd:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
