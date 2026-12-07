@@ -6,16 +6,20 @@ import (
 	"time"
 )
 
+// sharedNode has two fields that point at the same next node. A reading that followed both would
+// double at every level; 30 levels are not a useful failure message.
 type sharedNode struct {
 	left, right *sharedNode
 }
 
+// firstPointer holds an interface as its first field. A pointer to this struct and a pointer to
+// the field have the same address but different types, so neither is a cycle of the other.
 type firstPointer struct {
 	first any
 }
 
 // A 30-level graph whose two pointers share every next node stays under the cap, and a pointer to
-// a struct and a pointer to its first field do not become a false cycle because place carries type.
+// a struct and a pointer to its first field do not become a false cycle.
 func TestDescribeBoundsSharedPointersAndKeysCyclesByType(t *testing.T) {
 	leaf := &sharedNode{}
 	for range 30 {

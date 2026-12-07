@@ -157,3 +157,33 @@ func TestSpentBoundChild(t *testing.T) {
 		})
 	}
 }
+
+// A test that passes reads no stacks for its spans, however its waits end: here ten spans of 5 ms
+// each end while the test still runs. The row runs that test as a subtest, so its watch's cleanup
+// has run once t.Run returns, and reads the binary's state then: every reading of the stacks marks
+// it (diagnostics), and a passing test's spans record no wait either.
+func TestAPassingTestReadsNoSpan(t *testing.T) {
+	ResetForTest()
+	t.Cleanup(ResetForTest)
+	var passing testing.TB
+	if !t.Run("passing", func(t *testing.T) {
+		passing = t
+		for range 10 {
+			end := time.Now().Add(5 * time.Millisecond)
+			Watch(t, Bound{Function: "Bounded", End: end, Span: true, EndDescription: "the wait's own span"})
+			// A span of real time is this row's subject: each span ends while its test runs.
+			<-time.After(time.Until(end) + time.Millisecond)
+		}
+	}) {
+		t.Fatal("the passing test failed")
+	}
+	if _, watched := watchers.Load(watcherKey(passing)); watched {
+		t.Error("the passing test's watch outlived its test: its cleanup never ran")
+	}
+	binary.Lock()
+	read, longest := binary.stacksPrinted, binary.longest
+	binary.Unlock()
+	if read || longest != nil {
+		t.Errorf("a passing test's watch read the goroutine stacks (%t) or recorded a wait (%+v), want neither", read, longest)
+	}
+}

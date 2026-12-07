@@ -3,6 +3,7 @@ package testwait
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
@@ -144,5 +145,80 @@ func TestDumpStacksStopsAtTheBound(t *testing.T) {
 	got := dumpStacks("TestWait", "as the wait gave up", traces)
 	if !strings.Contains(got, "end of the goroutine stacks") || len(got) > stackBound+4096 {
 		t.Errorf("the bounded dump is %d bytes and has end line %t", len(got), strings.Contains(got, "end of the goroutine stacks"))
+	}
+}
+
+// trace is a goroutine's trace as runtime.Stack writes it: its header, a frame per function, and
+// the line naming its creator when creator is not 0.
+func trace(id int, state string, creator int, functions ...string) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "goroutine %d [%s]:\n", id, state)
+	for i, function := range functions {
+		fmt.Fprintf(&out, "%s(0x%x, 0x%x)\n\t/src/example.go:%d +0x%x\n", function, 0xc000+id, i, 10+i, 0x20+id)
+	}
+	if creator != 0 {
+		fmt.Fprintf(&out, "created by example.start in goroutine %d\n\t/src/start.go:7 +0x%x", creator, 0x40+id)
+	}
+	return strings.TrimSuffix(out.String(), "\n")
+}
+
+// A dump whose goroutines belong to the waiting test, to another test, to the binary and to a
+// creator that has ended prints the waiting goroutine's trace first, then the test's own, then the
+// ended creator's, then the binary's, and counts the other test's without printing them. The
+// waiting goroutine is a subtest's, so its parent test's goroutines, and its sibling subtest's, are
+// the test's too.
+func TestTheStacksPrintTheWaitingTestsGoroutinesFirstAndNoOtherTests(t *testing.T) {
+	dump := []string{
+		trace(12, "running", 10, "example.awaitTheFact", "testing.tRunner"),
+		trace(1, "chan receive", 0, "testing.tRunner", "testing.runTests", "main.main"),
+		trace(40, "select", 1, "example.poolHealthCheck"),
+		trace(10, "chan receive", 1, "example.TestWaits", "testing.tRunner"),
+		trace(11, "IO wait", 10, "example.listenForTheFact"),
+		trace(13, "chan receive", 10, "example.TestWaitsSibling", "testing.tRunner"),
+		trace(14, "select", 13, "example.siblingWorker"),
+		trace(15, "select", 11, "example.relayTheFact"),
+		trace(20, "chan receive", 1, "example.TestOther", "testing.tRunner"),
+		trace(21, "select", 20, "example.otherTestsWorker"),
+		trace(30, "select", 99, "example.leftByAnEndedRequest"),
+	}
+	got := goroutineStacks("TestWaits/sub", dump)
+	if want := "testwait: TestWaits/sub: the goroutine stacks as the wait gave up: 11 goroutines: the waiting one, 5 this test started, 1 whose creator is no longer running, 2 of the test binary, and 2 other running tests started, which are not printed\n"; !strings.HasPrefix(got, want) {
+		t.Errorf("the stacks open\n%.300s\nwant the line\n%s", got, want)
+	}
+	order := []string{"example.awaitTheFact(", "example.TestWaits(", "example.listenForTheFact(", "example.TestWaitsSibling(", "example.siblingWorker(", "example.relayTheFact(", "example.leftByAnEndedRequest(", "main.main(", "example.poolHealthCheck("}
+	last := -1
+	for _, frame := range order {
+		at := strings.Index(got, frame)
+		if at < 0 || at < last {
+			t.Errorf("the frame %s is at %d of the stacks, want after %d, in the order %q:\n%s", frame, at, last, order, got)
+		}
+		last = at
+	}
+	for _, frame := range []string{"example.TestOther(", "example.otherTestsWorker("} {
+		if strings.Contains(got, frame) {
+			t.Errorf("the stacks print %s, another running test's goroutine:\n%s", frame, got)
+		}
+	}
+	if !strings.Contains(got, trace(12, "running", 10, "example.awaitTheFact", "testing.tRunner")+"\n") {
+		t.Errorf("the stacks do not hold the waiting goroutine's trace whole:\n%s", got)
+	}
+	if want := "testwait: TestWaits/sub: end of the goroutine stacks: 9 stacks of 9 goroutines printed, "; !strings.Contains(got, want) {
+		t.Errorf("the stacks hold no last line %q:\n%s", want, got)
+	}
+}
+
+// Goroutines whose stacks differ only in argument values, offsets and how long each has waited
+// print one stack, under a line that counts them and names their ids.
+func TestGoroutinesOfOneStackPrintItOnce(t *testing.T) {
+	dump := []string{trace(5, "running", 1, "example.awaitTheFact", "testing.tRunner"), trace(1, "chan receive", 0, "testing.runTests")}
+	for id := 6; id < 9; id++ {
+		dump = append(dump, trace(id, fmt.Sprintf("select, %d minutes", id), 5, "example.worker"))
+	}
+	got := goroutineStacks("TestWaits", dump)
+	if n := strings.Count(got, "example.worker("); n != 1 {
+		t.Errorf("the stacks print the worker's frame %d times, want once:\n%s", n, got)
+	}
+	if want := "testwait: the stack below is that of 3 goroutines: 6 7 8\n" + trace(6, "select, 6 minutes", 5, "example.worker") + "\n"; !strings.Contains(got, want) {
+		t.Errorf("the stacks hold no\n%s\n:\n%s", want, got)
 	}
 }
