@@ -22,6 +22,7 @@ import {
   codexProcessId,
   codexSessionRecordFile,
   codexSubcommand,
+  lineNamesSharedAppServer,
   markSharedCodexThreadEnded,
   pruneCodexSessionRecords,
   publishSharedCodexRegistration,
@@ -148,8 +149,10 @@ describe("the Codex session record", () => {
   test("Codex's shared app server is told apart from a codex process of its own", async () => {
     // Each shell waits on a read of its stdin, a pipe nothing writes, so it neither execs anything
     // in its own place, which would drop app-server from its arguments, nor ends before the test
-    // kills it. `-c` takes a value for codex as for sh, so the subcommand is app-server. Both start
-    // before either is waited for, so the `finally` kills each of them whichever wait fails.
+    // kills it. `-c` takes a value for codex as for sh, so the subcommand is app-server; where
+    // there is no /proc, `ps` prints the arguments as one line, `sh -c read line; : app-server`
+    // (fixtures/ps/procps-ng-4.0.4-args.json). Both start before either is waited for, so the
+    // `finally` kills each of them whichever wait fails.
     const sharedArgv = ["sh", "-c", "read line; :", "app-server"]
     const ownArgv = ["sh", "-c", "read line; :"]
     const shared = Bun.spawn(sharedArgv, { stdin: "pipe" })
@@ -177,6 +180,29 @@ describe("the Codex session record", () => {
     expect(codexSubcommand(["fix", "the", "app-server", "tests"])).toBe("fix")
     expect(codexSubcommand(["--dangerously-bypass-hook-trust"])).toBeUndefined()
     expect(codexSubcommand(["agents", "--no-daemon"])).toBe("agents")
+  })
+
+  test("where there is no /proc, ps's line of the arguments names the shared app server where, past a value that may hold blanks, it ends in that subcommand and its options", () => {
+    expect(lineNamesSharedAppServer("codex app-server --managed-daemon")).toBe(true)
+    expect(lineNamesSharedAppServer("codex agents --no-daemon")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -c model=x app-server")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -- app-server")).toBe(true)
+    // A value that holds blanks: a path, a config value, or the shell's script (the fixture's lines).
+    expect(lineNamesSharedAppServer("codex -C /My Project app-server --managed-daemon")).toBe(true)
+    expect(lineNamesSharedAppServer("codex -C /My Project app-server --listen unix://x")).toBe(true)
+    expect(lineNamesSharedAppServer('codex -c model="o3 mini" agents')).toBe(true)
+    expect(lineNamesSharedAppServer("sh -c read line; : app-server")).toBe(true)
+    expect(lineNamesSharedAppServer("sh -c read line; :")).toBe(false)
+    // After a value option, a plain session's prompt runs on past a shared subcommand's word.
+    expect(lineNamesSharedAppServer("codex -m gpt-5 list the agents in this repo")).toBe(false)
+    expect(lineNamesSharedAppServer("codex -m gpt-5 fix app-server tests")).toBe(false)
+    // A word after a subcommand's option is that option's value; a prompt word is not.
+    expect(lineNamesSharedAppServer("codex -m gpt-5 fix app-server --now tests please")).toBe(false)
+    expect(lineNamesSharedAppServer("codex -C app-server")).toBe(false)
+    expect(lineNamesSharedAppServer("codex resume app-server")).toBe(false)
+    expect(lineNamesSharedAppServer("codex fix the app-server tests")).toBe(false)
+    expect(lineNamesSharedAppServer("codex --dangerously-bypass-hook-trust")).toBe(false)
+    expect(lineNamesSharedAppServer("codex")).toBe(false)
   })
 
   test("the records of codex processes that exited are pruned, and a live one's is kept", async () => {
