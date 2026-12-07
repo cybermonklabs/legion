@@ -175,7 +175,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     outputs:
-      # why, for each output below with a hold term: .github/ci-notes/ci.md#requesting-a-held-back-slow-suite-on-a-pull-request
+      # why, for each output below with a hold term: ci.md#requesting-a-held-back-slow-suite-on-a-pull-request
       typecheck: ${{ steps.scope.outputs.typecheck && 'true' || steps.filter.outputs.typecheck }}
       test: ${{ steps.scope.outputs.test && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.test || 'false' }}
       # why: ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push

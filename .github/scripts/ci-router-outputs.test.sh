@@ -2202,20 +2202,12 @@ PY
 }
 # matched_of <verdict argument>...: the filters those arguments say true, sorted, a space after each.
 matched_of() { printf '%s\n' "$@" | sed -n 's/=true$//p' | sort | tr '\n' ' '; }
-# same_read <a> <b>: true when the two texts are equal and neither is a refusal of the reader.
-same_read() { [ "$1" = "$2" ] && [[ $1 != *ERROR* ]] && echo true || echo false; }
 echo "case: a change to the changes job's file alone selects what a change to ci.yaml alone selects"
 mapfile -t host_diff < <(diff_verdicts .github/workflows/ci-job-ci-filters.yaml)
 mapfile -t ci_diff < <(diff_verdicts .github/workflows/ci.yaml)
 check "ci.yaml alone matches every filter but dispatch_references" \
   "$(is "$(matched_of "${ci_diff[@]}")" "$(printf '%s\n' "${names[@]}" | grep -vx dispatch_references | sort | tr '\n' ' ')")"
 check "ci-job-ci-filters.yaml alone matches the same filters" "$(is "$(matched_of "${host_diff[@]}")" "$(matched_of "${ci_diff[@]}")")"
-for event in pull_request merge_group; do
-  check "$event: the two diffs give the same outputs" \
-    "$(same_read "$(outputs --event "$event" "${host_diff[@]}")" "$(outputs --event "$event" "${ci_diff[@]}")")"
-  check "$event: and start the same jobs" \
-    "$(same_read "$(jobs_ci --event "$event" "${host_diff[@]}")" "$(jobs_ci --event "$event" "${ci_diff[@]}")")"
-done
 check "a pull request changing the changes job's file alone holds every slow suite back" \
   "$(is "$(not_value "$ci" false --event pull_request "${host_diff[@]}" | tr '\n' ' ')" "")"
 

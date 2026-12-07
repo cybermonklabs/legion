@@ -56,7 +56,8 @@ Each `with:` expression is evaluated in `ci.yaml`'s context, and the called job 
 `formal-models-deep` is a boolean input of both files, and the called file's default is `false`.
 The caller passes `inputs.formal-models-deep == true`, so the called file receives a boolean even when no dispatch input exists.
 For this boolean input, the comparison preserves `true` and `false` and gives `false` when the input is absent.
-`.github/scripts/ci-scope.sh` exits before it reads any input on an event other than a schedule or a dispatch, and starts a deep run only on a dispatch whose value is `true`.
+On an event other than a schedule or a dispatch, `.github/scripts/ci-scope.sh` exits before it reads any input.
+It starts a deep run only on a dispatch whose `formal-models-deep` value is `true`.
 No step of `changes` reads `migration-base`, `formal-models-models` or `round-trips`, so none of them is passed to this file.
 The `formal-models` caller in `ci.yaml` reads `formal-models-models`.
 
@@ -77,7 +78,7 @@ Each output of the called `changes` job has an output of the same name under `on
 To add a job's router output, add its expression under `jobs.changes.outputs` in `.github/workflows/ci-job-ci-filters.yaml#changes` and a same-name pass-through under that file's `on.workflow_call.outputs`.
 Put both entries beside the same neighboring job's output, preserving the corresponding order in the two mappings.
 
-`.github/scripts/workflow_paths.py#router` follows the `changes` caller's local `uses:` and returns the host path, its `changes` job and those outputs.
+`.github/scripts/workflow_paths.py#router` follows the `changes` caller's local `uses:` and returns the path of the file it calls, its `changes` job and those outputs.
 It refuses a workflow output that maps to anything but the job output of the same name, or a job output with no workflow output.
 Rule 19 of `.github/scripts/check-ci-filters.sh` reports those refusals, so a dropped or swapped output cannot pass the check.
 
@@ -85,7 +86,9 @@ The reusable-workflow probe, [run 47589088690](https://github.com/cybermonklabs/
 Both delivered `set=yes` written before a later failure or timeout, and their results were `failure` and `cancelled`, respectively.
 A re-run of the failed jobs kept the successful call's outputs, as it kept the successful plain job's.
 The call included each declared but empty or unwritten output with value `""`, where the plain job omitted those keys.
-`.github/scripts/ci-ok.jq#selection` therefore reads an empty output as it reads an absent or null one: the diagnostic says the output is `unset`, as for a plain job, and all three give the same selection, gated state and verdict.
+`.github/scripts/ci-ok.jq#selection` therefore reads an empty output as it reads an absent or null one.
+Its diagnostic says that the output is `unset`, as for a plain job.
+All three give the same selection, gated state and verdict.
 The call's skipped second job did not skip its three dependents.
 
 ## The names in the Jobs API
@@ -104,7 +107,7 @@ The report script takes `changes`' result and outputs from the caller's `toJSON(
 A lookup for a failed `changes` or `ci-filters` caller can therefore add one annotations GET for its skipped half.
 That read is conditional: an ordinary failure can stop the loop before it reaches the skipped half.
 
-## What a change to the host file selects
+## What a change to the shared file selects
 
 `.github/scripts/ci_job_reads.py#CI_SELF` names both `ci.yaml` and the file that holds `changes`' steps.
 It takes the latter path from `workflow_paths.router`, not a second literal path.
@@ -115,7 +118,7 @@ That is not every filter: `dispatch_references`, kept by hand in `.github/ci-gat
 Path filters cannot distinguish the two jobs' lines, so an edit of only the `ci-filters` job also matches those filters.
 The outputs' slow-suite holds and the callers' event conditions still apply; matching the same filters does not make every job run on every event.
 
-The push paths in `.github/workflows/docs-pages.yaml#paths` name the host file beside `ci.yaml`, so a push to `main` that changes either selects the docs publish.
+The push paths in `.github/workflows/docs-pages.yaml#paths` name `ci-job-ci-filters.yaml` beside `ci.yaml`, so a push to `main` that changes either selects the docs publish.
 `.github/scripts/ci_filter_coverage.py#check_push_workflows` holds those paths equal to the generated docs filter.
 
 ## Where changes differs from the other jobs of a shared file
