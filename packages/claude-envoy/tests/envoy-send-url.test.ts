@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { randomBytes } from "node:crypto"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { collected, exitBeforeTheGuard, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -70,8 +71,10 @@ describe("envoy-send's failure line names no part of the listener URL's user inf
     const user = `u${randomBytes(6).toString("hex")}`
     const password = `p${randomBytes(8).toString("hex")}`
     const seen: string[] = []
+    // An address of its own, out of reach on Linux of a client of another test that still dials
+    // its port at 127.0.0.1 (`loopbackHost`): `seen` must hold this case's send alone.
     const server = Bun.serve({
-      hostname: "127.0.0.1",
+      hostname: loopbackHost(),
       port: 0,
       fetch: (request) => {
         seen.push(request.headers.get("authorization") ?? "")
@@ -79,9 +82,7 @@ describe("envoy-send's failure line names no part of the listener URL's user inf
       },
     })
     servers.push(server)
-    const { ended, exitCode, stderr } = await send(
-      `http://${user}:${password}@127.0.0.1:${server.port}`,
-    )
+    const { ended, exitCode, stderr } = await send(`http://${user}:${password}@${server.url.host}`)
     // The row can fail for the leak: the send reached the listener and failed.
     expect(
       seen.length,
