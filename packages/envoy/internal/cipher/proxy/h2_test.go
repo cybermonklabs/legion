@@ -1127,9 +1127,10 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 	withheld.Names = map[string]requests.AirlockGrantName{betaName: both.Names[betaName]}
 	r.grants.setConnection(workerPlaceholder, withheld)
 	// Both streams' watches are armed at the same moment of the proxy's clock, so one interval on
-	// reads the grant once for each.
+	// reads the grant once for each. The wait is for those two timers, one interval on: the value
+	// cache's timer is armed on the same clock too.
 	fake := r.fake(t)
-	fake.AwaitArmed(t, "the watches of both streams", 2)
+	fake.AwaitArmedCountAt(t, "the watches of both streams", fake.Now().Add(watchInterval), 2)
 	fake.Advance(watchInterval)
 	switch f := c.readFrame("RST_STREAM on the worker stream, whose grant no longer carries it").(type) {
 	case *http2.RSTStreamFrame:

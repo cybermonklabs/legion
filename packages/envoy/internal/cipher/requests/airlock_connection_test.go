@@ -7,10 +7,13 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -96,6 +99,99 @@ func TestAirlockConnectionRefusesWhatOpensNothing(t *testing.T) {
 	}
 	if conn, err := m.AirlockConnection(t.Context(), placeholder); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("AirlockConnection(a revoked grant's placeholder) = %+v, %v; want ErrGrantNotLive", conn, err)
+	}
+}
+
+// TestAirlockConnectionNamesAnEndedGrantOnlyOnceItsPlaceholderResolved: a placeholder whose own
+// row the read finds, of a grant that has ended - revoked, of an enrollment that ended, or expired
+// - is refused with an EndedGrantError naming that row's grant, and so is one whose grant the read
+// itself ends for good: its person a restricted member (endGrant), or a name of it in a private
+// project the session no longer names (proxyNamesOf's project rule). It is ErrGrantNotLive to
+// errors.Is and reads as the refusal it wraps, so the proxy's 407 reads as it did, and the grant id
+// is in no word of it. A read after the grant ended for good is the same typed refusal, in
+// ErrGrantNotLive's own words. A placeholder no row holds, and no placeholder at all, are the bare
+// ErrGrantNotLive and name no grant: the proxy takes a named grant's values out of its pod, and a
+// string a command made up must never choose which.
+func TestAirlockConnectionNamesAnEndedGrantOnlyOnceItsPlaceholderResolved(t *testing.T) {
+	t.Parallel()
+	// endedGrantRow is a row's grant: its machine, enrollment and id, and the placeholders read.
+	type endedGrantRow struct {
+		m                     *Machine
+		enrollmentID, grantID string
+		placeholders          []string
+	}
+	twoNames := func(t *testing.T) endedGrantRow {
+		m, enr, grantID, release := twoNameGrant(t, "read both")
+		return endedGrantRow{m, enr, grantID, slices.Collect(maps.Values(release.Airlock.Names["AWS_KEY"].Slots))}
+	}
+	for _, c := range []struct {
+		name  string
+		grant func(t *testing.T) endedGrantRow
+		end   func(t *testing.T, g endedGrantRow)
+		// words is the refusal the first read after the end answers in, word for word, and is
+		// the sentinel that refusal wraps beside ErrGrantNotLive.
+		words, is error
+	}{
+		{"revoked", twoNames, func(t *testing.T, g endedGrantRow) {
+			if err := g.m.RevokeGrant(t.Context(), g.grantID, g.enrollmentID); err != nil {
+				t.Fatalf("RevokeGrant: %v", err)
+			}
+		}, ErrGrantNotLive, ErrGrantNotLive},
+		{"its enrollment ended", twoNames, func(t *testing.T, g endedGrantRow) {
+			if _, err := g.m.Store.Pool.Exec(t.Context(), `update enrollments set revoked_at=now() where id=$1`, g.enrollmentID); err != nil {
+				t.Fatalf("end enrollment %s: %v", g.enrollmentID, err)
+			}
+		}, ErrGrantNotLive, ErrGrantNotLive},
+		{"expired", twoNames, func(t *testing.T, g endedGrantRow) {
+			age(t, g.m, g.grantID, grantLifetime(t, g.m, g.grantID)+time.Minute)
+		}, ErrGrantNotLive, ErrGrantNotLive},
+		{"its person a restricted member", twoNames, func(t *testing.T, g endedGrantRow) {
+			stand := projectaccesstest.NewServer(t, nil, map[string]string{fixtureOperator: projectaccess.MemberRestricted})
+			g.m.Projects = projectaccess.New(stand.URL, stand.Account, nil)
+		}, restrictedMember(), errRestrictedMember},
+		{"its name's project private and unnamed", func(t *testing.T) endedGrantRow {
+			m, enr, key, _ := newProjectFixture(t, bound(rule("TEAM_TOKEN", "example")), publicTeam)
+			_, grantID := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
+			if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err != nil {
+				t.Fatalf("Values: %v", err)
+			}
+			return endedGrantRow{m, enr, grantID, []string{placeholderRows(t, m, grantID)["TEAM_TOKEN/"+SlotValue]}}
+		}, func(t *testing.T, g endedGrantRow) {
+			answerFrom(t, g.m, dispatchRows(privateTeam(fixtureOperator)))
+		}, projectNotNamed("TEAM_TOKEN"), errProjectNotNamed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			g := c.grant(t)
+			var ended *EndedGrantError
+			for what, presented := range map[string]string{"an unknown placeholder": placeholder.Prefix + "neverMintedByThisBrokerAtAll00", "no placeholder": ""} {
+				if conn, err := g.m.AirlockConnection(t.Context(), presented); !errors.Is(err, ErrGrantNotLive) || errors.As(err, &ended) || conn.GrantID != "" {
+					t.Fatalf("AirlockConnection(%s) = %+v, %v; want the bare ErrGrantNotLive, which names no grant", what, conn, err)
+				}
+			}
+			if conn, err := g.m.AirlockConnection(t.Context(), g.placeholders[0]); err != nil || conn.GrantID != g.grantID {
+				t.Fatalf("AirlockConnection before the grant %s = %+v, %v; want grant %s", c.name, conn, err, g.grantID)
+			}
+			c.end(t, g)
+			for i, presented := range g.placeholders {
+				words, is := c.words, c.is
+				if i > 0 {
+					// The first read ended the grant for good where the read itself ends it, so
+					// every read after it finds a revoked grant.
+					words, is = ErrGrantNotLive, ErrGrantNotLive
+				}
+				conn, err := g.m.AirlockConnection(t.Context(), presented)
+				if !errors.As(err, &ended) || ended.GrantID != g.grantID {
+					t.Fatalf("AirlockConnection(placeholder %d of a grant that %s) = %+v, %v; want an EndedGrantError naming grant %s", i, c.name, conn, err, g.grantID)
+				}
+				if !errors.Is(err, ErrGrantNotLive) || !errors.Is(err, is) || err.Error() != words.Error() || conn.GrantID != "" {
+					t.Fatalf("AirlockConnection(placeholder %d of a grant that %s) = %+v, %q; want ErrGrantNotLive in the words %q and no connection", i, c.name, conn, err, words)
+				}
+			}
+			if conn, err := g.m.AirlockConnection(t.Context(), g.placeholders[0]); !errors.As(err, &ended) || ended.GrantID != g.grantID || err.Error() != ErrGrantNotLive.Error() || conn.GrantID != "" {
+				t.Fatalf("AirlockConnection again after the grant %s = %+v, %v; want an EndedGrantError naming grant %s in ErrGrantNotLive's own words", c.name, conn, err, g.grantID)
+			}
+		})
 	}
 }
 

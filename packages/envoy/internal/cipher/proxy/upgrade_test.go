@@ -581,8 +581,9 @@ func TestAJoinedConnectionIsClosedAtItsGrantsExpiry(t *testing.T) {
 	frame(t, conn, reader, "a frame before the grant expires")
 
 	// The watch's next read falls at the expiry, and the grant has ended by the proxy's own
-	// clock when it runs.
-	fake.AwaitArmed(t, "the watch of the joined connection", 1)
+	// clock when it runs. The wait is for the watch's own timer, one interval on: the value
+	// cache's timer is armed on the same clock, at the grant's expiry.
+	fake.AwaitArmedAt(t, "the watch of the joined connection", fake.Now().Add(watchInterval))
 	fake.Set(expires)
 	waitClosed(t, conn, reader)
 	if frames := stand.read(); len(frames) != 1 {

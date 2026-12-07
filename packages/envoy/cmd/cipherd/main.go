@@ -825,6 +825,9 @@ func main() {
 			// broker_answers_total, which counts the proxy's answers under caller class
 			// airlock beside the API port's.
 			Answers: answers,
+			// broker_airlock_value_entries, the grants whose real values the proxy holds on
+			// this pod, on the registry the metrics port serves.
+			ValueEntries: proxy.NewValueEntries(registry),
 			// The broker cluster's own ranges (BROKER_AIRLOCK_CLUSTER_RANGES), which the proxy
 			// refuses to dial beside every private address. config.Load has already refused a
 			// start in a cluster whose ranges miss its Service range.

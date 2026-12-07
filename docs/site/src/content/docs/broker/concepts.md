@@ -2324,7 +2324,10 @@ value they are all served from, so the proxy reads each of their grants' values 
 source's new value reaches every profile's requests. A stored value has no version the broker
 tracks, so each reread of it counts as a new value; a type secret's reread does only when it
 finds a new version of the value, so a reread that finds the same one leaves the proxy spending
-the tokens it minted from it.
+the tokens it minted from it. A pod holds a grant's values only while the grant lasts and
+something uses them: they leave the pod at the grant's end, one hour after a request last used
+them, and as soon as a read of the grant's connection finds it revoked, expired or of an ended
+enrollment ([The airlock's value cache](/legion/broker/operate/#the-airlocks-value-cache)).
 
 What the airlock does not stop is as much of the design as what it does:
 
@@ -2341,6 +2344,8 @@ What the airlock does not stop is as much of the design as what it does:
   stream or a long poll, is ended with the grant within 15 seconds rather than running to the
   idle limit. A call whose service has not answered yet gets the `407` itself. A tunnel to a host
   no kind of the grant binds carries no value, so the idle limit is the whole of what bounds one.
+  The first `407` of a request whose read took the grant's values out of a pod's memory says so:
+  it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the same grant carries none.
 
 - A `407` is the grant's own answer. A read of the grant that failed — the broker's store did
   not answer — is `503` with a fixed sentence that names nothing of that failure, and the call

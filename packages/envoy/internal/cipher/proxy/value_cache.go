@@ -1,0 +1,547 @@
+// packages/envoy/internal/cipher/proxy/value_cache.go
+// The real values this pod holds for the grants it serves, and the access tokens it exchanged for
+// them (azure.go): one entry per grant, made by the first request of the grant that reads its
+// values on this pod, held for the requests after it, and taken out by an expiry index on the
+// proxy's own clock (Options.Clock) or by a read of the grant's connection that finds the grant
+// ended. broker_airlock_value_entries counts the entries, and Cipher-Proxy-Values-Removed tells a
+// command whose request found its grant ended how many entries that request took out.
+package proxy
+
+import (
+	"container/heap"
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// valueUnusedFor is how long a grant's entry stays on this pod with no request and no check of a
+// carried call taking it (valuesFor): one hour. A grant that lasts until its session ends holds
+// its values here only while something uses them, and its first request after the hour reads
+// them again, which costs that request one run of the release checks.
+const valueUnusedFor = time.Hour
+
+// NewValueEntries registers broker_airlock_value_entries on r, the gauge Options.ValueEntries
+// takes: how many grants' entries the airlock's proxy holds on this pod.
+func NewValueEntries(r *metrics.Registry) *metrics.Gauge {
+	return r.NewGauge("broker_airlock_value_entries",
+		"Grant entries whose real values the airlock's proxy holds on this pod: one for each grant it read values for and still holds them for. An access token the proxy exchanged for an azure-login name is part of its grant's entry and is not counted on its own.")
+}
+
+// grantValues is one generation of one grant's entry: the grant's real values on this pod, read
+// once and then held until a name's own reread drops it (DropName), the policy version the read
+// ran under stops being the live one, or a minted value comes within mintAgainBefore of its
+// expiry; and the access tokens this pod exchanged for the grant's azure-login names (azure.go).
+// The whole entry leaves the cache by the rules valueCache states, and the next request of the
+// grant makes a new generation.
+type grantValues struct {
+	// grant is the grant's id. gen is the generation: the cache's count of the entries it has
+	// made, at this one's making, which a read that finds the grant ended compares with the count
+	// it began at (valueCache.end).
+	grant string
+	gen   uint64
+
+	// read is the read itself: two connections of one grant arriving together take it in turn,
+	// and the second reads what the first answered rather than running the release checks
+	// again.
+	read sync.Mutex
+
+	// mu guards the fields below up to the cache's, and is never held across a read of the
+	// broker: a reread that drops a name (DropName) runs on the pod's own reread path and must
+	// not wait behind one grant's release checks.
+	mu sync.Mutex
+	// values is nil until the read has succeeded. A read that failed leaves it nil, so a
+	// refusal the broker may not repeat - a database that did not answer - is not held against
+	// the next connection, while a refusal it will repeat costs one more read and the same
+	// answer. It is replaced, never written to: a caller is reading the map it was handed.
+	values map[string]requests.AirlockSecret
+	// version is the policy version that read ran under, as the broker answered it with the
+	// values (AirlockValues).
+	version string
+	// drops counts the drops this grant has seen, and keptAt the count values was read at.
+	// They differ exactly while the held answer is older than the last reread of one of its
+	// names, which is what makes the next request read again - a read that began before a
+	// drop landed included, since such an answer is its own request's and no later one's.
+	drops, keptAt uint64
+	// gone is whether the entry has left the cache. Its values are cleared then, and keep holds
+	// no answer in it after: a read that ran across the leaving answers its own request alone.
+	gone bool
+
+	// The fields below are the cache's, read and written under valueCache.mu.
+
+	// ends is the grant's end, its connection's Expires, and zero for a grant that carries none.
+	// It is set when the entry is made and never after, since nothing extends a grant's end.
+	ends time.Time
+	// used is the last moment a request or a carried call's check took the entry (valuesFor).
+	used time.Time
+	// access is each access token this pod exchanged for one of the grant's azure-login names,
+	// by name and slot (valueCache.accessFor).
+	access map[accessSlot]*accessHeld
+	// due is the moment the expiry index holds the entry at, never after its deadline, and at is
+	// its place in that index.
+	due time.Time
+	at  int
+}
+
+// held is the grant's values when they may still be used, and the drop count the read that took
+// them began at. They may not be used when no read has succeeded, when a name of the grant has
+// been reread since, when the policy has moved on from the version the read ran under
+// (version, against the live one), or when a minted value is
+// within mintAgainBefore of its expiry: that one name is what the read is for, but the read is
+// of the whole grant, since AirlockValues answers a grant and not a name.
+//
+// The policy version is what carries a change the broker took by its periodic reload - a retag
+// a console or an infra-applier made, a raised tier, a disabled version - to the values a pod
+// already holds: a name's reread drops the names served from the value it read where it moved
+// that value (DropName), and nothing else did. It holds each profile's digest too
+// (policy.NewSet), so a broker serving an edited profile answers another version, and a token
+// minted under the profile as it was is not spent again. The values are read again, which runs
+// the release checks again, and a grant those checks now refuse ends there: one whose profile is
+// not the one its request was decided under among them.
+//
+// keep is Options.KeepValues: it holds the answer across all three, the reread, the moved
+// version and the margin alike, which is the negative control of the checks they belong to and
+// is refused on a production start.
+func (g *grantValues) held(now time.Time, version string, keep bool) (map[string]requests.AirlockSecret, uint64, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.values == nil {
+		return nil, g.drops, false
+	}
+	if keep {
+		return g.values, g.drops, true
+	}
+	if g.keptAt != g.drops || g.version != version {
+		return nil, g.drops, false
+	}
+	for _, secret := range g.values {
+		if !secret.Expires.IsZero() && secret.Expires.Sub(now) < mintAgainBefore {
+			return nil, g.drops, false
+		}
+	}
+	return g.values, g.drops, true
+}
+
+// keep holds what one read answered, and the policy version it ran under, unless a name was
+// dropped while that read ran or the entry left the cache: such an answer is the request that
+// asked for it and no later one's.
+func (g *grantValues) keep(values map[string]requests.AirlockSecret, version string, drops uint64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.gone || g.drops != drops {
+		return
+	}
+	g.values, g.version, g.keptAt = values, version, drops
+}
+
+// drop takes name out of this grant's values and leaves every other name of it in place.
+func (g *grantValues) drop(name string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, held := g.values[name]
+	if !held && g.values != nil && g.keptAt == g.drops {
+		// A whole answer this name was never part of, with no read behind it: this reread is
+		// no business of this grant's, and ending the answer would cost it a release check
+		// for nothing.
+		return
+	}
+	if held {
+		// Copied rather than written to, since a request is reading the map it was handed.
+		values := maps.Clone(g.values)
+		delete(values, name)
+		g.values = values
+	}
+	// Counted even where nothing was deleted: a read may be running that is about to hold
+	// this name's old value, and the count is what makes such an answer its own request's.
+	g.drops++
+}
+
+// deadline is the first moment the entry, or an access token it holds, leaves the cache: the
+// grant's end, valueUnusedFor after the entry's last use, or an access token's expiry. It is
+// read under the cache's lock.
+func (g *grantValues) deadline() time.Time {
+	due := g.used.Add(valueUnusedFor)
+	if !g.ends.IsZero() && g.ends.Before(due) {
+		due = g.ends
+	}
+	for _, token := range g.access {
+		if expires := token.expiry(); !expires.IsZero() && expires.Before(due) {
+			due = expires
+		}
+	}
+	return due
+}
+
+// over is whether the whole entry leaves the cache at now: the grant has ended by the proxy's
+// clock, or nothing has taken the entry for valueUnusedFor. Exactly valueUnusedFor is over.
+func (g *grantValues) over(now time.Time) bool {
+	return (!g.ends.IsZero() && !now.Before(g.ends)) || !now.Before(g.used.Add(valueUnusedFor))
+}
+
+// expireAccess takes out of the entry every access token whose expiry now has reached.
+func (g *grantValues) expireAccess(now time.Time) {
+	for slot, token := range g.access {
+		if expires := token.expiry(); !expires.IsZero() && !now.Before(expires) {
+			delete(g.access, slot)
+			token.clear()
+		}
+	}
+}
+
+// clear empties an entry that has left the cache: its values, the version they were read under
+// and every access token it held, so no reference to a real value outlives the entry but the
+// ones the requests already handed them still hold.
+func (g *grantValues) clear() {
+	g.mu.Lock()
+	g.values, g.version, g.gone = nil, "", true
+	g.mu.Unlock()
+	for _, token := range g.access {
+		token.clear()
+	}
+	g.access = nil
+}
+
+// valueCache is the entries this pod holds, one for each grant it serves. An entry leaves it
+// whole, its values and its access tokens cleared, by these rules and no other:
+//
+//   - at the grant's end, the Expires its connection carried, which nothing extends: a grant
+//     released from a stored secret at its grant's expiry, and a minted capability's, which
+//     come one per use - the approve capability's one per review - at the end it was made with;
+//   - valueUnusedFor after a request or a carried call's check last took it: a grant that lasts
+//     until its session ends leaves this way, and so does a grant ended early that no read of
+//     this pod finds ended;
+//   - when a read of the grant's connection - a request's, or a carried call's check - finds the
+//     grant ended (requests.EndedGrantError): revoked, expired, or of an enrollment that was
+//     revoked or whose lease lapsed (end);
+//   - and every entry when the proxy shuts down (close), after which the cache holds none.
+//
+// An access token leaves its entry at its own expiry and at a reread of its name, and the entry
+// stays. A reread of a name (DropName) takes that name's value out of each entry and leaves each
+// entry, its generation included, where it is.
+//
+// The expiry index holds every entry at or before the earliest of its deadlines, and one timer on
+// the proxy's clock is armed at the index's first: so a request that makes an entry reads no
+// other grant's entry, and an idle pod lets entries go at their moment rather than at its next
+// request. A use moves an entry's deadline later and leaves its place in the index, which the
+// timer finds when it fires and moves on (expire); a token kept with an earlier expiry moves it
+// at once (reindex). A request in flight when its grant's entry leaves keeps the values it was
+// handed, and holds nothing in the cache after (grantValues.keep). What ends a grant's reach is
+// the connection read, which refuses a placeholder whose grant has ended whatever the cache still
+// holds, so no request is handed an entry of an ended grant; the cache's rules bound how long the
+// pod holds the values, and an entry dropped early costs the grant's next request one more read.
+type valueCache struct {
+	clock clock.Clock
+	// entries is Options.ValueEntries, set to the count of entries at each change of it.
+	entries *metrics.Gauge
+
+	// gens is the count of entries made so far, each one's generation: read with no lock as a
+	// read of a grant's connection begins (generation), and moved under mu.
+	gens atomic.Uint64
+
+	mu     sync.Mutex
+	grants map[string]*grantValues
+	index  valueIndex
+	// timer is the one wait the cache arms on the clock, and armed the moment it is armed for:
+	// the index's first deadline. The timer is nil until the first entry is made, and armed is
+	// zero while nothing is armed.
+	timer clock.Timer
+	armed time.Time
+	// closed is whether the proxy has shut down (close): the cache holds nothing after it.
+	closed bool
+}
+
+func newValueCache(c clock.Clock, entries *metrics.Gauge) *valueCache {
+	return &valueCache{clock: c, entries: entries, grants: map[string]*grantValues{}}
+}
+
+// take is grant's entry, marked used at now, and made now when the cache holds none. After the
+// proxy shut down it is an entry held nowhere, already gone, so a request still running then reads
+// the grant's values for itself and leaves nothing in the cache.
+func (c *valueCache) take(grant requests.AirlockConnection, now time.Time) *grantValues {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return &grantValues{grant: grant.GrantID, used: now, gone: true, at: -1}
+	}
+	if held, ok := c.grants[grant.GrantID]; ok {
+		if now.After(held.used) {
+			held.used = now
+		}
+		return held
+	}
+	held := &grantValues{grant: grant.GrantID, gen: c.gens.Add(1), used: now}
+	if grant.Expires != nil {
+		held.ends = *grant.Expires
+	}
+	held.due = held.deadline()
+	c.grants[grant.GrantID] = held
+	heap.Push(&c.index, held)
+	c.settleLocked(now)
+	return held
+}
+
+// generation is the count of entries made so far. A read of a grant's connection takes it as the
+// read begins, and an end that read finds takes out only an entry made by then (end).
+func (c *valueCache) generation() uint64 { return c.gens.Load() }
+
+// end takes grantID's entry out of the cache where it is of generation before or older, and
+// answers how many entries it took out: one or none. before is the count of entries made as the
+// read that found the grant ended began (generation). An entry made after that is a request's
+// whose own read of the grant may have found it live after this read found it ended - an
+// enrollment's lease renewed between the two - so this read says nothing of it, and a later
+// read decides it.
+func (c *valueCache) end(grantID string, before uint64) int {
+	now := c.clock.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	held, ok := c.grants[grantID]
+	if !ok || held.gen > before {
+		return 0
+	}
+	c.removeLocked(held)
+	c.settleLocked(now)
+	return 1
+}
+
+// close takes every entry out of the cache and clears it, stops the timer and sets the gauge to
+// zero, and makes the cache hold nothing from here on (take): the proxy has shut down, so nothing
+// it held is any request's any more.
+func (c *valueCache) close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	for len(c.index) > 0 {
+		c.removeLocked(c.index[0])
+	}
+	// The index is empty, so settleLocked reads no moment: it stops the timer and sets the gauge.
+	c.settleLocked(time.Time{})
+}
+
+// expire is the timer's own: each entry the index holds at or before now leaves whole when its
+// grant has ended or nothing took it for valueUnusedFor, and otherwise loses every access token
+// that has expired and goes back into the index at its deadline. Then the timer is armed at the
+// index's first deadline again.
+func (c *valueCache) expire() {
+	now := c.clock.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// The timer has fired, so nothing is armed until settleLocked arms it again.
+	c.armed = time.Time{}
+	for len(c.index) > 0 && !now.Before(c.index[0].due) {
+		held := c.index[0]
+		if held.over(now) {
+			c.removeLocked(held)
+			continue
+		}
+		held.expireAccess(now)
+		held.due = held.deadline()
+		heap.Fix(&c.index, 0)
+	}
+	c.settleLocked(now)
+}
+
+// accessFor is the entry this pod holds grantID's access token of name and slot in, made in the
+// grant's entry on the first request that asks for it; for a grant whose entry has left, a token
+// of the one request that asks, held nowhere.
+func (c *valueCache) accessFor(grantID, name, slot string) *accessHeld {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	owner, ok := c.grants[grantID]
+	if !ok {
+		return &accessHeld{}
+	}
+	key := accessSlot{name: name, slot: slot}
+	token, ok := owner.access[key]
+	if !ok {
+		if owner.access == nil {
+			owner.access = map[accessSlot]*accessHeld{}
+		}
+		token = &accessHeld{cache: c, owner: owner}
+		owner.access[key] = token
+	}
+	return token
+}
+
+// reindex puts held back into the index at its deadline, which an access token kept in it may
+// have moved earlier, and does nothing for an entry that has left.
+func (c *valueCache) reindex(held *grantValues) {
+	now := c.clock.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.grants[held.grant] != held {
+		return
+	}
+	held.due = held.deadline()
+	heap.Fix(&c.index, held.at)
+	c.settleLocked(now)
+}
+
+// dropName takes name's value out of every entry, and every access token exchanged for name, and
+// leaves each entry in the cache (DropName).
+func (c *valueCache) dropName(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, held := range c.grants {
+		held.drop(name)
+		for slot, token := range held.access {
+			if slot.name == name {
+				delete(held.access, slot)
+				token.clear()
+			}
+		}
+	}
+}
+
+// removeLocked takes held out of the cache and clears it.
+func (c *valueCache) removeLocked(held *grantValues) {
+	heap.Remove(&c.index, held.at)
+	delete(c.grants, held.grant)
+	held.clear()
+}
+
+// settleLocked sets the gauge to the entries held, and arms the timer at the index's first
+// deadline, or stops it when the index is empty. now is the clock's moment its caller read, for the
+// timer's first arm, whose wait is a span.
+func (c *valueCache) settleLocked(now time.Time) {
+	c.entries.Set(int64(len(c.grants)))
+	if len(c.index) == 0 {
+		if !c.armed.IsZero() {
+			c.timer.Stop()
+			c.armed = time.Time{}
+		}
+		return
+	}
+	first := c.index[0].due
+	switch {
+	case first.Equal(c.armed):
+	case c.timer == nil:
+		c.timer = c.clock.AfterFunc(first.Sub(now), c.expire)
+	default:
+		c.timer.ResetAt(first)
+	}
+	c.armed = first
+}
+
+// valueIndex is the cache's expiry index: every entry, the earliest due first, as container/heap
+// keeps it, each entry holding its own place in it (grantValues.at).
+type valueIndex []*grantValues
+
+func (x valueIndex) Len() int           { return len(x) }
+func (x valueIndex) Less(i, j int) bool { return x[i].due.Before(x[j].due) }
+
+func (x valueIndex) Swap(i, j int) {
+	x[i], x[j] = x[j], x[i]
+	x[i].at, x[j].at = i, j
+}
+
+func (x *valueIndex) Push(v any) {
+	held := v.(*grantValues)
+	held.at = len(*x)
+	*x = append(*x, held)
+}
+
+func (x *valueIndex) Pop() any {
+	old := *x
+	held := old[len(old)-1]
+	old[len(old)-1] = nil
+	held.at = -1
+	*x = old[:len(old)-1]
+	return held
+}
+
+// valuesFor is the values of grant, the connection read of the grant a request is handled for:
+// AirlockValues once per grant per pod, as its own contract asks, and the answer kept in the
+// grant's entry for every later connection and request of that grant until something ends it -
+// the reread of one of its names, a policy version that has moved since the read, or a minted
+// value coming within mintAgainBefore of its expiry - or the entry leaves the cache
+// (valueCache). Each call is a use of the entry, which keeps it from leaving for valueUnusedFor.
+func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection) (map[string]requests.AirlockSecret, error) {
+	// Read before the cache's lock is taken, so that a clock that panics leaves no lock of the
+	// cache held.
+	now := s.clock.Now()
+	held := s.values.take(grant, now)
+
+	// The live policy version, read once for both of the checks below: the broker holds one
+	// snapshot, so this is a read of a pointer and costs no query.
+	version := s.grants.PolicyVersion()
+	// The common path, checked before the single-flight lock: the grant's values are held and
+	// still usable, so every parallel request of one grant answers from them at once. Taking
+	// read first would put them all in a queue behind a read that is not going to happen.
+	if values, _, fresh := held.held(now, version, s.keepValues); fresh {
+		return values, nil
+	}
+
+	held.read.Lock()
+	defer held.read.Unlock()
+	values, drops, fresh := held.held(s.clock.Now(), version, s.keepValues)
+	if fresh {
+		return values, nil
+	}
+	values, readVersion, err := s.grants.AirlockValues(ctx, grant.GrantID)
+	if err != nil {
+		return nil, err
+	}
+	if values == nil {
+		// A grant that released no airlock name at all: held as an answer, so the release
+		// checks run once for it too.
+		values = map[string]requests.AirlockSecret{}
+	}
+	// The version the read itself ran under, not the one read above: a reload between the two
+	// would otherwise mark this answer as made under a policy it was not.
+	held.keep(values, readVersion, drops)
+	return values, nil
+}
+
+// DropName drops name's value from every grant this pod holds values for, leaving the rest of
+// each grant's names, and each grant's entry, in place: a later request of such a grant reads its
+// values again, and mints again what the new version of name needs minting from. It takes out
+// every access token exchanged for name as well, since the federated token behind them has a new
+// version. The broker calls it for every name whose value a reread moved (policy.Lookup.Moved):
+// each name served from a stored value at every reread of it, since the reread is the only signal
+// a stored value has a new version, and each name served from a type secret at a reread that
+// moved its value version. A grant's values are held by the name it was released under, which
+// for a profile of another name is the profile's and not its source's.
+//
+// Options.KeepValues turns it off altogether, because the drop is what a reread does to a stored
+// value: held's keep makes a stale answer usable, but a name this has taken out of the map is
+// not there to be used, and the next request reads the grant again and finds the new value. That
+// switch is the negative control of the check this behaviour belongs to, and a production start
+// with it set is refused.
+func (s *Server) DropName(name string) {
+	if s.keepValues {
+		return
+	}
+	s.values.dropName(name)
+}
+
+// endedRead takes out of the cache the entry of the grant a read of a connection found ended, the
+// read having begun when the cache had made before entries (valueCache.generation), and answers
+// how many entries it took out. Only a requests.EndedGrantError names a grant, and only once the
+// placeholder the read was given resolved to its own row: every other error, the bare
+// ErrGrantNotLive of a placeholder no row holds among them, takes nothing out.
+func (s *Server) endedRead(err error, before uint64) int {
+	var ended *requests.EndedGrantError
+	if !errors.As(err, &ended) {
+		return 0
+	}
+	return s.values.end(ended.GrantID, before)
+}
+
+// valuesRemoved sets Cipher-Proxy-Values-Removed on the answer about to be written, the 407 of a
+// request whose read found its grant ended, to removed: the entries that read took out, which
+// endedRead had finished taking out before this is called. It sets nothing for none, so no answer
+// claims a removal that did not happen, and the header holds a count and nothing else: no value,
+// no token and no grant.
+func valuesRemoved(w http.ResponseWriter, removed int) {
+	if removed > 0 {
+		w.Header().Set(valuesRemovedHeader, strconv.Itoa(removed))
+	}
+}

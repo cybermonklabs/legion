@@ -43,210 +43,6 @@ const mintAgainBefore = 5 * time.Minute
 // would go upstream (or be scanned) while the other did not see it.
 var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection"}
 
-// grantValues is one grant's real values on this pod, read once and then held until a name's
-// own reread drops it (DropName), the policy version the read ran under stops being the live
-// one, or a minted value comes within mintAgainBefore of its expiry; and the whole entry is
-// dropped once the grant's end has passed, by the one rule valuesFor's doc states.
-type grantValues struct {
-	// read is the read itself: two connections of one grant arriving together take it in turn,
-	// and the second reads what the first answered rather than running the release checks
-	// again.
-	read sync.Mutex
-
-	// mu guards the fields below, and is never held across a read of the broker: a reread
-	// that drops a name (DropName) runs on the pod's own reread path and must not wait behind
-	// one grant's release checks.
-	mu sync.Mutex
-	// values is nil until the read has succeeded. A read that failed leaves it nil, so a
-	// refusal the broker may not repeat - a database that did not answer - is not held against
-	// the next connection, while a refusal it will repeat costs one more read and the same
-	// answer. It is replaced, never written to: a caller is reading the map it was handed.
-	values map[string]requests.AirlockSecret
-	// version is the policy version that read ran under, as the broker answered it with the
-	// values (AirlockValues).
-	version string
-	// drops counts the drops this grant has seen, and keptAt the count values was read at.
-	// They differ exactly while the held answer is older than the last reread of one of its
-	// names, which is what makes the next request read again - a read that began before a
-	// drop landed included, since such an answer is its own request's and no later one's.
-	drops, keptAt uint64
-	// ends is the grant's end, its connection's Expires, and zero for a grant that carries none.
-	// It is set when the entry is made and never after, since nothing extends a grant's end, and
-	// read under the Server's valuesMu, which is what valuesFor drops an ended grant's entry under.
-	ends time.Time
-}
-
-// held is the grant's values when they may still be used, and the drop count the read that took
-// them began at. They may not be used when no read has succeeded, when a name of the grant has
-// been reread since, when the policy has moved on from the version the read ran under
-// (version, against the live one), or when a minted value is
-// within mintAgainBefore of its expiry: that one name is what the read is for, but the read is
-// of the whole grant, since AirlockValues answers a grant and not a name.
-//
-// The policy version is what carries a change the broker took by its periodic reload - a retag
-// a console or an infra-applier made, a raised tier, a disabled version - to the values a pod
-// already holds: a name's reread drops the names served from the value it read where it moved
-// that value (DropName), and nothing else did. It holds each profile's digest too
-// (policy.NewSet), so a broker serving an edited profile answers another version, and a token
-// minted under the profile as it was is not spent again. The values are read again, which runs
-// the release checks again, and a grant those checks now refuse ends there: one whose profile is
-// not the one its request was decided under among them.
-//
-// keep is Options.KeepValues: it holds the answer across all three, the reread, the moved
-// version and the margin alike, which is the negative control of the checks they belong to and
-// is refused on a production start.
-func (g *grantValues) held(now time.Time, version string, keep bool) (map[string]requests.AirlockSecret, uint64, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.values == nil {
-		return nil, g.drops, false
-	}
-	if keep {
-		return g.values, g.drops, true
-	}
-	if g.keptAt != g.drops || g.version != version {
-		return nil, g.drops, false
-	}
-	for _, secret := range g.values {
-		if !secret.Expires.IsZero() && secret.Expires.Sub(now) < mintAgainBefore {
-			return nil, g.drops, false
-		}
-	}
-	return g.values, g.drops, true
-}
-
-// keep holds what one read answered, and the policy version it ran under, unless a name was
-// dropped while that read ran: such an answer is the request that asked for it and no later
-// one's.
-func (g *grantValues) keep(values map[string]requests.AirlockSecret, version string, drops uint64) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.drops != drops {
-		return
-	}
-	g.values, g.version, g.keptAt = values, version, drops
-}
-
-// drop takes name out of this grant's values and leaves every other name of it in place.
-func (g *grantValues) drop(name string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	_, held := g.values[name]
-	if !held && g.values != nil && g.keptAt == g.drops {
-		// A whole answer this name was never part of, with no read behind it: this reread is
-		// no business of this grant's, and ending the answer would cost it a release check
-		// for nothing.
-		return
-	}
-	if held {
-		// Copied rather than written to, since a request is reading the map it was handed.
-		values := maps.Clone(g.values)
-		delete(values, name)
-		g.values = values
-	}
-	// Counted even where nothing was deleted: a read may be running that is about to hold
-	// this name's old value, and the count is what makes such an answer its own request's.
-	g.drops++
-}
-
-// valuesFor is the values of grant, the connection read of the grant a request is handled for:
-// AirlockValues once per grant per pod, as its own contract asks, and the answer kept for every
-// later connection and request of that grant until something ends it - the reread of one of its
-// names, a policy version that has moved since the read, or a minted value coming within
-// mintAgainBefore of its expiry.
-//
-// The map holds one entry per grant this pod serves, and this is the one rule of when an entry
-// leaves it whole. A grant whose connection carries an end (grantValues.ends, its Expires) ends
-// there, and nothing extends it: a grant released from a stored secret at its grant's expiry, and
-// a minted capability's, which come one per use - the approve capability's one per review - at the
-// end it was made with. So the read that adds a grant's entry first drops the entry of every grant
-// whose end this pod's clock has reached, and the map never holds one entry per use since the pod
-// started. A grant with no end (a grant that lasts until its session ends) keeps its entry until
-// the pod is rolled, which every deployment and every change to the profiles file does, and a
-// grant ended early, by a revoke or an ended enrollment, keeps its entry until its end passes.
-// Holding such an entry is safe: what ends a grant's reach is the connection check, which refuses
-// a placeholder whose grant has ended whatever this map still holds, so no request is handed the
-// entry. The drop reads nothing: a later request of a grant it dropped is refused by the
-// connection check, and one in flight keeps the values it was handed. A pod whose clock runs ahead
-// of the database's drops an entry a little early, which costs the grant's next request one more
-// read.
-func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection) (map[string]requests.AirlockSecret, error) {
-	// Read before the map's lock is taken, since a clock that panics would otherwise leave that
-	// lock held, and every later request of every grant behind it.
-	now := s.clock.Now()
-	s.valuesMu.Lock()
-	held, ok := s.values[grant.GrantID]
-	if !ok {
-		for id, other := range s.values {
-			if !other.ends.IsZero() && !now.Before(other.ends) {
-				delete(s.values, id)
-			}
-		}
-		held = &grantValues{}
-		if grant.Expires != nil {
-			held.ends = *grant.Expires
-		}
-		s.values[grant.GrantID] = held
-	}
-	s.valuesMu.Unlock()
-
-	// The live policy version, read once for both of the checks below: the broker holds one
-	// snapshot, so this is a read of a pointer and costs no query.
-	version := s.grants.PolicyVersion()
-	// The common path, checked before the single-flight lock: the grant's values are held and
-	// still usable, so every parallel request of one grant answers from them at once. Taking
-	// read first would put them all in a queue behind a read that is not going to happen.
-	if values, _, fresh := held.held(now, version, s.keepValues); fresh {
-		return values, nil
-	}
-
-	held.read.Lock()
-	defer held.read.Unlock()
-	values, drops, fresh := held.held(s.clock.Now(), version, s.keepValues)
-	if fresh {
-		return values, nil
-	}
-	values, readVersion, err := s.grants.AirlockValues(ctx, grant.GrantID)
-	if err != nil {
-		return nil, err
-	}
-	if values == nil {
-		// A grant that released no airlock name at all: held as an answer, so the release
-		// checks run once for it too.
-		values = map[string]requests.AirlockSecret{}
-	}
-	// The version the read itself ran under, not the one read above: a reload between the two
-	// would otherwise mark this answer as made under a policy it was not.
-	held.keep(values, readVersion, drops)
-	return values, nil
-}
-
-// DropName drops name's value from every grant this pod holds values for, leaving the rest of
-// each grant's names in place: a later request of such a grant reads its values again, and mints
-// again what the new version of name needs minting from. The broker calls it for every name whose
-// value a reread moved (policy.Lookup.Moved): each name served from a stored value at every
-// reread of it, since the reread is the only signal a stored value has a new version, and each
-// name served from a type secret at a reread that moved its value version. A grant's values
-// are held by the name it was released under, which for a profile of another name is the
-// profile's and not its source's.
-//
-// Options.KeepValues turns it off altogether, because the drop is what a reread does to a stored
-// value: held's keep makes a stale answer usable, but a name this has taken out of the map is
-// not there to be used, and the next request reads the grant again and finds the new value. That
-// switch is the negative control of the check this behaviour belongs to, and a production start
-// with it set is refused.
-func (s *Server) DropName(name string) {
-	if s.keepValues {
-		return
-	}
-	s.valuesMu.Lock()
-	defer s.valuesMu.Unlock()
-	for _, held := range s.values {
-		held.drop(name)
-	}
-	s.dropAccess(name)
-}
-
 // boundResult belongs to one forwarded call. The transport records the service's status
 // before a conditional response can replace it. The body reader finishes the cache result
 // before serveBound writes the call's line.
@@ -342,13 +138,18 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// The call carried to the service, and its watch, keep the request's own context.
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
+	// The value cache's generation as the read begins: a grant the read finds ended leaves the
+	// cache only where its entry is no newer than the read (endedRead).
+	before := s.values.generation()
 	connection, err := s.grants.AirlockConnection(reads, info.password)
 	if err != nil {
 		// The one rule for a failed grant read (grantRefusal): the read's own answer about
 		// this grant is 407 in the broker's words, which a command reads from its proxy, and
 		// a read that did not happen is 503 and says nothing of why. The line is logged
 		// against the grant the connection was opened for, which is the only grant this
-		// request has a name for.
+		// request has a name for. A grant the read found ended leaves this pod's value cache
+		// first, and the 407 says how many entries that took out (valuesRemoved).
+		valuesRemoved(w, s.endedRead(err, before))
 		status, code, why := s.grantRefusal(reads, "connection", err)
 		s.refuse(w, r, info.callFor(pair{}), status, code, why)
 		return
@@ -769,7 +570,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		},
 		// Answers stream to the command. The GitHub transport alone retains a bounded
 		// candidate while it streams, or replaces our 304 with the validated cached body.
-		// These headers distinguish the service's answer from the proxy's own refusal.
+		// These headers distinguish the service's answer from the proxy's own refusal, and a
+		// service's own Cipher-Proxy-Values-Removed never reads as the proxy's removal.
 		ModifyResponse: func(answer *http.Response) error {
 			if !toCommand.start() {
 				// The watcher ended the call between the service's answer and here, so
@@ -779,6 +581,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			}
 			answer.Header.Set(forwardedHeader, "true")
 			answer.Header.Del(codeHeader)
+			answer.Header.Del(valuesRemovedHeader)
 			served.whole.Store(answer.ContentLength == 0)
 			return nil
 		},
@@ -998,7 +801,8 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // the connection read never sees. Any error of either read that is no refusal of this grant
 // leaves the call alone, with the error logged where grantRefusal logs one: a read that failed
 // says nothing about the grant, and a database failover must cut no WebSocket and no stream the
-// airlock carries.
+// airlock carries. A grant either connection read finds ended leaves this pod's value cache at
+// once (endedRead), as it does at a request's read.
 //
 // The hold is read as a request reads it (holdRefusal) but for two things: any answer that holds
 // the person ends the call, a held answer the broker could not keep among them (hold.HeldUnkept),
@@ -1023,8 +827,11 @@ func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair)
 	}
 	ctx, endCheck := s.grantReads(watch)
 	defer endCheck()
+	// The value cache's generation as the reads begin (endedRead), as serveBound takes it.
+	before := s.values.generation()
 	grant, err := s.grants.AirlockConnection(ctx, info.password)
 	if err != nil {
+		s.endedRead(err, before)
 		if cut := s.carryRead(ctx, "connection", err); cut != nil {
 			return cut
 		}
@@ -1035,6 +842,7 @@ func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair)
 	}
 	if info.handledBy != "" {
 		if grant, err = s.grants.AirlockConnection(ctx, info.handledBy); err != nil {
+			s.endedRead(err, before)
 			return s.carryRead(ctx, "connection", err)
 		}
 	}
@@ -1375,10 +1183,12 @@ func headerOf(headers [][2]string) http.Header {
 // flush that streams each write (FlushInterval -1) reaches it through FlushError.
 //
 // An informational answer (1xx, but 101, which ends the exchange) is not the status the call
-// ended with, and goes to the command without the two headers that say whose answer it is
-// (ownAnswer): ReverseProxy copies a 1xx answer's headers to the command as the service sent
-// them, and ModifyResponse, which sets Cipher-Proxy-Forwarded and removes the service's Cipher-Proxy-Code,
-// sees only the final answer, so a service could otherwise pass for the proxy in a 1xx.
+// ended with, and goes to the command without the headers that say whose answer it is and what
+// the proxy's own answer reports (ownAnswer, valuesRemoved): ReverseProxy copies a 1xx answer's
+// headers to the command as the service sent them, and ModifyResponse, which sets
+// Cipher-Proxy-Forwarded and removes the service's Cipher-Proxy-Code and
+// Cipher-Proxy-Values-Removed, sees only the final answer, so a service could otherwise pass for
+// the proxy in a 1xx.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
@@ -1406,6 +1216,7 @@ func (w *statusWriter) WriteHeader(status int) {
 	if status >= 100 && status < 200 && status != http.StatusSwitchingProtocols {
 		w.Header().Del(forwardedHeader)
 		w.Header().Del(codeHeader)
+		w.Header().Del(valuesRemovedHeader)
 		w.ResponseWriter.WriteHeader(status)
 		return
 	}

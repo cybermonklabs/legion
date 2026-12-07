@@ -871,11 +871,13 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 // grant. A watcher arms its timer again as soon as it wakes, before that read (watchCarried), so
 // an arm does not say the last read has returned: a tick that lands while it runs is held in the
 // timer, whose channel buffers one firing, and wakes the watcher once that read returns. A row
-// that counts the reads waits on the count.
+// that counts the reads waits on the count. The wait is for a timer due one interval from now,
+// which is a watcher's, rather than for any timer: the value cache arms one of its own on the
+// same clock once it holds a grant's values (valueCache), at that grant's end or an hour on.
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
-	fake.AwaitArmed(t, "the watch of a carried call", 1)
+	fake.AwaitArmedAt(t, "the watch of a carried call", fake.Now().Add(watchInterval))
 	fake.Advance(watchInterval)
 }
 

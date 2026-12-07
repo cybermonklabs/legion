@@ -1184,11 +1184,11 @@ func (c *testClock) set(now time.Time) {
 }
 
 // cachedNames is the names a grant's held values still carry, which is what DropName changes.
-// Read through the same mutex the proxy's own paths take.
+// Read through the same mutexes the proxy's own paths take.
 func cachedNames(s *Server, grantID string) []string {
-	s.valuesMu.Lock()
-	held := s.values[grantID]
-	s.valuesMu.Unlock()
+	s.values.mu.Lock()
+	held := s.values.grants[grantID]
+	s.values.mu.Unlock()
 	if held == nil {
 		return nil
 	}
@@ -1259,11 +1259,13 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 }
 
 // TestAnEndedStoredGrantsValuesAreDropped: a grant released from a stored secret ends at the end
-// its connection carries, as a minted capability's does, and nothing extends it, so the read that
-// adds a new grant's entry drops the entry of a stored grant whose end the pod's clock has reached,
-// keeps every live grant's entry, the older ones' too, and a grant's with no end at all, and reads
-// nothing to do it (TestAnEndedMintedGrantsValuesAreDropped is the minted half, with the same
-// script).
+// its connection carries, as a minted capability's does, and nothing extends it, so the value
+// cache's expiry index takes the grant's entry out at that end on the proxy's own clock, with no
+// request of any grant and no read of the grant that ended. It keeps every live grant's entry,
+// the older ones' too, and the entry of a grant with no end at all, which leaves only an hour
+// unused (TestAValueUnusedForAnHourLeaves) or when a read finds it ended
+// (TestAThousandEndedGrantsLeaveTheValueCache). TestAnEndedMintedGrantsValuesAreDropped is the
+// minted half, with the same script.
 func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 	fake := fakeClock()
 	r := newRig(t, Options{Clock: fake})
@@ -1296,14 +1298,10 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 			t.Fatalf("the call of grant %s = %d %s, want 200", g.id, answer.StatusCode, body)
 		}
 	}
-	holds := func(g storedGrant) bool {
-		r.proxy.valuesMu.Lock()
-		defer r.proxy.valuesMu.Unlock()
-		_, held := r.proxy.values[g.id]
-		return held
-	}
+	holds := func(g storedGrant) bool { return slices.Contains(heldGrants(r.proxy), g.id) }
 	first, second, third, endless := grants[0], grants[1], grants[2], grants[3]
 
+	start := fake.Now()
 	call(endless)
 	call(first)
 	if !holds(first) || !holds(endless) {
@@ -1315,20 +1313,24 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 	if !holds(first) || !holds(second) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
-	// At its end the broker answers the first grant's placeholder as no live grant, and the next
-	// new grant's read drops the first grant's values and keeps the live ones, the older second
-	// grant's among them.
+	// At its end the index takes the first grant's entry out as the clock reaches it, before any
+	// request: the broker answers the grant's placeholder as no live grant from there on, and the
+	// next new grant's read finds nothing of it and keeps the live ones, the older second grant's
+	// among them.
 	fake.Set(first.ends)
+	if holds(first) {
+		t.Errorf("the pod still holds the values of stored grant %s, which ended at %s, with the clock at %s and no request since", first.id, first.ends, fake.Now())
+	}
 	r.grants.refuseConnection(first.placeholder, requests.ErrGrantNotLive)
 	call(third)
 	if holds(first) {
-		t.Errorf("the pod still holds the values of stored grant %s, which ended at %s, with the clock at %s", first.id, first.ends, fake.Now())
+		t.Errorf("the pod holds the values of stored grant %s again after another grant's read", first.id)
 	}
 	if !holds(second) || !holds(third) {
 		t.Errorf("held: second %v, third %v; want both, since neither grant has ended", holds(second), holds(third))
 	}
 	if !holds(endless) {
-		t.Errorf("the pod holds no values of grant %s, which has no end and so keeps its entry until the pod rolls", endless.id)
+		t.Errorf("the pod holds no values of grant %s, which has no end and was used %s ago, under the hour that ends an unused entry", endless.id, fake.Now().Sub(start))
 	}
 	for _, g := range []storedGrant{first, endless} {
 		if reads := r.grants.valueReads(g.id); reads != 1 {
@@ -1339,7 +1341,9 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 
 // TestDropNameDropsOneNameAndKeepsTheGrantsOthers: a reread says one secret has a new version,
 // and says nothing about the rest of a grant, so the drop is of that name alone - and the next
-// request reads the grant's values again, which is what puts the new version in front of it.
+// request reads the grant's values again, which is what puts the new version in front of it. A
+// drop names a secret and no grant or generation, so it takes no grant's entry out of the cache:
+// the entry and its generation stand across it and across the read after it.
 func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	const (
 		alphaName        = "ALPHA_TOKEN"
@@ -1364,6 +1368,7 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
 		t.Fatalf("the grant holds %v; want %v after its first request", cachedNames(r.proxy, testGrantID), want)
 	}
+	generation := cachedGeneration(r.proxy, testGrantID)
 
 	// A name no grant on this pod holds changes nothing, and a held one leaves the rest.
 	r.proxy.DropName("A_NAME_NO_GRANT_HOLDS")
@@ -1376,6 +1381,9 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	}
 	if calls := r.grants.valueReads(testGrantID); calls != 1 {
 		t.Fatalf("AirlockValues ran %d times; want once: a drop reads nothing by itself", calls)
+	}
+	if got := cachedGeneration(r.proxy, testGrantID); got != generation {
+		t.Fatalf("the grant's entry is of generation %d after the drops; want %d, the one entry the drop of a name leaves in place", got, generation)
 	}
 
 	// The next request reads the grant's values again, and carries what that read answered.
@@ -1394,6 +1402,9 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	// And the read that followed the drop put every name back.
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
 		t.Fatalf("the grant holds %v; want %v", cachedNames(r.proxy, testGrantID), want)
+	}
+	if got := cachedGeneration(r.proxy, testGrantID); got != generation {
+		t.Fatalf("the grant's entry is of generation %d after the read that followed the drop; want %d: that read refills the entry the drop left", got, generation)
 	}
 }
 

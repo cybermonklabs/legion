@@ -46,6 +46,40 @@ func (m *Machine) AirlockRules() proxyrules.Rules {
 // since a connection that may carry nothing is no connection.
 var ErrAirlockNoNames = errors.New("this grant holds no airlock name the session may still have")
 
+// EndedGrantError is AirlockConnection's refusal of a placeholder whose own row it found, of a
+// grant that has ended: revoked, expired, of an enrollment revoked or whose lease lapsed, or ended
+// for good by the read itself. GrantID is that row's grant, so a refusal names a grant only once
+// the placeholder resolved: a placeholder no row holds is the bare ErrGrantNotLive and names none.
+// Reason is the refusal the caller is answered in, ErrGrantNotLive or an error that wraps it, and
+// nil is ErrGrantNotLive itself. The error reads, and matches errors.Is, exactly as Reason does, so
+// a caller that answers ErrGrantNotLive answers it as before and no grant id reaches that answer.
+// The broker's proxy reads GrantID to take that grant's values out of what its pod holds.
+type EndedGrantError struct {
+	GrantID string
+	Reason  error
+}
+
+// Unwrap is Reason, and ErrGrantNotLive where Reason is nil.
+func (e *EndedGrantError) Unwrap() error {
+	if e.Reason == nil {
+		return ErrGrantNotLive
+	}
+	return e.Reason
+}
+
+// Error is Reason's own text, which names no grant.
+func (e *EndedGrantError) Error() string { return e.Unwrap().Error() }
+
+// asEndedGrant is err, a refusal of a connection of grantID, as an EndedGrantError where err is
+// an ErrGrantNotLive, and as it is otherwise: a read that failed says nothing of whether the grant
+// ended.
+func asEndedGrant(grantID string, err error) error {
+	if !errors.Is(err, ErrGrantNotLive) {
+		return err
+	}
+	return &EndedGrantError{GrantID: grantID, Reason: err}
+}
+
 // ErrAirlockValueShape is airlockSplitOf's refusal of a value that does not hold what its type
 // releases: no JSON object, a missing or non-string token, two installations of one owner, an
 // azure-login identity that names no tenant or no application. The release of that name is
@@ -564,9 +598,10 @@ type AirlockGrantName struct {
 }
 
 // AirlockConnection answers what the placeholder a proxy connection authenticated with proves. It
-// refuses with ErrGrantNotLive when no row holds that placeholder, when its grant is revoked or
-// expired, or when its enrollment is revoked or its lease lapsed; it drops, from a grant whose
-// request nobody decided, every name the enrollment's operator withheld, read as
+// refuses with ErrGrantNotLive when no row holds that placeholder, and with an EndedGrantError,
+// which is ErrGrantNotLive to errors.Is and in its text and names the row's grant, when its grant
+// is revoked or expired, or when its enrollment is revoked or its lease lapsed; it drops, from a
+// grant whose request nobody decided, every name the enrollment's operator withheld, read as
 // policy.Set.Withholds reads them, so every other name served from a withheld name's source is
 // dropped too, and refuses with ErrAirlockNoNames when that leaves none, which the proxy answers
 // 407.
@@ -584,17 +619,18 @@ type AirlockGrantName struct {
 // restricted member (restrictedOperator), because the proxy serves a grant's values from what it
 // read once for as long as its pod holds them (AirlockValues), and this is the one read every
 // call makes. A restricted member's grant ends for good here (errRestrictedMember), answered
-// ErrGrantNotLive, which the proxy answers 407 and which cuts the calls it carries for the grant;
-// an answer that cannot be had is the *projectaccess.MemberKindUncheckable restrictedOperator
-// returns, which the proxy answers 503, so nothing is carried for the person while it cannot be
-// told. The answer is projectaccess's, cached CacheTTL, so most connections ask Dispatch nothing.
+// ErrGrantNotLive as an EndedGrantError, which the proxy answers 407 and which cuts the calls it
+// carries for the grant; an answer that cannot be had is the *projectaccess.MemberKindUncheckable
+// restrictedOperator returns, which the proxy answers 503, so nothing is carried for the person
+// while it cannot be told. The answer is projectaccess's, cached CacheTTL, so most connections ask
+// Dispatch nothing.
 //
 // It applies the project rule as well (projectFacts, policy.Set.Evaluate's project block): when
 // a held name is tagged with a private project the session no longer names, or with one Dispatch
 // does not hold, the grant ends for good (endGrant, errProjectNotNamed) and the connection is
-// refused ErrGrantNotLive. That is read only for a grant holding a tagged name, from the K3
-// client's cache (at most one call to Dispatch per project per projectaccess.CacheTTL), so an
-// untagged grant's connection asks Dispatch nothing.
+// refused ErrGrantNotLive, as an EndedGrantError too. That is read only for a grant holding a
+// tagged name, from the K3 client's cache (at most one call to Dispatch per project per
+// projectaccess.CacheTTL), so an untagged grant's connection asks Dispatch nothing.
 //
 // Besides those two questions it is indexed reads alone: the row by its primary key with its
 // grant, its enrollment and its request, which says who decided it, joined in, the grant's other
@@ -629,7 +665,7 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		return AirlockConnection{}, err
 	}
 	if !live {
-		return AirlockConnection{}, ErrGrantNotLive
+		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID}
 	}
 	enr.ID = conn.EnrollmentID
 	restricted, err := m.restrictedOperator(ctx, enr)
@@ -637,7 +673,7 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		return AirlockConnection{}, err
 	}
 	if restricted {
-		return AirlockConnection{}, m.endGrant(ctx, conn.GrantID, restrictedMember())
+		return AirlockConnection{}, asEndedGrant(conn.GrantID, m.endGrant(ctx, conn.GrantID, restrictedMember()))
 	}
 	conn.Issue = record.IssueKeyInReason(reason)
 	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
@@ -649,7 +685,7 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		return AirlockConnection{}, err
 	}
 	if conn.Names, err = m.proxyNamesOf(ctx, conn.GrantID, decidedBy, held, withheld, enr); err != nil {
-		return AirlockConnection{}, err
+		return AirlockConnection{}, asEndedGrant(conn.GrantID, err)
 	}
 	if len(conn.Names) == 0 {
 		return AirlockConnection{}, ErrAirlockNoNames

@@ -81,6 +81,17 @@ Authentication and rate refusals also apply to the whole request.
 No answer or refusal echoes a token, and batch introspection never tries refresh-token storage.
 The route uses the existing 45-second request deadline.
 
+**The airlock's value cache**
+
+Each pod's airlock proxy holds the real values it read for a grant in memory, one entry per grant.
+An entry leaves at the grant's end, one hour after a request last used it, and when a read of the grant's connection finds the grant revoked, expired or of an ended enrollment.
+An access token exchanged for an `azure-login` name leaves its grant's entry at the token's own expiry.
+The proxy's `407` to a request whose read took an entry out carries `Cipher-Proxy-Values-Removed`, the number of entries taken out.
+The proxy sets it after the removal and before the `407`.
+A `407` that took nothing out carries no such header, and the proxy removes a service's own header of that name.
+`broker_airlock_value_entries` on the metrics port counts the entries, and falls by each header's count.
+The operate page's "The airlock's value cache" has the rules and how to observe a removal.
+
 `envoy-broker` with no argument serves.
 It takes five subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".

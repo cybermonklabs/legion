@@ -179,18 +179,23 @@ type Options struct {
 	// answer net/http writes itself before any handler runs is counted nowhere. Nil counts
 	// nothing.
 	Answers *metrics.Counter
+	// ValueEntries is broker_airlock_value_entries (NewValueEntries), which the proxy sets to the
+	// count of grant entries its value cache holds at each change of it (valueCache). Nil counts
+	// nothing.
+	ValueEntries *metrics.Gauge
 	// Dial is how every upstream connection is made; nil is a net.Dialer. It is handed the
 	// address the proxy resolved and checked, never a host name, so a replacement of it
 	// cannot reach a name's second answer (address.go). A test replaces it.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Clock is the time the proxy reads and arms its timers on: the idle limit (conn.go), the
-	// watch of every carried call (watchCarried), and every moment the proxy itself decides by -
-	// whether a held value or an exchanged access token is about to stop working
-	// (mintAgainBefore), whether a grant has expired, which grants' held values have ended, and
-	// the time an AWS call is signed at; the hold gate keeps its own (hold.Config.Now), and the
-	// certificate authority its own (AuthorityOptions.Clock), by which it signs leaves and renews
-	// its intermediate. Nil is clock.Real. A test hands it a clocktest.Fake and moves it, rather
-	// than waiting out a token's life, an idle window or the watch interval.
+	// watch of every carried call (watchCarried), the expiry index of the grants' values this pod
+	// holds (valueCache), and every moment the proxy itself decides by - whether a held value or
+	// an exchanged access token is about to stop working (mintAgainBefore), whether a grant has
+	// expired, when a grant's held values leave, and the time an AWS call is signed at; the hold
+	// gate keeps its own (hold.Config.Now), and the certificate authority its own
+	// (AuthorityOptions.Clock), by which it signs leaves and renews its intermediate. Nil is
+	// clock.Real. A test hands it a clocktest.Fake and moves it, rather than waiting out a
+	// token's life, an idle window, the watch interval or an hour of a value unused.
 	Clock clock.Clock
 	// Resolve answers the addresses a host has: the ones the refusal reads and the ones the
 	// dial opens a socket to (checkedAddresses); nil is net.DefaultResolver's lookup. So a
@@ -339,18 +344,9 @@ type Server struct {
 	openMu sync.Mutex
 	open   map[io.Closer]struct{}
 
-	// values is each grant's real values, read once per grant on this pod and held until the
-	// reread of one of its names drops it (DropName) or a minted value nears its expiry
-	// (grantValues, mintAgainBefore); a grant's whole entry leaves by the one rule valuesFor's doc
-	// states, once the grant's end has passed.
-	valuesMu sync.Mutex
-	values   map[string]*grantValues
-
-	// access is each access token this pod exchanged a grant's federated token for, by grant,
-	// name and slot (azure.go). It is this pod's own: the placeholder that stands for one of
-	// them is the whole grant's, and a pod holding none for a slot exchanges for itself.
-	accessMu sync.Mutex
-	access   map[accessKey]*accessHeld
+	// values is each grant's real values this pod read, with the access tokens it exchanged for
+	// them, and the expiry index that takes them out (valueCache).
+	values *valueCache
 }
 
 // connInfo is what a decrypted connection carries into each request on it: the CONNECT target
@@ -421,8 +417,6 @@ func New(o Options) *Server {
 		innerLn:        newChanListener(),
 		grantReadBound: wire.ReleaseDeadline,
 		open:           map[io.Closer]struct{}{},
-		values:         map[string]*grantValues{},
-		access:         map[accessKey]*accessHeld{},
 	}
 	if o.HashBudget <= 0 {
 		o.HashBudget = hashedBodyBudget
@@ -441,6 +435,7 @@ func New(o Options) *Server {
 	if s.clock == nil {
 		s.clock = clock.Real()
 	}
+	s.values = newValueCache(s.clock, o.ValueEntries)
 	if s.watch <= 0 {
 		s.watch = watchInterval
 	}
@@ -568,7 +563,9 @@ func (s *Server) Serve(ln net.Listener) error {
 
 // Shutdown drains the proxy inside ctx: both servers, and then every hijacked connection, which
 // http.Server.Shutdown neither closes nor waits for. A command whose tunnel is open when the pod
-// drains therefore loses it at the end of the shutdown rather than at the kubelet's kill.
+// drains therefore loses it at the end of the shutdown rather than at the kubelet's kill. Last, it
+// takes every grant's values out of the value cache and clears them, and stops the cache's timer:
+// the proxy that held them serves no request any more (valueCache.close).
 func (s *Server) Shutdown(ctx context.Context) error {
 	err := s.outer.Shutdown(ctx)
 	s.innerLn.Close()
@@ -576,6 +573,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		err = innerErr
 	}
 	s.closeOpen()
+	s.values.close()
 	return err
 }
 
@@ -600,8 +598,12 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 	// lookup and a plain request's forward keep the request's own context.
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
+	// The value cache's generation as the read begins (endedRead): a grant the read finds ended
+	// leaves this pod's value cache before the 407, which says how many entries that took out.
+	before := s.values.generation()
 	grant, err := s.grants.AirlockConnection(reads, placeholder)
 	if err != nil {
+		valuesRemoved(w, s.endedRead(err, before))
 		s.refuseRead(reads, w, r, call{host: requestHost(r)}, "connection", err)
 		return
 	}
@@ -915,13 +917,36 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 			}
 		},
 		ErrorHandler: s.badGateway(host, r.URL.Path),
+		// The service's own Cipher-Proxy-Values-Removed never reaches the command, here as on a
+		// bound host, so no answer of a service reads as the proxy's removal; an informational
+		// answer's goes in plainWriter.
+		ModifyResponse: func(answer *http.Response) error {
+			answer.Header.Del(valuesRemovedHeader)
+			return nil
+		},
 	}
 	// The service's answer, which the proxy carries and does not write (record). A transport
 	// error the ErrorHandler answers says whether the request may have reached the service
 	// (leaving).
 	answerOf(w).carry()
-	proxy.ServeHTTP(w, leaving(w, r))
+	proxy.ServeHTTP(plainWriter{w}, leaving(w, r))
 }
+
+// plainWriter is the writer a plain request's answer is carried through: an informational
+// answer (1xx, but 101, which ends the exchange) goes on without Cipher-Proxy-Values-Removed.
+// ReverseProxy copies a 1xx answer's headers to the command as the service sent them, and
+// ModifyResponse sees only the final answer. It unwraps, so record's answerWriter and every
+// http.ResponseController call reach the writer under it.
+type plainWriter struct{ http.ResponseWriter }
+
+func (w plainWriter) WriteHeader(status int) {
+	if status >= 100 && status < 200 && status != http.StatusSwitchingProtocols {
+		w.Header().Del(valuesRemovedHeader)
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w plainWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // hijack takes the client's connection over from the outer server, with whatever the client
 // wrote behind its CONNECT in front of it: a client that did not wait for the "200 Connection
