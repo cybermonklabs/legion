@@ -23,6 +23,7 @@ const linter claim.Role = "linter"
 // no slot and no linter starts. The control is the same row with the task at the linter's step 3,
 // which the pass keeps.
 func TestAnOwedStartOfAnotherStepsRoleIsEnded(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-101"
 	for _, tc := range []struct {
 		name string
