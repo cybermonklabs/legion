@@ -1165,9 +1165,10 @@ test("a fault line of the stand-in parses in both logs, and as neither a read no
 });
 
 // Catches: a replay record missing its case's commit or either glue form; an unknown form; missing,
-// negative or fractional counts of filings or check-block writes stored unchecked; plain scenarios
-// carrying replay fields; or a case entry still accepting a separate parser commit, or one that
-// names no commit Dispatch served.
+// negative or fractional counts of filings, check-block writes stored unchecked or writes whose
+// body the parser read without its route's input type; plain scenarios carrying replay fields; or
+// a case entry still accepting a separate parser commit, or one that names no commit Dispatch
+// served.
 test("a replayed run names both glue forms and counts writes stored unchecked", () => {
   const otherForms = {
     glue: "writeHandlerError(w, err)",
@@ -1183,6 +1184,7 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
     ...otherForms,
     uncheckedFilings: 2,
     uncheckedCheckBlockWrites: 3,
+    untypedBodyWrites: 4,
     capturedBlockReads: 1,
   };
   const caseRun = {
@@ -1224,6 +1226,7 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
         RunRow,
         { ...OWNER_CASES_ROW, uncheckedCheckBlockWrites: 2 },
       ],
+      "a row of untyped body writes": [RunRow, { ...OWNER_CASES_ROW, untypedBodyWrites: 2 }],
       "a row of captured blocks read": [RunRow, { ...OWNER_CASES_ROW, capturedBlockReads: 2 }],
       "a score": [Score, score],
       "a case.json": [OwnerCasesRun, caseRun],
@@ -1235,6 +1238,7 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
     "a row with the other glue forms",
     "a row of filings stored unchecked",
     "a row of check-block writes stored unchecked",
+    "a row of untyped body writes",
     "a row of captured blocks read",
     "a score",
     "a case.json",
@@ -1297,6 +1301,12 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
         RunRow,
         { ...OWNER_CASES_ROW, uncheckedCheckBlockWrites: 0.5 },
       ],
+      "missing untyped body write count": [RunRow, without(OWNER_CASES_ROW, "untypedBodyWrites")],
+      "negative untyped body write count": [RunRow, { ...OWNER_CASES_ROW, untypedBodyWrites: -1 }],
+      "fractional untyped body write count": [
+        RunRow,
+        { ...OWNER_CASES_ROW, untypedBodyWrites: 0.5 },
+      ],
       "missing captured block count": [RunRow, without(OWNER_CASES_ROW, "capturedBlockReads")],
       "negative captured block count": [RunRow, { ...OWNER_CASES_ROW, capturedBlockReads: -1 }],
       "plain row with captured block count": [RunRow, { ...SCORED_ROW, capturedBlockReads: 0 }],
@@ -1305,6 +1315,7 @@ test("a replayed run names both glue forms and counts writes stored unchecked", 
         RunRow,
         { ...SCORED_ROW, uncheckedCheckBlockWrites: 0 },
       ],
+      "plain row with untyped body write count": [RunRow, { ...SCORED_ROW, untypedBodyWrites: 0 }],
       "plain row with api form": [RunRow, { ...SCORED_ROW, glue: OWNER_CASES_ROW.glue }],
       "plain row with docs form": [RunRow, { ...SCORED_ROW, docsGlue: OWNER_CASES_ROW.docsGlue }],
       "fractional score filing count": [Score, { ...score, uncheckedFilings: 0.5 }],

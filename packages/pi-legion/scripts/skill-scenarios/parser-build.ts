@@ -9,15 +9,29 @@ import {
   type AskGlue,
   apiPackage,
   askGlue,
+  type BlankUploadGlue,
+  blankUploadGlue,
   declarationsOf,
   docsGlueForm,
   docsPackage,
   glueOf,
   goSources,
+  type InputGlue,
+  inputGlue,
+  type JsonBodyGlue,
+  jsonBodyGlue,
+  type LayoutGlue,
+  layoutGlue,
+  type ReadBackGlue,
+  readBackGlue,
   type RoleNameGlue,
   roleNameGlue,
+  type SchemaGlue,
+  schemaGlue,
   type VersionBlocksGlue,
   versionBlocksGlue,
+  type WrittenAskGlue,
+  writtenAskGlue,
 } from "./dispatch-blocks-glue";
 import { commitId } from "./record-values";
 import type { ParserDocsGlue, ParserGlue } from "./scored-runs-contracts";
@@ -30,6 +44,13 @@ export type ParserBuildForms = {
   versionBlocksGlue: VersionBlocksGlue | null;
   roleNameGlue: RoleNameGlue | null;
   askGlue: AskGlue | null;
+  writtenAskGlue: WrittenAskGlue | null;
+  layoutGlue: LayoutGlue | null;
+  readBackGlue: ReadBackGlue | null;
+  schemaGlue: SchemaGlue | null;
+  inputGlue: InputGlue | null;
+  jsonBodyGlue: JsonBodyGlue | null;
+  blankUploadGlue: BlankUploadGlue | null;
 };
 
 /** A check of the parser's build at `commit`: the forms it selected, and whether the build
@@ -78,6 +99,13 @@ export async function checkParserBuild(
     versionBlocksGlue: null,
     roleNameGlue: null,
     askGlue: null,
+    writtenAskGlue: null,
+    layoutGlue: null,
+    readBackGlue: null,
+    schemaGlue: null,
+    inputGlue: null,
+    jsonBodyGlue: null,
+    blankUploadGlue: null,
   };
   try {
     const directory = path.join(scratch, "checkout");
@@ -91,6 +119,13 @@ export async function checkParserBuild(
       forms.versionBlocksGlue = versionBlocksGlue(module, commit, docs);
       forms.roleNameGlue = roleNameGlue(declarationsOf(module, api));
       forms.askGlue = askGlue(module, commit, docs);
+      forms.writtenAskGlue = writtenAskGlue(module, commit, docs);
+      forms.layoutGlue = layoutGlue(module, commit, docs);
+      forms.readBackGlue = readBackGlue(module, commit, docs);
+      forms.schemaGlue = schemaGlue(module, commit);
+      forms.inputGlue = inputGlue(module, commit, api);
+      forms.jsonBodyGlue = jsonBodyGlue(module, commit, api);
+      forms.blankUploadGlue = blankUploadGlue(module, commit, api);
       build(module, commit, path.join(scratch, "dispatch-blocks"));
       return { commit, built: true, ...forms, firstError: null };
     } catch (error) {

@@ -87,6 +87,13 @@ export function builtParserCheck(
     versionBlocksGlue: null,
     roleNameGlue: null,
     askGlue: null,
+    writtenAskGlue: null,
+    layoutGlue: null,
+    readBackGlue: null,
+    schemaGlue: null,
+    inputGlue: null,
+    jsonBodyGlue: null,
+    blankUploadGlue: null,
     ...forms,
     firstError: null,
   };

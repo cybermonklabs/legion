@@ -24,6 +24,7 @@ body: |-
   Where the served checkout's text route answers an `asks` member, a text read of a document the run wrote, or of a captured one the parser renders, lists one entry for each ask block in document order, the captured entry where the capture holds one and else the block's id alone, since the stand-in opens no ask for an ask block a write adds.
   Before staging an answered-write case, `checkParserBuild` builds a disposable parser at the commit its run would use and refuses a failed build with that commit and its first diagnostic in `rebuild.jsonl`.
   `rebuild.ts parser <commit>` calls the same exported check without a case and prints one JSON result, including its selected glue forms.
+  The parser program builds at every pool commit from 2026-11-05 on through seven glues whose forms each commit's own declarations choose, each calling that commit's functions or leaving out a step it does not take, and a write whose body a commit with no named input type read without that type's refusals is counted per run as `untypedBodyWrites`.
 time: 2026-12-04T09:00:59Z
 custom:
   Issue: pr7129

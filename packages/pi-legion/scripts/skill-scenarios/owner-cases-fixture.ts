@@ -121,5 +121,6 @@ export const OWNER_CASES_ROW_FIXTURE = {
   brokenPointers: [],
   uncheckedFilings: 0,
   uncheckedCheckBlockWrites: 0,
+  untypedBodyWrites: 0,
   capturedBlockReads: 0,
 };

@@ -1,4 +1,6 @@
-/** The parser program's sources and the glue forms a checkout's Go declarations choose. */
+/** The parser program's sources and the glue forms a checkout's Go declarations choose: the glue,
+ *  the docs glue, the version-blocks, role-name and ask-state glues, and the declared glues
+ *  (DECLARED_GLUES) a selector reads by signature (declaredForm). */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -201,8 +203,407 @@ export function askGlue(
   );
 }
 
+/** A declaration a declared glue's selector reads: its name, each line of a package's code
+ *  (goSources) that declares it, and the signature a form that calls it calls it with. */
+type Declaration = {
+  readonly name: string;
+  readonly lines: (code: readonly string[]) => string[];
+  readonly signature: RegExp;
+};
+
+/** The declaration of the function, or the method, `name` (its receiver's type before a dot),
+ *  each found by its `func` line. */
+function declaredFunction(name: string, signature: RegExp): Declaration {
+  const line = new RegExp(`^func (?:\\([^)]*\\) )?${name.split(".").at(-1)}\\(.*$`, "gm");
+  return { name, lines: (code) => code.flatMap((source) => source.match(line) ?? []), signature };
+}
+
+/** The declaration of the struct type `name`, found by its `type` line. */
+function declaredStruct(name: string): Declaration {
+  const line = new RegExp(`^type ${name}\\b.*$`, "gm");
+  return {
+    name,
+    lines: (code) => code.flatMap((source) => source.match(line) ?? []),
+    signature: new RegExp(`^type ${name} struct \\{`),
+  };
+}
+
+/** The declaration of the member `field` of the struct type `owner`, found by its line inside
+ *  that type's declaration, trimmed. */
+function declaredMember(owner: string, field: string, signature: RegExp): Declaration {
+  const body = new RegExp(`^type ${owner} struct \\{([\\s\\S]*?)^\\}`, "gm");
+  const line = new RegExp(`^\\s*${field}\\b.*$`, "gm");
+  return {
+    name: `${owner}.${field}`,
+    lines: (code) =>
+      code.flatMap((source) =>
+        [...source.matchAll(body)].flatMap(([, held]) =>
+          (held?.match(line) ?? []).map((found) => found.trim())
+        )
+      ),
+    signature,
+  };
+}
+
+/** The Go package of an envoy module a declared glue reads and adds its form to. */
+type GluePackage = "api" | "docs" | "pmdoc";
+
+/** A glue whose form the declarations of one package of a commit's choose (declaredForm): what it
+ *  is called, the package (`reads`) and where in it its form goes (`placed`), the declarations it
+ *  reads, and each form's source with the names of those declarations a package it is for
+ *  declares, each as its signature reads: it declares none of the others. */
+type DeclaredGlue = {
+  readonly what: string;
+  readonly reads: GluePackage;
+  readonly placed: string;
+  readonly declarations: readonly Declaration[];
+  readonly forms: Readonly<
+    Record<string, { readonly source: string; readonly declares: readonly string[] }>
+  >;
+};
+
+/** The source of a form of `G`, a declared glue. */
+type FormOf<G extends DeclaredGlue> = G["forms"][keyof G["forms"]]["source"];
+
+/** The written-ask glue, the rules a commit's docs package holds a written text's ask blocks to:
+ *  dispatch-blocks-docs-with-written-ask-reads.go calls readWrittenAskBlockStrictly for an upload's
+ *  changed ask blocks, validateWrittenAskBlocks for a seed's and askRefusalInstead in place of a
+ *  replacement's parse refusal; dispatch-blocks-docs-with-written-ask-blocks.go, for a package
+ *  that declares validateWrittenAskBlocks alone, calls readAskBlockStrictly and
+ *  validateWrittenAskBlocks; dispatch-blocks-docs-with-ask-content-errors.go, for one that
+ *  declares none, calls pmdoc.AskContentError for both. The last two leave out the ask refusal in
+ *  place of the parse's, which such a package does not make. */
+export const WRITTEN_ASK_GLUE = {
+  what: "written-ask glue",
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_written_asks.go",
+  declarations: [
+    declaredFunction(
+      "readWrittenAskBlockStrictly",
+      /^func readWrittenAskBlockStrictly\(\w+ \*pmdoc\.Node\) error/
+    ),
+    declaredFunction(
+      "validateWrittenAskBlocks",
+      /^func validateWrittenAskBlocks\(\w+ \*pmdoc\.Node\) error/
+    ),
+    declaredFunction("askRefusalInstead", /^func askRefusalInstead\(\w+ string, \w+ error\) error/),
+  ],
+  forms: {
+    reads: {
+      source: "dispatch-blocks-docs-with-written-ask-reads.go",
+      declares: ["readWrittenAskBlockStrictly", "validateWrittenAskBlocks", "askRefusalInstead"],
+    },
+    blocks: {
+      source: "dispatch-blocks-docs-with-written-ask-blocks.go",
+      declares: ["validateWrittenAskBlocks"],
+    },
+    contentErrors: { source: "dispatch-blocks-docs-with-ask-content-errors.go", declares: [] },
+  },
+} as const satisfies DeclaredGlue;
+
+/** The layout glue, a commit's docs package's render of the text an upload stores, its refusal of
+ *  an edit's precondition, and whether its writes hold a check block's own attributes to a rule
+ *  at all (refuseCICheckBlocks, in either of the two signatures it was declared with):
+ *  dispatch-blocks-docs-with-layout.go calls renderTreeWithLayout and
+ *  adviseRemovedPreconditionBlock and says the rule is held;
+ *  dispatch-blocks-docs-without-layout.go, for a package that declares none of the three, calls
+ *  renderTree and leaves out the advice on a precondition's block the document no longer holds
+ *  and the rule, which such a package neither gives nor makes (DispatchParser
+ *  holdsCheckBlockRule). */
+export const LAYOUT_GLUE = {
+  what: "layout glue",
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_layout.go",
+  declarations: [
+    declaredFunction(
+      "renderTreeWithLayout",
+      /^func renderTreeWithLayout\(\w+ \*pmdoc\.Node\) \(string, \[\]pmdoc\.BlockOffset, \*pmdoc\.Layout, error\)/
+    ),
+    declaredFunction(
+      "adviseRemovedPreconditionBlock",
+      /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/
+    ),
+    declaredFunction(
+      "refuseCICheckBlocks",
+      /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error/
+    ),
+  ],
+  forms: {
+    declared: {
+      source: "dispatch-blocks-docs-with-layout.go",
+      declares: ["renderTreeWithLayout", "adviseRemovedPreconditionBlock", "refuseCICheckBlocks"],
+    },
+    undeclared: { source: "dispatch-blocks-docs-without-layout.go", declares: [] },
+  },
+} as const satisfies DeclaredGlue;
+
+/** The read-back glue, what a commit's docs package reads back of an edit that changed the
+ *  document and its edit route answers as `written`: dispatch-blocks-docs-with-read-back.go calls
+ *  editBatch.readBack and answers EditOutcome.Written; dispatch-blocks-docs-without-read-back.go,
+ *  for a package that declares neither, leaves out the read-back and the member, which such a
+ *  commit neither reads nor answers. */
+export const READ_BACK_GLUE = {
+  what: "read-back glue",
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_read_back.go",
+  declarations: [
+    declaredFunction(
+      "editBatch.readBack",
+      /^func \(\w+ editBatch\) readBack\(\w+ pmdoc\.ValidDocument\) \(string, error\)/
+    ),
+    declaredMember("EditOutcome", "Written", /^Written\s+string\b/),
+  ],
+  forms: {
+    declared: {
+      source: "dispatch-blocks-docs-with-read-back.go",
+      declares: ["editBatch.readBack", "EditOutcome.Written"],
+    },
+    undeclared: { source: "dispatch-blocks-docs-without-read-back.go", declares: [] },
+  },
+} as const satisfies DeclaredGlue;
+
+/** The schema glue, a commit's install of the block schema a case's bundle holds:
+ *  dispatch-blocks-pmdoc-with-install.go calls pmdoc's Install;
+ *  dispatch-blocks-pmdoc-without-install.go, for a pmdoc package that declares none, leaves out
+ *  the install, since such a commit reads by the schema its build embeds and installs none. */
+export const SCHEMA_GLUE = {
+  what: "schema glue",
+  reads: "pmdoc",
+  placed: "internal/dispatch/pmdoc/skill_scenarios_install.go",
+  declarations: [declaredFunction("Install", /^func Install\(\w+ BlockSchema\) error/)],
+  forms: {
+    declared: { source: "dispatch-blocks-pmdoc-with-install.go", declares: ["Install"] },
+    undeclared: { source: "dispatch-blocks-pmdoc-without-install.go", declares: [] },
+  },
+} as const satisfies DeclaredGlue;
+
+/** The input types the input glue reads, each a write route's whose input a commit's api package
+ *  may name or leave to a type its handler declares inside itself. */
+const INPUT_TYPES = [
+  "createIssueInput",
+  "updateIssueInput",
+  "claimIssueInput",
+  "actorInput",
+  "approvalRequestInput",
+  "editArtifactInput",
+] as const;
+
+/** The input glue, a commit's read of those routes' bodies:
+ *  dispatch-blocks-api-with-input-types.go reads each into the route's own type with decodeJSON;
+ *  dispatch-blocks-api-without-input-types.go, for an api package that declares none of
+ *  INPUT_TYPES, reads each with decodeJSON into a map of its members and an edit's `ops` and
+ *  `precondition` from theirs, and leaves out the refusals the handler's own type makes, of a
+ *  member it does not declare and of a member whose value it cannot hold, which no function of
+ *  such a commit exposes: each answer it gives says so (`untyped`). */
+export const INPUT_GLUE = {
+  what: "input glue",
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_inputs.go",
+  declarations: INPUT_TYPES.map(declaredStruct),
+  forms: {
+    declared: { source: "dispatch-blocks-api-with-input-types.go", declares: INPUT_TYPES },
+    undeclared: { source: "dispatch-blocks-api-without-input-types.go", declares: [] },
+  },
+} as const satisfies DeclaredGlue;
+
+/** The JSON-body glue, a commit's read of an edit's body: dispatch-blocks-api-with-json-body.go
+ *  calls decodeJSONBody and replaceFieldsRefusal; dispatch-blocks-api-without-json-body.go, for an
+ *  api package that declares neither, calls decodeJSON and leaves out the refusal of a replace op
+ *  by the members its body names, which such a commit does not make. */
+export const JSON_BODY_GLUE = {
+  what: "JSON-body glue",
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_json_body.go",
+  declarations: [
+    declaredFunction(
+      "decodeJSONBody",
+      /^func decodeJSONBody\(\w+ \*http\.Request, \w+ any\) \(\[\]byte, error\)/
+    ),
+    declaredFunction(
+      "replaceFieldsRefusal",
+      /^func replaceFieldsRefusal\(\w+ \[\]model\.EditOp, \w+ \[\]byte\) error/
+    ),
+  ],
+  forms: {
+    declared: {
+      source: "dispatch-blocks-api-with-json-body.go",
+      declares: ["decodeJSONBody", "replaceFieldsRefusal"],
+    },
+    undeclared: { source: "dispatch-blocks-api-without-json-body.go", declares: [] },
+  },
+} as const satisfies DeclaredGlue;
+
+/** The blank-upload glue, a commit's refusals of an upload with no content:
+ *  dispatch-blocks-api-with-blank-refusals.go calls createRoleNameRefusal and
+ *  blankWriteToADocumentThatExists; dispatch-blocks-api-without-blank-refusals.go, for an api
+ *  package that declares neither, refuses nothing, since such a commit refuses an inline upload
+ *  with no content in its handler before either and makes neither refusal. */
+export const BLANK_UPLOAD_GLUE = {
+  what: "blank-upload glue",
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_blank_uploads.go",
+  declarations: [
+    declaredFunction(
+      "createRoleNameRefusal",
+      /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error/
+    ),
+    declaredFunction(
+      "blankWriteToADocumentThatExists",
+      /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error/
+    ),
+  ],
+  forms: {
+    declared: {
+      source: "dispatch-blocks-api-with-blank-refusals.go",
+      declares: ["createRoleNameRefusal", "blankWriteToADocumentThatExists"],
+    },
+    undeclared: { source: "dispatch-blocks-api-without-blank-refusals.go", declares: [] },
+  },
+} as const satisfies DeclaredGlue;
+
+/** The source of a form of each declared glue. */
+export type WrittenAskGlue = FormOf<typeof WRITTEN_ASK_GLUE>;
+export type LayoutGlue = FormOf<typeof LAYOUT_GLUE>;
+export type ReadBackGlue = FormOf<typeof READ_BACK_GLUE>;
+export type SchemaGlue = FormOf<typeof SCHEMA_GLUE>;
+export type InputGlue = FormOf<typeof INPUT_GLUE>;
+export type JsonBodyGlue = FormOf<typeof JSON_BODY_GLUE>;
+export type BlankUploadGlue = FormOf<typeof BLANK_UPLOAD_GLUE>;
+
+/** Every declared glue, each of whose forms a build adds where `placed` says (declaredOverlay). */
+const DECLARED_GLUES = [
+  WRITTEN_ASK_GLUE,
+  LAYOUT_GLUE,
+  READ_BACK_GLUE,
+  SCHEMA_GLUE,
+  INPUT_GLUE,
+  JSON_BODY_GLUE,
+  BLANK_UPLOAD_GLUE,
+] as const;
+
+/**
+ * The source of the form of `glue` that `code`, the Go code (goSources) of the package of
+ * `module`, a checkout's envoy module at `commit`, that the glue reads, chooses: the one whose
+ * names are the declarations the code holds, each declared once and as its signature reads, and
+ * none of the others. A package that declares one of them otherwise, or twice, or a mix no form
+ * is for, throws, naming each line it declares them in: a rig error, as a build that fails is,
+ * never a form chosen otherwise.
+ */
+function declaredForm<G extends DeclaredGlue>(
+  glue: G,
+  module: string,
+  commit: string,
+  code: readonly string[]
+): FormOf<G> {
+  const held = glue.declarations.map((declaration) => ({
+    declaration,
+    lines: declaration.lines(code),
+  }));
+  const declared = held.filter(({ lines }) => lines.length > 0);
+  const fits = declared.every(
+    ({ declaration, lines: [line, ...more] }) =>
+      line !== undefined && more.length === 0 && declaration.signature.test(line)
+  );
+  const names = declared.map(({ declaration }) => declaration.name);
+  const form = Object.values(glue.forms).find(
+    ({ declares }) =>
+      fits && declares.length === names.length && names.every((name) => declares.includes(name))
+  );
+  if (form !== undefined) return form.source as FormOf<G>;
+  throw new Error(
+    `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its ${glue.what} matches what ${path.join(module, "internal", "dispatch", glue.reads)} declares of ${glue.declarations.map(({ name }) => name).join(", ")}: ${held.flatMap(({ lines }) => lines).join("; ") || "it declares none"}`
+  );
+}
+
+/** The Go code (goSources) of each package of a module the declared glues read. */
+export type GlueCode = Readonly<Record<GluePackage, readonly string[]>>;
+
+/** Each declared glue's form `module` at `commit` takes, whose packages' code is `code`, by the
+ *  path a build places it at and the path of its source: what a build adds to its overlay. */
+export function declaredOverlay(
+  module: string,
+  commit: string,
+  code: GlueCode
+): [string, string][] {
+  return DECLARED_GLUES.map((glue): [string, string] => [
+    path.join(module, glue.placed),
+    path.join(import.meta.dir, declaredForm(glue, module, commit, code[glue.reads])),
+  ]);
+}
+
+/** The form of the written-ask glue (WRITTEN_ASK_GLUE) `module` at `commit` takes, whose docs
+ *  package's code is `docs`. */
+export function writtenAskGlue(
+  module: string,
+  commit: string,
+  docs: readonly string[] = goSources(docsPackage(module))
+): WrittenAskGlue {
+  return declaredForm(WRITTEN_ASK_GLUE, module, commit, docs);
+}
+
+/** The form of the layout glue (LAYOUT_GLUE) `module` at `commit` takes, whose docs package's code
+ *  is `docs`. */
+export function layoutGlue(
+  module: string,
+  commit: string,
+  docs: readonly string[] = goSources(docsPackage(module))
+): LayoutGlue {
+  return declaredForm(LAYOUT_GLUE, module, commit, docs);
+}
+
+/** The form of the read-back glue (READ_BACK_GLUE) `module` at `commit` takes, whose docs
+ *  package's code is `docs`. */
+export function readBackGlue(
+  module: string,
+  commit: string,
+  docs: readonly string[] = goSources(docsPackage(module))
+): ReadBackGlue {
+  return declaredForm(READ_BACK_GLUE, module, commit, docs);
+}
+
+/** The form of the schema glue (SCHEMA_GLUE) `module` at `commit` takes, whose pmdoc package's
+ *  code is `pmdoc`. */
+export function schemaGlue(
+  module: string,
+  commit: string,
+  pmdoc: readonly string[] = goSources(pmdocPackage(module))
+): SchemaGlue {
+  return declaredForm(SCHEMA_GLUE, module, commit, pmdoc);
+}
+
+/** The form of the input glue (INPUT_GLUE) `module` at `commit` takes, whose api package's code is
+ *  `api`. */
+export function inputGlue(
+  module: string,
+  commit: string,
+  api: readonly string[] = goSources(apiPackage(module))
+): InputGlue {
+  return declaredForm(INPUT_GLUE, module, commit, api);
+}
+
+/** The form of the JSON-body glue (JSON_BODY_GLUE) `module` at `commit` takes, whose api package's
+ *  code is `api`. */
+export function jsonBodyGlue(
+  module: string,
+  commit: string,
+  api: readonly string[] = goSources(apiPackage(module))
+): JsonBodyGlue {
+  return declaredForm(JSON_BODY_GLUE, module, commit, api);
+}
+
+/** The form of the blank-upload glue (BLANK_UPLOAD_GLUE) `module` at `commit` takes, whose api
+ *  package's code is `api`. */
+export function blankUploadGlue(
+  module: string,
+  commit: string,
+  api: readonly string[] = goSources(apiPackage(module))
+): BlankUploadGlue {
+  return declaredForm(BLANK_UPLOAD_GLUE, module, commit, api);
+}
+
 /** The paths of the program's sources in this checkout, each form of its glue, of its docs glue,
- *  of its version-blocks glue, of its role-name glue and of its ask-state glue among them. */
+ *  of its version-blocks glue, of its role-name glue, of its ask-state glue and of each declared
+ *  glue among them. */
 export const SOURCE_FILES = [
   ...SOURCES.map(([, source]) => source),
   ...Object.values(GLUE_SOURCES).map(({ source }) => source),
@@ -210,6 +611,7 @@ export const SOURCE_FILES = [
   ...Object.values(VERSION_BLOCKS_GLUE_SOURCES).map(({ source }) => source),
   ...Object.values(ROLE_NAME_GLUE_SOURCES),
   ...Object.values(ASK_GLUE_SOURCES).map(({ source }) => source),
+  ...DECLARED_GLUES.flatMap((glue) => Object.values(glue.forms).map(({ source }) => source)),
 ].map((source) => path.join(import.meta.dir, source));
 
 /**
@@ -230,6 +632,11 @@ export function apiPackage(module: string): string {
 /** The docs package of `module`, a checkout's envoy module. */
 export function docsPackage(module: string): string {
   return path.join(module, "internal", "dispatch", "docs");
+}
+
+/** The pmdoc package of `module`, a checkout's envoy module. */
+export function pmdocPackage(module: string): string {
+  return path.join(module, "internal", "dispatch", "pmdoc");
 }
 
 /** glueForm of `module` at `commit`, whose api package's code (goSources) is `api`. */

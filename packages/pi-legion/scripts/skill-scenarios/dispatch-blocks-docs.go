@@ -28,6 +28,24 @@
 // member (keptAskState, servedAskTree). Each defines skillScenariosSetCapturedAsk, which
 // SkillScenariosCapturedAsks calls, skillScenariosServedAskTree, which SkillScenariosServedBlocks
 // calls, and SkillScenariosSeparateAsks, whether the text routes answer that asks member.
+//
+// Three steps a commit's docs package declares in more than one way are each a glue of its own,
+// whose form dispatch-blocks.ts adds beside this file as the checkout's declarations choose
+// (dispatch-blocks-glue.ts). The written-ask glue holds the ask rules of a written text:
+// dispatch-blocks-docs-with-written-ask-reads.go (readWrittenAskBlockStrictly,
+// validateWrittenAskBlocks, askRefusalInstead), dispatch-blocks-docs-with-written-ask-blocks.go
+// (readAskBlockStrictly, validateWrittenAskBlocks) or dispatch-blocks-docs-with-ask-content-errors.go
+// (pmdoc.AskContentError); each defines skillScenariosReplaceAskCheck, which skillScenariosReplace
+// calls, and skillScenariosSeedAsks and skillScenariosAskRefusalInstead, which the docs glue's form
+// without renderings calls. The layout glue holds ReplaceText's render and ApplyOps' refusal of a
+// precondition: dispatch-blocks-docs-with-layout.go (renderTreeWithLayout,
+// adviseRemovedPreconditionBlock) or dispatch-blocks-docs-without-layout.go (renderTree, and no
+// advice); each defines skillScenariosReplaceRender and skillScenariosPreconditionRefusal. The
+// read-back glue holds what finishBatch reads back of a batch that changed the document:
+// dispatch-blocks-docs-with-read-back.go (editBatch.readBack) or
+// dispatch-blocks-docs-without-read-back.go (nothing read back); each defines
+// skillScenariosReadBack, which skillScenariosEdit calls, and SkillScenariosWritten, the edit's
+// `written` where the route answers one.
 
 package docs
 
@@ -112,10 +130,11 @@ func SkillScenariosBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, erro
 // SkillScenariosReplace is what an upload of markdown over live, the document it replaces,
 // stores, or its refusal: ReplaceText's steps of the text (its parse over live, which carries the
 // id of each block live holds that the markdown leaves unchanged and refuses a block id named on
-// two blocks that live does not already name twice; its asks' content rule; its render), and then,
-// where the rendering changed, applyLiveOperation's checks of the text the write leaves
-// (refuseWrittenText). Its refusal is answered as ReplaceText answers it
-// (skillScenariosReplaceRefusal, the form's).
+// two blocks that live does not already name twice; its asks' content rule, as the written-ask
+// glue's form holds it, skillScenariosReplaceAskCheck; its render, the layout glue's form's
+// skillScenariosReplaceRender), and then, where the rendering changed, applyLiveOperation's checks
+// of the text the write leaves (refuseWrittenText). Its refusal is answered as ReplaceText answers
+// it (skillScenariosReplaceRefusal, the docs glue's form's).
 func SkillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, string, error) {
 	target, canonical, err := skillScenariosReplace(live, markdown)
 	if err != nil {
@@ -133,10 +152,10 @@ func skillScenariosReplace(live *pmdoc.Node, markdown string) (*pmdoc.Node, stri
 	if err != nil {
 		return nil, "", err
 	}
-	if err := refuseChangedAsks(live, target, readWrittenAskBlockStrictly, newAskMarkdown()); err != nil {
+	if err := refuseChangedAsks(live, target, skillScenariosReplaceAskCheck, newAskMarkdown()); err != nil {
 		return nil, "", &ErrInvalidAskBlock{Reason: err}
 	}
-	canonical, _, _, err := renderTreeWithLayout(target)
+	canonical, err := skillScenariosReplaceRender(target)
 	if err != nil {
 		return nil, "", err
 	}
@@ -160,13 +179,13 @@ type SkillScenariosTokens struct {
 // SkillScenariosEdit is what an edit's ops leave of live, or their refusal, as ApplyOps answers
 // them under precondition, nil for an edit that names none: a batch of no operation leaves live
 // as it stands once the precondition is checked; any other has the precondition checked
-// (skillScenariosPrecondition, then adviseRemovedPreconditionBlock), the missing ask block ids
-// stamped, the batch applied (applyBatch), the blocks it resolves held to the precondition
-// (requirePreconditionCoverage), and finishBatch's steps of the text (the ids the result lacks,
-// the asks' content rule, the outcome and, where the batch changed the document, its read-back),
-// then applyLiveOperation's checks of the text the batch leaves (refuseWrittenText).
-// Its error is ApplyOps', an edit's refusal as the batch made it and any other wrapped as ApplyOps
-// wraps it.
+// (skillScenariosPrecondition, then the layout glue's form's skillScenariosPreconditionRefusal),
+// the missing ask block ids stamped, the batch applied (applyBatch), the blocks it resolves held to
+// the precondition (requirePreconditionCoverage), and finishBatch's steps of the text (the ids the
+// result lacks, the asks' content rule, the outcome and, where the batch changed the document,
+// what the read-back glue's form reads back, skillScenariosReadBack), then applyLiveOperation's
+// checks of the text the batch leaves (refuseWrittenText). Its error is ApplyOps', an edit's
+// refusal as the batch made it and any other wrapped as ApplyOps wraps it.
 func SkillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *model.EditPrecondition, tokens SkillScenariosTokens) (EditOutcome, *pmdoc.Node, error) {
 	if len(ops) == 0 {
 		if precondition != nil {
@@ -195,7 +214,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 	start := newBatchTree(live)
 	if precondition != nil {
 		if err := skillScenariosPrecondition(*precondition, tokens); err != nil {
-			return EditOutcome{}, nil, adviseRemovedPreconditionBlock(start, ops, err)
+			return EditOutcome{}, nil, skillScenariosPreconditionRefusal(start, ops, err)
 		}
 	}
 	stampAskBlockIDs(start.node)
@@ -218,7 +237,7 @@ func skillScenariosEdit(live *pmdoc.Node, ops []model.EditOp, precondition *mode
 		return EditOutcome{}, nil, err
 	}
 	if outcome.Changed {
-		if outcome.Written, err = batch.readBack(written); err != nil {
+		if outcome, err = skillScenariosReadBack(batch, outcome, written); err != nil {
 			return EditOutcome{}, nil, err
 		}
 	}

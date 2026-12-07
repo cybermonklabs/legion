@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   IDEMPOTENCY_KEY_HEADER,
@@ -1157,6 +1157,56 @@ test("each stored write that adds or changes a check block names it under the do
     undefined,
     undefined,
   ]);
+});
+
+// Catches: a write a parser built at a commit whose docs package declares no refuseCICheckBlocks
+// stores named as stored without the rule of a check block's own attributes, a rule Dispatch at
+// such a commit does not make, so a run's row counts writes the stand-in answered as its Dispatch
+// does. Both parsers are the tests' own build named with the docs glue's form for a docs package
+// that declares none of SeedRendering, ReplacementRendering, refuseCICheckText and
+// introducedCIChecks, each a program that answers `check-rule` as a build at its commit does:
+// `{}` where the commit declares no refuseCICheckBlocks, and, the control, `{"checkRule":true}`
+// where it declares one, whose writes name their check blocks.
+test("a write that adds a check block names none stored without the rule where the parser's commit declares no refuseCICheckBlocks", async () => {
+  const answering = (checkRule: string) => {
+    const binary = join(fresh(), "dispatch-blocks");
+    writeFileSync(
+      binary,
+      [
+        "#!/bin/sh",
+        `[ "$1" != check-rule ] || { echo '${checkRule}'; exit 0; }`,
+        `exec '${parser.binary}' "$@"`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 }
+    );
+    return new DispatchBlocks(
+      binary,
+      parser.commit,
+      parser.glue,
+      "SeedText's and ReplaceText's steps",
+      parser.declares
+    );
+  };
+  const named = async (built: DispatchBlocks) => {
+    const writes = new ReplayWrites(capture, { at, filed: ["DEMO-30"] }, built);
+    const filing = await send(writes, "POST", "/api/v1/issues", {
+      project: "DEMO",
+      title: "A child",
+      parent: "DEMO-21",
+      actor,
+      spec: `# Spec\n\n${checkBlock("k1", "true")}\n`,
+    });
+    const plan = await uploaded(writes, `# Plan\n\n${checkBlock("k2", "true")}\n`);
+    const sent = [filing, plan];
+    expect(sent.map(({ status, answered }) => [status, answered])).toEqual([
+      [201, true],
+      [201, true],
+    ]);
+    return sent.map(({ uncheckedCheckBlocks }) => uncheckedCheckBlocks);
+  };
+  expect(await named(answering("{}"))).toEqual([undefined, undefined]);
+  expect(await named(answering('{"checkRule":true}'))).toEqual([["k1"], ["k2"]]);
 });
 
 // Catches: a text read into other blocks than Dispatch reads it: a heading and the text line after

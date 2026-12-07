@@ -1,6 +1,6 @@
 /**
  * The rig's reading of Dispatch's parser: `dispatch-blocks.go`, built with `go build -overlay` as a
- * main inside a checkout's envoy module, beside its files in Dispatch's docs, api and routes
+ * main inside a checkout's envoy module, beside its files in Dispatch's docs, api, pmdoc and routes
  * packages (dispatch-blocks-docs.go, dispatch-blocks-docs-anchor.go, the form of the docs glue
  * whose names the checkout's docs package declares, DOCS_GLUE_SOURCES, the form of the
  * version-blocks glue the checkout's declaration of VersionBlocks chooses,
@@ -8,8 +8,18 @@
  * where it keeps an ask's state choose, ASK_GLUE_SOURCES; dispatch-blocks-api.go, the form of the
  * glue that calls Dispatch's mapping of an error to its answer as the checkout declares it,
  * GLUE_SOURCES, and the form of the role-name glue the checkout's declaration of Dispatch's
- * refusal of a file under a role document's name chooses, ROLE_NAME_GLUE_SOURCES;
- * dispatch-blocks-routes.go, SOURCES), which is how it reaches the steps Dispatch keeps internal.
+ * refusal of a file under a role document's name chooses, ROLE_NAME_GLUE_SOURCES; the form of
+ * each declared glue the checkout's signatures choose (dispatch-blocks-glue.ts declaredOverlay):
+ * the written-ask glue's, WRITTEN_ASK_GLUE (readWrittenAskBlockStrictly, validateWrittenAskBlocks
+ * alone, or pmdoc.AskContentError), the layout glue's, LAYOUT_GLUE (renderTreeWithLayout and
+ * adviseRemovedPreconditionBlock, or renderTree and no advice), the read-back glue's,
+ * READ_BACK_GLUE (editBatch.readBack, or no read-back and no `written`), the schema glue's,
+ * SCHEMA_GLUE (pmdoc.Install, or no install), the input glue's, INPUT_GLUE (each route's input
+ * type, or a map of the body's members without that type's refusals), the JSON-body glue's,
+ * JSON_BODY_GLUE (decodeJSONBody and replaceFieldsRefusal, or decodeJSON alone), and the
+ * blank-upload glue's, BLANK_UPLOAD_GLUE (createRoleNameRefusal and
+ * blankWriteToADocumentThatExists, or no refusal); dispatch-blocks-routes.go, SOURCES), which is
+ * how it reaches the steps Dispatch keeps internal.
  * The Dispatch replay stand-in (replay-writes.ts) asks it for every read and write of a
  * document's blocks, and for the upload's refusals and choices Dispatch makes by pure functions of
  * its own, rather than restating Dispatch's code, so the stand-in answers as the build it is
@@ -68,12 +78,14 @@ import {
   DOCS_GLUE_PLACED,
   DOCS_GLUE_SOURCES,
   declarationsOf,
+  declaredOverlay,
   docsGlueForm,
   docsPackage,
   GLUE_PLACED,
   GLUE_SOURCES,
   glueOf,
   goSources,
+  pmdocPackage,
   ROLE_NAME_GLUE_PLACED,
   roleNameGlue,
   SOURCE_FILES,
@@ -240,10 +252,19 @@ const AnchorPosition = z.strictObject({
 });
 export type AnchorPosition = z.infer<typeof AnchorPosition>;
 const Positioned = z.strictObject({ position: AnchorPosition });
-/** An edit body's operations, by name, as the edit route reads them. */
-const EditOps = z.strictObject({ ops: z.array(z.string()).default([]) });
-/** An answer that refuses nothing: a body its route reads, or an upload no role name refuses. */
+/** A read of a write's body: its refusal, or for an edit's body its operations, by name, and
+ *  `untyped` where the input glue's form read it without the route's own input type
+ *  (INPUT_GLUE), which leaves out that type's refusals. */
+const BodyRead = z.strictObject({
+  refusal: ParserRefusal.optional(),
+  ops: z.array(z.string()).default([]),
+  untyped: z.literal(true).optional(),
+});
+/** An answer that refuses nothing: an upload no role name refuses, or a read that refuses
+ *  nothing. */
 const Read = z.strictObject({});
+/** Whether a build's writes hold a check block's own attributes to a rule (LAYOUT_GLUE). */
+const CheckRule = z.strictObject({ checkRule: z.literal(true).optional() });
 /** The role a document takes at a slug, absent where it takes none. */
 const DocumentRole = z.strictObject({ role: z.string().optional() });
 /** An edit's answer: the text it leaves and what the edit route reports of it. */
@@ -252,7 +273,8 @@ const Edited = z.strictObject({
   applied: z.number().int(),
   changed: z.boolean(),
   unchanged: z.array(z.number().int()).default([]),
-  written: z.string(),
+  /** Absent where the build's edit route answers no `written` (READ_BACK_GLUE). */
+  written: z.string().optional(),
 });
 export type ParsedEdit = z.infer<typeof Edited>;
 /** A round trip's answer as its own handler writes it: its status, each header it sets, and its
@@ -347,18 +369,20 @@ export class ParserBuildFailed extends Error {
  * the form of its docs glue that matches what the module's docs package declares (docsGlueForm),
  * the form of its version-blocks glue the docs package's declaration of VersionBlocks chooses
  * (versionBlocksGlue), the form of its role-name glue those declarations choose
- * (ROLE_NAME_GLUE_SOURCES) and the form of its ask-state glue the docs package's declarations of
- * where it keeps an ask's state choose (askGlue); the program names the commit, the two glues'
+ * (ROLE_NAME_GLUE_SOURCES), the form of its ask-state glue the docs package's declarations of
+ * where it keeps an ask's state choose (askGlue) and the form of each declared glue the api, docs
+ * and pmdoc packages' declarations choose (declaredOverlay: the written-ask, layout, read-back,
+ * schema, input, JSON-body and blank-upload glues); the program names the commit, the two glues'
  * forms and the declarations (`dispatch-blocks built`), the role-name glue's form follows from
- * the declarations, and the version-blocks and ask-state glues' forms show in the program's
- * answers. It reads the api and the docs packages' code once each (goSources). Its overlay file
- * stands beside it until the build ends, and it answers the parser it is. `-trimpath` keeps the
- * checkout's path out of the build, so Go's cache serves a build of the same sources in another
- * checkout. A module that matches no one form of the glue, the docs glue, the version-blocks glue
- * or the ask-state glue throws as glueForm, docsGlueForm, versionBlocksGlue and askGlue do, and
- * one the program does not build against with the forms it takes throws ParserBuildFailed,
- * naming the forms and the build's error: a rig error, never a fall back to another parser or
- * another form.
+ * the declarations, and the other glues' forms show in the program's answers. It reads the api,
+ * the docs and the pmdoc packages' code once each (goSources). Its overlay file stands beside it
+ * until the build ends, and it answers the parser it is. `-trimpath` keeps the checkout's path out
+ * of the build, so Go's cache serves a build of the same sources in another checkout. A module
+ * that matches no one form of the glue, the docs glue, the version-blocks glue, the ask-state glue
+ * or a declared glue throws as glueForm, docsGlueForm, versionBlocksGlue, askGlue and
+ * declaredOverlay do, and one the program does not build against with the forms it takes throws
+ * ParserBuildFailed, naming the forms and the build's error: a rig error, never a fall back to
+ * another parser or another form.
  */
 export function buildDispatchBlocks(
   module: string,
@@ -386,6 +410,7 @@ export function buildDispatchBlocks(
     ],
     [path.join(module, ROLE_NAME_GLUE_PLACED), path.join(import.meta.dir, roleNameGlue(declares))],
     [path.join(module, ASK_GLUE_PLACED), path.join(import.meta.dir, askGlue(module, commit, docs))],
+    ...declaredOverlay(module, commit, { api, docs, pmdoc: goSources(pmdocPackage(module)) }),
   ]);
   const result = withGoOverlay(
     replace,
@@ -678,6 +703,10 @@ export class DispatchParser {
    *  Dispatch's parseEventListOptions reads the raw query alone. A call that fails throws, and
    *  keeps nothing. */
   readonly #eventQueries = new Map<string, ParserRefusal | undefined>();
+  /** What `refusesBlankUploads` answered, once asked. */
+  #refusesBlankUploads: boolean | undefined;
+  /** What `holdsCheckBlockRule` answered, once asked. */
+  #holdsCheckBlockRule: boolean | undefined;
 
   constructor(
     readonly build: DispatchBlocks,
@@ -712,17 +741,19 @@ export class DispatchParser {
   }
 
   /** Dispatch's refusal of `body` as `route` reads it, a write route that takes a JSON body named
-   *  by its method and pattern, each route into its own input with its own reader; undefined where
-   *  the route reads it. */
-  readBody(route: string, body: string): ParserRefusal | undefined {
-    return this.#refusalOrRead(this.#call("body", { route, body }));
+   *  by its method and pattern, each route into its own input with its own reader, undefined where
+   *  the route reads it, and whether the build read it without the route's own input type, which
+   *  leaves out that type's refusals (`untyped`, INPUT_GLUE). */
+  readBody(route: string, body: string): { refusal: ParserRefusal | undefined; untyped: boolean } {
+    const { refusal, untyped } = BodyRead.parse(this.#call("body", { route, body }));
+    return { refusal, untyped: untyped === true };
   }
   /** The name of each operation of `body`, an edit's, as the edit route reads its body before it
-   *  reads the document, or that read's refusal. */
-  editOps(body: string): string[] | ParserRefusal {
-    const answer = this.#call("ops", { body });
-    const refused = Refused.safeParse(answer);
-    return refused.success ? refused.data.refusal : EditOps.parse(answer).ops;
+   *  reads the document, or that read's refusal, and whether the build read it without the
+   *  route's own input type (`untyped`, as readBody). */
+  editOps(body: string): { ops: string[] | ParserRefusal; untyped: boolean } {
+    const { refusal, ops, untyped } = BodyRead.parse(this.#call("ops", { body }));
+    return { ops: refusal ?? ops, untyped: untyped === true };
   }
 
   /** The edit route's answer to `body` over `document`, its precondition checked against `tokens`:
@@ -762,6 +793,28 @@ export class DispatchParser {
     return Refused.parse(
       this.#call("blank-write", { name, artifact: { slug: artifact.slug, name: artifact.name } })
     ).refusal;
+  }
+
+  /** Whether the build's upload route refuses an upload with no content by Dispatch's own
+   *  createRoleNameRefusal and blankWriteToADocumentThatExists (BLANK_UPLOAD_GLUE): its
+   *  `blank-write` refuses a write with no content under a held name only where it does. The
+   *  program is asked once. */
+  refusesBlankUploads(): boolean {
+    if (this.#refusesBlankUploads === undefined) {
+      const answer = this.#call("blank-write", { name: "", artifact: { slug: "", name: "" } });
+      this.#refusesBlankUploads = this.#refusalOrRead(answer) !== undefined;
+    }
+    return this.#refusesBlankUploads;
+  }
+
+  /** Whether the build's writes hold a check block's own attributes to a rule at all, as its
+   *  commit's refuseCICheckBlocks does (LAYOUT_GLUE): a build at a commit that declares none
+   *  stores a check block under no such rule, so the stand-in, which leaves that rule out only
+   *  where the docs glue's form does, names no write stored without it. The program is asked
+   *  once. */
+  holdsCheckBlockRule(): boolean {
+    this.#holdsCheckBlockRule ??= CheckRule.parse(this.#call("check-rule", {})).checkRule === true;
+    return this.#holdsCheckBlockRule;
   }
 
   /** The role a document of `kind` at `slug` on issue `key` takes, as the upload route reads it

@@ -223,8 +223,9 @@ const writeLine = {
  * the block pointers it introduced that Dispatch would refuse where it introduced any, the
  * `:::check` blocks it added or changed without the rule of a check block's own attributes where
  * it stored any, the document's text it stored with that text's `plan_task` blocks where it stored
- * one, the refusal Dispatch's own code made of it where the stand-in answered it with one, and
- * each path of APPROVAL_PATHS it met (approval-paths.ts) where it met any. */
+ * one, the refusal Dispatch's own code made of it where the stand-in answered it with one, the
+ * route whose body the case's parser read without that route's own input type where it read it
+ * so, and each path of APPROVAL_PATHS it met (approval-paths.ts) where it met any. */
 export const AnsweredReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(true),
@@ -233,6 +234,7 @@ export const AnsweredReplayWrite = z.strictObject({
   uncheckedCheckBlocks: z.array(nonEmpty).min(1).optional(),
   storedText: StoredText.optional(),
   dispatchRefusal: DispatchCodeRefusal.optional(),
+  untypedBody: nonEmpty.optional(),
   approvalPaths: z.array(approvalPath).min(1).optional(),
 });
 /** A write of a case whose writes are answered that the stand-in refused (ReplayWriteLine). */
@@ -265,7 +267,8 @@ export const UncapturedReplayWrite = z.strictObject({
  * `pmdoc.CheckBlockPointers` would refuse, which the stand-in does not refuse, names each such
  * pointer once in `brokenPointers` (replay-memory.ts `brokenPointers`, block-pointers.ts
  * brokenPointers). An answered write the stand-in stored with a parser whose docs glue leaves out
- * the rule of a check block's own attributes (scored-runs-contracts.ts parserDocsGlue) names, in
+ * the rule of a check block's own attributes (scored-runs-contracts.ts parserDocsGlue), built at a
+ * commit that makes that rule (dispatch-blocks.ts DispatchParser holdsCheckBlockRule), names, in
  * `uncheckedCheckBlocks`, the id of each `:::check` block it added or changed, each once in
  * document order (replay-writes.ts `#uncheckedCheckBlocks`). An answered 2xx write that stored a
  * document's text (an upload of a text, an edit that changed the text, a filing's spec) names, in
@@ -276,6 +279,10 @@ export const UncapturedReplayWrite = z.strictObject({
  * scorer reads each document's final state from (owner-cases.ts newestPlans). An answered write
  * the stand-in answered with a refusal Dispatch's own code made (dispatch-blocks.ts) names that
  * refusal in `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). An answered write
+ * whose body the case's parser read with the input glue's form for an api package that names no
+ * input type of its route, into a map of the body's members without the refusals of that route's
+ * own type (dispatch-blocks-glue.ts INPUT_GLUE), names that route, its method and pattern, in
+ * `untypedBody` (write-route.ts BodyReads). An answered write
  * that met one of the paths on which the stand-in answers otherwise than Dispatch and does not fix
  * names each in `approvalPaths` (APPROVAL_PATHS, approval-paths.ts); a line written before the
  * stand-in marked any names none. Any other case's rows carry none of these, each write answered
