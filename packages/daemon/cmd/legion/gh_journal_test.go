@@ -923,7 +923,11 @@ func TestGhJournalLostRecordsLeaveTheCallAsItWas(t *testing.T) {
 
 // gh-journal curl reads the method and the one URL its curl arguments make the request to, and
 // refuses arguments that make more requests than one, or none, or whose route their URL does not
-// name (JR5's runs make one request each).
+// name (JR5's runs make one request each): the last of -g and --no-globoff decides whether curl
+// globs the URL, an authentication probe (--anyauth, --digest, --ntlm, --negotiate, and each
+// --proxy- form) and an upload file curl globs each add a request, an upload to a URL whose path
+// is empty or ends in / goes to that path with the file's name added, and options that ask for
+// two kinds of request, -I and --no-head among them, make curl refuse to make any.
 func TestGhJournalCurlReadsTheOneRequestItsArgumentsMake(t *testing.T) {
 	t.Parallel()
 	const at = "https://api.github.com/repos/acme/widgets/issues/1/comments"
@@ -941,6 +945,12 @@ func TestGhJournalCurlReadsTheOneRequestItsArgumentsMake(t *testing.T) {
 		{[]string{"-H", "https://a.header.value.example", "-o", "-", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
 		{[]string{"-g", "https://api.github.com/a[1]"}, "GET", "/a[1]"},
 		{[]string{"--", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"--no-head", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"-I", "--head", at}, "HEAD", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"-X", "GET", "-sSI", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"-F", "a=b", "--form-string", "c=d", at}, "POST", "/repos/acme/widgets/issues/1/comments"},
+		{[]string{"--no-globoff", "-g", "https://api.github.com/a[1]"}, "GET", "/a[1]"},
+		{[]string{"--basic", at}, "GET", "/repos/acme/widgets/issues/1/comments"},
 	} {
 		method, target, err := ghJournalCurlRequest(tc.args)
 		if err != nil || method != tc.method || ghJournalRoute(target) != tc.route {
@@ -952,6 +962,14 @@ func TestGhJournalCurlReadsTheOneRequestItsArgumentsMake(t *testing.T) {
 		{"-K", "config", at}, {"-G", "-d", "a=b", at}, {"-:", at}, {"--next", at}, {"--expand-url", "{{u}}"},
 		{"https://api.github.com/{a,b}"}, {"ftp://api.github.com/a"}, {"api.github.com/a"}, {"-X"},
 		{"--request-target", "*", at}, {"--url-query", "a=b", at}, {"-V"}, {"--parallel", at, at},
+		{"-g", "--no-globoff", "https://api.github.com/a[1]"}, {"--globoff", "--no-globoff", "https://api.github.com/{a,b}"},
+		{"--anyauth", at}, {"--digest", at}, {"--ntlm", at}, {"--negotiate", at},
+		{"--proxy-anyauth", at}, {"--proxy-digest", at}, {"--proxy-ntlm", at}, {"--proxy-negotiate", at},
+		{"-T", "file", "https://api.github.com/repos/acme/widgets/contents/"},
+		{"https://api.github.com/repos/acme/widgets/contents/", "--upload-file", "file"}, {"-T", "file", "https://api.github.com"},
+		{"-T", "{a,b}", at}, {"--upload-file", "part[1-3]", at}, {"-gT", "a]", at},
+		{"-I", "--no-head", at}, {"--no-head", "-I", at}, {"-sSI", "-d", "x", at}, {"--no-head", "--json", "{}", at},
+		{"-d", "x", "-F", "a=b", at}, {"-T", "file", "-d", "x", at}, {"-F", "a=b", "-T", "file", at},
 	} {
 		if method, target, err := ghJournalCurlRequest(args); err == nil {
 			t.Errorf("curl %q reads as %s %v, want a refusal", args, method, target)

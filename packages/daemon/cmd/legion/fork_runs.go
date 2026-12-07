@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,7 +94,9 @@ func (s forkRunsSlice) MarshalJSON() ([]byte, error) {
 const (
 	// forkRunsComplete is a read that listed every run of the head.
 	forkRunsComplete = "complete"
-	// forkRunsTime is a read that --until stopped before a request it still had to make.
+	// forkRunsTime is a read that --until stopped before a request it still had to make, or one
+	// whose search listed no run on one of the pages its total_count implies (forkRunsRead.rest):
+	// a later read can make that request, or read that search again.
 	forkRunsTime = "time"
 	// forkRunsCeilingResult is a read that made every request it could, and found a one-second
 	// slice that still reports 1,000 or more, whose runs past GitHub's first 1,000 no slicing can
@@ -102,10 +105,11 @@ const (
 )
 
 // forkRunsResult is the output, one JSON object. Result is time where the deadline stopped a
-// request the read still had to make, whatever else it found, since a later read can make it;
-// otherwise ceiling where a one-second slice still reported the ceiling; and complete only where
-// every run of the head was listed. Incomplete holds each slice left unread and each one-second
-// slice at the ceiling, and is empty only when complete.
+// request the read still had to make, or a search listed no run on one of the pages its
+// total_count implies, whatever else it found, since a later read can make it; otherwise ceiling
+// where a one-second slice still reported the ceiling; and complete only where every run of the
+// head was listed. Incomplete holds each slice left unread, each slice a page left short and each
+// one-second slice at the ceiling, and is empty only when complete.
 type forkRunsResult struct {
 	Repository string          `json:"repository"`
 	HeadSHA    string          `json:"head_sha"`
@@ -125,13 +129,15 @@ type forkRunsClient struct {
 }
 
 // page reads page n of the search at the head, within slice where it is not nil. A status other
-// than 200 refuses the read, with GitHub's message.
+// than 200 refuses the read, with GitHub's message, and so does a 200 whose answer holds no
+// total_count or no workflow_runs list, absent or null: a page that names no count or no list
+// cannot say which runs the search holds.
 func (c forkRunsClient) page(ctx context.Context, slice *forkRunsSlice, n int) (forkRunsPage, error) {
 	query := url.Values{"head_sha": {c.head}, "per_page": {strconv.Itoa(forkRunsPerPage)}, "page": {strconv.Itoa(n)}}
 	if slice != nil {
 		query.Set("created", forkRunsSecond(slice.from)+".."+forkRunsSecond(slice.to))
 	}
-	path := "/repos/" + c.repo.Owner() + "/" + c.repo.Name() + "/actions/runs"
+	path := "/repos/" + c.repo.String() + "/actions/runs"
 	ctx, cancel := context.WithTimeout(ctx, forkRunsRequestBound)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path+"?"+query.Encode(), nil)
@@ -162,25 +168,35 @@ func (c forkRunsClient) page(ctx context.Context, slice *forkRunsSlice, n int) (
 		_ = json.Unmarshal(body, &refusal)
 		return forkRunsPage{}, fmt.Errorf("GET %s: HTTP %d: %s", path, response.StatusCode, ghLineValue(refusal.Message))
 	}
-	var page forkRunsPage
-	if err := json.Unmarshal(body, &page); err != nil {
+	var answer struct {
+		TotalCount *int       `json:"total_count"`
+		Runs       *[]forkRun `json:"workflow_runs"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
 		return forkRunsPage{}, fmt.Errorf("GET %s: the answer is no run list: %w", path, err)
 	}
-	return page, nil
+	switch {
+	case answer.TotalCount == nil:
+		return forkRunsPage{}, fmt.Errorf("GET %s: the answer holds no total_count", path)
+	case answer.Runs == nil:
+		return forkRunsPage{}, fmt.Errorf("GET %s: the answer holds no workflow_runs list", path)
+	}
+	return forkRunsPage{TotalCount: *answer.TotalCount, Runs: *answer.Runs}, nil
 }
 
 // forkRunsRead is one enumeration of the runs at a head. now is the clock the deadline until is
 // read against, and a zero until is no deadline. stopped is whether the deadline stopped a
-// request the read still had to make, and ceiling whether a one-second slice still reported the
+// request the read still had to make, short whether a search listed no run on one of the pages
+// its total_count implies (rest), and ceiling whether a one-second slice still reported the
 // ceiling.
 type forkRunsRead struct {
 	client forkRunsClient
 	now    func() time.Time
 	until  time.Time
 
-	result           forkRunsResult
-	seen             map[int64]bool
-	stopped, ceiling bool
+	result                  forkRunsResult
+	seen                    map[int64]bool
+	stopped, short, ceiling bool
 }
 
 // passed reads the clock before a request: the read makes no request at or after until, the first
@@ -207,20 +223,26 @@ func (r *forkRunsRead) fetch(ctx context.Context, slice *forkRunsSlice, n int) (
 	return page, nil
 }
 
-// rest reads a search's pages after its first, up to the ceiling's, and says whether it read them
-// all before the deadline passed.
-func (r *forkRunsRead) rest(ctx context.Context, slice *forkRunsSlice, total int) (bool, error) {
-	pages := (min(total, forkRunsCeiling) + forkRunsPerPage - 1) / forkRunsPerPage
-	for n := 2; n <= pages; n++ {
-		if r.passed() {
-			return false, nil
-		}
-		page, err := r.fetch(ctx, slice, n)
-		if err != nil {
-			return false, err
+// rest reads a search's pages after first, its first, up to the ceiling's, and says whether it
+// listed them all. It did not where the deadline passed before a page, or where a page, the first
+// or the last included, listed no run though the search's total_count implies runs on it:
+// GitHub listed fewer runs than it counted, and the read cannot tell which it left out (short).
+func (r *forkRunsRead) rest(ctx context.Context, slice *forkRunsSlice, first forkRunsPage) (bool, error) {
+	pages := (min(first.TotalCount, forkRunsCeiling) + forkRunsPerPage - 1) / forkRunsPerPage
+	page := first
+	for n := 1; n <= pages; n++ {
+		if n > 1 {
+			if r.passed() {
+				return false, nil
+			}
+			var err error
+			if page, err = r.fetch(ctx, slice, n); err != nil {
+				return false, err
+			}
 		}
 		if len(page.Runs) == 0 {
-			break
+			r.short = true
+			return false, nil
 		}
 	}
 	return true, nil
@@ -230,7 +252,8 @@ func (r *forkRunsRead) rest(ctx context.Context, slice *forkRunsSlice, total int
 // or more, its created slices, from forkRunsFloor to the newest run its first page lists, each
 // halved while it still reports the ceiling, down to one second. The halves are read depth first,
 // older half first, so the slices waiting are at most two for each halving, about 60. A one-second
-// slice at the ceiling lists what GitHub shows of it and stays incomplete. The clock is read
+// slice at the ceiling lists what GitHub shows of it and stays incomplete, and so does a slice a
+// page left short (rest), after which the read goes on to the next slice. The clock is read
 // before every request, the head search's own first and later pages included: once the deadline
 // passes, the read starts no request, and the slice being read and every slice not yet read stay
 // incomplete; a deadline already past reads nothing, and the whole range stays incomplete.
@@ -247,7 +270,7 @@ func (r *forkRunsRead) run(ctx context.Context) (forkRunsResult, error) {
 		return forkRunsResult{}, err
 	}
 	if first.TotalCount < forkRunsCeiling {
-		done, err := r.rest(ctx, nil, first.TotalCount)
+		done, err := r.rest(ctx, nil, first)
 		if err != nil {
 			return forkRunsResult{}, err
 		}
@@ -282,13 +305,17 @@ func (r *forkRunsRead) run(ctx context.Context) (forkRunsResult, error) {
 			pending = append(pending, forkRunsSlice{mid + 1, slice.to}, forkRunsSlice{slice.from, mid})
 			continue
 		}
-		done, err := r.rest(ctx, &slice, page.TotalCount)
+		done, err := r.rest(ctx, &slice, page)
 		if err != nil {
 			return forkRunsResult{}, err
 		}
 		if !done {
-			r.result.Incomplete = append(append(r.result.Incomplete, slice), pending...)
-			break
+			r.result.Incomplete = append(r.result.Incomplete, slice)
+			if r.stopped {
+				r.result.Incomplete = append(r.result.Incomplete, pending...)
+				break
+			}
+			continue
 		}
 		if page.TotalCount >= forkRunsCeiling {
 			r.ceiling = true
@@ -301,14 +328,11 @@ func (r *forkRunsRead) run(ctx context.Context) (forkRunsResult, error) {
 // finish orders the runs newest first and the slices left oldest first, and names the result.
 func (r *forkRunsRead) finish() forkRunsResult {
 	slices.SortFunc(r.result.Runs, func(a, b forkRun) int {
-		if c := strings.Compare(b.CreatedAt, a.CreatedAt); c != 0 {
-			return c
-		}
-		return int(min(max(b.ID-a.ID, -1), 1))
+		return cmp.Or(strings.Compare(b.CreatedAt, a.CreatedAt), cmp.Compare(b.ID, a.ID))
 	})
-	slices.SortFunc(r.result.Incomplete, func(a, b forkRunsSlice) int { return int(min(max(a.from-b.from, -1), 1)) })
+	slices.SortFunc(r.result.Incomplete, func(a, b forkRunsSlice) int { return cmp.Compare(a.from, b.from) })
 	switch {
-	case r.stopped:
+	case r.stopped || r.short:
 		r.result.Result = forkRunsTime
 	case r.ceiling:
 		r.result.Result = forkRunsCeilingResult
@@ -323,7 +347,7 @@ func (r *forkRunsRead) finish() forkRunsResult {
 // the relay's Unix socket with the routed gh directory's token, as gh sends them. The directory
 // is routed as `gh api repos/<owner>/<repo>/…` routes it (ghroute.TargetOf): the bundle's
 // directory for the repository (ghroute.DirFor), or GH_CONFIG_DIR's for a read of an owner the
-// bundle holds no directory for (R4 of dispatch://INFRA-3399).
+// bundle holds no directory for.
 func forkRunsCall(env map[string]string, environ []string, repo ghrepo.Repository, head string, call *ghCallRecord) (forkRunsClient, error) {
 	if host := env["GH_HOST"]; host != "" && !strings.EqualFold(host, "github.com") {
 		return forkRunsClient{}, fmt.Errorf("GH_HOST names %s, so it sends no token; unset GH_HOST", ghroute.Shown(host, "another host than github.com"))
@@ -362,7 +386,7 @@ func forkRunsCall(env map[string]string, environ []string, repo ghrepo.Repositor
 	if socket == "" {
 		return forkRunsClient{}, errors.New("the gh relay opened no socket")
 	}
-	call.repository, call.owner = repo.Owner()+"/"+repo.Name(), ghCallOwner(env, dir, repo.Owner())
+	call.repository, call.owner = repo.String(), ghCallOwner(env, dir, repo.Owner())
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
@@ -440,7 +464,7 @@ func newForkRunsCommand(stdout, stderr io.Writer) *cobra.Command {
 			fmt.Fprintf(stderr, "legion fork-runs: %v\n", err)
 			return 1
 		}
-		result.Repository, result.HeadSHA = repo.Owner()+"/"+repo.Name(), *head
+		result.Repository, result.HeadSHA = repo.String(), *head
 		data, err := json.Marshal(result)
 		if err != nil {
 			fmt.Fprintf(stderr, "legion fork-runs: %v\n", err)
