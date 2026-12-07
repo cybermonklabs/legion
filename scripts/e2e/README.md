@@ -163,8 +163,13 @@ Each item below names a script, then what it proves.
 - `dispatch-live-stop.sh`
 
   Chromium presses Stop on a real Oh My Pi session, then sends another message to the same process.
-  The proof checks the session file, Dispatch's stored receipts, the NATS control subject and the stop log.
+  It also withdraws an actual queued Send and presses Stop after a different host has been killed.
+  The proof checks the session file, complete model requests, Dispatch's stored receipts, the NATS control subject and the stop log.
+  Every complete provider POST remains in the evidence and the withdrawn-body absence checks.
+  The exact-one resend check counts main conversation requests, not tool-free SDK utility requests or ephemeral turns carrying the SDK's side-channel notice.
+  It also requires one tagged user message, one browser resend POST and a new Dispatch message id.
   It compares the base and released plugins, the released CLI and the production dashboard.
+  Separate controls use a faulty plugin and a Stop page that does not read the no-answer cause.
   It runs against a local stack and needs no model provider key.
 
 - `envoy-session-states.sh`
@@ -1133,12 +1138,13 @@ It runs on Linux with Go, Bun, Git history, `jq`, `curl`, `psql`, `tar` and Pyth
 Set `LEGION_TEST_PG_DSN` to a loopback PostgreSQL server with pgvector in its template database.
 The script creates and drops only its own database.
 It builds the checkout and the comparison commits under `TMPDIR` and starts an Envoy listener, NATS and two Dispatch processes on loopback.
-They share the database and bus.
+The no-responder page control starts a third Dispatch process only when its Stop-capable comparison SPA differs from the selected production SPA.
+They share the database and bus, and every Dispatch process runs this head's backend.
 Each Dispatch process serves a different dashboard.
 The default Oh My Pi checks use only a local stand-in model.
 It answers text, calls `sleep 60`, or streams for 60 seconds.
 The opt-in `claude-*` checks forward real requests to the operator's model gateway.
-The queue check holds a streaming reply.
+The queue check witnesses a streaming reply for at least 30 seconds and confirms that the unique second Send remains in the host's steering queue just before Stop.
 Oh My Pi can move a sleeping bash tool to the background and run the next Send before Stop.
 
 Read `.commit` from production Dispatch's `/healthz` into `production_commit`.
@@ -1149,8 +1155,10 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 
 - `LIVE_STOP_OLD_WEB_COMMIT` is required and must name that commit in local Git history.
 
-- `LIVE_STOP_BASE_COMMIT` defaults to `git merge-base HEAD origin/main`.
-  The script packs the base commit's pi-envoy as the negative control.
+- `LIVE_STOP_BASE_COMMIT` defaults to `73ef500901ef80b19ee88ad03fed922b9a44f586`, the pi-envoy commit before it handled Stop.
+  The script packs that plugin for `base-plugin-negative-control`.
+  This plugin comparison does not change the checkout's base and is separate from the queue-withdrawal control.
+  For the focused checks below, the merged Stop base can be used without selecting that earlier plugin check.
 
 - `LIVE_STOP_RELEASED_PI_ENVOY` defaults to `21.71.0`.
   The script prints the release tag and commit.
@@ -1158,6 +1166,8 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 
 - `LIVE_STOP_CHROMIUM` defaults to `/usr/local/bin/chromium`.
   `LEGION_TEST_OMP` defaults to `/opt/omp/bin/omp`.
+  For the queue proof, set `LEGION_TEST_OMP` to `bin/omp` from the archive at `.omp-pin`, not the pod's older `omp.real`.
+  The evidence records its absolute path and SHA-256.
 
 - `LEGION_E2E_NATS_BIN` can name a local `nats-server`.
   If unset, the script builds v2.15.1 inside the run's directory.
@@ -1173,7 +1183,10 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 | --- | --- |
 | `stop-running-turn` | The browser click ends the active bash turn, with at most 2 seconds between the click and the saved abort, and the page says the turn stopped. |
 | `next-message-same-session` | The same Oh My Pi process and session answer the next Send. |
-| `queued-send-runs-after-stop` | Oh My Pi holds the next Send in its steering queue during the first reply, then records the abort, publishes an idle frame and a new turn id, and runs the queued Send with Stop available again. |
+| `queued-send-withdrawn` | Stop withdraws the queued Send and marks it Not run before a resend creates one new message. |
+| `queue-withdrawal-negative-control` | Removing only host withdrawal makes the same positive queue assertions fail on a surviving body. |
+| `no-responder-page` | A real Stop press after host exit reports `no_responder` without a late-stop warning. |
+| `no-responder-page-negative-control` | The earlier Stop SPA fails the same no-warning assertion against this head's backend. |
 | `base-plugin-negative-control` | The base plugin finishes its bash turn while the page offers no Stop and says the session does not report its turns. |
 | `nothing-to-stop-when-idle` | Stop answers `nothing_to_stop` and changes no session entry. |
 | `ended-turn-stops-nothing` | Stop names a past turn, and the current turn finishes on its own. |
@@ -1184,11 +1197,107 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 | `withdrawn-not-run` | Both people see the same two withdrawal marks, including after reload; HTTP omits `withdrawn_at` on the other session's attempt, the released CLI reads the body, and Send again stores one new message. |
 | `released-pi-envoy-ignores-interrupt` | Stop times out in five seconds, the turn finishes, and the released plugin answers a later replay. |
 | `old-page-ignores-turn-frame` | The older page receives a withdrawal event and shows its normal update banner, with the same conversation and without Stop or withdrawal marks. |
-| `stop-log-line` | Dispatch logs each admitted Stop once, with caller, plugin, outcome, elapsed time and withdrawal counts. |
+| `stop-log-line` | Every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks. |
 
-The script prints the evidence directory under `TMPDIR`.
-It contains the transcript, Playwright traces, screenshots, the session files and service logs.
-The transcript records the Stop click and its time to the saved abort, the unchanged session id and PID, withdrawn receipt ids and the refused calls that published nothing.
+- `queued-send-withdrawn` witnesses a stream for at least 30 seconds.
+  The host queue and submission log identify the unique Send and its tag.
+  Stop returns exactly that Dispatch id, removes its queued body, and records one private withdrawal entry without a user message.
+  The next unrelated model request excludes the body.
+  No model request contains the private entry.
+  The page shows Not run and Send again.
+
+  One resend creates one new id, tagged user message and model request.
+
+- `queue-withdrawal-negative-control` runs the same positive assertions with a separately packed head plugin.
+  Its only source change removes the host withdrawal invocation and leaves normal abort intact.
+  Evidence must show the surviving body in a queue, transcript user message or model request before the specific assertion failure is accepted.
+
+- `no-responder-page` starts a separate host that runs a turn and shows Stop.
+  After SIGKILL and an awaited exit, a real press gets 409 `AGENT_NO_ANSWER` with cause `no_responder`.
+  The passive NATS control observer is absent for that press.
+  The matching route log names `no_responder`.
+  The page shows no late-stop warning and says:
+
+  > The stop reached no session.
+  > Nothing stopped.
+
+- `no-responder-page-negative-control` repeats the same press and positive no-warning assertion against this head's backend.
+  The real Stop SPA is at commit `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
+  Only the assertion failure on an actual “The turn may still stop” warning is accepted.
+  This is not the production-SPA comparison.
+
+- `stop-log-line` checks that every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks.
+  Bus counts exclude only the recorded no-responder presses made while the passive observer was absent.
+  Those presses still require their actual HTTP answers and route logs.
+  Observed presses retain their bus order checks.
+
+Run the two positive checks and their deliberate faults together to reuse builds:
+
+```sh
+LEGION_TEST_OMP="$archive_omp" \
+LEGION_E2E_NATS_BIN="$nats_server" \
+LIVE_STOP_BASE_COMMIT=10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346 \
+LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
+LIVE_STOP_ONLY=queued-send-withdrawn,queue-withdrawal-negative-control,no-responder-page,no-responder-page-negative-control,stop-log-line \
+bash scripts/e2e/dispatch-live-stop.sh
+```
+
+Here `archive_omp` names the verified pinned archive executable, `nats_server` an existing local NATS executable, and `production_commit` the actual production `/healthz` commit.
+Keep `LEGION_TEST_PG_DSN`, `TMPDIR` and any Chromium/cache overrides set as above.
+To run either control alone with those inputs exported:
+
+```sh
+LIVE_STOP_ONLY=queue-withdrawal-negative-control bash scripts/e2e/dispatch-live-stop.sh
+LIVE_STOP_ONLY=no-responder-page-negative-control bash scripts/e2e/dispatch-live-stop.sh
+```
+
+A control succeeds only after catching its intended positive assertion failure.
+Its transcript prints `EXPECTED FAILURE: queued input survived Stop in …` or `EXPECTED FAILURE: no_responder page warned: The turn may still stop`.
+A missing submission log, wrong HTTP reply, setup failure or transport failure still fails the rig.
+The ordinary packed plugin is never changed.
+The queue control changes only the archived head source while packing and restores that source on exit.
+The patch and both bundle digests are saved.
+The no-responder control uses the Stop page before it read the no-answer cause, at `10b9e59372efb2f0f9a84ff3870aaa2b1c8aa346`.
+It reuses `oldDispatchUrl` only when `LIVE_STOP_OLD_WEB_COMMIT` is exactly that page commit.
+Otherwise, it builds and serves that commit separately.
+It never substitutes that commit for the production comparison.
+Select `old-page-ignores-turn-frame` to run the existing comparison against the production SPA: it still checks the older page's lack of Stop and withdrawal marks, receipt of the new frames/event and normal update banner.
+
+Every build function supplies defaults of `NODE_OPTIONS=--max-old-space-size=2048`, `GOGC=40` and `GOMEMLIMIT=1GiB`.
+The allowlist preserves caller values, including an explicitly empty value, instead of replacing them.
+Callers who override a default must supply their own suitable bound.
+
+Native Bun dependency installs, contracts builds and plugin packing additionally run with soft and hard Linux `RLIMIT_AS` at most `3221225472` bytes (3 GiB), retaining either inherited limit when stricter.
+The subprocess-local `ulimit -v` uses `3145728` KiB and fails the build if it cannot set the bound.
+The native contracts bundle has completed under this 3 GiB address-space limit.
+Bun's native bundler does not obey `NODE_OPTIONS`.
+
+The browser build receives the separate Node/V8 old-space heap bound, not an added address-space limit that could prevent V8 from reserving virtual memory.
+`GOMEMLIMIT` is Go's soft runtime memory target and `GOGC` its collection setting, not hard native-memory limits.
+None of these is a process-tree RSS or cgroup ceiling.
+Each build log records the effective environment, and each bounded native command records `/proc/self/limits`.
+
+The script prints the evidence directory under `TMPDIR` and preserves it through teardown.
+It contains:
+
+- `transcript.log`, context traces (`alice-trace.zip` and `no-responder-control-trace.zip` when selected), and screenshots under `checks/`.
+
+- `model-requests.jsonl`: every complete parsed model POST, with its request id and receipt time, appended before any model answer.
+  It is independent of the RPC log, which can truncate long lines.
+
+- `checks/queue-*.json` and `checks/queue-control-*.json`: real Send and Send again POSTs/replies, full RPC states and transcript/request snapshots while queued, just before Stop, after Stop, before resend and after resend, as far as that arm runs.
+  The before-resend snapshot includes the unrelated next turn's actual model request.
+  The `*-running.jsonl` samples preserve the 30-second stream witness, and `*-submitted.log` and `*-host.log` preserve the host's tag submission witness.
+
+- `checks/<selector>-stop-<turn-id>.json`: complete Stop POST and HTTP answer, including status, cause and withdrawn ids.
+  `checks/no-responder*-page.json`, `*-stop.log` and `*-outcome.png` bind the killed process's awaited exit, real press, page text and matching route log to the session and turn.
+
+- `checks/*-expected-failure.json`, `queue-control.patch` and `queue-control-bundles.sha256`: the deliberately wrong source change, the distinct packed bundles and the precise positive assertion each control failed.
+
+- `sessions/<host-label>.jsonl`, `logs/omp/`, RPC/stderr logs, all service/build logs, `omp.sha256`, and `stop-lines.log` when its selector runs.
+  `unobserved-stop-presses.json` records the no-responder HTTP expectations separately from actual NATS deliveries in `interrupts.jsonl`.
+
+The transcript retains the original two-second click-to-saved-abort result, unchanged session id/PID, withdrawn receipt ids and refused calls that published nothing when those checks run.
 
 ### Real Claude browser checks
 

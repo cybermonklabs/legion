@@ -3,6 +3,7 @@ import { dirname, relative, resolve } from "node:path";
 
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
@@ -1263,6 +1264,7 @@ const AgentStreamSubjectPrefix = ${JSON.stringify(AGENT_STREAM_SUBJECT_PREFIX)}
 // Turn IDs and reasons are counted as Unicode code points.
 const (
 	AgentStreamInterruptAnswerMS = ${AGENT_STREAM_INTERRUPT_ANSWER_MS}
+	AgentStreamInterruptLateAnswerMS = ${AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS}
 	AgentStreamTurnIDChars = ${AGENT_STREAM_LIMITS.turnIdChars}
 	AgentStreamStopReasonChars = ${AGENT_STREAM_LIMITS.stopReasonChars}
 	AgentStreamWithdrawnMessages = ${AGENT_STREAM_LIMITS.withdrawnMessages}
