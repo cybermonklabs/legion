@@ -329,10 +329,13 @@ func (s OutOfWorkflowStart) Starts() bool { return s.Look != nil || s.RetroRun !
 // OutOfWorkflowStartOf is the one rule of which claims of issue, an issue the workflow has taken
 // out (not record.InWorkflow), the daemon's boot starts again after the project release stopped
 // them, and with what start: token's claim of role is started, at now, where that issue still runs
-// it. That is the role of the issue's open production check while its look is open, which the
+// it. That is the role of an open production check of the issue while its look is open, which the
 // release stopped mid-look (record.ProductionCheck.Role), and the agent of the issue's open retro
 // after its close or the architect of a tree root while the tree takes a retro's wake, the claims
-// a retro after a close holds a pod for, read by that one rule (RetroWakeOf). A claim that is both
+// a retro after a close holds a pod for, read by that one rule (RetroWakeOf). Each merge of an
+// issue keeps its own check, so two checks can stand open side by side; the claim is started on
+// the newest open check whose look is open and whose role is role, and a look of an older check
+// the claim worked ends at its own bound (internal/daemon's checkLook). A claim that is both
 // the look's role and the retro's agent (a check whose role is the implementer, which only a check
 // opened before its role was recorded holds, since `production_check` takes only `off` or `tester`)
 // is answered both, since the look's start alone would leave it stopped where the look ends before
@@ -344,7 +347,7 @@ func (s OutOfWorkflowStart) Starts() bool { return s.Look != nil || s.RetroRun !
 // (internal/daemon's bootLeaves) read, so they apply the same test, each at its own moment.
 func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, role claim.Role,
 	now time.Time) (OutOfWorkflowStart, error) {
-	check, err := records.ProductionCheck(ctx, tx, issue.Key)
+	open, err := records.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return OutOfWorkflowStart{}, err
 	}
@@ -352,8 +355,10 @@ func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, 
 	if err != nil {
 		return OutOfWorkflowStart{}, err
 	}
-	if check != nil && check.Open() && check.LookOpen && check.Role == role {
-		return OutOfWorkflowStart{Look: check, RetroRun: run}, nil
+	for i := len(open) - 1; i >= 0; i-- {
+		if check := open[i]; check.Open() && check.LookOpen && check.Role == role {
+			return OutOfWorkflowStart{Look: &check, RetroRun: run}, nil
+		}
 	}
 	return OutOfWorkflowStart{RetroRun: run, RetroWake: architect}, nil
 }

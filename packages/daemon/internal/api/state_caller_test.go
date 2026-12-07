@@ -1413,8 +1413,10 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // TestTheStateRouteServesAPodItsPluginContractsClaimViews's table (a pod at shapedAnswersContract,
 // a pod at the project release entry's number, a pod whose claims record no contract and a caller
 // in no pod) and three of memory_test.go's, whose one pod at this contract stands where this
-// file's table has the first two. Every other key of the settings block is served as this
-// contract writes it, since no reader types it (answers.go's typedSettings). One
+// file's table has the first two. A caller below the production-checks entry is served no
+// `productionChecks` on an issue and none in its close wait (withoutProductionChecks). Every
+// other key of the settings block is served as this contract writes it, since no reader types it
+// (answers.go's typedSettings). One
 // contract decides the stand-ins, because the two sides of a caller's shaping part only below
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
 // Below deliveryRankContract the caller sees no admission.rank and sees the root's board place as rootRank.
@@ -1429,6 +1431,15 @@ func servedShape(want map[string]any, contract int) {
 			for _, issue := range issues {
 				delete(issue.(map[string]any), "resolvedPriority")
 				delete(issue.(map[string]any), "priorityFrom")
+			}
+		}
+	}
+	if contract < entryNumber(productionChecksContract) {
+		for _, issue := range want["issues"].(map[string]any) {
+			issue := issue.(map[string]any)
+			delete(issue, "productionChecks")
+			if wait, waits := issue["closeWait"].(map[string]any); waits {
+				delete(wait, "productionChecks")
 			}
 		}
 	}
