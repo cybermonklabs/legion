@@ -755,7 +755,12 @@ with no package of the table prints `database_skips=NONE`; and beside `--report`
 `-skip=` leave the lines of the tests they leave out unheld, hold the rest, a line for a test the
 report lacks reading UNKNOWN, still count a skip outside the table, refuse four shapes that are
 no list of whole names and take a name with a non-ASCII letter, and each is refused without
-`--report`. The eighth holds the test's own output: a
+`--report`; and `database-skips-targets.py`, over test logs laid out as the legs upload them and a
+stand-in Bazel answering each target's args, passes when each target's report holds its own
+expected skips, reading `-test.run` and `-test.skip` as two words or as `flag=value`, and fails,
+still counting the other targets, when one target's report lacks an expected skip its `-test.run`
+takes or one target's query fails, and on a directory with no `test.log` of the package. The
+eighth holds the test's own output: a
 control that passes prints no line that a reader or a grep of the CI log takes for a test failure
 (`--- FAIL:`, a `FAIL` or `UNFINISHED` line, a panic, a race report), since its planted tests'
 output is printed only beside a control that failed; and each test the script plants is named

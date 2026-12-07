@@ -44,7 +44,13 @@
 #      API package passes with the lines of the tests the pattern leaves out unheld, a line whose
 #      test the pattern takes and the report lacks reads UNKNOWN and is the one named, a skip
 #      outside the table is still counted, a pattern that is no list of whole test names is
-#      refused, a name with a non-ASCII letter is taken, and either is refused without --report.
+#      refused, a name with a non-ASCII letter is taken, and either is refused without --report;
+#      and database-skips-targets.py, over test logs laid out as the legs upload them and a
+#      stand-in Bazel answering each target's args, passes when each target's report holds its own
+#      expected skips, reading -test.run and -test.skip as two words or as flag=value, and fails,
+#      still counting the other targets, when one target's report lacks an expected skip its
+#      -test.run takes or one target's query fails, and on a directory with no test.log of the
+#      package.
 #   8. a control that passes prints no line that a reader or a grep of the CI log takes for a
 #      test failure (MARKER): judge fails, and counts as failed, a passing control whose evidence
 #      holds one, each kind of marker wherever a run's printed lines put it, and fails none for a
@@ -581,8 +587,13 @@ mkdir -p "$targets/bin" "$targets/args" "$targets/none"
 cat >"$targets/bin/bazel" <<'EOF'
 #!/usr/bin/env bash
 # `bazel query --output=streamed_jsonproto --query_file=F`: the rule of the one label F names, with
-# the args $TARGET_ARGS/<its name> holds as a JSON array.
+# the args $TARGET_ARGS/<its name> holds as a JSON array; the query of the target $QUERY_FAILS
+# names fails, as a query Bazel cannot answer does.
 for word; do case $word in --query_file=*) label=$(tr -d '[:space:]' <"${word#--query_file=}") ;; esac; done
+if [ "${label##*:}" = "${QUERY_FAILS:-}" ]; then
+  echo "ERROR: the stand-in fails the query of $label" >&2
+  exit 7
+fi
 jq -nc --arg label "$label" --slurpfile args "$TARGET_ARGS/${label##*:}" \
   '{type: "RULE", rule: {name: $label, attribute: [{name: "args", stringListValue: $args[0]}]}}'
 EOF
@@ -608,9 +619,9 @@ target_log "$targets/legs" rest_test
 target_log "$targets/lacking" part_test
 target_log "$targets/lacking" equals_test
 target_log "$targets/lacking" rest_test
-targets_run() { # targets_run NAME DIRECTORY
+targets_run() { # targets_run NAME DIRECTORY [TARGET WHOSE QUERY FAILS]
   count "$1" env PATH="$targets/bin:$PATH" BAZEL="$targets/bin/bazel" TARGET_ARGS="$targets/args" \
-    python3 "$SCRIPT_DIR/database-skips-targets.py" "$2" internal/dispatch/api
+    QUERY_FAILS="${3:-}" python3 "$SCRIPT_DIR/database-skips-targets.py" "$2" internal/dispatch/api
 }
 targets_run targets "$targets/legs"
 judge "$([ "$(code targets)" = 0 ] && [ "$(grep -cxF 'database_skips=0' "$WORK/targets.out")" = 3 ] &&
@@ -622,6 +633,12 @@ judge "$([ "$(code targets-lacking)" = 1 ] && [ "$(grep -cxF 'database_skips=0' 
   said targets-lacking "EXPECTED_SKIPS names $API TestSearchLatencyOnCorpus, under" && echo 0 || echo 1)" \
   "control 7: database-skips-targets.py fails when a target's report lacks an expected skip its -test.run takes, and counts the others" \
   "$(seen targets-lacking)"
+targets_run targets-query "$targets/legs" equals_test
+judge "$([ "$(code targets-query)" = 1 ] && [ "$(grep -cxF 'database_skips=0' "$WORK/targets-query.out")" = 2 ] &&
+  said targets-query '::error::database-skips-targets: bazel query' && said targets-query 'the stand-in fails the query of' &&
+  echo 0 || echo 1)" \
+  "control 7: database-skips-targets.py fails when a target's query fails, naming it, and counts the others" \
+  "$(seen targets-query)"
 targets_run targets-none "$targets/none"
 judge "$([ "$(code targets-none)" = 1 ] && said targets-none 'holds no test.log of packages/envoy/internal/dispatch/api' && echo 0 || echo 1)" \
   "control 7: database-skips-targets.py fails on a directory that holds no test.log of the package" "$(seen targets-none)"

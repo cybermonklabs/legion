@@ -18,7 +18,7 @@ A row is in one class, tested in this order:
 
 - `outside`: its `cwd` is outside the workspace, such as the temporary checkout of `packages/envoy/scripts/database-skips.test.sh`;
 
-- `list`: its arguments hold `-test.list`, the listing `packages/envoy/scripts/database-skips.sh` makes;
+- `list`: its arguments hold `-test.list`, the listing `packages/envoy/scripts/forced-order.sh` makes;
 
 - `run`: its binary does not end in `.test`: a program that `go run` started;
 

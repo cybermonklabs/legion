@@ -6,7 +6,8 @@ right, as `bazel test <patterns>` reads them, so `//a/... -//a/b/... //a/b:c_tes
 holds //a/b:c_test. Every script that reads them reads them here, so none comes to read a unit
 otherwise than Bazel and the first job do: bazel/bazel-select.sh, bazel/coverage-list.py,
 .github/scripts/go_name_lists.py and .github/scripts/ci-bazel-jobs.test.sh.
-.github/scripts/check-image-trigger-paths.sh takes only its query and path_of.
+.github/scripts/check-image-trigger-paths.sh takes only its query and path_of, and
+packages/envoy/scripts/database-skips-targets.py only its query and flag_value.
 
 BAZEL names the Bazel command (default: bazel).
 """

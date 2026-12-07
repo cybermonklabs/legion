@@ -10,11 +10,15 @@ description: >-
   whole: this leg expands the patterns with bazel query (`tests(...)` for a test unit, the
   patterns themselves for a build) and takes its share, the same contiguous run of the sorted
   labels the first job gives a leg (the `leg` verb of bazel/bazel-select.sh is that one split).
-  When the first job did not succeed (`changes`' result is not success), or the artifact or this
-  leg's file is missing, the leg runs the unit whole in the same way, on the unit's patterns and
-  legs as the workflows write them (the `units` verb of bazel/bazel-select.sh): the rule that a
-  job whose `changes` did not succeed runs its unit whole
-  (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). Then,
+  When the first job did not succeed (`changes`' result is not success, and no artifact at all
+  where it failed before its upload step), or the artifact holds no file for this leg, the leg
+  runs the unit whole in the same way, on the unit's patterns and legs as the workflows write them
+  (the `units` verb of bazel/bazel-select.sh): the rule that a job whose `changes` did not succeed
+  runs its unit whole
+  (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). A leg
+  whose download of bazel-reached failed while the first job succeeded, or with no `changes`
+  handed in, fails instead: the other legs run their files, and its share of the unit whole could
+  leave out a target its own file named. Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
   (--nozip_undeclared_test_outputs).
@@ -89,9 +93,10 @@ outputs:
 runs:
   using: composite
   steps:
-    # A `changes` that failed before its upload step leaves no artifact: the step below reads that
-    # as a unit to run whole, so the download's failure does not end the job here.
-    - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+    # A `changes` that failed before its upload step leaves no artifact: the step below reads that,
+    # and decides from this step's outcome, so the download's failure does not end the job here.
+    - id: download
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       continue-on-error: true
       with:
         name: bazel-reached
@@ -110,6 +115,7 @@ runs:
         COMMAND: ${{ inputs.command }}
         GO_CPU_EXEC: ${{ inputs.go-cpu-exec }}
         LIST_ONLY: ${{ inputs.list-only }}
+        DOWNLOAD: ${{ steps.download.outcome }}
       run: |
         set -euo pipefail
         case "$COMMAND" in
@@ -138,6 +144,9 @@ runs:
           whole=
           if [ -n "$result" ] && [ "$result" != success ]; then
             whole="ci.yaml's first job (changes) ended $result"
+          elif [ "$DOWNLOAD" != success ]; then
+            echo "::error::bazel-test: the download of the artifact bazel-reached ended ${DOWNLOAD:-unknown} while ci.yaml's first job ended ${result:-unknown here}, so this leg cannot read its targets, and its share of $JOB/$UNIT whole could leave out a target another leg does not run" >&2
+            exit 1
           elif [ ! -f "$file" ]; then
             whole="the artifact bazel-reached holds no $JOB/$UNIT.$LEG.txt"
           fi
