@@ -17,6 +17,7 @@ import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client"
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
 import type {
+  Actor,
   ArchitectureComponentRead,
   Artifact,
   ArtifactText,
@@ -31,7 +32,7 @@ import type {
   ReferenceQuestions,
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import { useAgentText } from "./AgentName";
+import { type AgentText, useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
 import { itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
@@ -39,7 +40,7 @@ import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
-import { linkTitleMax } from "./reference-names";
+import { linkTitleMax, usePagePublishesNames } from "./reference-names";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
   buildDispatchReference,
@@ -50,6 +51,7 @@ import {
   referencedArtifact,
   referenceHref,
 } from "./routes";
+import { isSessionActor } from "./SessionName";
 import { referenceTargetKind } from "./target-id";
 import { prefixReference, routeWithWholeIds, type TextSource } from "./text-references";
 
@@ -1216,6 +1218,14 @@ export interface ReferenceLabel {
  *   marked (`editedName`), so no cut takes the mark; and anything else as its title, where an
  *   empty title is no title: the written words stand, so a link never renders with no text. A
  *   `#id` reads so as the question of the ask it names.
+ *
+ * Each session the words name - the cited post's author, the actor of its delete - is named in the
+ * page's set while they are drawn (`useAgentRegistry`), as that session's `AgentName` names it, so
+ * its title comes with the scoped view of the set whatever else the page draws. A page that names
+ * what it cites from its own batched read (`usePagePublishesNames`: Dashboard, the new issue
+ * page's outline and its filters' bodies) sends only the reads it lists, so under it the label
+ * names no session. Until a view answers, and under such a page, the words name the session as
+ * `AgentText` does before any answer.
  */
 export function useReferenceLabel(
   route: DispatchReferenceRoute | undefined,
@@ -1223,6 +1233,7 @@ export function useReferenceLabel(
   address: boolean
 ): ReferenceLabel {
   const agentText = useAgentText();
+  const pageNames = usePagePublishesNames();
   const cites = address && citesPost(route);
   // Read under the route with its short ids written whole, the read `useReferenceData` keys it
   // by, so no read is made, or cached, under a prefix, and the label adds no request. A
@@ -1231,28 +1242,55 @@ export function useReferenceLabel(
     useWholeRouteRead(cites ? route : undefined, REFERENCE_READ).route,
     target.cited
   );
+  const { label, named } = referenceWords(route, target, cites, cited, agentText);
+  useAgentRegistry({
+    sessions: pageNames
+      ? []
+      : named.map((actor) => (actor != null && isSessionActor(actor) ? actor.id : undefined)),
+  });
+  return label;
+}
+
+/** `useReferenceLabel`'s words, and the actors they name: the cited post's author and the actor
+ *  of its delete, each only where the words draw it. */
+function referenceWords(
+  route: DispatchReferenceRoute | undefined,
+  target: Pick<ReferenceTarget, "deleted" | "edited" | "missing" | "refused" | "title">,
+  cites: boolean,
+  cited: CitedPost,
+  agentText: AgentText
+): { readonly label: ReferenceLabel; readonly named: readonly (Actor | null | undefined)[] } {
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   if (route !== undefined && cites) {
     if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
-      return { deleted: false, text: undefined };
+      return { label: { deleted: false, text: undefined }, named: [] };
     }
     return {
-      deleted: target.deleted !== null,
-      text: citedPostName(route, cited, agentText, {
-        deleted: target.deleted,
-        edited: target.edited !== null,
-      }),
+      label: {
+        deleted: target.deleted !== null,
+        text: citedPostName(route, cited, agentText, {
+          deleted: target.deleted,
+          edited: target.edited !== null,
+        }),
+      },
+      named: [cited.author, target.deleted?.by],
     };
   }
   if (target.deleted !== null) {
     return kind === "comment" || kind === "message"
-      ? { deleted: true, text: deletedLineText(target.deleted, agentText) }
-      : { deleted: false, text: undefined };
+      ? {
+          label: { deleted: true, text: deletedLineText(target.deleted, agentText) },
+          named: [target.deleted.by],
+        }
+      : { label: { deleted: false, text: undefined }, named: [] };
   }
   const title = target.title === "" ? undefined : target.title;
   return {
-    deleted: false,
-    text: title === undefined ? undefined : editedName(title, target.edited !== null),
+    label: {
+      deleted: false,
+      text: title === undefined ? undefined : editedName(title, target.edited !== null),
+    },
+    named: [],
   };
 }
 

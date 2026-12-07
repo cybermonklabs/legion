@@ -20,10 +20,11 @@ import { composerNameOf } from "../conversation/composer-names";
 import type { SentDraft } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { DASHBOARD_WORDS } from "../issue-page/page-words";
+import { CONTROL_LABELS, DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { AgentRegistryViews } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { NOTHING_PUBLISHED, PublishedReferenceNames } from "../refs/reference-names";
 import { replyRow } from "../threads/replies-fixture";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
@@ -266,6 +267,79 @@ test("the reply control sends no agents read while its draft names nobody, and h
     );
     expect(listAgentStates).not.toHaveBeenCalled();
     expect(listAgents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
+
+// Dashboard names what its rows cite from its own batched read and sends only the reads R8 lists
+// (dispatch://INFRA-5702/spec#b-r-reads). A citation a row reads on its own, one the page named
+// no words for, names its author as no registry answer does, the page's word for an agent, and
+// opens no `agents` view for the session, though the listener lists it under a title.
+test("a Dashboard row whose words cite a comment by a session opens no agents view for it", async () => {
+  const reviewer = { id: "dashboard-reviewer", kind: "session" } as const;
+  const cited = `dispatch://${KEY}/comment/c-cited`;
+  const read: CommentRead = {
+    comment: comment("c-cites", `Read ${cited} before you ship.`, BEFORE, {
+      id: READER,
+      kind: "user",
+    }),
+    replies: [],
+  };
+  const citedRead: CommentRead = {
+    comment: comment("c-cited", "Hold the deploy.", BEFORE, reviewer),
+    replies: [],
+  };
+  spies.push(
+    spyOn(api, "getComment").mockImplementation((id: string) =>
+      Promise.resolve(id === "c-cited" ? citedRead : read)
+    )
+  );
+  const { listAgentStates, listAgents, views } = answerRegistry([
+    {
+      capabilities: [],
+      dir: "/w",
+      host: "host",
+      last_activity: null,
+      last_seen: Date.parse(BEFORE),
+      machine_id: "host",
+      open_asks: 0,
+      roles: [],
+      session_id: reviewer.id,
+      state: "live",
+      title: "Review bot",
+    },
+  ]);
+  spies.push(listAgents, listAgentStates);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Drawn as Dashboard draws its rows: under the names it publishes, here none.
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <AgentRegistryViews />
+        <NoTooltips>
+          <PublishedReferenceNames published={NOTHING_PUBLISHED}>
+            <ThreadItem
+              closed={false}
+              issueKey={KEY}
+              row={row("comment", "c-cites")}
+              viewer={READER}
+            />
+          </PublishedReferenceNames>
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(`a[data-row-reference="${cited}"]`)?.textContent
+      ).toBe(`${KEY} · comment by ${CONTROL_LABELS.unnamed_author}`)
+    );
+    await act(async () => {});
+    expect(views.agents.subscribes()).toEqual([]);
+    expect(listAgents).not.toHaveBeenCalled();
+    expect(listAgentStates).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

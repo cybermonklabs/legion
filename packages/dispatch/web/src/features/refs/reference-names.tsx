@@ -250,6 +250,11 @@ const ReferenceNamesContext = createContext<KnownReferences>(NOTHING_KNOWN);
  *  publishes to nobody. */
 const ReferenceNamesRegistry = createContext<(publication: Publication) => void>(() => {});
 
+/** Whether the subtree is drawn by a page that names what it cites from its own batched read
+ *  (`PublishedReferenceNames`). Such a page sends only the reads it lists, so a reference drawn
+ *  in it names no session in the agent registry's set (`useReferenceLabel`). */
+const PagePublishesNames = createContext(false);
+
 /** Whether `held` holds every reference of `references`: the one test by which the store hands a
  *  reader the set it already holds while what that set holds stays the same (`including`,
  *  `union`). */
@@ -693,7 +698,9 @@ export function usePublishReferenceNames(published: PublishedReferences | undefi
  * the read that named it, and its status, which names nothing without it. What the subtree reads
  * changes only where a part of it does, so a page that publishes the same references again, in
  * sets made anew, draws no row again: the one value this hands on is the store's own wherever the
- * store already holds every reference the page's holds.
+ * store already holds every reference the page's holds. It also tells the subtree that its page
+ * names what it cites (`usePagePublishesNames`), so a reference drawn there opens no read of the
+ * agent registry for a session its words name.
  */
 export function PublishedReferenceNames({
   children,
@@ -725,7 +732,11 @@ export function PublishedReferenceNames({
       value.unnamed === known.unnamed;
     return kept ? known : value;
   }, [ambiguous, asked, gone, known, unnamed]);
-  return <ReferenceNamesContext.Provider value={own}>{children}</ReferenceNamesContext.Provider>;
+  return (
+    <PagePublishesNames.Provider value={true}>
+      <ReferenceNamesContext.Provider value={own}>{children}</ReferenceNamesContext.Provider>
+    </PagePublishesNames.Provider>
+  );
 }
 
 /** Everything the page published, with the names its readings projected to: what the
@@ -733,6 +744,12 @@ export function PublishedReferenceNames({
  *  row of the new issue page draws its references by (`issue-page/RowText.tsx`). */
 export function useKnownReferences(): KnownReferences {
   return useContext(ReferenceNamesContext);
+}
+
+/** Whether the caller is drawn by a page that names what it cites from its own batched read
+ *  (`PublishedReferenceNames`), which sends only the reads it lists. */
+export function usePagePublishesNames(): boolean {
+  return useContext(PagePublishesNames);
 }
 
 /** Every reference among the page's names whose post its author edited, a comment, a message or
