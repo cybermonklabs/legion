@@ -71,7 +71,7 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 		return current, nil
 	}
 	pr = current
-	pushes, err := w.headPushes(ctx, github, pr, head)
+	pushes, err := w.headPushes(ctx, github, pr, head, pull.baseRepository())
 	if err != nil {
 		return pr, err
 	}
@@ -318,14 +318,14 @@ type readPush struct {
 // from its recorded head to head. When a recorded push already ends at head
 // (classify.HeadPushKnown) there are none: the record knows the move. When none does, its webhook
 // lost or waiting behind the GitHub consumer's backlog, they are the pushes GitHub's activity of
-// the branch shows took it there (lostPushes); when that activity cannot be followed, which it
-// logs, there are none either, and the pushes are left to their webhooks. A rate-limit answer, or
-// ctx ending, is an error.
-func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head string) ([]readPush, error) {
+// the branch shows took it there (lostPushes), with answered the repository GitHub answered the
+// pull request in; when that activity cannot be followed, which it logs, there are none either,
+// and the pushes are left to their webhooks. A rate-limit answer, or ctx ending, is an error.
+func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head, answered string) ([]readPush, error) {
 	if classify.HeadPushKnown(pr, head) {
 		return nil, nil
 	}
-	pushes, unfollowed, err := w.lostPushes(ctx, github, pr, head)
+	pushes, unfollowed, err := w.lostPushes(ctx, github, pr, head, answered)
 	if err != nil || unfollowed == "" {
 		return pushes, err
 	}
@@ -341,7 +341,13 @@ func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Clie
 // push, force push or branch creation, with Before and After its two commits and Pusher its
 // actor's login - an App's <slug>[bot], the form of the push webhook's pusher.name, by which the
 // workflow tells the review App's pushes. Repo and Branch are the record's, the names the webhook's
-// push carries. The workflow judges a move by the chain of its pushes, so one push from the
+// push carries. BaseRepo is answered, the repository GitHub answered the pull request in
+// (githubPullRequest.baseRepository), where that is another repository than the record's
+// (repositories.same): the record keeps a linked pull request under the name its link carries,
+// which for a repository GitHub renamed with no configured rename is the name it had, and the
+// other pull requests on its head branch are recorded under the name GitHub holds now, which the
+// workflow runs the push's base push under (intake.Push.BaseRepo, as decodePush sets it for the
+// webhook's push). The workflow judges a move by the chain of its pushes, so one push from the
 // recorded head to head would judge it wrong. Each push's event id names the project, the pull
 // request and the push's two commits (pushReadEventID), so a later read skips it before any
 // transaction, and the push webhook arriving later is the same push recorded again, which the
@@ -354,7 +360,7 @@ func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Clie
 //
 // The activity's commits are compared with the record's as the store would keep them
 // (storetext.Strings), as followHead compares the head.
-func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head string) ([]readPush, string, error) {
+func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head, answered string) ([]readPush, string, error) {
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	activity, err := github.BranchActivity(read, pr.Branch)
 	cancel()
@@ -375,6 +381,10 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 	for _, m := range pr.Moves {
 		recorded[[2]string{m.Before, m.SHA}] = true
 	}
+	baseRepo := ""
+	if answered != "" && !w.repositories.same(answered, pr.Repo) {
+		baseRepo = answered
+	}
 	var pushes []readPush
 	for _, entry := range chain {
 		if recorded[[2]string{entry.Before, entry.After}] {
@@ -382,7 +392,7 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 		}
 		pushes = append(pushes, readPush{
 			eventID: w.pushReadEventID(pr, entry.Before, entry.After),
-			fact:    intake.Push{Repo: pr.Repo, Branch: pr.Branch, Before: entry.Before, After: entry.After, Pusher: entry.Actor.Login},
+			fact:    intake.Push{Repo: pr.Repo, Branch: pr.Branch, BaseRepo: baseRepo, Before: entry.Before, After: entry.After, Pusher: entry.Actor.Login},
 		})
 	}
 	return pushes, "", nil

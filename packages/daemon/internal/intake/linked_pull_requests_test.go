@@ -466,6 +466,41 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 	})
 }
 
+// A link can name a pull request under a repository's name GitHub renamed with no configured
+// rename: ACME-5768 links acme/deploy-legacy#7001, which a read answered in acme/deploy on
+// fix/renamed (setRepository), beside acme/deploy#6990 on linkedHead, which it links under the name
+// GitHub holds. GitHub sends the push of either head branch under acme/deploy. The push of
+// fix/renamed decodes to the Push of the link's name, the one the record keeps the row under, with
+// acme/deploy as its BaseRepo, the name the other pull requests on that branch are recorded under
+// and the workflow runs its base push under (workflow's push). The push of linkedHead decodes with
+// no BaseRepo: its Repo is the repository GitHub pushed to.
+//
+// The fault it catches is a Push of the renamed link's head that carries the link's name alone,
+// under which its base push finds no pull request recorded in acme/deploy on fix/renamed.
+func TestAPushOfARenamedLinksHeadCarriesTheRepositoryGitHubPushedTo(t *testing.T) {
+	t.Parallel()
+	links := newLinkIndex(ghrepo.Renames{})
+	links.load([]LinkedPullRequest{
+		{Issue: linkedIssue, Repo: "acme/deploy-legacy", Number: 7001, Branch: "fix/renamed"},
+		{Issue: linkedIssue, Repo: "acme/deploy", Number: 6990, Branch: linkedHead},
+	})
+	links.setRepository("acme/deploy-legacy", 7001, "acme/deploy", "fix/renamed")
+	for _, want := range []Push{
+		{Repo: "acme/deploy-legacy", Branch: "fix/renamed", BaseRepo: "acme/deploy", Before: "before-captured", After: "head-captured",
+			Pusher: "author", Sender: "author"},
+		{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: "head-captured", Pusher: "author", Sender: "author"},
+	} {
+		decoded, err := decodeMessage("notifications.github.acme.deploy.push.x", "ACME", linkedRepositories, links,
+			githubEvent(t, "push.json", "pushed", map[string]string{"repo": "acme/deploy", "ref": "refs/heads/" + want.Branch}), nil)
+		if err != nil {
+			t.Fatalf("decode the push of %s: %v", want.Branch, err)
+		}
+		if !reflect.DeepEqual(decoded.Fact, want) {
+			t.Errorf("the push of %s in acme/deploy decodes to %#v, want %#v", want.Branch, decoded.Fact, want)
+		}
+	}
+}
+
 // readTestdata is the file at path, under the package's directory.
 func readTestdata(t *testing.T, path string) []byte {
 	t.Helper()

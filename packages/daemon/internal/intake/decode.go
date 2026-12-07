@@ -1265,7 +1265,8 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 // branch can be the base of other pull requests too, so the workflow applies the Push of it as the
 // base push of that branch as well (workflow's push). A push of the head branch of a pull request
 // the index holds under another name, which a read answered as the event's repository
-// (Consumers.SetLinkRepository), names it by that name.
+// (Consumers.SetLinkRepository), names it by that name, and carries the event's repository as its
+// BaseRepo, under which the other pull requests on that branch are recorded.
 //
 // A base push costs the daemon one transaction under the fact lock (ApplyFact), which a heard
 // repository that other automation pushes to many times a minute pays per push; the cost is paid
@@ -1311,7 +1312,11 @@ func decodePush(repository ghrepo.Repository, links *linkIndex, raw map[string]j
 	pusher, _ := rawString(raw, "pusher")
 	before, _ := rawString(raw, "before")
 	sender, _ := rawString(raw, "sender")
-	return Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}, nil
+	push := Push{Repo: named, Branch: branch, Before: before, After: after, Pusher: pusher, Sender: sender}
+	if named != repository.String() {
+		push.BaseRepo = repository.String()
+	}
+	return push, nil
 }
 
 // decodeChecks decodes a checks settlement of the pull request its subject names. A settlement

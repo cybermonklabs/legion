@@ -68,7 +68,8 @@ func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) bool {
 // githubPullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in
 // GET /pulls: its number, state (open or closed), page, body, base branch and the base commit the
 // answer names (`base.sha`, which the mergeability fact carries for the log of the read,
-// intake.PullRequestMergeability.BaseSHA), head branch and commit, when it last changed, its
+// intake.PullRequestMergeability.BaseSHA), the base repository as GitHub names it now
+// (baseRepository), head branch and commit, when it last changed, its
 // nullable, lazily computed `mergeable`, which the list leaves out, and `mergeable_state`,
 // GitHub's own merge state for the head, which the list leaves out too. Merged
 // and MergeCommitSHA are whether GitHub merged it and the commit the merge made, which the
@@ -87,8 +88,9 @@ type githubPullRequest struct {
 	HTMLURL string `json:"html_url"`
 	Body    string `json:"body"`
 	Base    struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string           `json:"ref"`
+		SHA  string           `json:"sha"`
+		Repo *githubrest.Repo `json:"repo"`
 	} `json:"base"`
 	Head struct {
 		Ref string `json:"ref"`
@@ -125,6 +127,17 @@ func (p githubPullRequest) reviewsRequested() *int {
 	}
 	count := len(p.RequestedReviewers) + len(p.RequestedTeams)
 	return &count
+}
+
+// baseRepository is the repository the pull request merges into as GitHub names it now
+// (base.repo.full_name), whatever name the read asked under: GitHub answers a read made under a
+// repository's earlier name with the repository it renamed it to. "" where the answer names none,
+// as a base's GraphQL batch does (graphQLPull).
+func (p githubPullRequest) baseRepository() string {
+	if p.Base.Repo == nil {
+		return ""
+	}
+	return p.Base.Repo.FullName
 }
 
 // mergeability is the pull request's `mergeable` as the mergeability fact reads it: null

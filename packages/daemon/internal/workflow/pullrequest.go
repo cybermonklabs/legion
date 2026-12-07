@@ -503,7 +503,8 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 // head (intake's decodePush), and that branch can be the base of other pull requests as well: a
 // linked pull request from main onto a release branch has main as its head. GitHub sends no other
 // notice that their base moved, so the push is applied as the base push of that branch too
-// (basePush), as it would be with no linked pull request on it.
+// (basePush), as it would be with no linked pull request on it, under the repository GitHub sent
+// it in (intake.Push.BaseRepository), which those pull requests are recorded under.
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
 	if fact.After == record.NoCommit {
 		return intake.Result{}, nil
@@ -518,7 +519,7 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 		}
 	}
 	if _, isIssueBranch := claim.BranchIssue(fact.Branch); !isIssueBranch {
-		return e.basePush(ctx, tx, intake.BasePush{Repo: fact.Repo, Branch: fact.Branch, After: fact.After})
+		return e.basePush(ctx, tx, intake.BasePush{Repo: fact.BaseRepository(), Branch: fact.Branch, After: fact.After})
 	}
 	return intake.Result{}, nil
 }

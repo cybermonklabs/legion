@@ -1090,15 +1090,6 @@ type PullRequestOpened struct {
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 
-// BaseRepository is the repository the pull request merges into, as GitHub names it: BaseRepo
-// where the fact carries one, and Repo, the repository an event or a read names, otherwise.
-func (f PullRequestOpened) BaseRepository() string {
-	if f.BaseRepo != "" {
-		return f.BaseRepo
-	}
-	return f.Repo
-}
-
 // OpenedOn is the PullRequestOpened a read of GitHub that found pull open on branch of repo stands
 // for, as its webhook would have carried it, with its base, which the reads of the merge state
 // follow on before any of them has answered: the one literal of each read that applies an opened
@@ -1701,6 +1692,13 @@ func (f PullRequestMissing) namedIssue() (string, bool) { return f.Issue, true }
 type Push struct {
 	Repo   string
 	Branch string
+	// BaseRepo is the repository GitHub sent the push in, where Repo names the linked pull request
+	// whose head branch it pushed by another name: the name its link carries, for a repository
+	// GitHub renamed with no configured rename (decodePush, and the daemon's read that rebuilds a
+	// lost push, which takes it from the repository GitHub answered the pull request in). The other
+	// pull requests on that branch are recorded under the name GitHub sends, so the push's base push
+	// runs under it (workflow's push). Empty where it is Repo.
+	BaseRepo string
 	// Before is the head the push replaced, After the head it left. A push that deleted the branch
 	// leaves no head: its After is record.NoCommit, which decodePush makes no fact.
 	Before string
@@ -1713,6 +1711,15 @@ type Push struct {
 }
 
 func (Push) namedIssue() (string, bool) { return "", false }
+
+// BaseRepository is the repository GitHub sent the push in: BaseRepo where the fact carries one,
+// and Repo otherwise.
+func (f Push) BaseRepository() string {
+	if f.BaseRepo != "" {
+		return f.BaseRepo
+	}
+	return f.Repo
+}
 
 // BasePush is a push to a branch that is no issue's and no linked pull request's head, or the
 // deletion of a linked pull request's head (decodePush), which is the shape of a branch pull
