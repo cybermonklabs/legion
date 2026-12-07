@@ -400,6 +400,34 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if fact.Unreadable != "" {
 		e.warnOnCommit(ctx, "workflow: only the serial of an unreadable check state event is held", "issue", fact.Key, "serial", fact.Serial, "reason", fact.Unreadable)
 	}
+	// Planted fault: a fail state that arrives before the tester completes moves the issue back:
+	// where the tester has not completed, checkState calls transition with TriggerTesterFailed.
+	if fact.Check != "" && fact.State != stateYes && issue.Phase == phase.Testing {
+		scopes, err := e.scopes(ctx, tx, *issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		for _, s := range scopes {
+			if s.issue.Phase != phase.Testing {
+				continue
+			}
+			row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if row.Completed() {
+				continue
+			}
+			pr, err := e.scopePullRequestRow(ctx, tx, s)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			move := testingMove{Head: fact.Head, Failing: []record.FailingCheck{{Check: fact.Check, State: fact.State, Reason: fact.Reason}}}
+			if err := e.transition(ctx, tx, s, TriggerTesterFailed, record.TaskPlace{}, row, pr, moveWhy{Testing: &move}); err != nil {
+				return intake.Result{}, err
+			}
+		}
+	}
 	return intake.Result{}, e.redecideTesting(ctx, tx, *issue)
 }
 
