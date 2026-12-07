@@ -605,24 +605,38 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // its handle inside the read it bounds), or any other JetStream call. A client with no connection
 // is waited for as Bounded waits.
 //
-// As BoundedOn does, it reads no state of nats.go's on the caller's goroutine, and call starts at
-// once: the watch's reconnect count and its connection's life (watchConnection) and each read of
-// whether the connection is lost at a connection event (connWatch.lostAtEvent) wait for nats.go's
-// connection lock, which nats.go holds through a reconnect's dial and handshake. So the watch is
-// taken on a goroutine of its own beside call and read on another (connWatch.bound), and the wait
-// ends at ctx's end however long nats.go holds that lock: a roles.Buckets read made during a held
-// handshake begins its bucket's open and answers its caller at its own bound
-// (TestABucketsOpenHoldsNoLockAcrossAHeldHandshake). The cost is the order of the watch and the
-// send: a drop or a reconnect after call sent its request and before the watch took the life and
-// the count is not seen, and the call is then waited for until ctx ends, as Bounded waits. That
-// window is the time from the send to the watch's read, which only nats.go's lock stretches; a
-// request sent while a handshake holds the lock waits for it too and goes out after the reconnect,
-// which the count then includes. The one caller, roles.Buckets, hands it within's ctx: readTimeout
-// (2 s) from the read's start, or the caller's own deadline when that is sooner (Dispatch's outbox
+// call starts only once client's connection can take it, as BoundedOn's does: a call made while
+// nats.go reconnects that connection, or while the client replaces a closed one, waits for the
+// connection within ctx (Client.ensureConnWithContext), and a ctx that ends in that wait starts no
+// call and answers false with `bus: NATS is reconnecting` and ctx's error; on a stopped client it
+// answers false with nats.ErrConnectionClosed. The wait reads the connection's state within ctx
+// (readWithin), and that read waits for nats.go's connection lock, which nats.go holds through a
+// reconnect's dial and handshake: a roles.Buckets read made during a held handshake begins no
+// bucket's open and answers its caller at its own bound
+// (TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock). A ctx that can
+// never end waits for no connection, as BoundedOn's does. A connection that drops again after the
+// wait refuses the call itself, which a KeyValue call names ErrReconnecting (kvAnswer).
+//
+// Once the call has started, as BoundedOn does, it reads no state of nats.go's on the caller's
+// goroutine: the watch's reconnect count and its connection's life (watchConnection) and each read
+// of whether the connection is lost at a connection event (connWatch.lostAtEvent) wait for nats.go's
+// connection lock. So the watch is taken on a goroutine of its own beside call and read on another
+// (connWatch.bound), and the wait ends at ctx's end however long nats.go holds that lock. The cost
+// is the order of the watch and the send: a drop or a reconnect after call sent its request and
+// before the watch took the life and the count is not seen, and the call is then waited for until
+// ctx ends, as Bounded waits. That window is the time from the send to the watch's read, which only
+// nats.go's lock stretches. The one caller, roles.Buckets, hands it within's ctx: readTimeout (2 s)
+// from the read's start, or the caller's own deadline when that is sooner (Dispatch's outbox
 // resolving a role's holder, roles.ResolveHolder: one such read of the claim and one of the
 // holder's session). So a loss missed that way costs one read at most 2 s, where a loss seen costs
 // it the wait for the connection to be back.
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
+	if ctx.Done() != nil && client.Connection() != nil {
+		if err := client.ensureConnWithContext(ctx); err != nil {
+			var zero T
+			return zero, false, closedIfStopped(err)
+		}
+	}
 	return boundedBeside(ctx, client.watchConnection, call)
 }
 
@@ -734,12 +748,35 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // go, and its answer is dropped. A ctx that ends first is answered by request, as its own context
 // ends with ctx. It takes no deadline of its own: a deadline ctx carries is request's bound, and a
 // request on a context without one waits the JetStream context's MaxWait, as it does without
-// this. A client with no connection hands request ctx itself, on the caller's goroutine. The
-// watch's read of the connection waits for nats.go's connection lock, so it is made within ctx
-// (watchConnectionWithin): a read ctx ends first sends nothing and answers as a wait for a
-// reconnecting connection that ctx ended.
+// this. A client with no connection hands request ctx itself, on the caller's goroutine.
+//
+// request is made only once client's connection can take it: a request made while nats.go
+// reconnects that connection, or while the client replaces a closed one, waits for the connection
+// within ctx (Client.ensureConnWithContext) and goes out once it is back, and a ctx that ends in
+// that wait sends nothing and answers `bus: NATS is reconnecting` with ctx's error; on a stopped
+// client it answers nats.ErrConnectionClosed. A request nats.go refuses while it reconnects the
+// connection, which drops between that wait and the send, sent nothing, and is made again the same
+// way (sentNothingWhileDown). The watch's read of the connection waits for nats.go's connection
+// lock, so it is made within ctx (watchConnectionWithin): a read ctx ends first sends nothing and
+// answers as a wait for a reconnecting connection that ctx ended.
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	for {
+		value, err := requestOnConnectionOnce(ctx, client, request)
+		if !sentNothingWhileDown(ctx, err) || client.Connection() == nil {
+			return value, err
+		}
+	}
+}
+
+// requestOnConnectionOnce is one send of RequestOnConnection's request, once client's connection
+// can take it.
+func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	var zero T
+	if client.Connection() != nil {
+		if err := client.ensureConnWithContext(ctx); err != nil {
+			return zero, closedIfStopped(err)
+		}
+	}
 	watch, read := client.watchConnectionWithin(ctx)
 	if !read {
 		return zero, reconnectWaitEnded(ctx)
@@ -759,6 +796,11 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 		answers <- answer{value: value, err: err}
 	}()
 	answered := func(got answer) (T, error) {
+		// A request nats.go refused while it reconnects the connection sent nothing, whatever the
+		// watch has seen of the drop since: RequestOnConnection makes it again.
+		if sentNothingWhileDown(ctx, got.err) {
+			return got.value, got.err
+		}
 		named, ok := watch.lossOf(ctx, requestCtx, got.err)
 		if !ok {
 			return got.value, got.err
@@ -1103,9 +1145,9 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence
 // (unanswered). A call that waits for its client's connection itself passes a nil conn too: a send
 // window's first pin (window.pinFirst). So does a call that reads its connection's state itself, an
-// intake's flush of its hand-backs (delivery's flushHandBacks). A read of roles.Buckets, which
-// begins its bucket's open at once (roles.within), waits for no connection either: it is bounded
-// on its client's connection (BoundedOnConnection). The listener's flush that /healthz and
+// intake's flush of its hand-backs (delivery's flushHandBacks). A read of roles.Buckets is not a
+// Bounded call: it is bounded on its client's connection (BoundedOnConnection), which waits for
+// that client's connection before it starts the read. The listener's flush that /healthz and
 // /readyz share passes a nil conn too (cmd/listener busAnswers): a flush takes nats.go's connection lock
 // before it waits on its context, and again to forget its PING once that context ends, so a
 // reconnect's handshake would otherwise hold the check past its budget. A call on a bucket

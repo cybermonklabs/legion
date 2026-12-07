@@ -112,15 +112,19 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 // is nats.ErrConnectionClosed, under the same name and without the loss's words (lostOrClosed).
 // The flush's error is read as the watch reads a waiting request's (closedUnder), so a flush that
 // failed while the connection was still connected and had not reconnected stays
-// publishConfirmed's. Every other answer is publishConfirmed's, and so is every answer once ctx
-// has ended.
+// publishConfirmed's. A publish nats.go refused for the close of the connection, which it refuses
+// before writing anything, is the same loss, unsent (refused): the connection closed between the
+// request's wait for it and its publish. A publish nats.go refused while it reconnects the
+// connection stays publishConfirmed's, `bus: NATS is reconnecting`, which its caller answers by
+// waiting for the connection and sending again (sentNothingWhileDown). Every other answer is
+// publishConfirmed's, and so is every answer once ctx has ended.
 func (c *Client) publishConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg) error {
 	err := c.publishConfirmed(ctx, watch.conn, msg, watch.conn.PublishMsg)
-	var flush flushFailed
-	if !errors.As(err, &flush) || ctx.Err() != nil || !watch.closedUnder(flush.err) {
+	if err == nil || ctx.Err() != nil || errors.Is(err, ErrPublishUnconfirmed) || !watch.closedUnder(err) {
 		return err
 	}
-	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, false))
+	var flush flushFailed
+	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !errors.As(err, &flush)))
 }
 
 // windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by the clock

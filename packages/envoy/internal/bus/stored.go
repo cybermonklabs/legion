@@ -332,8 +332,12 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 // reports the close: on a running client that answer is the same loss (connWatch.lossOf,
 // closedUnder). On a client that was stopped (Close, Drain) the request answers
 // nats.ErrConnectionClosed instead, which its caller reads as lasting (lostOrClosed), as a request
-// made on a stopped client does (closedIfStopped). A request whose connection's life had ended
-// before it began sends nothing and answers the loss, unsent (requestUnsent).
+// made on a stopped client does (closedIfStopped). A request whose connection drops or closes
+// between its wait for the connection and its send sends nothing: while the connection is down it
+// waits for it again and sends once it is back, as a request made while the connection is down
+// does (sentNothingWhileDown); once the connection is closed it answers the loss, unsent
+// (requestUnsent), on a running client, and nats.ErrConnectionClosed on a stopped one
+// (unsentAtLoss, refusedAtSend, publishConfirmedOn).
 //
 // Every request SessionConsumers sends goes through it, and so does each stored-message read
 // (storedMessage), so it is the one place their errors are named when NATS is reconnecting. A
@@ -352,15 +356,20 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
 		defer cancel()
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
-		return nil, closedIfStopped(err)
+	for {
+		if err := c.ensureConnWithContext(ctx); err != nil {
+			return nil, closedIfStopped(err)
+		}
+		watch, read := c.watchConnectionWithin(ctx)
+		if !read {
+			return nil, reconnectWaitEnded(ctx)
+		}
+		reply, err := c.requestConfirmedOn(ctx, watch, subject, data)
+		if sentNothingWhileDown(ctx, err) {
+			continue
+		}
+		return reply, namedOn(ctx, watch.conn, err)
 	}
-	watch, read := c.watchConnectionWithin(ctx)
-	if !read {
-		return nil, reconnectWaitEnded(ctx)
-	}
-	reply, err := c.requestConfirmedOn(ctx, watch, subject, data)
-	return reply, namedOn(ctx, watch.conn, err)
 }
 
 // requestConfirmedOn is requestConfirmed's request on the connection watch follows, once that
@@ -376,12 +385,12 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subject string, data []byte) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
-		return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
+		return nil, c.unsentAtLoss(ctx, conn, subject)
 	}
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
 	if err != nil {
-		return nil, err
+		return nil, c.refusedAtSend(subject, err)
 	}
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
@@ -459,7 +468,9 @@ func readyReply(replies *nats.Subscription) *nats.Msg {
 // failed is that loss too, sent (publishConfirmedOn). A reply already in the channel when the loss
 // is seen wins over it, as requestConfirmedOn's does. On a client that was stopped (Close, Drain)
 // that loss, and a request made on it, answer nats.ErrConnectionClosed (lostOrClosed,
-// closedIfStopped).
+// closedIfStopped). A request whose connection drops or closes between its wait for the connection
+// and its send answers as requestConfirmed's does: it waits for the connection again while that is
+// down, and answers the loss, unsent, once it is closed.
 //
 // Its reply subscription ends as requestConfirmedOn's does (endReplies): on the caller's goroutine
 // only for a reply taken while the connection was still in the life the watch took before the
@@ -470,21 +481,32 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
 		defer cancel()
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
-		return nil, closedIfStopped(err)
+	for {
+		if err := c.ensureConnWithContext(ctx); err != nil {
+			return nil, closedIfStopped(err)
+		}
+		watch, read := c.watchConnectionWithin(ctx)
+		if !read {
+			return nil, reconnectWaitEnded(ctx)
+		}
+		answer, err := c.requestCoreOn(ctx, watch, subject, reply, header)
+		if !sentNothingWhileDown(ctx, err) {
+			return answer, err
+		}
 	}
-	watch, read := c.watchConnectionWithin(ctx)
-	if !read {
-		return nil, reconnectWaitEnded(ctx)
-	}
+}
+
+// requestCoreOn is RequestCore's request on the connection watch follows, once that connection can
+// take it, as requestConfirmedOn is requestConfirmed's.
+func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, reply string, header nats.Header) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
-		return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
+		return nil, c.unsentAtLoss(ctx, conn, subject)
 	}
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
 	subscription, err := conn.ChanSubscribe(reply, replies)
 	if err != nil {
-		return nil, err
+		return nil, c.refusedAtSend(subject, err)
 	}
 	replied := false
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()

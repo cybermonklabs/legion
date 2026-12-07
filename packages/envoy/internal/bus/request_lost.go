@@ -352,3 +352,42 @@ func closedIfStopped(err error) error {
 	}
 	return err
 }
+
+// sentNothingWhileDown reports whether err, a request's answer while ctx runs, is a send nats.go
+// refused because the request's connection was down as the request was about to go out: nats.go
+// refuses every send while it reconnects a connection (nats.ErrReconnectBufExceeded, the client
+// keeping no reconnect buffer, and nats.ErrConnectionReconnecting), and a request whose connection's
+// life ended before its send, on a connection nats.go has not closed, answers the same
+// (unsentAtLoss). The server holds nothing of such a request, so requestConfirmed, RequestCore and
+// RequestOnConnection answer it as a request made while the connection is down: they wait for the
+// connection within ctx and send it once it is back.
+func sentNothingWhileDown(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && (errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting))
+}
+
+// unsentAtLoss is the answer of a request to subject whose connection's life ended after the
+// request's wait for the connection and before its send, so the request sends nothing: on a
+// connection nats.go has closed, the loss, unsent, on a running client, and nats.ErrConnectionClosed
+// on a stopped one (lostOrClosed), as a close of a running client's connection and the client's own
+// stop answer a request; on a connection that is down, nats.go's refusal of a send while it
+// reconnects (sentNothingWhileDown), which its caller answers by waiting for the connection. The
+// read of whether conn is closed waits for nats.go's connection lock, so it is made within ctx
+// (readWithin), and a read that has not answered is one made during a reconnect's handshake: the
+// connection is down.
+func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject string) error {
+	if closed, read := readWithin(ctx, conn.IsClosed); read && closed {
+		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
+	}
+	return Reconnecting(nats.ErrConnectionReconnecting)
+}
+
+// refusedAtSend is err, the error of a request's subscribe of its reply inbox, which nats.go gave
+// before anything of the request was sent, as unsentAtLoss names it: a refusal for the close of the
+// connection (closeAnswer) is the loss, unsent, on a running client and nats.ErrConnectionClosed on
+// a stopped one. Any other err is returned as it is.
+func (c *Client) refusedAtSend(subject string, err error) error {
+	if closeAnswer(err) {
+		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(err, true))
+	}
+	return err
+}
