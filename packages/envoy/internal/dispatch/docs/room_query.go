@@ -58,8 +58,11 @@ import (
 // as unanswered. Nothing an asker decides needs every answer to be safe: a flush that was not
 // answered leaves the asker reading the store as it stands, which every process's catch-up and the
 // append gate keep correct (plan D3), and a share that was not answered judges a write's loss
-// without that member's in-flight updates. Older builds do not read or send unstored notices, so
-// a flush that could not finish still costs the asker's wait when either process is on one.
+// without that member's in-flight updates. A member's own flush wait starts only when the query
+// reaches it, after the asker's began, so with equal waits its notice usually arrives after the
+// asker has stopped waiting, and unstored drops it, finding no pending query. The notice ends a
+// wait early only where the asker waits longer than the member, as a test's asker on a clock
+// nothing moves does. Older builds do not read or send unstored notices.
 
 // The kinds of room query (see above).
 const (

@@ -2090,13 +2090,15 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   The browsers of a failed room send its updates again.
   If the member's own 500 ms wait runs out first, it sends `dispatch_doc_unstored` instead of an answer, unless its process is stopping or the room is shutting down.
 
-  The notice ends the asker's wait for that member only.
-  The asker still counts the member as unanswered.
-  It logs members that sent the notice separately from members whose answers did not arrive in time.
+  A notice that arrives while the asker still waits ends the asker's wait for that member.
+  The asker counts that member as unanswered, and logs it apart from members whose answers did not arrive in time.
+  The member's 500 ms wait starts only when the query reaches it, after the asker's own 500 ms wait started.
+  So in a deployment, where both waits are 500 ms, the notice usually arrives after the asker stopped waiting: the asker drops it, and logs that member as one that did not answer in time.
+  The notice ends a wait early only where the asker waits longer than the member, as in a test whose asker waits on a clock that nothing moves.
   When a member leaves a flush unanswered, the asker reads the store as it stands.
 
-  Builds before this notice neither send nor read `dispatch_doc_unstored`.
-  When either process runs an older build, a flush that cannot finish retains the asker's existing wait.
+  Older builds neither send nor read `dispatch_doc_unstored`.
+  When either process runs one, a flush that cannot finish keeps the asker waiting the full 500 ms for that member.
 
   A rebuild asks whether any member holds the room.
   It answers `409 DOCUMENT_LIVE` when this process holds one, or when a member that answered holds one.

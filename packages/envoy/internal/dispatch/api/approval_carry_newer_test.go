@@ -160,15 +160,14 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	requireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "approved")
 
 	// The document still owes its settlement: this build left the row it marked.
-	var owed int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_settlements_pending where artifact_id = $1`, issue.PrimaryArtifactID).Scan(&owed); err != nil || owed != 1 {
-		t.Fatalf("read the owed settlement: %v, %d rows; want the document's one", err, owed)
+	if !documentOwesSettlement(t, database, issue.PrimaryArtifactID) {
+		t.Fatal("the document owes no settlement; want the row this build left")
 	}
 	useNewerAskManifest(t)
 	// The newer build's window outlasts the run. Its room arms the owed settlement as it loads
-	// (docs' onLoadDocument), before the browser's edit below lands in that room, and a 20 ms
-	// window let that settlement write the version from a room without the attribute, which then
-	// carried nothing. The test settles it once the room holds the edit (settledVersion).
+	// (docs' onLoadDocument), before the browser's edit below lands in that room; a window that
+	// ended before the edit would write the version from a room without the attribute, which
+	// carries nothing. The test settles it once the room holds the edit (settledVersion).
 	newer, service := newerBuildDocuments(t, database, pastTheRun)
 	// The newer build's editor keeps the attribute on the live block, as the approved version
 	// shows it.
