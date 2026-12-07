@@ -577,6 +577,43 @@ func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entri
 	return checks, nil
 }
 
+// ConvertPremortemPaying is ConvertPremortem for a caller that holds the document service, the
+// route and `envoy-dispatch premortem-convert` alike: the map's checks stand under any issue of the
+// project, so it first takes the conversion's own locks, in the one order the conversion takes
+// them (lockReasoningOwners), and pays under them the index the spec of each of those issues still
+// owes from its create (PayOwedSpecIndexes), so each check is read as it is after the settlement;
+// the conversion then takes the same locks again, with no wait. A dry run writes nothing, so with
+// dryRun the payment runs in a savepoint of tx that is rolled back once the conversion answers, and
+// the caller has nothing to run after its commit. It answers what ConvertPremortem answers, and
+// what the caller runs once tx commits.
+func ConvertPremortemPaying(ctx context.Context, tx pgx.Tx, documents docs.API, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, func(), error) {
+	var checks []string
+	for _, entry := range entries {
+		checks = append(checks, entry.Checks...)
+	}
+	issues, err := lockReasoningOwners(ctx, tx, key, checks)
+	if err != nil {
+		return PremortemReport{}, nil, nil, fmt.Errorf("take the owner locks of %s and of the documents of the checks its map names: %w", key, err)
+	}
+	if dryRun {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			return PremortemReport{}, nil, nil, fmt.Errorf("open the dry run's savepoint: %w", err)
+		}
+		defer func() { _ = savepoint.Rollback(ctx) }()
+		tx = savepoint
+	}
+	published, err := PayOwedSpecIndexes(ctx, tx, documents, issues...)
+	if err != nil {
+		return PremortemReport{}, nil, nil, err
+	}
+	if dryRun {
+		published = func() {}
+	}
+	report, events, err := ConvertPremortem(ctx, tx, proving, recorded, key, slug, entries, dryRun)
+	return report, events, published, err
+}
+
 // ConvertPremortem converts the pre-mortem document slug of the issue key into nodes, in the
 // caller's transaction tx, as the credential proving that proved the caller and the actor recorded
 // the write records (reasoningWrite): it is the one conversion, which the route and the command
@@ -622,7 +659,7 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	if err := lockReasoningOwners(ctx, tx, key, checks); err != nil {
+	if _, err := lockReasoningOwners(ctx, tx, key, checks); err != nil {
 		return PremortemReport{}, nil, fmt.Errorf("take the owner locks of %s and of the documents of the checks its map names: %w", key, err)
 	}
 	// The issue's owner lock is held already, so taking it again returns at once.
@@ -859,9 +896,11 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 }
 
 // convertPremortemRoute is POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert: the
-// conversion of the issue's pre-mortem document {slug} (ConvertPremortem) in the request's one
-// transaction, as the credential that proved the caller, answering the report and publishing the
-// document.retired event of the retirement once the transaction commits. A body that is not JSON
+// conversion of the issue's pre-mortem document {slug} (ConvertPremortemPaying, which first pays
+// the index each spec of an issue the map's checks stand under still owes from its create) in the
+// request's one transaction, as the credential that proved the caller, answering the report and
+// publishing the settlement events of those payments and the document.retired event of the
+// retirement once the transaction commits. A body that is not JSON
 // is decodeJSON's 400 INVALID_JSON; a map of any other shape, and a map the document refuses, are
 // 400 ARTIFACT_INPUT naming the entry by its position and its risk, or the risk no entry names; an
 // entry naming a check of another project, of a retired document or of the document {slug} itself,
@@ -893,7 +932,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+	report, events, published, err := ConvertPremortemPaying(ctx, tx, s.deps.Docs, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	switch {
@@ -917,6 +956,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	published()
 	s.publish(ctx, events...)
 	WriteJSON(w, http.StatusOK, report)
 }

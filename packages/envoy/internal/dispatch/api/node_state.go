@@ -304,6 +304,14 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	defer tx.Rollback(ctx)
+	// The node may be a block of the issue's new spec, whose index the settlement still owes: the
+	// write pays it first (payOwedSpecIndexes), so the block is found, held and refused as it is
+	// after the settlement.
+	published, err := s.payOwedSpecIndexes(ctx, tx, key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -335,6 +343,7 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	published()
 	WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
 }
 

@@ -378,11 +378,10 @@ const threeRequirements = ":::requirement{#r1}\nThe cache holds every read for a
 // keeps both gaps and counts 0 of each, and the approval request's answer still names its missing
 // check. She settles the check and the task, and r2 raises neither gap and counts 1 of each. Last,
 // a new version of the spec changes r3's text, and r3 still reads overtaken, since the index pass
-// keeps every node state that is not gone. The spec's block index is settled once the create
-// commits (settleCreatedSpecs), so its requirements' nodes stand before their states are written.
+// keeps every node state that is not gone.
 func TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
+	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "PRP", "Proposed requirements", threeRequirements)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "The plan holds no task yet.\n")
 	spec := "dispatch://" + issue.Key + "/spec"

@@ -359,9 +359,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: merged(objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
 	}, {
-		Name:     "docs/block_index.go#indexOwedDocument, for a newly created spec",
+		Name:     "docs/block_index.go#payOwedIndex, for a newly created spec",
 		Database: r.database,
-		Sites:    []string{"docs/block_index.go#indexOwedDocument", "refs/blocks.go#Queue"},
+		Sites:    []string{"docs/block_index.go#payOwedIndex", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			tick, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
 			if err != nil {
@@ -628,8 +628,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// version of its own: the version's insert owes the document its index (migration 0122's
 		// trigger), and the tick's pass indexes it. A tick first runs through whatever the drives
 		// before left owed, so the one that is read indexes this document alone.
-		Name: "docs/block_index.go#indexOwedDocument", Database: r.database,
-		Sites: []string{"docs/block_index.go#indexOwedDocument", "refs/blocks.go#Queue"},
+		Name: "docs/block_index.go#payOwedIndex", Database: r.database,
+		Sites: []string{"docs/block_index.go#payOwedIndex", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			if _, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
 				t.Fatalf("run the block-index tick over what the drives before left owed: %v", err)
@@ -851,11 +851,13 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindRisk, graphstore.TupleAuthoredBy}:       {graphstore.KindRisk},
 		},
 	}, {
-		// A constraint under an issue whose spec holds a requirement, which the drive after this
-		// one points at it.
-		Name: "api/reasoning_write.go#writeReasoningNodes, a constraint", Database: r.database,
-		Sites: []string{"api/reasoning_write.go#writeReasoningNodes"},
-		Ready: func(t *testing.T) {
+		// An issue whose spec holds a requirement, whose node, with its base attributes and its
+		// part_of, the create writes in its own transaction (refs.PlanCreatedBlocks, through
+		// DecisionIndexing.Queue) and states under issue.created (docs' QueueCausedStart); the
+		// drives after this one write a constraint under the issue and point the requirement at it.
+		Name: "docs/reference_excerpts.go#QueueCausedStart", Database: r.database,
+		Sites: []string{"docs/reference_excerpts.go#QueueCausedStart", "api/issue_create.go#createIssueFrom", "refs/decision_nodes.go#Queue"},
+		Drive: func(t *testing.T) {
 			requiring = decoded[struct {
 				Key string `json:"key"`
 			}](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -863,6 +865,18 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				"spec": "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n",
 			}, "alice", http.StatusCreated)).Key
 		},
+		Counts: merged(objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact),
+			map[graphcensus.StoredKind][]string{
+				{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
+				{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
+				{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
+				{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block"},
+			}),
+	}, {
+		// A constraint under the issue whose spec holds a requirement, which the drive after this
+		// one points at it.
+		Name: "api/reasoning_write.go#writeReasoningNodes, a constraint", Database: r.database,
+		Sites: []string{"api/reasoning_write.go#writeReasoningNodes"},
 		Drive: func(t *testing.T) {
 			constraint = decoded[addressed](t, r.request(t, http.MethodPost, "/api/v1/issues/"+requiring+"/constraints",
 				map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, "alice", http.StatusCreated)).Address
@@ -877,9 +891,16 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindConstraint, graphstore.TupleAuthoredBy}:     {graphstore.KindConstraint},
 		},
 	}, {
-		// The requirement's constrained_by appended to that constraint.
+		// The requirement's constrained_by appended to that constraint. The spec's index, which its
+		// create left owed, is paid first, so the write pays nothing (api's payOwedSpecIndexes) and
+		// appends only its own tuple.
 		Name: "api/reasoning_write.go#writeReasoningPointer, an append", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningPointer"},
+		Ready: func(t *testing.T) {
+			if _, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
+				t.Fatalf("index the spec of %s before its requirement is pointed: %v", requiring, err)
+			}
+		},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, nodeRoute(requiring, refs.BlockRef("dispatch://"+requiring+"/spec", "r1"), "pointers"), map[string]any{
 				"kind": graphstore.TupleConstrainedBy, "action": "append", "to": constraint,

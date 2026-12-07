@@ -22,9 +22,7 @@ import (
 
 // reasoningRig is one issue whose spec opens with a paragraph and holds a requirement, r1, with a
 // Verification document holding one check, k1, and a second, k2: the nodes the routes of the
-// reasoning kinds point at. Its people write through their cookies, which prove them. The spec's
-// block index is settled before the rig is answered (settleCreatedSpecs), since a create leaves its
-// requirement's node to the block-index reconciliation after the commit.
+// reasoning kinds point at. Its people write through their cookies, which prove them.
 type reasoningRig struct {
 	t        *testing.T
 	handler  http.Handler
@@ -38,7 +36,7 @@ type reasoningRig struct {
 
 func newReasoningRig(t *testing.T) reasoningRig {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{settleCreatedSpecs: true})
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "RSN", "Reasoned work",
 		"An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n")
 	rig := reasoningRig{t: t, handler: handler, database: database, issue: issue.Key}

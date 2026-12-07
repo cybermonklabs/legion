@@ -2267,6 +2267,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **A new issue's spec index.**
   This build's create defers the block index, spec references and block graph, with one exception: its typed nodes and their tuples and projections are written in the create transaction.
   Decisions and readings use the prepared seed's tree under the project's owner lock.
+  So do requirements, checks and plan tasks: their nodes, each one's `part_of`, and each `serves` with its `block_refs` row, written with the block index's own code, for a spec of any size, so a write against one of them finds it right after the create.
   New asks open through settlement's own ask opening, including their own references, parts, follows, shaped ties and the write of their blocks' server attributes, with `ask.opened` as their cause; document settlement finds them open and opens none again.
   The ordinary spec index stays owed, and `issue.created` names none of its edges.
   It records the debt in `document_block_versions` and sends `dispatch_block_index_owed` on commit; if the process stops before settling it, another process can read and settle that row.
@@ -2274,14 +2275,17 @@ So for each surface the two builds share, this is what build N+1 may change whil
   References this build writes in settlement, including rows the previous build indexed first while create debt remained, take the `artifact.references_indexed` id as their `source_seq`.
   The shared `graph_edges` view reads document-block link stamps from their current `block_refs` rows, so both builds' paged mention readers see that settlement; immutable graph tuples keep `issue.created` as their cause.
   A spec that the previous build indexed in its own create has no create-debt mark and gets no settlement event.
-  If an edit supersedes the initial spec before its index is written, only the later version is indexed.
+  An edit that commits a second version of a spec of 2,000 blocks or fewer before the first version's debt is paid first pays that debt in its own transaction, as the settlement pays it, under the issue's owner lock it already holds, and then indexes its own version against the first's rows: a block it keeps is unchanged, and a block it drops is marked gone.
+  A spec of more than 2,000 blocks keeps the deferred rule: only the later version is indexed, and a requirement, check or plan task node that version drops is stated gone.
+  A write route that names a block of a new spec (a node's state or settle, a lens, a finding, a pointer, a risk's `prevented_by`, a pre-mortem conversion, the route and `envoy-dispatch premortem-convert` alike) pays the same debt first, in its own transaction under the owner locks it takes, so it answers right after the create what it answers after the settlement; a write refused after the payment rolls it back, and the debt waits for the next write or the settlement.
   Its new mentions use the version's event whether indexing runs inline or after commit.
   `/metrics` reports `envoy_dispatch_created_spec_index_lag_seconds` from the create's debt mark to the index commit.
   Compute its p99 over a window with `histogram_quantile(0.99, sum by (le) (increase(envoy_dispatch_created_spec_index_lag_seconds_bucket[5m])))`.
-  The Info record `dispatch: created spec typed-node pass` identifies the `issue`, `artifact`, `version` and `status`.
-  `planning_ms` is client read/plan time.
-  `typed_write_ms` sums up to three Postgres clock intervals in the same pipelined batch: the asks' opening (only for a spec that holds an ask), before the seed's append; the typed projections, after the version's insert; and the typed caused appends, ask ties and native ask events after `issue.created` and the issue/spec node facts.
-  `duration_ms` sums only planning and those typed write segments, excluding the earlier issue/artifact batch, the seed's append, the version's insert, `issue.created`, its node facts and COMMIT.
+  The Info record `dispatch: created spec typed-node pass` identifies the `issue`, `artifact`, `version` and `status`, for a spec that holds a decision, reading or ask, or a requirement, check or plan task.
+  `planning_ms` is the typed pass's client read/plan time, and `block_nodes_planning_ms`, for a spec that holds a requirement, check or plan task, that of their pass.
+  `typed_write_ms` sums up to three Postgres clock intervals in the same pipelined batch: the asks' opening (only for a spec that holds an ask), before the seed's append; the typed projections (for a spec that holds a decision, reading or ask), after the version's insert; and the typed caused appends, ask ties and native ask events after `issue.created` and the issue/spec node facts.
+  `block_nodes_write_ms`, for a spec that holds a requirement, check or plan task, sums their two intervals: their nodes and `serves` projections, after the typed projections, and their facts caused by `issue.created`, before the typed caused appends.
+  `duration_ms` sums only both planning times and both write sums, excluding the earlier issue/artifact batch, the seed's append, the version's insert, `issue.created`, its node facts and COMMIT.
   The diagnostic `queued_write_envelope_ms` runs from the first segment's start to the last one's end, gaps included; neither duration is pure server execution time.
   `timing_complete` states whether every marker returned in order.
   Failed or aborted creates and incomplete markers report no duration; they are not zero-cost observations.
@@ -5823,7 +5827,8 @@ An id the catalogue holds is refused, exit 1, and nothing is written; every serv
 ### Converting a pre-mortem
 
 `envoy-dispatch premortem-convert --issue <KEY> --artifact <slug> --prevented-by <file> [--dry-run]` converts the pre-mortem document `<slug>` of issue `<KEY>` into nodes, against `DATABASE_URL`, in one transaction, as the server's own credential (`api.PremortemConverter`); the usage text, the map file's format among it, is in the command (`premortem_convert.go`).
-It runs `api.ConvertPremortem` (`internal/dispatch/api/premortem_convert.go`), the one conversion, which `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` runs too, and prints its report as JSON.
+It runs `api.ConvertPremortemPaying` (`internal/dispatch/api/premortem_convert.go`), the one conversion, which `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` runs too, and prints its report as JSON.
+Under the conversion's own owner locks, before it reads a check, it pays the index the spec of each issue those locks name still owes from its create (`api.PayOwedSpecIndexes`), as the settlement pays it, so a check of a spec created a moment before is read as it is after the settlement; for that the command builds a document service over the store's block schema and the server's origins (`DISPATCH_SERVER_URL`, `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS`), as `backfill-block-ids` does.
 The conversion first takes, in one `store.LockOwnerRows` call, the issue's owner lock, the issue owning the document, and the owner lock of the document of every check its lines name (`lockReasoningOwners`), the lock a retirement and the index pass that marks a block `gone` take first, so neither can commit between its read of a check and its commit.
 It reads the document's newest version, appends a `moved_to` tuple from the document's address, kind `artifact` at its `ref_key`, to the lens it is about to write, and retires the document through `docs.RetireDocument`, the one retire path, with the reason `converted into the pre-mortem lens <lens address>`: the document leaves its issue's document list, takes no new text (`409 DOCUMENT_RETIRED`), and one `document.retired` event records it, which the route publishes once its transaction commits and which reaches every server's stream from the commit when the command writes it.
 Nobody runs a retired document's checks, so the retirement retracts, in its transaction and under that event, each `prevented_by` tuple the store asserts at a block of the document (`retiredPreventions`), and the store refuses any `prevented_by` to one after it.

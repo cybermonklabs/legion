@@ -72,6 +72,10 @@ type Ledger struct {
 	// (backfillBlockIDs).
 	ownTx  bool
 	events []model.Event
+	// paidCreateDebts is the debt mark of each created spec whose first index this transaction
+	// paid before indexing a later version (payCreatedSpecDebt), whose lag the commit observes
+	// (observePaidCreateDebts).
+	paidCreateDebts []time.Time
 	// live holds, per document, the writes this transaction made to it; order is the order it
 	// first wrote them in.
 	live     map[string]*liveWrite
@@ -1131,6 +1135,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	}
 	l.publish()
 	l.publishEvents()
+	l.observePaidCreateDebts()
 	l.storeVersionTrees(ctx)
 	for _, copy := range l.copies {
 		l.service.scheduleSettle(copy)
@@ -1144,6 +1149,18 @@ func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
 		l.service.events.Publish(event)
 	}
+}
+
+// observePaidCreateDebts records, once the transaction has committed, the lag of each created
+// spec's index debt it paid (paidCreateDebts), as the block-index reconciliation records the lag
+// of each it pays.
+func (l *Ledger) observePaidCreateDebts() {
+	if l.service != nil {
+		for index := range l.paidCreateDebts {
+			l.service.observeCreatedSpecIndexLag(&l.paidCreateDebts[index])
+		}
+	}
+	l.paidCreateDebts = nil
 }
 
 // storeVersionTrees stores the display tree of the markdown every version this transaction wrote,

@@ -656,12 +656,10 @@ func TestAWriteNamingARunInAnotherUuidSpellingIsAdmittedAsTheCanonicalID(t *test
 }
 
 // A version written for a run names as changed by it each block whose words it changed and each
-// block it dropped, and not a block it left as it was. The created spec's block index is settled
-// once the create commits (settleCreatedSpecs), so the run's version is compared with blocks the
-// store holds.
+// block it dropped, and not a block it left as it was.
 func TestAVersionWrittenForARunNamesTheBlocksItChanged(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settleCreatedSpecs: true})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	server := directServer(deps)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "RVB", "A spec a run edits",

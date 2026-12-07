@@ -514,7 +514,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 		return BlockIndexing{}, err
 	}
 	indexing.candidates = aloneCandidates(version.Blocks, indexing.candidates)
-	statement, typedTuples, err := indexing.planBlockNodes(ctx, q, stale, nodes, texts, version, now)
+	statement, typedTuples, err := indexing.planBlockNodes(ctx, q, stale, indexing.firstIndexing && index.stand.neverIndexed(), nodes, texts, version, now)
 	if err != nil {
 		return BlockIndexing{}, err
 	}

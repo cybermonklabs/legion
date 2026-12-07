@@ -235,6 +235,7 @@ var readsWithoutAViewer = map[string]string{
 	"PinnedParent": nodeDetail + " - the lens read names the lenses on a document, a block of one, a block of a comment or a part of an ask " +
 		"it read through Node by the address a lens names that node at, its own pinned to a version of its document or a revision of its item",
 	"PlanBlocks":        serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
+	"PlanCreatedBlocks": serverWork + " - an issue create's read phase plans its spec's requirement, check and plan task nodes against what the store holds of the document",
 	"PlanDecisionNodes": serverWork + " - a deferred version write's read phase plans its typed-node pass against what the store holds of the document",
 	"PlanItemIfOwed":    serverWork + " - a write's read phase plans the index an item it writes beside is owed",
 	"PlanOpenedAskTies": serverWork + " - a settlement's read phase plans the ties of the ask blocks it opened against the document's block index",

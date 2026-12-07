@@ -230,7 +230,7 @@ type nodelessBlock struct {
 func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
 	q Queryer,
-	stale bool,
+	stale, neverIndexed bool,
 	nodes []model.ArtifactBlock,
 	texts blockTexts,
 	version VersionBlocks,
@@ -282,10 +282,21 @@ func (b *BlockIndexing) planBlockNodes(
 	// the supertag it holds, which no version holding the block is left to say. A deleted block
 	// is none of the version's blocks, so blockFits answered nothing of it, and its address is
 	// measured here, once. A block this version dropped is one it changed (blockNode's changed);
-	// one another release's version dropped is not.
-	gone := b.deleted
+	// one another release's version dropped is not. On the first indexing of a document no pass
+	// has indexed, no row names the nodes an issue create wrote of its spec (docs'
+	// CreatedSpecNodes), so the blocks the version drops of those are read off the store
+	// (unindexedNodesLacking) and dropped as a deleted block is.
+	dropped := b.deleted
+	if neverIndexed {
+		lacking, err := unindexedNodesLacking(ctx, q, refKey, []string{BlockSupertag, DecisionSupertag, ReadingSupertag}, nodes)
+		if err != nil {
+			return nil, nil, err
+		}
+		dropped = slices.Concat(b.deleted, lacking)
+	}
+	gone := dropped
 	if len(sinceStated) > 0 {
-		gone = slices.Concat(b.deleted, sinceStated)
+		gone = slices.Concat(dropped, sinceStated)
 	}
 	supertags, err := heldSupertags(ctx, q, refKey, gone)
 	if err != nil {
@@ -301,7 +312,7 @@ func (b *BlockIndexing) planBlockNodes(
 			supertag = BlockSupertag
 		}
 		goneNodes = append(goneNodes, blockNodeAddress(refKey, id))
-		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateGone, supertag, position < len(b.deleted)))
+		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateGone, supertag, position < len(dropped)))
 	}
 	// A block the version no longer holds is no copy of an ask either, so the copied_from its node
 	// states (docs' claimCopies) is retracted at this version's time and by its writer, as the

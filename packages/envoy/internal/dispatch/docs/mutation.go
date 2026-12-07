@@ -822,17 +822,20 @@ type PreparedSeed struct {
 	progress           pmdoc.TaskProgress
 	// typed is whether the tree holds a decision, a reading or an ask block, the blocks an issue
 	// create's typed-node pass reads (CreatedSpecNodes), and asks the readable ask blocks it
-	// opens, both found before the create takes its locks.
-	typed bool
-	asks  []askBlock
+	// opens, both found before the create takes its locks. blockNodes is whether it holds a
+	// requirement, a check or a plan task, whose nodes the same pass writes
+	// (refs.PlanCreatedBlocks).
+	typed      bool
+	blockNodes bool
+	asks       []askBlock
 }
 
 // TaskProgress returns the count of task items in the seed's read-back.
 func (seed PreparedSeed) TaskProgress() pmdoc.TaskProgress { return seed.progress }
 
-// holdsTypedNodes reports whether the prepared tree needs the typed-node pass, as prepareSeed
-// found before any lock or database read.
-func (seed PreparedSeed) holdsTypedNodes() bool { return seed.typed }
+// holdsCreatedNodes reports whether an issue create's pass over the prepared tree writes anything
+// (CreatedSpecNodes): its decisions, readings and asks, or its requirements, checks and plan tasks.
+func (seed PreparedSeed) holdsCreatedNodes() bool { return seed.typed || seed.blockNodes }
 
 // PrepareSeed does the work of seeding a new document that needs neither a transaction nor
 // the document's address.
@@ -856,15 +859,18 @@ func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
 	rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: err, pointers: pmdoc.BlockPointers(read.Tree)}
 	introduced := pmdoc.IntroducedBlockPointers(rendered.tree, nil)
 	blockTypes := introducedBlockTypes(introduced, rendered.offsets)
-	// One walk of the rendered blocks, before any lock, says whether the typed-node pass has work
-	// and whether the tree holds an ask, whose blocks are only then collected.
-	typed, holdsAsk := false, false
+	// One walk of the rendered blocks, before any lock, says whether the typed-node pass has work,
+	// whether the tree holds an ask, whose blocks are only then collected, and whether it holds a
+	// block whose node the create writes beside the typed ones.
+	typed, holdsAsk, blockNodes := false, false, false
 	for _, block := range rendered.offsets {
 		switch block.Type {
 		case "ask":
 			typed, holdsAsk = true, true
 		case refs.DecisionSupertag, refs.ReadingSupertag:
 			typed = true
+		default:
+			blockNodes = blockNodes || refs.CreatedBlockType(block.Type)
 		}
 	}
 	var asks []askBlock
@@ -882,6 +888,7 @@ func prepareSeed(markdown string, maxItems int) (PreparedSeed, error) {
 		checks:             checks,
 		progress:           pmdoc.CountTasks(read.Tree),
 		typed:              typed,
+		blockNodes:         blockNodes,
 		asks:               asks,
 	}, nil
 }

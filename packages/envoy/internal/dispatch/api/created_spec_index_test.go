@@ -346,7 +346,15 @@ func graphEdgesAtLens(t *testing.T, database *store.Store, artifactID, lensID st
 	return edges
 }
 
-func TestCreatedSpecSupersededBeforeItsFirstIndex(t *testing.T) {
+// An edit that commits a spec's second version before the settlement pays the first version's
+// create debt pays it first, in its own transaction, as the settlement pays it (spec v24, "A
+// version that an edit supersedes first"): the first version is indexed and keeps its rows, the
+// edit appends the settlement's one artifact.references_indexed and clears the debt, and the second
+// version is indexed against the first's rows, so its index equals that of the same edit made
+// after the settlement, and the reconciliation that runs after it finds nothing owed. A first
+// version of more than the inline bound keeps the deferred rule: no payment, and its first version
+// keeps no index of its own.
+func TestAnEditBeforeTheSettlementPaysTheCreatedSpecsFirstIndex(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "DEBT")
@@ -358,36 +366,56 @@ func TestCreatedSpecSupersededBeforeItsFirstIndex(t *testing.T) {
 	for _, issue := range []model.Issue{base, pending} {
 		editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Before the edit.", "with": "Now see dispatch://" + target.Key + "."}})
 	}
-	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
+	// The edit paid the debt: version 1 is indexed, version 2 stands, and the debt is gone, before
+	// any pass of the reconciliation runs for the pending spec.
 	requireIndexedAt(t, database, pending.PrimaryArtifactID, 2)
-	if n := countRows(t, database, `select count(*) from document_indexed_versions where artifact_id = $1 and version = 1`, pending.PrimaryArtifactID); n != 0 {
-		t.Fatalf("superseded version 1 was indexed")
+	if n := countRows(t, database, `select count(*) from document_indexed_versions where artifact_id = $1 and version = 1`, pending.PrimaryArtifactID); n != 1 {
+		t.Fatalf("the edit left version 1 unindexed (%d rows), want its index paid first", n)
 	}
 	if n := countRows(t, database, `select count(*) from document_block_versions where artifact_id = $1 and (version is null or store_owed_at is not null or create_owed_at is not null)`, pending.PrimaryArtifactID); n != 0 {
-		t.Fatalf("superseded create still owes an index")
+		t.Fatalf("the edited create still owes an index")
 	}
-	if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, pending.Key, docs.ReferencesIndexedEvent); n != 0 {
-		t.Fatalf("superseded create appended %d settlement events", n)
+	if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, pending.Key, docs.ReferencesIndexedEvent); n != 1 {
+		t.Fatalf("the edit appended %d settlement events, want one", n)
 	}
-	if n := countRows(t, database, `
-		select count(*) from graph_tuples g join events e on e.id = g.source_event
-		where e.issue_key = $1 and e.type = 'issue.created' and g.from_kind = 'block'
-		  and starts_with(g.from_id, $1 || '/spec#')
-	`, pending.Key); n != 0 {
-		t.Fatalf("superseded version 1 stated %d block tuples", n)
+	// Version 1's block graph carries issue.created as its cause, as the settlement's does.
+	firstCaused := func(issue model.Issue) int64 {
+		t.Helper()
+		return countRows(t, database, `
+			select count(*) from graph_tuples g join events e on e.id = g.source_event
+			where e.issue_key = $1 and e.type = 'issue.created' and g.from_kind = 'block'
+			  and starts_with(g.from_id, $1 || '/spec#')
+		`, issue.Key)
 	}
-	block := blockIDsByText(t, handler, pending.PrimaryArtifactID)["Now see dispatch://"+target.Key+"."]
-	if block == "" {
-		t.Fatal("the edited spec did not retain its version 2 block")
+	if got, want := firstCaused(pending), firstCaused(base); got == 0 || got != want {
+		t.Fatalf("version 1 of the edited create states %d block tuples caused by issue.created, want the settled create's %d", got, want)
 	}
-	requireReferenceNotFound(t, handler, url.Values{"to": {"dispatch://" + pending.Key + "/spec#b-" + block + "@v1"}},
-		"version 1 of dispatch://"+pending.Key+"/spec has no record of its blocks; the earliest is version 2")
+	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
+	if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, pending.Key, docs.ReferencesIndexedEvent); n != 1 {
+		t.Fatalf("the reconciliation after the edit appended a second settlement event: %d", n)
+	}
 	if got, want := specIndexSnapshot(t, database, pending, "artifact.version", false), specIndexSnapshot(t, database, base, "artifact.version", false); got != want {
-		t.Fatalf("version 2 after a superseded index = %s; want %s", got, want)
+		t.Fatalf("version 2 after the edit paid the first index = %s; want %s", got, want)
 	}
 	if n := countRows(t, database, `select count(*) from block_refs r join events e on e.id = r.source_seq where r.artifact_id = $1 and e.type = 'artifact.version' and r.created_version = 2`, pending.PrimaryArtifactID); n != 1 {
 		t.Fatalf("the surviving link has %d stamps from version 2, want one", n)
 	}
+
+	t.Run("a first version past the inline bound keeps the deferred rule", func(t *testing.T) {
+		t.Parallel()
+		handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, deferBlockIndexBlocks: 1})
+		createReferenceAPIProject(t, handler, "DEBT")
+		large := createSpecForIndex(t, handler, "Past the bound", "Before the edit.\n\nA second paragraph.\n")
+		editSpec(t, handler, large.Key, []map[string]any{{"op": "replace", "find": "Before the edit.", "with": "After the edit."}})
+		runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
+		requireIndexedAt(t, database, large.PrimaryArtifactID, 2)
+		if n := countRows(t, database, `select count(*) from document_indexed_versions where artifact_id = $1 and version = 1`, large.PrimaryArtifactID); n != 0 {
+			t.Fatalf("version 1 past the bound was indexed, want the deferred rule")
+		}
+		if n := countRows(t, database, `select count(*) from events where issue_key = $1 and type = $2`, large.Key, docs.ReferencesIndexedEvent); n != 0 {
+			t.Fatalf("a create past the bound appended %d settlement events", n)
+		}
+	})
 }
 
 func startCreatedSpecIndexWorker(t *testing.T, database *store.Store, service *docs.Service) {
@@ -540,10 +568,11 @@ func TestACreatedSpecWritesItsTypedNodesBeforeSettlement(t *testing.T) {
 		t.Fatalf("before settlement: blocks=%d texts=%d indexed=%d ordinary block_refs=%d refs=%d grammar=%d forms=%d typed ties=%d owed=%t; want only three typed ties and debt",
 			blocks, texts, indexed, mentions, references, grammar, forms, typedRows, owed)
 	}
-	// Every typed block node is one of the decision and reading; even the ask block's
-	// ordinary node and child paragraphs wait for the block index.
-	if n := countRows(t, database, `select count(*) from graph_nodes where kind = 'block' and starts_with(id, $1 || '#')`, spec.refKey); n != 2 {
-		t.Fatalf("create wrote %d spec block nodes, want only the decision and reading", n)
+	// Every block node the create writes is the decision's, the reading's or the requirement's
+	// (refs.PlanCreatedBlocks); even the ask block's ordinary node and child paragraphs wait for
+	// the block index.
+	if n := countRows(t, database, `select count(*) from graph_nodes where kind = 'block' and starts_with(id, $1 || '#')`, spec.refKey); n != 3 {
+		t.Fatalf("create wrote %d spec block nodes, want only the decision, the reading and the requirement", n)
 	}
 	places, err := graphstore.CurrentOut(t.Context(), database.Pool, graphstore.KindAsk, askID,
 		[]string{graphstore.TupleAnchoredTo, graphstore.TuplePartOf})

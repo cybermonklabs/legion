@@ -91,7 +91,12 @@ var subcommands = []subcommand{
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{"premortem-convert", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
+		if err != nil {
+			fmt.Fprintf(stderr, "premortem-convert: %v\n", err)
+			return 2
+		}
+		return premortemConvert(ctx, args, env.get("DATABASE_URL"), origins, stdout, stderr)
 	}},
 	{"keyword-versions-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
