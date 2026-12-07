@@ -187,18 +187,19 @@ const searchAsOfQueryWords = `regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&'
 // Measured on a copy of production's event log, the keyword-only statement for `issue` at the
 // copy's newest event (2026-11-24T13:41:25.812227Z): 55,084 versions match, 38,588 of them
 // comments, 13,376 messages, 2,644 asks and 476 issues, and the 55,326 posts belong to 8,695
-// issues. With each match joined to its post's shadow and its issue's, the comments shadow probed
-// events_comment_state 38,588 times (7.0 s on a first run, 0.5 s on a second) and the issues
-// shadow read events_issue_state and events_issue_activity 38,381 times for the comments alone
-// (about 3.8 s and 1.5 s), and the statement took 31.1 s and 7.7 s. Read here, the issues shadow
-// is read for 8,695 issues, and a post's shadow only where a filter or the page needs a column a
-// write changes: its edited_at inside the updated_since filter (searchAsOfWrittenSince), an ask's
-// typed block inside the project filter when its issue does not decide it (searchAsOfAskProject),
-// and the columns a hit shows (searchAsOfShown). The same EXPLAIN (ANALYZE, BUFFERS), run twice
-// back to back on that copy, took 20.3 s and 3.3 s for this statement, and 37.3 s and 31.2 s for a
-// statement that joins each match to its post's shadow and its issue's, whose second run still
-// read 215,231 blocks from outside shared_buffers. Of this statement's 20.3 s, text_matched took
-// 7.3 s, text_posts 6.5 s and text_issues 4.8 s; of its 3.3 s, 0.8 s, 0.9 s and 0.4 s.
+// issues. Two plain runs of a statement that joins each match to its post's shadow and its
+// issue's took 31.1 s and 7.7 s: its comments shadow probed events_comment_state 38,588 times
+// (7.0 s in the first run, 0.5 s in the second), and its issues shadow read events_issue_state
+// and events_issue_activity 38,381 times for the comments alone (about 3.8 s and 1.5 s). This
+// statement reads the issues shadow for 8,695 issues, and a post's shadow only where a filter or
+// the page needs a column a write changes: its edited_at inside the updated_since filter
+// (searchAsOfWrittenSince), an ask's typed block inside the project filter when its issue does
+// not decide it (searchAsOfAskProject), and the columns a hit shows (searchAsOfShown). Two
+// EXPLAIN (ANALYZE, BUFFERS) runs of each statement, back to back on that copy, took 37.3 s and
+// 31.2 s for the statement that joins each match to its post's shadow and its issue's, whose
+// second run still read 215,231 blocks from outside shared_buffers, and 20.3 s and 3.3 s for
+// this one. Of this statement's 20.3 s, text_matched took 7.3 s, text_posts 6.5 s and text_issues
+// 4.8 s; of its 3.3 s, 0.8 s, 0.9 s and 0.4 s.
 var searchAsOfPosts = `text_posts as materialized (
   select 'comment' as kind, c.id, c.issue_key, c.artifact_id, c.author, c.created_at, v.r
     from text_matched v join public.comments c on c.id = ` + store.CanonicalUUID(`v.id`) + `
@@ -438,8 +439,7 @@ func searchAsOfEditedAt(table, id string) string {
 // expression created gives: the column of its present row, which no write changes after the
 // insert, or the created_at a post window's map entry carries (searchAsOfEntryCreatedAt). It keeps
 // the post where coalesce(its edited_at at the cut, created) >= q.updated_since, the time its text
-// was last written at the cut, as searchWrittenFilter keeps a row by its written time. Every arm
-// at the cut that reads a post's edited_at reads it through this filter alone.
+// was last written at the cut, as searchWrittenFilter keeps a row by its written time.
 //
 // It reads the post's edited_at at the cut (searchAsOfEditedAt), from its shadow, only for a post
 // created before q.updated_since. An edit is never earlier than its post's creation, so a post
@@ -742,8 +742,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 ` + searchMeaningDocumentProjection
 	// Compare text before reading state. A creating event at or before the cut is required as
 	// well (asof.CommentCreatedAtCut): a seeded or retained comment can get an edit version
-	// without one. Owner, author and creation time never change; only the updated_since filter
-	// reads edited_at (searchAsOfWrittenSince), and the page reads the shown anchor.
+	// without one. Owner, author and creation time never change; the page reads the shown anchor.
 	comment := searchAsOfKeptIssues("comment", cut, `w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
          w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
          w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
@@ -1164,8 +1163,7 @@ func searchAsOfIssueStatus(present, cut string) string {
 }
 
 // searchAsOfIssueStatusOf is the status at the cut, a timestamptz literal, of the issue whose key
-// the expression key gives, read through the issue's present row (searchAsOfIssueStatus): the
-// status the meaning document, comment, ask and message arms at the cut filter by.
+// the expression key gives, read through the issue's present row (searchAsOfIssueStatus).
 func searchAsOfIssueStatusOf(key, cut string) string {
 	return "(select " + searchAsOfIssueStatus("present_issue", cut) +
 		" from public.issues present_issue where present_issue.key = " + key + ")"

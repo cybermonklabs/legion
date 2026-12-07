@@ -567,10 +567,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		}
 	}
 
-	// The meaning statements the searches of every project and of one project at the cut send. The
-	// first is run through the production scanner below, as sent, with each set of each arm made
-	// empty by a test no node passes, and with the document arm's test by the ref_key alone made
-	// true: at the route's depth for the crowded arms, and at a depth of one for the issue arm.
+	// The meaning statements the searches of every project and of one project at the cut send.
 	sent := map[meaningProjectScope]explaintest.Statement{}
 	for scope, query := range map[meaningProjectScope]url.Values{
 		meaningEveryProject: meaning(searchAtCutQuery),
@@ -583,9 +580,8 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		t.Fatalf("the meaning statement takes $%d as %#v, want the depth %d", cutArgDepth+1, every.Args[cutArgDepth], contracts.SearchKindDepth)
 	}
 	// Each set of hidden nodes of a kind opens its where clause with the same test of the kind
-	// (searchAsOfHiddenNode), which the control plants on: the issue and comment arms test one set,
-	// and the document, ask and message arms two (searchAsOfMeaningBody). A set the control did not
-	// empty would still refuse the reserved item's windows.
+	// (searchAsOfHiddenNode), which the control plants on. A set the control did not empty would
+	// still refuse the reserved item's windows.
 	sets := map[string]int{"issue": 1, "comment": 1, "document": 2, "ask": 2, "message": 2}
 	emptied := every.SQL
 	for _, items := range arms {
@@ -596,9 +592,6 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		}
 		emptied = strings.ReplaceAll(emptied, set, "where false and item_node.kind = '"+kind+"'")
 	}
-	// The document arm tests a window's document against two sets: its walk's, by the document's
-	// id, and its test's, by the ref_key of the document's row at the cut. The second control makes
-	// the test's true by its one text and leaves the walk's as it is.
 	perWindow := searchAsOfVisibleItem("artifact", "a.ref_key", searchMeaningSeenParam)
 	if held := strings.Count(every.SQL, perWindow); held != 1 {
 		t.Fatalf("the meaning statement holds %d of the document arm's test of a window's document by its ref_key (%q), want 1: the control plants on it", held, perWindow)

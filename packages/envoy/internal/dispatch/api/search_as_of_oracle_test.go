@@ -46,12 +46,13 @@ import (
 // versions at the cut, each post's version at the cut, an issue's status at the cut, the status
 // and author filters, the issue and document arms' date filter, the keyword legs, the projections
 // and the ranked page), so a change to one of those reaches both sides alike. Each side makes two
-// tests with its own builder, so a change to either builder reaches one side alone: the visibility
-// of a window's item, the oracle with refs.VisibleKind, a probe of graph_nodes by its primary key
-// for each window it tests, and the head with its sets of hidden nodes, each read once for the
-// search (searchAsOfHiddenNode); and the post arms' updated_since filter, the oracle with
-// searchWrittenFilter, through searchRowFilters, over coalesce(edited_at, created_at) of its
-// post's row at the cut (cutMainRowThen), and the head with searchAsOfWrittenSince.
+// tests with its own builder, so a change to either builder reaches that test on one side alone:
+// the visibility of a window's item, the oracle with refs.VisibleKind, a probe of graph_nodes by
+// its primary key for each window it tests, and the head with its sets of hidden nodes, each read
+// once for the search (searchAsOfHiddenNode); and the meaning comment, ask and message arms'
+// updated_since filter, the oracle with searchWrittenFilter, through searchRowFilters, over
+// coalesce(edited_at, created_at) of its post's row at the cut (cutMainRowThen), and the head
+// with searchAsOfWrittenSince.
 func cutMainMeaningQuery(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope) string {
 	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, 0) +
 		cutMainMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, "", searchMeaningSeenParam, 0)
@@ -707,12 +708,9 @@ func cutWalksHold(t *testing.T, database *store.Store, raw map[string]map[string
 		}
 		t.Logf("%s: the %s arm keeps %d windows on the head's side and %d on main's, against the limit of %d; its eligible windows are counted from %s",
 			label, kind, len(arm.head.rows), len(arm.main.rows), arm.limit, eligibility)
-		for _, side := range []struct {
-			name string
-			rows []string
-		}{{"the head's", arm.head.rows}, {"main's", arm.main.rows}} {
-			breaks := cutWalkOrderBreaks(side.rows)
-			t.Logf("%s: the %s arm's list on %s side breaks distance order at %d places: %q", label, kind, side.name, len(breaks), breaks)
+		for at, rows := range [...][]string{arm.head.rows, arm.main.rows} {
+			breaks := cutWalkOrderBreaks(rows)
+			t.Logf("%s: the %s arm's list on %s side breaks distance order at %d places: %q", label, kind, cutSides[at], len(breaks), breaks)
 		}
 		for _, problem := range cutWalkRules(kind, arm.limit, arm.head, arm.main) {
 			t.Errorf("%s: %s", label, problem.text)
@@ -1378,8 +1376,7 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 // with snapshot as its text, at a cosine of cosine with the query's vector, embedded now under
 // embedder's identity and inserted with no project, and fails the test unless
 // embeddings_project_key_label (migration 20261110064913) gives it project, its issue's; what
-// names the item in the failure. cutReadsEventlessIssue and cutReadsEditedComment write their
-// windows so.
+// names the item in the failure.
 func cutWriteLabelledWindow(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, owner, snapshot string, cosine float64, project, what string) {
 	t.Helper()
 	var labelled string
@@ -1467,12 +1464,8 @@ func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch,
 	kept := cutSidesKeep(cutWalkWindows(t, database, planted, "ask"), cutWalkWindows(t, database, search.main, "ask"),
 		refs.ItemAsk.WindowOwnerKey(row.otherAsk))
 	if kept[0] {
-		var missing []string
-		if !kept[1] {
-			missing = cutSides[1:]
-		}
-		t.Errorf("%s: the control made the ask map before the fill test the project of the ask's issue alone, and the check found no window of the ask %s missing on the head's side (missing on %q)",
-			label, row.otherAsk, missing)
+		t.Errorf("%s: the control made the ask map before the fill test the project of the ask's issue alone, and the check found no window of the ask %s missing on the head's side (main's side keeps it: %t)",
+			label, row.otherAsk, kept[1])
 		return
 	}
 	t.Logf("%s: the control made the ask map before the fill test the project of the ask's issue alone, and the check found the ask %s missing on the head's side", label, row.otherAsk)
@@ -1527,9 +1520,8 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 
 // cutControlPostArms holds the ask and the message arm of planted, a copy of search's head
 // statement on which a control planted a fault, to main's (cutArmProblems), and fails the test
-// unless each arm gives a problem, label naming the case: cutControlEventlessIssue's and
-// cutControlPostFilters' check. did is what the control did to the arm of a kind, as the failure
-// and the log name it.
+// unless each arm gives a problem, label naming the case. did is what the control did to the arm
+// of a kind, as the failure and the log name it.
 func cutControlPostArms(t *testing.T, database *store.Store, search cutSearch, planted explaintest.Statement, label string, did func(kind string) string) {
 	t.Helper()
 	for _, kind := range []string{"ask", "message"} {
