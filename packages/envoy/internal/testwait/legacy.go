@@ -1,7 +1,6 @@
 package testwait
 
 import (
-	"fmt"
 	"testing"
 	"time"
 )
@@ -43,15 +42,17 @@ const PastTheRun = 24 * time.Hour
 // Callers not yet moved still use this; it goes with its last caller.
 func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read func() (T, bool)) T {
 	t.Helper()
+	started := time.Now()
 	var value T
 	end, bounded := GiveUpAt(t)
+	spent := bounded && !currentClock().Now().Before(end)
 	for {
 		var holds bool
 		if value, holds = read(); holds {
 			return value
 		}
 		if bounded && !currentClock().Now().Before(end) {
-			gaveUp(t, what, func() string { return fmt.Sprintf("%+v", value) })
+			gaveUp(t, what, started, end, spent, func() string { return describe(value) })
 			return value
 		}
 		time.Sleep(poll)
@@ -60,14 +61,18 @@ func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read fun
 
 // Bounded is bound, or what is left of the test binary's own deadline less spare when that is
 // sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
-// spare is the caller's, not this package's margin.
+// spare is the caller's, not this package's margin. The bound it gives is watched (watchBound): a
+// test that fails after its wait gave up at that bound's end prints the goroutine stacks as that
+// end came.
 // Callers not yet moved still use this; it goes with its last caller.
 func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
 	if testDeadline, ok := t.Deadline(); ok {
 		if left := time.Until(testDeadline) - spare; left < bound {
-			bound = left
+			watchBound(t, "Bounded", testDeadline.Add(-spare), false, "the test binary's deadline less "+spare.String(), callerSite())
+			return left
 		}
 	}
+	watchBound(t, "Bounded", time.Now().Add(bound), true, "the wait's own span of "+bound.String(), callerSite())
 	return bound
 }
 
