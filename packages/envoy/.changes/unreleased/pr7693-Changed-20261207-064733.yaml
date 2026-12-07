@@ -6,7 +6,9 @@ body: |-
   issue it blocks, through every unfinished `blocked_by` link of a chain, in any project. The
   per-project delivery rank route (`POST /api/v1|v2/projects/{key}/delivery-rank`) always answers
   `rank_order` `board_rank_alone` and a line of one band, `all`, and the merge window ranks pull
-  requests by the same order, so two pull requests of different projects always have an order.
+  requests by the same order, so two pull requests of different projects always have an order. A
+  hold compares delivery ranks alone, so pull requests whose issues share a delivery rank, such as
+  an unfinished prerequisite and an issue it blocks, hold nothing for each other.
 
   `POST /api/v1/delivery-rank` and `POST /api/v2/delivery-rank` read the delivery rank of up to
   2,000 issues of any projects from one snapshot: their order, highest first, and for each whether it

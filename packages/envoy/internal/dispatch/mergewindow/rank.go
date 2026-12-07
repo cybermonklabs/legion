@@ -19,8 +19,27 @@ const (
 // issues of any projects compare as deliveryrank.CompareRanked orders them, by effective rank,
 // then own rank, each by board rank as bytes, then creation time, then key; an issue's priority
 // orders nothing. It reads no Known: a rank that was not read has no order, so a caller asks Known
-// first.
+// first. It is the total order of what the window puts in a sequence: the order in which the
+// queue cap gives places (capOrder) and the order of posts (postOrder). A hold compares
+// effective ranks alone (compareEffective).
 func CompareRank(a, b DeliveryRank) Order {
+	return compareBy(a, b, deliveryrank.CompareRanked)
+}
+
+// compareEffective orders a against b as a hold compares them: by effective rank alone
+// (deliveryrank.Compare of each Ranked.Effective), with CompareRank's rules for a pull request
+// with no issue. Two different issues that share an effective rank, such as an unfinished start
+// prerequisite and an issue it blocks, or two prerequisites of one issue, are equal, so neither
+// holds the other. It reads no Known, as CompareRank reads none.
+func compareEffective(a, b DeliveryRank) Order {
+	return compareBy(a, b, func(a, b deliveryrank.Ranked) deliveryrank.Order {
+		return deliveryrank.Compare(a.Effective, b.Effective)
+	})
+}
+
+// compareBy orders a against b: a pull request with an issue above one with none, two with none
+// equal, and two with an issue as order orders their ranks.
+func compareBy(a, b DeliveryRank, order func(a, b deliveryrank.Ranked) deliveryrank.Order) Order {
 	switch {
 	case !a.HasIssue && !b.HasIssue:
 		return Equal
@@ -29,7 +48,7 @@ func CompareRank(a, b DeliveryRank) Order {
 	case !a.HasIssue:
 		return Below
 	}
-	switch deliveryrank.CompareRanked(a.Ranked, b.Ranked) {
+	switch order(a.Ranked, b.Ranked) {
 	case deliveryrank.Higher:
 		return Above
 	case deliveryrank.Below:

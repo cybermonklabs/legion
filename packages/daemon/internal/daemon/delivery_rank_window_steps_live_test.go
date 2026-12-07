@@ -88,6 +88,25 @@ func (p *deliveryRankProof) dependenciesStack() {
 	win.verdicts("L3 alone free, and K3 held by the stack", func(v map[int]rankVerdict) bool { return v[1].free() && v[3].held(1, 2) }, prL3, prV, prK3)
 }
 
+// dependenciesDependant is c-dependencies' dependant paragraph, "Prerequisite and its dependant":
+// issue X (place 90) is an unfinished prerequisite of issue Y (place 10) in one project, and their
+// ready pull requests conflict. X shares Y's effective rank, so neither verdict is held for the
+// other.
+func (p *deliveryRankProof) dependenciesDependant() {
+	board, win := p.windowBoard()
+	r := board.project("A", 1)
+	r.boot()
+	y := r.file("Y: dependant at place 10", 2, nil)
+	x := r.file("X: prerequisite at place 90", 2, nil)
+	r.patch(y.Key, asPerson, map[string]any{"blocked_by": []string{x.Key}})
+	board.note("%s is blocked by %s", y.Key, x.Key)
+	board.places(y, x)
+	prX := win.open(1, x, win.commit(win.base, "X edits s", map[string]string{"s.txt": "x\n"}), "main", nil)
+	prY := win.open(2, y, win.commit(win.base, "Y edits s", map[string]string{"s.txt": "y\n"}), "main", nil)
+	win.on()
+	win.verdicts("X and Y both free, neither held for the other", func(v map[int]rankVerdict) bool { return v[1].free() && v[2].free() }, prX, prY)
+}
+
 // unreadWindow is c-unread's step: W3 of A and W4 of B have ready pull requests that conflict, and
 // W4 ranks above W3, so W3 is held by W4. Then W4's rank is unreadable to the window for one
 // evaluation: W3's verdict posts no new success and names what the window could not read, by W4's

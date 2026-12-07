@@ -85,6 +85,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-dependencies-other-project", false, false, (*deliveryRankProof).prerequisiteInOtherProject},
 		{"c-dependencies-window", false, false, (*deliveryRankProof).dependenciesWindow},
 		{"c-dependencies-stack", false, false, (*deliveryRankProof).dependenciesStack},
+		{"c-dependencies-dependant", false, false, (*deliveryRankProof).dependenciesDependant},
 		{"c-dependencies-holders", false, true, (*deliveryRankProof).orderHolders},
 		{"c-dependencies-p0", false, false, (*deliveryRankProof).p0},
 		// c-across: Dispatch's answer for issues of any projects.

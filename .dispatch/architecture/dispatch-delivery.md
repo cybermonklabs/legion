@@ -91,6 +91,8 @@ An issue whose rank the loader cannot read (a dependency closure past its bound,
 `mergewindow` imports no Dispatch delivery code.
 It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
 `CompareRank` orders two pull requests' issues by `deliveryrank.CompareRanked`, the one order of every project's issues (`dispatch-issues`), and a pull request with no issue lowest, so only pull requests whose highest ranks are one issue's, or of no issue, rank equal.
+It is the total order of the window's sequences: the order in which the queue cap gives places and the order of posts.
+A hold compares effective ranks alone (`compareEffective`), so pull requests whose issues share an effective rank, such as an unfinished prerequisite and an issue it blocks, hold nothing for each other.
 A ready upper layer of a stack lends its issue's whole rank, with what that issue inherits, to each layer below it in its run (`lend`), and a lower layer counts at the higher of its own rank and that one.
 Outside the queue, `Ready` refuses a pull request that GitHub answers `CONFLICTING` at its current head and base.
 The refused pull request holds no other pull request.

@@ -1034,7 +1034,9 @@ A pull request waits while its merge would add a conflict to a ready pull reques
 Delivery rank is the one order Dispatch ranks the issues of every project by, the order `POST /api/v2/delivery-rank` answers (Routes, below), and the window reads it through the same loader (`deliveryrank.LoadEach`, in the snapshot's transaction).
 An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation time, the earlier higher, then its key compared as bytes.
 Its delivery rank is the highest of its own rank and the own rank of each issue it blocks through unfinished `blocked_by` links, in any project and down a whole chain of them, where a link is unfinished while neither of its issues is `done`.
-Two pull requests whose issues share a delivery rank that way order by their issues' own ranks, so two different issues always have an order: no priority and no project orders them, and no project has a setting the window reads.
+A hold compares delivery ranks alone, so two pull requests whose issues share a delivery rank, such as an unfinished prerequisite and an issue it blocks, or two prerequisites of one issue, hold nothing for each other.
+Their issues' own ranks order them only where the window puts pull requests in a sequence: the order in which the queue cap gives places, and the order in which verdicts post.
+No priority and no project orders them, and no project has a setting the window reads.
 A pull request with no issue ranks lowest.
 The rank of an issue whose dependency closure holds more than 5,000 issues or a cycle, and of every issue where the pull requests name more than 2,000, is a fact not read (below).
 Outside the merge queue, a pull request with `CONFLICTING` at its current head and base is not ready.
@@ -1045,8 +1047,8 @@ The window asks the worker that question, at any rank, of each queue entry and o
 The queue read records the head it found each entry at, and where that head differs from the pull request's head and is not the head of the asking pull request or of the layer asked about, the window asks about both heads.
 A conflict with either, or a question with no answer, about such a pull request whose queue place was not read gives no new success.
 An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
-A head that several pull requests share is judged at its highest-ranked ready pull request.
-If ready pull requests tie at the top, the head is held only when every tied pull request is held.
+A head that several pull requests share is judged at its ready pull requests of highest delivery rank.
+Where several share that rank, the head is held only when every one of them is held.
 If a pull request at that head is already in the queue, the check stays successful until it leaves the queue.
 The summary still names a hold or an unread fact for another pull request at that head and says that the shared check cannot hold it during that stay.
 If a queue read fails, Dispatch keeps the published check for a last-confirmed queue place at the same head and base, including a layer in a stack that targets the default branch, provided no queue move is pending.
@@ -1069,7 +1071,7 @@ A pull request the recorded queue names whose move waits for a read, a dequeue o
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
 Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then, until the window gives way (below).
 With a place for each other pull request, each is freed and no rank is compared.
-With fewer, the ready pull requests take places first, the highest effective delivery rank first; at equal rank, which only pull requests whose highest ranks are one issue's, or of no issue, share, the one whose standing approval that makes it ready was given first, then the lower number, and a pull request whose approval time no record holds after one whose time is held.
+With fewer, the ready pull requests take places first in the total order: the highest delivery rank first, and at one delivery rank the higher own rank of their issues first; at equal rank, which only pull requests whose highest ranks are one issue's, or of no issue, share, the one whose standing approval that makes it ready was given first, then the lower number, and a pull request whose approval time no record holds after one whose time is held.
 A pull request that is not ready takes a place only after every ready one has one, by rank, then number, so it holds no success that would let it in the moment it turns ready while a ready one waits.
 Places go in that order until one does not fit: it waits, and so does every pull request after it.
 A head that needs more places than the cap takes them when it is first in that order and the queue is empty.

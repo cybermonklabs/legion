@@ -208,6 +208,44 @@ func TestWindowRanksIssuesOfAnyProjectsInOneOrder(t *testing.T) {
 	}
 }
 
+// A hold for conflict compares effective ranks alone: a pull request of equal or lower effective
+// rank holds nothing, so an issue and an unfinished prerequisite that inherits its rank hold
+// nothing for each other, nor do two prerequisites of one issue, in one project or two. Each row's
+// #1 and #2 are ready and conflict both ways. The last row is the boundary: Z, above the rank X
+// inherits, holds X, so the rule compares ranks and spares no inheritor. Negative control: counts
+// and outranks comparing by CompareRank, whose own rank orders two issues of one effective rank,
+// hold X by #2 in the first row.
+func TestWindowHoldsNothingAtOneEffectiveRank(t *testing.T) {
+	t.Parallel()
+	y := issueAt("ACME", 10)
+	for _, row := range []struct {
+		name          string
+		first, second mergewindow.DeliveryRank
+		// firstHeld is whether #2 holds #1; #2 is free in every row.
+		firstHeld bool
+	}{
+		// X, at place 90, is an unfinished prerequisite of Y, at place 10.
+		{"an unfinished prerequisite and the issue it blocks", inherits(issueAt("ACME", 90), y), y, false},
+		// X1, at place 90, and X2, at place 80, are each an unfinished prerequisite of Y.
+		{"two prerequisites of one issue", inherits(issueAt("ACME", 90), y), inherits(issueAt("ACME", 80), y), false},
+		// X, of OTHER at place 90, is an unfinished prerequisite of ACME-10.
+		{"a prerequisite of another project's issue", inherits(issueAt("OTHER", 90), y), y, false},
+		// Z, at place 5, is above Y's place 10, which X inherits.
+		{"an issue above the rank the prerequisite inherits holds it", inherits(issueAt("ACME", 90), y), issueAt("ACME", 5), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := window(pull(1, row.first), pull(2, row.second))
+			verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
+			if row.firstHeld {
+				requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
+			} else {
+				requireKind(t, verdicts, 1, mergewindow.Free, freeTitle(1))
+			}
+			requireKind(t, verdicts, 2, mergewindow.Free, freeTitle(2))
+		})
+	}
+}
+
 func TestQueuedPullRequestLands(t *testing.T) {
 	t.Parallel()
 	conflicting := conflictEdges(headOf(1), headOf(2))
