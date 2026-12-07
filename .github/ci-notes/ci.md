@@ -1394,7 +1394,8 @@ The formal-models deep fuzz legs can save one on main. dispatch-two-builds resto
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
-included). The jobs that cache Go restore, in steps of their own, one of the families below with
+included). The jobs that cache Go restore, in steps of their own, one of the families below (two
+in pi-legion and in envoy-go-build) with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
 package's test binary under the `e2e` tag, and pi-legion; the test job restored
@@ -1407,8 +1408,10 @@ builds the test binary of every package of the envoy module, envoy-go-claim-mode
 the API's of that set, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
-whose ceiling step and twobuild test step build out of it too, and dispatch-memory and
-dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+whose ceiling step and twobuild test step build out of it too, dispatch-memory and
+dispatch-multiprocess (.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+and pi-legion, which restores it after go-daemon;
+.github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
 build: net and os/user build other files without cgo, so they and every package above them have
@@ -3525,8 +3528,10 @@ service on a job whose other steps would start it for nothing.
 
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
-the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, and the NATS service controller-start-omp.test.ts's role
+the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go, the go-daemon
+restore for daemon-pane's `go run` and the go-envoy-test restore after it
+(.github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), and
+the NATS service controller-start-omp.test.ts's role
 claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
 suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
 `pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
@@ -5137,6 +5142,11 @@ could replace those files (no such line in job 138205905583, run 45323050174). g
 fills in a job of its own, envoy-test, which restores first and then builds the listener and
 natsd as the envoy job does and the test binaries, so its entry still holds go-envoy's objects,
 built on its own entry, and the chmod step is gone. A run-time check would pass both jobs.
+
+pi-legion's job has the third, on purpose: its go-envoy-test restore unpacks over its go-daemon
+restore, with the same chmod step between the two
+(.github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), so a
+run-time check as above would have to admit that restore.
 
 ## Why the CI results workflows are a pair, and why their jobs hold no private input
 
