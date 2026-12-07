@@ -43,8 +43,10 @@ func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) 
 	}
 	defer client.Close()
 	store := openListener(t, client.Conn)
+	// Dispatch's writer stamps two hours ahead (aheadClock), and its record wait ends where t's
+	// waits give up (cistore.UntilGiveUp): the row times the marks, not the writer's records.
 	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")),
-		cistore.WithWriterClock(aheadClock{Clock: clock.Real(), by: 2 * time.Hour}))
+		cistore.WithWriterClock(cistore.UntilGiveUp(t, aheadClock{Clock: clock.Real(), by: 2 * time.Hour})))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}

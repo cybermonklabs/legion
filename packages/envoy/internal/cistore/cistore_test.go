@@ -56,6 +56,8 @@ func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration, option
 }
 
 // testStoreClock is the clock openStore gives a store whose row hands it none, on the real clock,
+// the one a row wraps its own clock in where it does not measure the record wait (stampsOn's stores
+// in openVerifyingStore and stale_copy_test.go; dispatchWriter's writer; the grant row's store),
 // and the one UntilGiveUp gives a listener's store or a writer of the package's external tests: its
 // Clock, but for the one wait a store arms with WithTimeout, a Record's or RecordSuite's record
 // wait (update's RecordWait), which ends only where t's waits give up (testwait.GiveUpAt), and
@@ -100,7 +102,9 @@ func standingFake() *clocktest.Fake {
 // the moment runSummaryTick runs a pass at are fake's, which the row moves, while the backoff after
 // a lost compare-and-swap and a caller's RecordWait are pauses of the call that makes them, which
 // on fake, moved only between the row's calls, would never end. It is for a row whose store loses
-// a compare-and-swap, by design or on a defect: a stale copy's read, another writer's write.
+// a compare-and-swap, by design or on a defect: a stale copy's read, another writer's write. A row
+// that records only to set up what it tests wraps it in testStoreClock, whose record wait ends
+// where t's waits give up rather than at RecordWait on the real clock.
 func stampsOn(fake *clocktest.Fake) clock.Clock {
 	return clocktest.WithNow(clock.Real(), fake.Now)
 }
