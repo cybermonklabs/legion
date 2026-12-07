@@ -280,11 +280,11 @@ function repairChangedTables(
     for (let index = 0, at = pos + 1; index < table.childCount; index++) {
       const row = table.child(index);
       // A table's header row has one place, its first. Where the edit kept neither token of that
-      // row but kept the table, it deleted the old header row, and ProseMirror's fitting put an
-      // empty one in its place: the old header is what the edit left of it.
+      // row but kept the table and left an empty header, ProseMirror's fitting restored it after
+      // deleting the old header. A nonempty row brought in whole has no old row.
       const old =
         keptFrom(row, at, back, before, "row") ??
-        (index === 0 ? (oldTable?.firstChild ?? null) : null);
+        (index === 0 && row.childCount === 0 ? (oldTable?.firstChild ?? null) : null);
       cut.push(old !== null && old.childCount > row.childCount);
       at += row.nodeSize;
     }

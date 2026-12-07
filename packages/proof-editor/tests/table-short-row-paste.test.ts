@@ -459,3 +459,16 @@ test("the same deletion above a row the table held short: the cut body row keeps
     EDITING
   );
 });
+
+test("a short header row inserted whole keeps its first cell in column one", async () => {
+  await withMarksEditor(
+    "| H1 | H2 |\n| --- | --- |\n| A | B |\n",
+    ({ view }) => {
+      const oldHeader = view.state.doc.child(0).child(0);
+      const replacement = oldHeader.copy(oldHeader.content.cut(0, oldHeader.child(0).nodeSize));
+      view.dispatch(view.state.tr.replaceWith(1, 1 + oldHeader.nodeSize, replacement));
+      expect(tablesOf(view.state.doc)).toEqual([[header("H1", ""), row("A", "B")]]);
+    },
+    EDITING
+  );
+});
