@@ -28,13 +28,34 @@ var ErrPublishDenied = errors.New("NATS denied the publish")
 // did not acknowledge, from one that is not known to have reached the server at all.
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")
 
+// ErrNotSent is wrapped by a publish error that left nothing on the wire: the window was spent
+// before the publish was made, nats.go refused the publish before it wrote it, or, for a forward
+// (StartRequestStoredTo), the connection did not come back or the reply inbox could not be
+// subscribed before the publish. A caller that sends a message again until it is stored reads it
+// to tell a publish that cannot have reached the server, which no later attempt need repeat to the
+// same recipient, from one that may have (cmd/listener's forwardMayBeStored). The error's text is
+// the error it wraps, unchanged (notSent).
+var ErrNotSent = errors.New("bus: the publish was not sent")
+
+// notSent marks err as one that left nothing on the wire (ErrNotSent), keeping its text and every
+// error it wraps.
+func notSent(err error) error {
+	return notSentError{err: err}
+}
+
+type notSentError struct{ err error }
+
+func (e notSentError) Error() string { return e.err.Error() }
+
+func (e notSentError) Unwrap() []error { return []error{e.err, ErrNotSent} }
+
 // ErrWindowEndedBeforePublish is also the error of a publish whose window had already ended when
 // publishConfirmed came to make it, its deadline spent or its context cancelled, so that nothing
 // was sent. Its text is no part of that error's, which stays the spent window's (errWindowElapsed)
 // for whatever matches it. A caller reads it with errors.Is to tell a publish that never left this
 // process from one whose window ended after it was made (a flush or an acknowledgement that did not
-// come in time), which may have reached its subscribers; the listener marks a role forward that
-// failed so (finishRoleForward).
+// come in time), which may have reached its subscribers; the listener marks the line of a role
+// message it holds for that error so (roleForwarder.hold).
 var ErrWindowEndedBeforePublish = errors.New("the window ended before the publish was made")
 
 // windowEndedBeforePublish is publishConfirmed's error for a window that ended before the publish:
@@ -49,19 +70,21 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 
 // publishConfirmed publishes msg on conn with publish, flushes it with what is left of ctx's
 // deadline as the flush's timeout, and confirms the server accepted it (confirmPublished). A nil
-// error means the server accepted the publish; otherwise the error is a window already spent
-// (errWindowElapsed, and before the publish ErrWindowEndedBeforePublish as well), a read of conn's
-// state before the publish that ctx ended (reconnectWaitEnded, with ErrWindowEndedBeforePublish
-// too, since nothing was sent), nats.go's refusal before sending (refused), a flush that failed or
-// ran out of the window, ErrPublishDenied, or one wrapping ErrPublishUnconfirmed. publish is
-// conn.PublishMsg, bound to the same conn: every caller reads its connection once and passes it and
-// its PublishMsg, so publish publishes on the connection observe and confirmPublished judge. It is
-// a parameter so a test can make the server's answer arrive before publish returns, which is the
-// case the state read before it exists for.
+// error means the server accepted the publish; otherwise the error is a window already spent or a
+// ctx already cancelled (errWindowElapsed, and before the publish ErrWindowEndedBeforePublish as
+// well), a read of conn's state before the publish that ctx ended (reconnectWaitEnded, with
+// ErrWindowEndedBeforePublish too, since nothing was sent), nats.go's refusal before sending
+// (refused), a flush that failed, ran out of the window or, where cut says so, was cut by ctx's
+// cancel, ErrPublishDenied, or one wrapping ErrPublishUnconfirmed. The first three left nothing on
+// the wire and are marked ErrNotSent. publish is conn.PublishMsg, bound to the same conn: every
+// caller reads its connection once and passes it and its PublishMsg, so publish publishes on the
+// connection observe and confirmPublished judge. It is a parameter so a test can make the server's
+// answer arrive before publish returns, which is the case the state read before it exists for.
 //
 // The publish and the flush each take nats.go's connection lock first, and the flush starts its
-// timer only once it holds the lock when no window clock is set. A window clock starts the flush
-// timeout before the lock. The calls themselves can still wait for the attempt (readWithin).
+// timer only once it holds the lock when no window clock is set and cut is false. A window clock,
+// or a cut flush, starts the flush timeout before the lock. The calls themselves can still wait
+// for the attempt (readWithin).
 //
 // Both reads of conn's state wait for nats.go's connection lock, which nats.go holds through a
 // reconnect's dial and handshake, so each is made within ctx (observeWithin). A read before the
@@ -80,23 +103,27 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // the read is given ConnLockWait whatever ctx does and ctx can end in it. The check after publish
 // stays for a window that runs out during publish itself; that publish is not known to have left
 // this process, the same ambiguity a flush that runs out of the window has, and is answered the
-// same way. A cancel that lands after the second check goes unseen: the publish is made.
-func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
+// same way. A cancel that lands after the second check goes unseen unless cut is true: the
+// publish is made, and its flush runs to the window's deadline. cut is true for a forward alone
+// (StartRequestStoredTo), whose caller sends it again under the same Nats-Msg-Id until the stream
+// stores it, so the stream's duplicate window keeps it to one copy: there a cancel ends the flush
+// at once, with the cancel's error, and the role lane's stop is not held for the window's rest.
+func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error, cut bool) error {
 	deadline, _ := ctx.Deadline()
 	if err := windowSpent(ctx, deadline); err != nil {
-		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
+		return notSent(windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)})
 	}
 	before, answered := observeWithin(ctx, conn)
 	if !answered {
-		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
+		return notSent(windowEndedBeforePublish{reconnectWaitEnded(ctx)})
 	}
 	if err := windowSpent(ctx, deadline); err != nil {
-		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
+		return notSent(windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)})
 	}
 	if err := publish(msg); err != nil {
-		return c.refused(err, len(msg.Data))
+		return notSent(c.refused(err, len(msg.Data)))
 	}
-	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
+	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline, cut)
 }
 
 // windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by the clock
@@ -113,33 +140,48 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 
 // confirmFlushed computes the remaining time from a wall deadline. The deadline may come from a
 // context (including one shown by WithShownDeadline) or from the request itself. The flush uses
-// the window clock for that remaining duration if the client has one.
-func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+// the window clock for that remaining duration if the client has one, and where cut is true it
+// also ends at ctx's cancel (flushWithin).
+func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time, cut bool) error {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		return errWindowElapsed(subject)
 	}
-	if err := c.flushWithin(ctx, conn, remaining); err != nil {
+	if err := c.flushWithin(ctx, conn, remaining, cut); err != nil {
 		return fmt.Errorf("bus: flush publish to %q: %w", subject, err)
 	}
 	return confirmPublished(ctx, conn, subject, before)
 }
 
-// confirmFlushed confirms a core publish without a configured window clock.
+// confirmFlushed confirms a core publish without a configured window clock, whose flush no cancel
+// of ctx cuts.
 func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline)
+	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline, false)
 }
 
 // flushWithin uses FlushTimeout in production. Its timeout starts once the flush
-// holds nats.go's connection lock. With a window clock, the timeout starts before
-// waiting for the lock and ends when that clock's timer fires or ctx ends.
-func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
-	if c.windowClock == nil {
+// holds nats.go's connection lock, and no cancel of ctx ends it. A forward's flush (cut) is made
+// within ctx and timeout instead, so a cancel of ctx ends it at once with ctx's error: the publish
+// was made, so whether the server took it is not known, which a caller that stops (cmd/listener's
+// role lane) holds the message for; a timeout it runs out answers nats.ErrTimeout, as
+// FlushTimeout's does. With a window clock, the timeout starts before waiting for the lock and
+// ends when that clock's timer fires or ctx ends.
+func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration, cut bool) error {
+	if c.windowClock != nil {
+		flushing, cancel := clock.WithShownTimeout(c.windowClock, ctx, timeout)
+		defer cancel()
+		return conn.FlushWithContext(flushing)
+	}
+	if !cut {
 		return conn.FlushTimeout(timeout)
 	}
-	flushing, cancel := clock.WithShownTimeout(c.windowClock, ctx, timeout)
+	flushing, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return conn.FlushWithContext(flushing)
+	err := conn.FlushWithContext(flushing)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nats.ErrTimeout
+	}
+	return err
 }
 
 // errWindowElapsed is the error of a core publish to subject whose window ran out before it could

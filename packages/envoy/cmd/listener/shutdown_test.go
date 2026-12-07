@@ -87,22 +87,30 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // Each verdict is read before the listener's errors, so a lost message fails by its name, with the
 // listener's output after its signal, which holds any error it logged.
 //
-// One failure is not counted: a role forward whose window ended before it was published, which its
-// line marks "window_ended_before_publish":true (finishRoleForward). The role lane's own forwards
-// have the long window here, so such a line comes from a forward that keeps roleForwardTimeout, a
-// kept-lane walk's: that window runs on the listener's own wall clock, which a loaded machine
-// spends without the listener running, so that failure says how the machine ran and not what the
-// shutdown did. A drain cannot cause it: a forward meets a connection before its publish only in
-// ensureConnWithContext, which serves a draining connection and refuses a stopped client at once,
-// in SubscribeSync, which refuses a draining connection with an error of its own, counted here,
-// and in publishConfirmed's read of the connection's state, which waits for nats.go's connection
-// lock within the window. A drain takes that lock only for short steps, and never while it waits
-// for the server's answer (nats.go's drainConnection, FlushTimeout and close). A reconnect's
-// handshake holds it through its dial: a forward whose read has not answered when its window ends
-// carries the mark, and its error names bus.ErrReconnecting. A drain that holds a forward after
-// its publish fails it on its flush or its acknowledgement, with no mark, and is counted. What
-// this cannot see is a shutdown path that holds such a forward before its publish, behind a lock
-// say: that forward would carry the mark. A change to the shutdown path or to
+// A forward in flight at the stop does not run out its own window: the stop cuts it, its message
+// holds and parks, and it ends inside the drain's wait - forwarded once more to its holder under the
+// same Nats-Msg-Id when it was published, kept on its role's kept lane otherwise
+// (roleForwarder.stopCtx) - so neither a forward the stop cut nor one whose acknowledgement is late
+// is an ERROR.
+//
+// One line is not counted: a role message held because its forward's window ended before the
+// forward was published, which its line marks "window_ended_before_publish":true
+// (roleForwarder.hold). The window runs on the listener's own wall clock, which a loaded machine
+// spends without the listener running, so that hold says how the machine ran and not what the
+// shutdown did. The lane's stop cannot cause it: the lane's drain cancels its stop context before
+// it drains anything (roleLane.drain), and a hold after that cancel parks the message and logs no
+// ERROR, so a forward the stop cut before its publish is never this line. Nor can a drain: a
+// forward meets a connection before its publish only in ensureConnWithContext, which serves a
+// draining connection and refuses a stopped client at once, in SubscribeSync, which refuses a
+// draining connection with an error of its own, unmarked and counted here, and in
+// publishConfirmed's read of the connection's state, which waits for nats.go's connection lock
+// within the window. A drain takes that lock only for short steps, and never while it waits for
+// the server's answer (nats.go's drainConnection, FlushTimeout and close). A reconnect's handshake
+// holds it through its dial: a forward whose read has not answered when its window ends carries
+// the mark, and its error names bus.ErrReconnecting. A drain that holds a forward after its
+// publish fails its flush or its acknowledgement, with no mark, and is counted. What this cannot
+// see is a shutdown path that holds such a forward before its publish, behind a lock say, until
+// its window ends: that hold would carry the mark. A change to the shutdown path or to
 // bus.Client.StartRequestStoredTo is read against this test for that case.
 func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	t.Parallel()
@@ -264,7 +272,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				if signal >= 0 && lineStart > signal {
 					side = "after the signal"
 				}
-				if forwardWindowEndedBeforePublish(line) {
+				if heldForAWindowEndedBeforePublish(line) {
 					t.Logf("run %d: not counted, %s: %s", run, side, line)
 					continue
 				}
@@ -288,14 +296,15 @@ const shutdownSignalLine = "received signal, shutting down"
 // which the role lane's drain closes (roleLane.drain).
 const roleLaneConnection = "envoy-role-lane"
 
-// forwardWindowEndedBeforePublish reports whether line is the listener's JSON record of a role
-// forward that failed because its window ended before it was published (finishRoleForward).
-func forwardWindowEndedBeforePublish(line string) bool {
+// heldForAWindowEndedBeforePublish reports whether line is the listener's JSON record of a role
+// message held because its forward's window ended before the forward was published
+// (roleForwarder.hold).
+func heldForAWindowEndedBeforePublish(line string) bool {
 	var record struct {
 		Msg                      string `json:"msg"`
 		WindowEndedBeforePublish bool   `json:"window_ended_before_publish"`
 	}
-	return json.Unmarshal([]byte(line), &record) == nil && record.Msg == "listener role forward failed" && record.WindowEndedBeforePublish
+	return json.Unmarshal([]byte(line), &record) == nil && record.Msg == roleHeldLine && record.WindowEndedBeforePublish
 }
 
 // outputAroundSignal is the listener's output from the first JSON line whose time is no more than

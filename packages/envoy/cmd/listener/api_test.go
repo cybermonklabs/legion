@@ -1352,7 +1352,8 @@ func (discardingCache) CompleteRead(kvwatch.Read)         {}
 // When a role holder's session cannot be read from the session bucket, every path that could take
 // the role from that holder takes nothing, and answers once the bound of that read has passed
 // (roleHolderReadTimeout, well under the 10 s HTTP write timeout): a lookup and a soft claim answer
-// 503 naming the read, a role delivery reports delivery_failed, and the reaper keeps the claim.
+// 503 naming the read, a role delivery holds the message for another attempt without forwarding it
+// or reporting it failed, and the reaper keeps the claim.
 //
 // Only the holder's reads stall (stallSessionReads), so the read each row turns on is the one that
 // does not answer: a soft claim's reads of its own claimant answer, and its 503 is that of the
@@ -1457,14 +1458,28 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 			coreNATSDeliveryHandler(cfg)(&nats.Msg{Data: data})
 		}()
 		pastStalledRead(t, fake, began, "ses_holder", directGet, delivered, "the role lane's delivery to role unread")
-		cfg.roleForwards.settled(t)
 		if forwards.Load() != 0 {
 			t.Fatalf("role delivery while the holder's session cannot be read forwarded %d times, want none", forwards.Load())
 		}
-		assertDeliveryException(t, probe, item, "delivery_failed")
+		// The holder's state is unknown, so the lane holds the message: it counts it, logs it held,
+		// and reports nothing to its sender.
+		if outstanding := cfg.roleForwards.outstanding(); outstanding != 1 {
+			t.Fatalf("%d role messages outstanding after a session read that did not answer, want the 1 held", outstanding)
+		}
+		if held := harness.logs.String(); !strings.Contains(held, `"msg":"`+roleHeldLine+`"`) {
+			t.Fatalf("the lane did not log the held message:\n%s", held)
+		}
+		if message, err := probe.NextMsg(250 * time.Millisecond); !errors.Is(err, nats.ErrTimeout) {
+			t.Fatalf("a held role message published an exception (or the probe failed): %v %v", message, err)
+		}
 		if holder := holderOf(t, claimant, "unread"); holder != "ses_holder" {
 			t.Fatalf("the claim after the delivery is held by %q, want ses_holder", holder)
 		}
+		// The listener stops and its lane drains: the held message is kept instead of tried
+		// again, and frees its slot.
+		cfg.roleForwards.stopHolding()
+		cfg.roleForwards.keepHeldNow()
+		cfg.roleForwards.settled(t)
 	})
 	t.Run("reaper", func(t *testing.T) {
 		t.Parallel()

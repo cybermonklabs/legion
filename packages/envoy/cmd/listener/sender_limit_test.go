@@ -468,10 +468,10 @@ func (rig *senderLimitRig) interceptForwardWaits(intercept func(n int, window ti
 	forwards := 0
 	delivery := *rig.deps.delivery
 	forwardRole := delivery.forwardRole
-	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		forwards++
 		return intercept(forwards, timeout, func(wait time.Duration) (func() (bus.StoredAck, error), error) {
-			return forwardRole(subject, item, msgID, wait)
+			return forwardRole(ctx, subject, item, msgID, wait)
 		})
 	}
 	rig.deps.delivery = &delivery
@@ -1506,8 +1506,8 @@ func TestSenderLimitCost(t *testing.T) {
 		idempotencyKey := uuid.NewString()
 		earlier := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
 		earlier.SourceSession = sender
-		if _, err := keepRoleMessage(*released.deps.delivery, role, earlier); err != nil {
-			t.Fatalf("keep the earlier attempt; the listener log says why:\n%s", released.harness.logs.String())
+		if _, err := keepRoleMessage(context.Background(), *released.deps.delivery, role, earlier); err != nil {
+			t.Fatalf("keep the earlier attempt: %v; the listener log says why:\n%s", err, released.harness.logs.String())
 		}
 		claimRoleFor(t, released.deps.registry, released.deps.sessions, holder, role, nil)
 		forwards := released.loseFirstForwardAck(func() {

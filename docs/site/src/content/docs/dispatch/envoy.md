@@ -306,7 +306,8 @@ While a kept message has at least 20 minutes of its hour left and no live sessio
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
-`unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
+`unclaimed` or `holder_lapsed`. A keep the bus refuses however often it is sent returns the same
+refusal.
 By default, an otherwise eligible role publish receives `404` when no live session holds the role,
 no handoff succeeds, and the request names neither a `source_session` nor a `dispatch_post`.
 The error says why the listener kept nothing: no session could receive a dead letter.
@@ -320,7 +321,8 @@ The setting does not change Dispatch's `dispatch_post` delivery, which can be ke
 Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that field.
 Other callers receive `403`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
-The one failed keep that is not a `404` is a
+A keep that failed on NATS is not a `404`: nothing says the message cannot be kept, so it is
+answered `503` with `Retry-After: 1`, and the sender sends again. One such keep is a
 keep while the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`,
 as during a hub move's quiesce. When a read of its subjects made for the request confirms that, the
 listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
@@ -335,13 +337,15 @@ listener asks before it raises the role's wake report,
 so a refusal it finds then raises none. A send that Dispatch marks with a role, which the listener
 would keep, is answered the same way. The same message sent again is kept once the stream captures
 the kept lane again. A dead letter refused so is sent
-again by a later walk, and a repeated wake report by the next sweep. A keep made while the listener
-has no connection to NATS, and gets none back within those two seconds, sends nothing whatever the
-stream captures: the role publish is the `404` above, with its exception, and a send that Dispatch
-marks with a role is the `503` with `Retry-After: 1` that says the message bus did not answer. Each
-costs the sender one, for the role's wake report. If the holder does not take
+again by a later walk, and a repeated wake report by the next sweep. Any other keep that failed on
+NATS (a full stream, a publish not answered in time, or a connection down for the whole of those
+two seconds, which sends nothing whatever the stream captures) is answered the `503` with
+`Retry-After: 1` as well, the role publish and a send that Dispatch marks with a role alike, with
+no exception. Each costs the sender one, for the role's wake report. If the holder does not take
 the message's delivery mode, the refusal is
-`403`; and if the stream has not stored the forward to a live holder within four seconds, it is
+`403`; if the stream refuses the forward for the message itself (it is too large, or the stream is
+sealed), it is `409` with no `Retry-After`, and the same message sent again is refused again; and
+if the stream has not stored the forward to a live holder within four seconds, it is
 `504` naming the holder, with the reason `delivery_failed`, and that message is not kept: send it
 again, and the listener reads the holder again. A forward stored so long after the listener read
 the role's holder that the holder may have lost the role meanwhile is answered by what the
