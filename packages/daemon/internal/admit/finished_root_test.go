@@ -122,7 +122,7 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 		t.Fatalf("the merged root once a follow-up pull request opened = %#v, want it still in verifying", got)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequest(context.Background(), tx, finishedRoot)
+		pr, err := record.NewStore().PullRequestOnBranch(context.Background(), tx, finishedRoot, claim.IssueBranch(finishedRoot))
 		if err != nil || pr == nil || pr.Number != 1 || pr.State != record.PullRequestMerged {
 			t.Fatalf("the root's pull request once a follow-up opened = %+v, %v, want #1 merged", pr, err)
 		}
@@ -232,7 +232,7 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 				if err != nil || gate == nil || gate.ArtifactID != artifact || gate.LatestVersion != 2 || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 2 {
 					t.Fatalf("carried gate = %#v, %v", gate, err)
 				}
-				pr, err := records.PullRequest(context.Background(), tx, child)
+				pr, err := records.PullRequestOnBranch(context.Background(), tx, child, claim.IssueBranch(child))
 				if err != nil || pr == nil || pr.HeadSHA != "head-42" || pr.State != tc.prState || pr.Generation != 1 {
 					t.Fatalf("carried pull request = %#v, %v; want it at head-42 with its settlement's generation 1 kept", pr, err)
 				}
@@ -345,7 +345,7 @@ func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 		if gates, err := records.GatesOf(context.Background(), tx, child); err != nil || len(gates) != 0 {
 			t.Fatalf("gates = %#v, %v; want none, since the old root had none", gates, err)
 		}
-		if pr, err := records.PullRequest(context.Background(), tx, child); err != nil || pr == nil || pr.HeadSHA != "head-42" || pr.Generation != 1 {
+		if pr, err := records.PullRequestOnBranch(context.Background(), tx, child, claim.IssueBranch(child)); err != nil || pr == nil || pr.HeadSHA != "head-42" || pr.Generation != 1 {
 			t.Fatalf("pull request = %#v, %v; want it carried with its settlement's generation 1 kept", pr, err)
 		}
 		if handedRoot, err := records.HandedOverRoot(context.Background(), tx, child); err != nil || handedRoot == nil || handedRoot.Generation != 2 || handedRoot.GateCarried {
@@ -716,7 +716,7 @@ func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		pr, err := records.PullRequest(ctx, tx, child.Key)
+		pr, err := records.PullRequestOnBranch(ctx, tx, child.Key, claim.IssueBranch(child.Key))
 		if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != "head-42" {
 			t.Fatalf("pull request = %#v, %v; want open at head-42", pr, err)
 		}

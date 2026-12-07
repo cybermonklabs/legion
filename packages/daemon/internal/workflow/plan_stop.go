@@ -419,7 +419,9 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	// The children hold the start of the task that restarts, whose pull request is its own: the row
+	// of s's task (scopePullRequestRow), which has run no step yet that a run could name.
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return err
 	}

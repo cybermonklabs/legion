@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // roleRecipient is one role a message is addressed to: issue, whose role it is - an architect's is
@@ -35,46 +34,36 @@ type addressedRole struct {
 }
 
 // addressRoles resolves the claim token of each recipient, the claim of the worker on the
-// recipient's role's step (record.WorkerClaimOf over the recipients' issues' phases rows, read in
-// tx in one statement), in the given order and without duplicates, so a role named twice, or two
-// roles one agent works, is told once. A recipient with no role is a phase no worker holds, and is
-// skipped. workers is the phases rows of one issue where the caller read them in this fact (a
-// ready's, claimReady), nil for none: the recipients of that issue are resolved from them, and only
-// the rows of the other recipients' issues are read.
+// recipient's role's step (roleWorker: the claim of the open run the role works, over the
+// recipients' issues' open runs, read in tx in one statement, and the role's own claim where it
+// works none, as the architect but at the owner's acceptance and a role whose step is over do), in
+// the given order and without duplicates, so a role named twice, or two roles one agent works, is
+// told once. A recipient with no role is a phase no worker holds, and is skipped.
 //
 // A nil unnamable policy aborts the transaction if a token cannot be built. The conflict
 // and gate notices use logUnnamable so an invalid recipient does not roll back the record. A
-// failed read of the rows is the transaction's failure under either policy.
-func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error,
-	workers *stepWorkers) ([]addressedRole, error) {
+// failed read of the runs is the transaction's failure under either policy.
+func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error) ([]addressedRole, error) {
 	projectToken, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, err
 	}
-	read := func(issue string) bool { return workers != nil && issue == workers.issue }
 	issues := make([]string, 0, len(recipients))
 	for _, recipient := range recipients {
-		if recipient.role != "" && !read(recipient.issue) && !slices.Contains(issues, recipient.issue) {
+		if recipient.role != "" && !slices.Contains(issues, recipient.issue) {
 			issues = append(issues, recipient.issue)
 		}
 	}
-	var entries map[record.PhaseRole]record.PhaseEntry
-	if len(issues) > 0 {
-		if entries, err = e.store.PhaseEntries(ctx, tx, issues); err != nil {
-			return nil, err
-		}
+	runs, err := e.store.OpenRuns(ctx, tx, issues)
+	if err != nil {
+		return nil, err
 	}
 	addressed := make([]addressedRole, 0, len(recipients))
 	for _, recipient := range recipients {
 		if recipient.role == "" {
 			continue
 		}
-		var token claim.Token
-		if read(recipient.issue) {
-			token, err = workers.of(recipient.role)
-		} else {
-			token, err = record.WorkerClaimOf(projectToken, recipient.issue, recipient.role, entries)
-		}
+		token, err := roleWorker(projectToken, recipient.issue, recipient.role, runs)
 		if err != nil {
 			if unnamable == nil {
 				return nil, err

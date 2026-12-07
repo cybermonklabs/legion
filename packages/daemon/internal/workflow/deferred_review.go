@@ -70,10 +70,12 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
-// whose topic is the topic of the claim of the worker on the reviewer's step (workerClaim), which
-// the architect asks the decision on.
+// whose topic is the topic of the claim of the worker on the reviewer's step, the claim of the
+// reviewer's open run (issueRoleWorker), which the architect asks the decision on. A reviewer whose
+// run has ended, as at a round its review event moved on, works no run, and its topic is its own
+// claim's.
 func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r round, by string) error {
-	reviewer, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
+	reviewer, err := issueRoleWorker(ctx, e.store, tx, issue, claim.RoleReviewer)
 	if err != nil {
 		return err
 	}

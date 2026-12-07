@@ -118,7 +118,7 @@ func TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		pr, err := engine.store.PullRequest(ctx, tx, root.Key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, root.Key, claim.IssueBranch(root.Key))
 		if err != nil {
 			return err
 		}

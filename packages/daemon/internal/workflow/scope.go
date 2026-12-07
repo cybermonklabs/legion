@@ -413,21 +413,10 @@ func tokenAgent(token claim.Token) claim.Agent {
 	return agent
 }
 
-// factAgent is the agent a fact of role's claim token is of: the agent token names (tokenAgent),
-// and role's own where it names none, the agent of a step with no agent of its own (as every step
-// of a run with no plan rows is, record.RunningOf): a fact built without its claim is of the role's
-// own.
-func factAgent(role claim.Role, token claim.Token) claim.Agent {
-	if agent := tokenAgent(token); agent != "" {
-		return agent
-	}
-	return claim.Agent(role)
-}
-
-// factClaim is the claim a fact of role's claim token is of on issue, as a phases row names it
-// (record.PhaseRow.Claim): token where it names an agent, and role's own token (claim.NewToken)
-// where it names none, as factAgent reads it; none where issue names no claims (recordsSteps) or
-// role is no role, which claim.NewToken refuses.
+// factClaim is the claim a fact of role's claim token is of on issue, as a run names it
+// (record.Run.Claim): token where it names an agent (tokenAgent), and role's own token
+// (claim.NewToken) where it names none, a fact built without its claim; none where issue names no
+// claims (recordsSteps) or role is no role, which claim.NewToken refuses.
 func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Token {
 	if tokenAgent(token) != "" {
 		return token
@@ -442,41 +431,40 @@ func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Tok
 	return own
 }
 
+// claimRunTask is the task of the run of issue that token runs (record.Store.RunOfClaim): its open
+// run, else, for a report that comes after its run ended, its latest run at the issue's
+// generation; and whether token runs one. A fact a claim reports names the claim and not its run,
+// and is of that run's task. No token runs none.
+func claimRunTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (string, bool, error) {
+	if token == "" {
+		return "", false, nil
+	}
+	run, ran, err := store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+	if err != nil || !ran {
+		return "", false, err
+	}
+	return run.Ref.Task().String(), true, nil
+}
+
 // completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
-// route named (fact.Task); for a fact that names none, the task of the step the claim's agent runs
-// now (record.Issue.StepOfAgent), else the task of the latest phases row that names the claim (a
-// completion of a step the task has left), else the held or stopped task whose step at its place is
-// the role's (heldOrStoppedOf: the report of the run a stop ended), the claim and its agent read as
-// factClaim and factAgent read them. A completion of the role's own claim (claim.NewToken) that
-// none of them reaches is of the plan's merging task: the claim of a row raised before the plan, or
-// of a step a later version took off the task's line. A keyed agent's claim that none of them
-// reaches runs no step of the plan, and ok is false: the completion is of no step, and moves no
-// task. A run with no plan rows is its issue.
+// route named (fact.Task); for a fact that names none, the task of the run the claim runs
+// (claimRunTask: its open run, else its latest run at the issue's generation, a completion of a run
+// that ended), else the held or stopped task whose step at its place is the role's
+// (heldOrStoppedOf: the report of the run a stop ended), the claim read as factClaim reads it. A
+// completion of the role's own claim (claim.NewToken) that none of them reaches is of the plan's
+// merging task: the claim of a row raised before the plan, or of a step a later version took off
+// the task's line. A keyed agent's claim that none of them reaches runs no step of the plan, and ok
+// is false: the completion is of no step, and moves no task. A run with no plan rows is its issue.
 func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err == nil, err
 	}
 	task := fact.Task
-	if task == "" {
-		if step, ok := issue.StepOfAgent(factAgent(fact.Role, fact.Claim)); ok {
-			task = step.Task
-		}
-	}
 	token := factClaim(issue, fact.Role, fact.Claim)
-	if task == "" && token != "" {
-		rows, err := e.store.Phases(ctx, tx, issue.Key)
-		if err != nil {
+	if task == "" {
+		if task, _, err = claimRunTask(ctx, e.store, tx, issue, token); err != nil {
 			return TaskScope{}, false, err
-		}
-		// A row names the claim its completion carried (handoff writes it) or the claim its entry
-		// wrote (enter), so either reading of the fact's claim finds its row.
-		var latest int64
-		for _, row := range rows {
-			named := row.Claim == token || fact.Claim != "" && row.Claim == fact.Claim
-			if named && row.StepTask != "" && row.Entry > latest {
-				task, latest = row.StepTask, row.Entry
-			}
 		}
 	}
 	if task == "" && token != "" {
@@ -555,7 +543,7 @@ func actScopeOn(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (
 
 // backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
 // it names or the one task there (actScopeWith); a phase worker's on the task its route names
-// (intake.BackwardMove.Task), else the task of the step its claim's agent runs, else the plan's
+// (intake.BackwardMove.Task), else the task of the run its claim runs (claimRunTask), else the plan's
 // task that merges (mergingScopeOn, which a merge row's nameless agent takes too). The owner's
 // move that names no task while none stands at accepting is read on the task that merges, whose
 // phase the table's guard (or waitingRefusal) refuses as before. A run with no plan rows is its
@@ -581,8 +569,10 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	task := fact.Task
 	if task == "" {
-		if step, ok := issue.StepOfAgent(tokenAgent(fact.By)); ok {
-			task = step.Task
+		// The task of the run the mover's claim runs, its open run else its latest at the issue's
+		// generation (claimRunTask); a claim that runs none is read on the task that merges.
+		if task, _, err = claimRunTask(ctx, e.store, tx, issue, fact.By); err != nil {
+			return TaskScope{}, nil, err
 		}
 	}
 	if task != "" {
@@ -685,8 +675,8 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 // (record.Store.TaskPullRequestRows): none of what it remembers of its settled heads, and a record
 // PutPullRequest refuses. It is the read of a handler that writes the record back nowhere and reads
 // neither its SettledHeads nor its head run's Settled (handoff, backward, signOff and the sign_off
-// route's judgement, SignOffRefusal), which read the issue's row alone before tasks had pull
-// requests of their own (record.Store.PullRequestRow).
+// route's judgement, SignOffRefusal, and the merge-state read after a reviewer's completion,
+// askMergeState).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, s.issue.Key)
 	if err != nil {

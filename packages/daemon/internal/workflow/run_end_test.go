@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -44,7 +45,7 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 		var named StepEnd
 		var found bool
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			pr, err := engine.store.PullRequest(ctx, tx, key)
+			pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 			if err != nil {
 				return err
 			}
@@ -113,7 +114,7 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 			target = row.ToPlace
 		}
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			pr, err := engine.store.PullRequest(ctx, tx, key)
+			pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 			if err != nil {
 				return err
 			}

@@ -806,7 +806,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key})
 	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil)
 	if err != nil {
 		return err
 	}
@@ -1006,19 +1006,18 @@ func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, issue string) (
 	return session, err
 }
 
-// reviewersClaim is the claim of the worker on issue's reviewer's step (workerClaim) and the
-// session the claims record holds for it (record.Store.ClaimSession), the session of that claim's
-// current launch: the one reading of who issue's reviewer is, for every judgement of a review-App
-// review (byReviewer). The claim is the one the reviewer's row names where the row runs a step of
-// the plan (record.WorkerClaim), and the reviewer role's own token where it names none: the
-// completion handler is the one writer of record.PhaseRow.Claim, and the reviewer submits the
-// review of its first round before it completes, so a row no completion has written reads as the
-// role's own token, the claim the daemon starts the reviewer under, and a review of round 1 is
-// judged on it; so is a row with no step, and an issue with no plan rows. The session is "" when
+// reviewersClaim is the claim of the worker on issue's reviewer's step and the session the claims
+// record holds for it (record.Store.ClaimSession), the session of that claim's current launch: the
+// one reading of who issue's reviewer is, for every judgement of a review-App review (byReviewer).
+// The claim is the claim of the reviewer's open run (issueRoleWorker), the claim the start of the
+// reviewer's step wrote on its run, so a review of round 1, which the reviewer submits before it
+// completes, is judged on the claim the daemon starts the reviewer under; and the reviewer role's
+// own token where the reviewer works no open run, a round whose step the review event moved on, or
+// an issue that stands at no review, since no run is then the reviewer's. The session is "" when
 // the claim has no row or records none: the outbox makes the claim with none, and only the
 // registration of the reviewer's agent writes one.
 func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {
-	token, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
+	token, err := issueRoleWorker(ctx, e.store, tx, issue, claim.RoleReviewer)
 	if err != nil {
 		return "", "", err
 	}
@@ -1703,7 +1702,9 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue recor
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	reviewer, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
+	// The reviewer's worker is the claim of its open run, and its own claim where the round's step
+	// has ended, which no run then is (issueRoleWorker).
+	reviewer, err := issueRoleWorker(ctx, e.store, tx, issue, claim.RoleReviewer)
 	if err != nil {
 		return err
 	}
@@ -1778,8 +1779,9 @@ func toldFinding(r round) record.StuckTold {
 // inside that walk (basePush, Config.ReadBaseMergeStates), since the record it overwrites as it
 // goes is what tells a redelivered push from a first delivery.
 //
-// It reads the pull request's row alone (pullRequestRow, pullRequestRowByBranch): it writes
-// nothing of the record and reads none of what it remembers of its settled heads.
+// It reads the pull request's row alone (pullRequestRow, pullRequestRowByBranch, and the row of the
+// completed run's task, completedPullRequestRow): it writes nothing of the record and reads none of
+// what it remembers of its settled heads.
 func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	if e.cfg.ReadMergeState == nil {
 		return nil
@@ -1814,7 +1816,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		if fact.Role != claim.RoleReviewer {
 			return nil
 		}
-		pr, err = e.store.PullRequestRow(ctx, tx, fact.Issue)
+		pr, err = e.completedPullRequestRow(ctx, tx, fact)
 	case intake.BasePush:
 		// Asked for inside the walk that records the push, which is the last reader of what
 		// tells a redelivery from a first delivery (basePush).
@@ -1835,6 +1837,23 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	key := pr.Issue
 	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(key) })
 	return nil
+}
+
+// completedPullRequestRow is the row alone of the pull request of the run a completion completed:
+// the row of the task the completion is read on (completionScope: the task the route named, else the
+// task of the run its claim runs), among each task's rows (scopePullRequestRow), the issue's own row
+// for an issue with no plan rows; nil for an issue the record does not hold and a completion of no
+// step of the plan.
+func (e *Engine) completedPullRequestRow(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (*record.PullRequest, error) {
+	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	s, ok, err := e.completionScope(ctx, tx, *issue, fact)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return e.scopePullRequestRow(ctx, tx, s)
 }
 
 // mergeStateCause is what a fact that can change GitHub's answer did to the pull request it is
@@ -2113,7 +2132,7 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		types[role] = step.Type
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients,
-		e.logUnnamable(ctx, "workflow: the review round cap's prompt could not name this agent, so it is not prompted", "task", w.Task), nil)
+		e.logUnnamable(ctx, "workflow: the review round cap's prompt could not name this agent, so it is not prompted", "task", w.Task))
 	if err != nil {
 		return nil, err
 	}

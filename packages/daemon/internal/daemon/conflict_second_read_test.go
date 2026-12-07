@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -626,7 +627,7 @@ func recordCapture(t *testing.T, pool *store.Pool, change func(*record.PullReque
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
-		pr, err := records.PullRequest(ctx, tx, "CAPTURE-1")
+		pr, err := records.PullRequestOnBranch(ctx, tx, "CAPTURE-1", claim.IssueBranch("CAPTURE-1"))
 		if err != nil {
 			return err
 		}

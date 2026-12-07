@@ -110,32 +110,27 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // that is the claim the row carries and its executor publishes to
 // (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on its
 // agent's step when the cap was reached, which can be another role's claim, as the planner's can
-// work the implementer's step. A later change of the role's phases row does not move it — a new
-// generation clears the row's step_task and keeps its claim — and the pause's read of the row
-// names the same claim (record's pauseHeldClaim). For a hook prompt and a phase-ended message it is
-// the claim record.WorkerClaim gives the row's role, which is the claim of the role's phases row
-// while that row runs a step of the plan (step_task set), else the role's own claim, whose token
-// names the role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`),
-// whatever role that claim is on now. A claim takes the role of each step its agent runs, so a
-// claim on the row's role need not be the claim the row reaches: a row whose role's own claim has
-// failed holds no pod, though a keyed agent's claim on that role runs. The phases table keys a row
-// by issue, role and step, so a role can hold several rows; the subquery takes the role's row now,
-// the first in record's phaseRowNowOrder, and tests that one row's step and claim, as
-// record.WorkerClaim reads it. The claims it reads are the issue's own
-// project's, the project the issue's key names, in the spelling claims.project holds
-// (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
-// the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
-// Another project's operator spawn can make a claim of the issue under that project's token,
-// which this pod does not answer, so such a claim holds no pod. A phases row of the issue is its
-// own project's daemon's, and names only a claim of that project, so the subquery takes the row's
-// claim without the check of its project that record.WorkerClaim makes for a row of another
-// project's issue. The idle rule leaves such a row out (idleWaitingRow).
-const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended') and not exists (select 1 from claims c
+// work the implementer's step. A later change of the role's run does not move it, and the pause's
+// read of the row names the same claim (record's pauseHeldClaim). For a hook prompt and a
+// phase-ended message it is the claim of the open run the row's role works (pods.RunRoleSQL, the
+// rule record.Run.Role reads, and workflow's roleWorker), the first in task order, else the role's
+// own claim, whose token names the role's own agent (claim.NewToken, `legion-<project>-<issue,
+// lower case>-<role>`), whatever role that claim is on now. A claim takes the role of each step its
+// agent runs, so a claim on the row's role need not be the claim the row reaches: a row whose
+// role's own claim has failed holds no pod, though a keyed agent's claim runs that role's step.
+// The claims it reads are the issue's own project's, the project the issue's key names, in the
+// spelling claims.project holds (claim.ProjectToken of a Dispatch key): `c.project =
+// lower(split_part(outbox.issue, '-', 1))`, the part of the key the outbox's own scope reads
+// (record's dueRowsSQL, claim.KeyOfProject). Another project's operator spawn can make a claim of
+// the issue under that project's token, which this pod does not answer, so such a claim holds no
+// pod. A run of the issue is its own project's daemon's, and names only a claim of that project,
+// so the subquery takes the run's claim without the check of its project that a reader of another
+// project's issue makes (record.Run.ClaimOf). The idle rule leaves such a row out (idleWaitingRow).
+var heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = case when outbox.kind = 'cap_prompt' then outbox.payload->>'claim'
-			else coalesce((select case when p.step_task <> '' and p.claim <> '' then p.claim end
-				from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
-				order by p.entry desc, p.step_task collate "C" desc, p.step_place desc limit 1),
+			else coalesce((select s.claim from step_starts s where s.issue = outbox.issue and s.run = 'open'
+				and ` + pods.RunRoleSQL("s") + ` = outbox.payload->>'role' order by s.task, s.kind, s.place, s.starts limit 1),
 				'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role')) end
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
 
@@ -1019,8 +1014,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	if err := claims.Err(); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 	}
-	if view.Phases, err = phasesOf(ctx, tx, issue); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the phases rows of %s for its idle view: %w", issue, err)
+	if view.Runs, err = runWorkers(ctx, tx, issue); err != nil {
+		return pods.IdleView{}, fmt.Errorf("read the open runs of %s for its idle view: %w", issue, err)
 	}
 	// The run and the entry each claim serves are supervise.Claim.ServingAt's answer at the
 	// issue's run and phase, the one reading every reader of what a claim owes takes
@@ -1128,28 +1123,33 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	return view, nil
 }
 
-// phasesOf is issue's phases rows as tx reads them, keyed by role: each role's claim and the task
-// of the plan step its row runs (phases.claim and phases.step_task), what record.WorkerClaim reads
-// of a row, and nil where the issue has none. The idle view carries them (pods.IdleView.Phases).
-// The phases table keys a row by issue, role and step, so a role can hold several rows; the read
-// takes each role's row now, the first in record's phaseRowNowOrder, as record.WorkerClaim reads it.
-func phasesOf(ctx context.Context, tx pgx.Tx, issue string) (map[claim.Role]pods.IdlePhase, error) {
-	rows, err := tx.Query(ctx, `select distinct on (role) role, claim, step_task from phases where issue = $1
-		order by role, entry desc, step_task collate "C" desc, step_place desc`, issue)
+// runWorkers is the claim of each open run of issue as tx reads it, keyed by the role that works
+// the run (pods.RunRoleSQL, the rule record.Run.Role reads), the first in task, kind and place
+// order where a role works two, and nil where the issue has none open. The idle view carries them
+// (pods.IdleView.Runs), and the worker of a role's step is the claim of the open run the role works,
+// as every reader of a role's worker reads it (workflow's roleWorker).
+func runWorkers(ctx context.Context, tx pgx.Tx, issue string) (map[claim.Role]claim.Token, error) {
+	rows, err := tx.Query(ctx, `select `+pods.RunRoleSQL("s")+`, s.claim from step_starts s where s.issue = $1 and s.run = 'open'
+		order by s.task, s.kind, s.place, s.starts`, issue)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var phases map[claim.Role]pods.IdlePhase
+	var workers map[claim.Role]claim.Token
 	for rows.Next() {
-		var role, token, stepTask string
-		if err := rows.Scan(&role, &token, &stepTask); err != nil {
+		var role, token string
+		if err := rows.Scan(&role, &token); err != nil {
 			return nil, err
 		}
-		if phases == nil {
-			phases = map[claim.Role]pods.IdlePhase{}
+		if role == "" {
+			continue
 		}
-		phases[claim.Role(role)] = pods.IdlePhase{Claim: claim.Token(token), StepTask: stepTask}
+		if workers == nil {
+			workers = map[claim.Role]claim.Token{}
+		}
+		if _, first := workers[claim.Role(role)]; !first {
+			workers[claim.Role(role)] = claim.Token(token)
+		}
 	}
-	return phases, rows.Err()
+	return workers, rows.Err()
 }

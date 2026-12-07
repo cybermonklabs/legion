@@ -1252,7 +1252,7 @@ type RunningStep struct {
 // step of the type implementation, which a merge row carries for this (pods.RunningRow). With no
 // plan rows the one step is the retro's of today's line. It is the one place that reading is
 // made, as StandsAt is for the phase, so each reader of a running step (RunningAt, RunsAt,
-// RolesAt, WorkerAt, StepOfAgent, WorkingRoles and the workflow's) answers for such a parent as
+// RolesAt, RunWorkerAt, WorkingRoles and the workflow's) answers for such a parent as
 // it does on that line, with no case of its own. A read that holds no hold reason (IssueStanding)
 // reads the merge row as it stands, and takes no open step from a held issue. A reader of the
 // task's own place reads the plan rows (StoredPlan.Running, Store.StoppedStep) or PlacedAt.
@@ -1383,20 +1383,6 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 	return roles
 }
 
-// WorkerAt is the role that works the issue at p: the role of its first running step there
-// (RunningAt, in task id order), held or not, and phase.RoleFor's role of p where no step runs
-// there. Outside step that is phase.RoleFor's role of p either way, since a running step at any
-// other phase is that phase's role's (RunningStep.Role), and at step it is the role of the step
-// the plan names, or none.
-func (i Issue) WorkerAt(p phase.Phase) claim.Role {
-	for _, step := range i.Running {
-		if step.Phase == p {
-			return step.Role
-		}
-	}
-	return phase.RoleFor(p)
-}
-
 // roleAt is the one rule for the role that works a task's place standing in the phase p, where
 // stepRole is the role the plan names for the step at that place: stepRole at phase.Step, where
 // every role the deployment defines runs, so the phase alone names none, and phase.RoleFor(p) at
@@ -1408,20 +1394,6 @@ func roleAt(p phase.Phase, stepRole claim.Role) claim.Role {
 		return stepRole
 	}
 	return phase.RoleFor(p)
-}
-
-// StepOfAgent is the running step of agent, false where it runs none. No agent is named "", so
-// none is its step: a step of the key owner names no agent of the issue.
-func (i Issue) StepOfAgent(agent claim.Agent) (RunningStep, bool) {
-	if agent == "" {
-		return RunningStep{}, false
-	}
-	for _, step := range i.Running {
-		if step.Agent == agent {
-			return step, true
-		}
-	}
-	return RunningStep{}, false
 }
 
 // StepIsOf says whether the step the issue stands at is role's to report on, where the phase alone
@@ -1805,9 +1777,8 @@ type PhaseRole struct {
 // PhaseEntry is what a batched read of many issues' phases rows answers for one of them
 // (Store.PhaseEntries): the entry the row names, the moment the transition raised it and whether
 // the resume of a root a person answered raised it, which are the three facts of PhaseRow a pass
-// over every slot holder reads, and the claim the row names with the task of the step it runs,
-// which WorkerClaimOf reads. RaisedAt is zero on a row no entry has been raised on, where Entry is
-// zero too.
+// over every slot holder reads. RaisedAt is zero on a row no entry has been raised on, where Entry
+// is zero too.
 type PhaseEntry struct {
 	Entry    int64
 	RaisedAt time.Time
@@ -1818,9 +1789,6 @@ type PhaseEntry struct {
 	// every phase that carries a run but awaiting_person, where the answer to the new wait raises
 	// an entry of its own.
 	Resumed bool
-	// Claim and StepTask are the row's PhaseRow.Claim and PhaseRow.StepTask.
-	Claim    claim.Token
-	StepTask string
 }
 
 // ReviewDecision is what one review decided: its state (changes_requested or approved), its body,
@@ -2012,16 +1980,16 @@ type PullRequest struct {
 	//
 	// The store keeps it in a table of its own, pull_request_settled_heads, one row for each head
 	// of the pull request's issue and branch (migration 20261120144241 says why, and
-	// 20261202072700 keys it by the branch), which only the whole reads load: PullRequest,
-	// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByNumber and PullRequestByBranch. A list read and a row read (PullRequestRow,
-	// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByNumber,
+	// 20261202072700 keys it by the branch), which only the whole reads load: PullRequestOfTask,
+	// MergePullRequest, TaskPullRequests, PullRequestOnBranch,
+	// PullRequestByNumber and PullRequestByBranch. A list read and a row read
+	// (MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByNumber,
 	// PullRequestRowByBranch) load none of it and mark their records (readBy), which PutPullRequest
 	// refuses.
 	SettledHeads []Settlement
 	// readBy names the read that made the record with none of what it remembers - the list reads
 	// OpenPullRequests, OpenPullRequestsOnBase and PullRequestsOf, and the row reads
-	// PullRequestRow, MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch,
+	// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch,
 	// PullRequestRowByNumber and PullRequestRowByBranch - and is "" for a record one of the whole
 	// reads made, or that no read made. Such a read loads neither SettledHeads nor HeadRun.Settled,
 	// so a write of its record would delete every remembered head: PutPullRequest refuses it,
@@ -3593,16 +3561,13 @@ type Store interface {
 	// that row rather than a second row beside it. A row of that step standing beside the row of no
 	// step fails the move on the primary key.
 	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
-	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
+	// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
 	// PullRequestByBranch and PullRequestByNumber read pull requests whole, what each remembers of
 	// its settled heads with it, for a fact's handling that may write the record back or weighs a
-	// settlement against that memory.
+	// settlement against that memory. None reads a pull request by its issue alone: an issue's
+	// pull request is the one of the task its reader means, of the run it means (Run.Branch), or
+	// every task's (TaskPullRequests).
 	//
-	// PullRequest is the issue's own pull request, its row on the issue's branch
-	// (claim.IssueBranch): the one pull request of an issue of one task. It is the read of each
-	// reader that a later part moves to the pull request of the task it must read
-	// (internal/textcheck's TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads).
-	PullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	// PullRequestOfTask is the pull request of task of issue, the one on the branch task holds
 	// (PullRequest.Task), nil for none ("" is the task of an issue with no plan rows).
 	PullRequestOfTask(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
@@ -3619,13 +3584,12 @@ type Store interface {
 	PullRequestOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error)
 	PullRequestByBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*PullRequest, error)
 	PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*PullRequest, error)
-	// PullRequestRow, MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch,
-	// PullRequestRowByBranch and PullRequestRowByNumber read what PullRequest, MergePullRequest,
-	// TaskPullRequests, PullRequestOnBranch, PullRequestByBranch and PullRequestByNumber read, by
-	// the same query, as each pull request's row alone: none of what it remembers of its settled
-	// heads, and a record PutPullRequest refuses, naming the read. They are the reads of every
-	// reader that never writes the record back.
-	PullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByBranch and
+	// PullRequestRowByNumber read what MergePullRequest, TaskPullRequests, PullRequestOnBranch,
+	// PullRequestByBranch and PullRequestByNumber read, by the same query, as each pull request's
+	// row alone: none of what it remembers of its settled heads, and a record PutPullRequest
+	// refuses, naming the read. They are the reads of every reader that never writes the record
+	// back.
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	PullRequestRowOnBranch(ctx context.Context, tx pgx.Tx, issue, branch string) (*PullRequest, error)
@@ -4086,6 +4050,10 @@ type Store interface {
 	// OpenRunOfRole is the open run of issue that role works, and true; false where none is open;
 	// refused, naming both, where role works two (Postgres.OpenRunOfRole).
 	OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (Run, bool, error)
+	// RunOfClaim is the run of issue that token runs, and true: its open run, else its latest run at
+	// generation; false where it runs none (Postgres.RunOfClaim). It is the run a fact a claim
+	// reports is of, whose task is the fact's task.
+	RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.
@@ -5069,54 +5037,6 @@ func rowAbove(row, than *PhaseRow) bool {
 	return cmp.Or(cmp.Compare(row.Entry, than.Entry), cmp.Compare(row.StepTask, than.StepTask), cmp.Compare(row.StepPlace, than.StepPlace)) > 0
 }
 
-// WorkerClaim is the claim of the agent that works role's step of issue now, read from the record:
-// the claim role's row now names (PhaseRowOf, PhaseRow.Claim) while that row runs a step of the
-// issue's plan (StepTask set), where that claim is a claim of project (claim.Token.Project). A
-// step's agent can be the agent of a key, whose claim is the one it started on an earlier step of
-// another role, so a role's own token does not name it. A row of another project's issue on a
-// shared database names that project's claim, which this daemon does not run, so taking it would
-// let a request of this daemon rewrite that claim. Every other row gives the role's own token,
-// claim.NewToken(project, issue, role): an issue with no plan rows, a row a new generation cleared
-// (ClearGeneration clears StepTask and keeps Claim), a row that names no claim, a row that names
-// another project's claim, and a role with no row. project is the project's token, as
-// claim.NewToken takes it.
-// claim.NewToken takes a role the deployment defines as it takes one of Legion's six: of roles, it
-// refuses only a name claim.IsRole refuses (the controller's, the sub-owner's or a name outside the
-// role grammar), and WorkerClaim yields that refusal.
-func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim.Token, error) {
-	if row := PhaseRowOf(rows, role); row.StepTask != "" && row.Claim != "" {
-		if of, ok := row.Claim.Project(); ok && of == project {
-			return row.Claim, nil
-		}
-	}
-	return claim.NewToken(project, issue, role)
-}
-
-// WorkerClaimOf is WorkerClaim over entries, a batched read of many issues' phases rows
-// (Store.PhaseEntries, which answers each role's row now), for a pass over many issues that reads
-// their rows in one statement.
-func WorkerClaimOf(project, issue string, role claim.Role, entries map[PhaseRole]PhaseEntry) (claim.Token, error) {
-	entry := entries[PhaseRole{Issue: issue, Role: role}]
-	return WorkerClaim(project, issue, role, []PhaseRow{{Issue: issue, Role: role, Claim: entry.Claim, StepTask: entry.StepTask}})
-}
-
-// PhaseReader reads an issue's phases rows (Store.Phases), what ReadWorkerClaim needs of a store.
-type PhaseReader interface {
-	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
-}
-
-// ReadWorkerClaim is WorkerClaim over issue's phases rows as tx reads them: the claim of the agent
-// that works role's step of issue now, read in the caller's transaction. It is the reader of that
-// claim for a caller that holds no rows of its own (internal/api's workerToken), so it reads the
-// rows and the rule as every other reader does.
-func ReadWorkerClaim(ctx context.Context, phases PhaseReader, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
-	rows, err := phases.Phases(ctx, tx, issue)
-	if err != nil {
-		return "", fmt.Errorf("read the phases rows of %s: %w", issue, err)
-	}
-	return WorkerClaim(project, issue, role, rows)
-}
-
 // EntriesDiffer is whether entry, the one a claim serves (supervise.Claim.ServingAt, which api's
 // claimServes reads), and rowEntry, the one its role's phases row stands on
 // (PhaseRow.Entry), are both set and differ. Either one 0 is nothing to compare, for the reasons
@@ -5177,18 +5097,20 @@ func MergedInMerging(pr *PullRequest, at phase.Phase) bool {
 // IssueStanding, or the issue's own): the entry its role's phases row stands on and whether that
 // row records a completion (PhaseRowOf, PhaseRow.Entry, PhaseRow.Completed), zero and false where
 // the role has no row, whether a merge forward of the pull request of the issue's task that merges
-// holds the role (MergeForwardHolds, whose worker at step is the role of the running step there),
-// and whether that pull request is merged while issue stands in merging (MergedInMerging): the
-// merge of an issue is the work of the task that merges, and a merged pull request of another of
-// its tasks finishes no merging. Those are the facts the idle release's reminder hold reads beside
-// each claim (workflow's IdleRelease, through PhaseOwed), and the ones a backstop's writer reads of
-// the one claim it would arm a backstop for (internal/daemon's getsBackstop). It reads them through
-// tx, the caller's own transaction, in two statements whatever the number of claims: the issue's
-// phases rows, and the row of the pull request of its task that merges alone, read with the tasks
-// of its plan (Store.MergePullRequestRow), since it writes nothing back and reads none of what that
-// pull request remembers of its settled heads, as the completion route's position reads them
-// (api's handoffPosition). The store's idle view calls it through the reader the daemon hands it
-// (store.IdleRecords), since that package cannot import this one.
+// holds the role (MergeForwardHolds, whose worker at step is the role of the open run of the pull
+// request's task there), and whether that pull request is merged while issue stands in merging
+// (MergedInMerging): the merge of an issue is the work of the task that merges, and a merged pull
+// request of another of its tasks finishes no merging. Those are the facts the idle release's
+// reminder hold reads beside each claim (workflow's IdleRelease, through PhaseOwed), and the ones a
+// backstop's writer reads of the one claim it would arm a backstop for (internal/daemon's
+// getsBackstop). It reads them through tx, the caller's own transaction, in two statements whatever
+// the number of claims: the issue's phases rows, and the row of the pull request of its task that
+// merges alone, read with the tasks of its plan (Store.MergePullRequestRow), since it writes nothing
+// back and reads none of what that pull request remembers of its settled heads, as the completion
+// route's position reads them (api's handoffPosition); and a third, the issue's open runs
+// (Store.OpenRuns), only where a merge forward of that pull request is owed, the one case whose
+// hold names the worker of a run. The store's idle view calls it through the reader the daemon
+// hands it (store.IdleRecords), since that package cannot import this one.
 func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue Issue, claims []pods.IdleClaim) error {
 	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
@@ -5198,11 +5120,19 @@ func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue Issue, cl
 	if err != nil {
 		return err
 	}
+	var runs []Run
+	if pr != nil {
+		if _, owed := OwedMergeForward(*pr, issue.Phase); owed {
+			if runs, err = store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
+				return err
+			}
+		}
+	}
 	merged := MergedInMerging(pr, issue.Phase)
 	for i := range claims {
 		row := PhaseRowOf(rows, claims[i].Role)
 		claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
-		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, issue.Phase, claims[i].Role)
+		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, runs, issue.Phase, claims[i].Role)
 		claims[i].MergedInMerging = merged
 	}
 	return nil

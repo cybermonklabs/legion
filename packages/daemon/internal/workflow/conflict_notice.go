@@ -58,7 +58,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 		role = claim.RoleArchitect
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
-		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number), nil)
+		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number))
 	if err != nil || len(addressed) == 0 {
 		return err
 	}
@@ -123,13 +123,12 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 
 // conflictNoticesAtLaunch tells a launch of the claim fact names the confirmed conflicts it owns a
 // notice of that no row or earlier delivery covers (tellConflictAgain). token is the claim of the
-// worker on a phase worker's ready's role's step, and workers the read of the issue's phases rows
-// that claim was read from, both of which claimReady reads; an architect's ready passes neither,
-// and its claim is the architect's own token, whose row runs no step. A phase worker's notice is of
-// the pull request of the task whose running step its agent holds (agentTask, on stored, the plan
-// of owner's run, and workers, which the architect's ready does not read).
+// worker on a phase worker's ready's role's step, the claim of the open run the role works, which
+// claimReady reads; an architect's ready passes none, and its claim is the architect's own token,
+// which runs no step. A phase worker's notice is of the pull request of the task of the run its
+// claim runs (agentTask, on stored, the plan of owner's run).
 func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, stored *record.StoredPlan, fact intake.ClaimReady,
-	token claim.Token, workers *stepWorkers,
+	token claim.Token,
 ) error {
 	if fact.Launch == 0 || !record.InWorkflow(owner) {
 		return nil
@@ -141,7 +140,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		}
 	}
 	if fact.Role != claim.RoleArchitect {
-		task, err := agentTask(ctx, e.store, tx, owner, stored, fact.Role, token, workers)
+		task, err := agentTask(ctx, e.store, tx, owner, stored, fact.Role, token)
 		if err != nil {
 			return err
 		}
