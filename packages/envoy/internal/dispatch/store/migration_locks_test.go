@@ -281,6 +281,14 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261206140100_refs_forms_store_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
+		// 20261129152640_graph_edges_leakproof_arms, a migration of this change, creates
+		// graph_edge_links, so the view did not exist before this change's migrations, and the check
+		// of those relations reads no lock of the migration that restates it; the inventory counts
+		// its lock on graph_edge_links.
+		"20261207104631_graph_edge_links_store_class_under_row_security": {},
+		"20261207104632_graph_edges_store_class_under_row_security": {
+			"graph_edges": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

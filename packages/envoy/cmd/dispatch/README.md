@@ -3409,10 +3409,11 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   So a viewer who does not see a message reads no key of it, and no reader of it reads as the owner.
   It sorts after the carry, which makes the table where that first text ran, and after `main`'s `20261206113015`, and its census answers `0`.
 
-- `20261207104632_graph_edges_store_class_under_row_security` states `graph_edges` and `graph_edge_links` once more, after `main`'s `20261126050002` and `20261126050007` and this release's `20261129152640`, which sorts after both and stated the views from an arm list without `main`'s changes.
+- `20261207104631_graph_edge_links_store_class_under_row_security` states `graph_edge_links` once more, and `20261207104632_graph_edges_store_class_under_row_security` states `graph_edges` once more, after `main`'s `20261126050002` and `20261126050007` and this release's `20261129152640`, which sorts after both and stated the views from an arm list without `main`'s changes.
+  Each view has a migration of its own, so each takes one lock of `SHARE` or stronger (plan v140, `rd-merge` condition 10).
   `graph_edges` is `20261129152640`'s with the tuple arm's class `store` and the `lens_block` arm after it, word for word as `20261126050007` writes them; `graph_edge_links` keeps its six arms, its tuple arm the same as `graph_edges`', and both keep `security_invoker = on`.
-  It also restates `dispatch_node_visible` with an arm for `main`'s kinds: a lens and a risk by their project, else their parties, else no viewer; a constraint by its project, else its parties, else every viewer that is set (the lens catalogue's standards); a lens kind to every viewer that is set; and an interaction by its project, else every viewer that is set, which the registry's whole-credential predicate keeps to the run's author.
-  It writes only the catalog, so its census answers `0`.
+  `20261207104632` also restates `dispatch_node_visible` with an arm for `main`'s kinds: a lens and a risk by their project, else their parties, else no viewer; a constraint by its project, else its parties, else every viewer that is set (the lens catalogue's standards); a lens kind to every viewer that is set; and an interaction by its project, else every viewer that is set, which the registry's whole-credential predicate keeps to the run's author.
+  Each writes only the catalog, so each census answers `0`.
 
 - `20261207104633_row_security_project_rank_orders` gives `project_rank_orders`, which `main`'s `20261201141645` creates and `20261206233626` fills where the first text ran, its own class P policy.
   Delivery-rank inputs, project reads and the past-time shadow read it under the caller's viewer.
