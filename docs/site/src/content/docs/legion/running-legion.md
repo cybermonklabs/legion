@@ -2139,6 +2139,33 @@ Closing the terminal leaves the project without one, and the daemon logs
   kubectl -n legion logs <pod> -c workspace-init    # the workspace provisioning
   ```
 
+### Read a wait on a delivery issue
+
+From a worker's shell, run `legion tree-waits` with the root issue, the issue that carries the next usable result, and the Dispatch comment that records that result.
+The comment must belong to the root or the delivery issue.
+The command reads up to 12 issue records per membership check, including the starting issue, to bound the number of requests.
+If it reaches that limit before finding the root, it reports `unknown` and explains why.
+
+```sh
+legion tree-waits WIDGETS-12 WIDGETS-13 \
+  dispatch://WIDGETS-13/comment/ace2045a-ae93-4318-ae9a-e76a567631a1
+```
+
+The command prints JSON with source links and read times.
+It uses the worker's existing Dispatch and GitHub clients and writes nothing to either service.
+It reports open direct prerequisites recorded on the selected delivery issue.
+Pass `--pr https://github.com/OWNER/REPO/pull/NUMBER` to check an unfinished delivery issue's pull request.
+The command reads GitHub only if it verifies the delivery and comment, reads all direct prerequisites, and finds none open.
+It checks for a merge conflict and for a pending check that a ruleset on the base branch requires from a named GitHub App.
+It does not read classic branch protection.
+Select the pull request that delivers the result, not a newer pull request for the same issue.
+Use a pull request on the issue's Legion branch in its resolved repository, or one listed in the issue's external links.
+If the branch names another issue, the command reports `unknown`.
+Without `--pr`, the command does not read GitHub.
+Use `--compare <issue>` to check recorded direct links to another issue in the same tree.
+`unknown` means the sources did not establish a wait, not that the issue is clear.
+The command does not infer indirect waits or verify production delivery.
+
 ## Take a tree out
 
 From an operator's shell, `legion issue status` sets a root's Dispatch status through the daemon, as
