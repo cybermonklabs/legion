@@ -721,6 +721,7 @@ go_test(
         "running_task_text_test.go",
         "running_task_text_wait_test.go",
         "sandbox_api_test.go",
+        "scratch_dispatch_template_test.go",
         "secrets_test.go",
         "servicetoken_test.go",
         "session_conflicts_test.go",
