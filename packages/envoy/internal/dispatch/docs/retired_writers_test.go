@@ -45,8 +45,8 @@ func TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument(t 
 	before := documentRowsFingerprint(t, database, documentRefRows, document)
 
 	report, err := runAcrossARetirement(t, database, document, "the rebuild", "the rebuild's read of it",
-		func(ctx context.Context) (refs.Rebuild, error) {
-			return refs.RebuildAll(ctx, database.Pool, testOrigins)
+		func(ctx context.Context, call *store.Store) (refs.Rebuild, error) {
+			return refs.RebuildAll(ctx, call.Pool, testOrigins)
 		})
 	if err != nil {
 		t.Fatalf("rebuild every reference across the retirement of %s: %v", document, err)

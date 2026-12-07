@@ -48,8 +48,8 @@ func TestABlockBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument(t *te
 	owedBefore := storeOwedAt(t, database, document)
 
 	report, err := runAcrossARetirement(t, database, document, "the backfill", "the backfill's batch",
-		func(ctx context.Context) (graphcensus.BackfillReport, error) {
-			return graphcensus.Backfill(ctx, database, io.Discard)
+		func(ctx context.Context, call *store.Store) (graphcensus.BackfillReport, error) {
+			return graphcensus.Backfill(ctx, call, io.Discard)
 		})
 	if err != nil {
 		t.Fatalf("backfill the store across the retirement of %s: %v", document, err)
@@ -111,8 +111,8 @@ func TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocum
 	before := highestTuple(t, database)
 
 	report, err := runAcrossARetirement(t, database, document, "the backfill", "the backfill's batch",
-		func(ctx context.Context) (graphcensus.BackfillReport, error) {
-			return graphcensus.Backfill(ctx, database, io.Discard)
+		func(ctx context.Context, call *store.Store) (graphcensus.BackfillReport, error) {
+			return graphcensus.Backfill(ctx, call, io.Discard)
 		})
 	if err != nil {
 		t.Fatalf("backfill the store across the retirement of %s: %v", document, err)
@@ -229,15 +229,24 @@ func preStoreDocument(t *testing.T, database *store.Store, service *Service, slu
 // before that one. pass names run in the failures, and waiter the read of it that waits ("the
 // backfill" and "the backfill's batch").
 //
+// run gets a store of one connection on database (storetest.SingleConnection), so every
+// statement it makes runs on that one backend, and the test watches that backend queue behind
+// the transaction (storetest.WaitForQueuedBehind) at the owner lock's statement (statementOf),
+// rather than count the sessions queued behind the lock, which background work could satisfy.
+// A run that answers before its backend queues never waited on the lock, and fails the test.
+//
 // The transaction takes no transaction id until the retirement writes: the backfill first records
 // a horizon of the event log, and waits for every transaction that holds an id and can write an
 // event (graphcensus' recordBackfillHorizon), so a transaction that had written before the run
-// started would hold the run there, short of its first batch. The read that waits is read as the
-// one backend queued behind the transaction (storetest.LockWaiters), running the owner lock's
-// statement (waitForLockWait, waitingStatement).
-func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, pass, waiter string, run func(context.Context) (R, error)) (R, error) {
+// started would hold the run there, short of its first batch.
+func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, pass, waiter string, run func(context.Context, *store.Store) (R, error)) (R, error) {
 	t.Helper()
 	ctx := t.Context()
+	call := storetest.SingleConnection(t, database)
+	var pid uint32
+	if err := call.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend %s runs on: %v", pass, err)
+	}
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the retirement: %v", err)
@@ -259,19 +268,14 @@ func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, 
 	returned := make(chan error, 1)
 	go func() {
 		var err error
-		answer, err = run(ctx)
+		answer, err = run(ctx, call)
 		returned <- err
 	}()
-	waitForLockWait(t, ctx, database, "%as owner_lock%", returned)
-	waiting, err := storetest.LockWaiters(ctx, holder)
-	if err != nil {
-		t.Fatal(err)
+	if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, returned); answered {
+		t.Fatalf("%s returned (%v) before %s, on backend %d, queued behind the owner lock of %s", pass, early, waiter, pid, document)
 	}
-	if waiting != 1 {
-		t.Fatalf("%d backends wait behind the owner lock of %s, want %s alone", waiting, document, waiter)
-	}
-	if running := waitingStatement(t, holder); !strings.Contains(running, "as owner_lock") {
-		t.Fatalf("the backend waiting behind the owner lock of %s is running %q, want the owner lock's statement", document, running)
+	if running := statementOf(t, database, pid); !strings.Contains(running, "as owner_lock") {
+		t.Fatalf("%s, on backend %d, waits behind the owner lock of %s running %q, want the owner lock's statement", waiter, pid, document, running)
 	}
 	if _, err := RetireDocument(ctx, holder, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s while %s waits on its owner lock: %v", document, waiter, err)
