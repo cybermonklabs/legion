@@ -11,7 +11,6 @@
  *
  * Nothing here opens a socket or knows about NATS: a subject is a string its caller passes in.
  */
-import { stripVTControlCharacters } from "node:util"
 import {
   AGENT_STREAM_LIMITS,
   type AgentStreamCommand,
@@ -315,12 +314,38 @@ function isRuntimeTaskDelivery(event: Extract<ModEvent, { kind: "append" }>): bo
   )
 }
 
-/** A terminal's whole OSC sequence (ESC `]` up to BEL or ESC `\`), such as a title or an OSC 8
- *  link, and its whole CSI sequence (ESC `[`, parameter bytes, intermediate bytes, one final
- *  byte), such as a colour. Bun's `stripVTControlCharacters` leaves part of an OSC title with a
- *  space, of an OSC 8 link whose URL holds `+` or `,`, and of a CSI with `:` parameters. */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC and BEL are the bytes it matches.
-const TERMINAL_SEQUENCE = /\u001b(?:\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\[[0-?]*[ -/]*[@-~])/g
+/** A terminal's whole escape sequence: a CSI (ESC `[` or its 8-bit byte, parameter bytes,
+ *  intermediate bytes, one final byte), such as a colour; an OSC, DCS, SOS, PM or APC string
+ *  (ESC `]`, `P`, `X`, `^` or `_`, or the 8-bit byte of each, up to BEL or ST), such as a title
+ *  or an OSC 8 link; and any other escape (ESC, intermediate bytes, one final byte), such as
+ *  `ESC (B` or `ESC 7`. The CSI and the strings are tried first, since the last form also
+ *  matches their first two bytes alone. */
+const TERMINAL_SEQUENCE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: ESC and BEL are bytes it matches.
+  /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]|(?:\u001b[\]PX^_]|[\u0090\u0098\u009d-\u009f])[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)|\u001b[ -/]*[0-~]/g
+
+/** Every control byte a terminal acts on rather than prints, but a newline and a tab. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control bytes are what it matches.
+const CONTROL_BYTE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g
+
+/** How many times `withoutTerminalCodes` takes sequences out. Each pass can take out at most one
+ *  level of sequences joined by the pass before, so a run of escapes built to nest deeper would
+ *  cost one pass over the whole output for each level; no terminal writes one. */
+const TERMINAL_PASSES_MAX = 8
+
+/** `text` without a terminal's escape codes. Taking one sequence out can join the bytes on
+ *  either side of it into another - ESC, then `ESC (B`, then `[31m` leaves ESC `[31m` - so
+ *  sequences are taken out until none is left, at most `TERMINAL_PASSES_MAX` times, and then
+ *  each control byte no whole sequence held, such as a lone ESC, goes too. */
+function withoutTerminalCodes(text: string): string {
+  let words = text
+  for (let pass = 0; pass < TERMINAL_PASSES_MAX; pass += 1) {
+    const next = words.replace(TERMINAL_SEQUENCE, "")
+    if (next === words) break
+    words = next
+  }
+  return words.replace(CONTROL_BYTE, "")
+}
 
 /** What a row of the `command` door says a command printed, and the origin the view shows it
  *  under, or `undefined` where the row is no output row: a `!` command's output
@@ -337,7 +362,7 @@ function commandPrinted(
   if (printed === undefined) return undefined
   return {
     origin: bash === undefined ? "Claude Code command output" : "Claude Code bash output",
-    words: stripVTControlCharacters(printed.replace(TERMINAL_SEQUENCE, "")).trim(),
+    words: withoutTerminalCodes(printed).trim(),
   }
 }
 
@@ -604,9 +629,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         recordRow(subject, event, "user", content, timestamp, undefined)
         return
       }
-      // What a command printed is Claude Code's own row, which the model reads: drawn under the
-      // person's name, a `!` command's output was a message they never wrote. It shows under
-      // Claude Code with its words and none of its tags, and a row with no words shows nothing.
       const printed = commandPrinted(message.content)
       if (printed !== undefined) {
         if (printed.words === "") return

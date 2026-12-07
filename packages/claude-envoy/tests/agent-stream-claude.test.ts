@@ -17,6 +17,7 @@ import {
   type AgentStreamReplay,
   type AgentStreamToolResult,
   agentStreamFramesSubject,
+  capAgentStreamText,
 } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import {
@@ -772,8 +773,8 @@ test("a command stays personal and a model note names its model", () => {
 // command's output went to the person rather than to the model, the echo of what was typed, and
 // the output itself (measured on 2.1.310 with this plugin's own mod running `/usage`). Recorded
 // as they stand, the caveat and the output draw a person the raw tags inside the agent's
-// conversation (INFRA-1026). The output is words Claude Code wrote itself, which the model
-// reads: they show under Claude Code without their tags, and the caveat shows nowhere.
+// conversation. The output is words Claude Code wrote itself, which the model reads: they show
+// under Claude Code without their tags, and the caveat shows nowhere.
 test("a command's caveat row records nothing and its output shows as Claude Code's words", () => {
   const live = harness()
   const caveat =
@@ -912,7 +913,10 @@ test.each(["composer", "unclassified"] as const)(
 
 // Each other row Claude Code writes of what a `!` command printed, measured in the 2.1.310
 // bundle: stderr alone where the command failed or was not run, and an exit code after stdout
-// and stderr where the command came from outside the terminal.
+// and stderr where the command came from outside the terminal. Measured in the 2.1.311 bundle,
+// `&`, `<` and `>` in each value are written as entities, which Claude Code's own view turns
+// back once; and an output too long for the row is saved to a file, and stdout is the path and
+// a preview as printed, in `<persisted-output>`, which that view shows without those tags.
 test.each([
   [
     "a command that failed",
@@ -939,6 +943,26 @@ test.each([
     "<bash-stdout>hello</bash-stdout><bash-stderr></bash-stderr>",
     "hello",
   ],
+  [
+    "a command whose stdout holds `&`, `<` and `>`",
+    "<bash-stdout>a &lt; b &amp;&amp; c &gt; d</bash-stdout><bash-stderr></bash-stderr>",
+    "a < b && c > d",
+  ],
+  [
+    "a command whose stdout holds an entity",
+    "<bash-stdout>write &amp;lt; for a less-than sign</bash-stdout><bash-stderr></bash-stderr>",
+    "write &lt; for a less-than sign",
+  ],
+  [
+    "a command whose stderr holds `<` and `>`",
+    "<bash-stdout></bash-stdout><bash-stderr>cat: &lt;none&gt;: No such file or directory</bash-stderr>",
+    "cat: <none>: No such file or directory",
+  ],
+  [
+    "a command whose long output Claude Code saved to a file",
+    "<bash-stdout><persisted-output>\nOutput too large (1.2MB). Full output saved to: /home/person/.claude/projects/-work/tool-results/bash-1.txt\n\nPreview (first 2KB):\nline 1 &lt;kept&gt; &amp; as printed\nline 2\n...\n</persisted-output></bash-stdout><bash-stderr></bash-stderr>",
+    "Output too large (1.2MB). Full output saved to: /home/person/.claude/projects/-work/tool-results/bash-1.txt\n\nPreview (first 2KB):\nline 1 &lt;kept&gt; &amp; as printed\nline 2\n...",
+  ],
 ] as const)(
   "the output of %s shows under Claude Code with its words alone",
   (_label, text, words) => {
@@ -954,9 +978,38 @@ test.each([
         ],
       ],
     ])
-    expect(JSON.stringify(live.published)).not.toContain("<bash-")
+    expect(JSON.stringify(live.published)).not.toMatch(/<\/?(?:bash-|persisted-output>)/)
   },
 )
+
+// A `!` command can print far more than a row of the page holds, and the row Claude Code writes
+// of it is as long. It is still that command's output, shown under Claude Code up to the page's
+// limit, and never drawn as a message of the person's.
+test("a `!` command's output of 1,500,000 characters shows under Claude Code", () => {
+  const live = harness()
+  const printed = "build step done\n".repeat(93_750)
+  expect(printed).toHaveLength(1_500_000)
+  live.feed(
+    bashRow(
+      `<bash-stdout>${printed}</bash-stdout><bash-stderr></bash-stderr>`,
+      "row-long-output",
+      "composer",
+    ),
+  )
+
+  expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+    [
+      "e:row-long-output",
+      [
+        { text: "Claude Code bash output:", type: "text" },
+        {
+          text: capAgentStreamText(printed.trim(), AGENT_STREAM_LIMITS.partChars),
+          type: "text",
+        },
+      ],
+    ],
+  ])
+})
 
 // Claude Code files any user row whose last text starts with one of its command tags by the
 // `command` door, under the row's own origin: `composer` for words a person typed, a plugin's
@@ -1032,9 +1085,21 @@ test("a Dispatch Send whose whole text is a `!` command's output stays the perso
   ).toEqual([["u1000:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]]])
 })
 
-// What a terminal command printed carries the terminal's escape codes: colours, its title, and
-// links in OSC 8 (a terminal's `/context` row holds its drawing of the table,
-// `../src/mod-session`, `resultOutput`). A reader of the page is shown the words without them.
+/** Any control byte a terminal acts on rather than prints, but a newline and a tab. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control bytes are what it looks for.
+const CONTROL_BYTE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/
+
+/** Every string `value` holds, at any depth. */
+function stringsIn(value: unknown): string[] {
+  if (typeof value === "string") return [value]
+  return typeof value === "object" && value !== null ? Object.values(value).flatMap(stringsIn) : []
+}
+
+// What a terminal command printed carries the terminal's escape codes: colours, its title, links
+// in OSC 8, a character set, a saved cursor, a device's reply, each in its 7-bit or 8-bit form
+// (a terminal's `/context` row holds its drawing of the table, `../src/mod-session`,
+// `resultOutput`). A reader of the page is shown the words without them, and without any
+// control byte a terminal acts on rather than prints.
 test.each([
   [
     "a slash command's output",
@@ -1066,6 +1131,42 @@ test.each([
     "Claude Code command output",
     "red",
   ],
+  [
+    "an escape whose removal leaves a CSI",
+    "<local-command-stdout>\u001b\u001b(B[31mred</local-command-stdout>",
+    "Claude Code command output",
+    "red",
+  ],
+  [
+    "a character set escape",
+    "<bash-stdout>\u001b(Bplain</bash-stdout>",
+    "Claude Code bash output",
+    "plain",
+  ],
+  [
+    "an 8-bit CSI colour",
+    "<bash-stdout>\u009b31mred\u009b0m</bash-stdout>",
+    "Claude Code bash output",
+    "red",
+  ],
+  [
+    "an 8-bit OSC title",
+    "<local-command-stdout>\u009d0;t\u009cContext Usage</local-command-stdout>",
+    "Claude Code command output",
+    "Context Usage",
+  ],
+  [
+    "a saved and restored cursor",
+    "<bash-stdout>\u001b7saved\u001b8</bash-stdout>",
+    "Claude Code bash output",
+    "saved",
+  ],
+  [
+    "a DCS string",
+    "<bash-stdout>\u001bP1$r0m\u001b\\done</bash-stdout>",
+    "Claude Code bash output",
+    "done",
+  ],
 ] as const)(
   "%s shows its words without the terminal's escape codes",
   (_label, text, origin, words) => {
@@ -1081,7 +1182,7 @@ test.each([
         ],
       ],
     ])
-    expect(JSON.stringify(live.published)).not.toContain("\\u001b")
+    expect(stringsIn(live.published).filter((text) => CONTROL_BYTE.test(text))).toEqual([])
   },
 )
 

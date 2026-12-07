@@ -527,9 +527,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /**
    * A person's pick of a model, which is their own `/model` message. Nothing of the run is
-   * expected back as a row of theirs: Claude Code echoes the command it ran - `/model haiku` for
-   * the `/model anthropic/haiku` the person sent, measured live on 2.1.310 (INFRA-1026) - in a
-   * row the live view draws nothing of (`runsCommandRow`), so their own line reaches the page as
+   * expected back as a row of theirs (`runsCommandRow`), so their own line reaches the page as
    * the message Dispatch stored.
    *
    * Which names a session can use is Claude Code's to say, and it says so before any turn.

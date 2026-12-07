@@ -69,18 +69,24 @@ function taggedValue(text: string, tag: string): string | undefined {
   return text.slice(from + open.length, to).trim()
 }
 
+/** Whether `value` holds the open or close tag of `tag`: the value of a tag in a row Claude Code
+ *  writes itself never does, and one that does is a person's words between two tags they
+ *  quoted. */
+function holdsTag(value: string, tag: string): boolean {
+  return value.includes(`<${tag}>`) || value.includes(`</${tag}>`)
+}
+
 /** The value `text` holds where all of it, but the whitespace around it, is the one tag `tag` -
  *  the shape of a row Claude Code writes itself - trimmed as `taggedValue` trims; `undefined`
  *  where the text holds anything beside that tag, as a person's words after a tag they quoted,
- *  or where the value holds the tag's own open or close tag, as a person's words between two
- *  tags they quoted. */
+ *  or where the value holds the tag's own open or close tag (`holdsTag`). */
 function wholeTagged(text: string, tag: string): string | undefined {
   const whole = text.trim()
   const open = `<${tag}>`
   const close = `</${tag}>`
   if (!whole.startsWith(open) || !whole.endsWith(close)) return undefined
   const value = whole.slice(open.length, whole.length - close.length)
-  return value.includes(open) || value.includes(close) ? undefined : value.trim()
+  return holdsTag(value, tag) ? undefined : value.trim()
 }
 
 /**
@@ -130,7 +136,7 @@ export function claudeCommandOutput(content: readonly ModContentBlock[]): string
  *  output. By the `command` door the live view draws the output as Claude Code's words
  *  (`claudeCommandOutput`) before it asks this, so there it drops only the caveat; by any other
  *  door it drops both, whose raw tags published would show a reader inside the agent's
- *  conversation (INFRA-1026). */
+ *  conversation. */
 export function isCommandBookkeeping(content: readonly ModContentBlock[]): boolean {
   return (
     wholeTagged(claudeRowText(content), COMMAND_CAVEAT_TAG) !== undefined ||
@@ -142,11 +148,47 @@ export function isCommandBookkeeping(content: readonly ModContentBlock[]): boole
 const BASH_INPUT_TAG = "bash-input"
 
 /** The whole text of the row Claude Code writes of what a `!` command printed: stdout, stderr,
- *  or both in that order, then the exit code where it writes one (`claudeBashOutput`). Neither
- *  value may hold its own tag's open or close tag: such a text is a person's words between two
- *  tags they quoted. */
+ *  or both in that order, then the exit code where it writes one (`claudeBashOutput`). Each
+ *  value is taken lazily and read for its own tags afterwards (`holdsTag`): a pattern that
+ *  refuses the tags at each character takes time growing faster than the row, and finds no
+ *  match at all in an output of 1,500,000 characters. */
 const BASH_OUTPUT_ROW =
-  /^(?:<bash-stdout>((?:(?!<\/?bash-stdout>)[\s\S])*)<\/bash-stdout>)?(?:<bash-stderr>((?:(?!<\/?bash-stderr>)[\s\S])*)<\/bash-stderr>)?(?:<bash-exit-code>-?\d+<\/bash-exit-code>)?$/
+  /^(?:<bash-stdout>([\s\S]*?)<\/bash-stdout>)?(?:<bash-stderr>([\s\S]*?)<\/bash-stderr>)?(?:<bash-exit-code>-?\d+<\/bash-exit-code>)?$/
+
+/** The tags Claude Code puts around a `!` command's stdout where the output was too long for
+ *  the row and it saved the whole of it to a file (`claudeBashOutput`). */
+const PERSISTED_OUTPUT_OPEN = "<persisted-output>"
+const PERSISTED_OUTPUT_CLOSE = "</persisted-output>"
+
+/** The entities Claude Code writes `&`, `<` and `>` as in a `!` command's output, and the
+ *  character each stands for (`claudeBashOutput`). */
+const BASH_OUTPUT_ENTITY = /&(?:amp|lt|gt);/g
+const BASH_OUTPUT_ENTITY_CHARACTER: Readonly<Record<string, string>> = {
+  "&amp;": "&",
+  "&gt;": ">",
+  "&lt;": "<",
+}
+
+/** `value` with each entity turned back into its character in one pass, as Claude Code's own
+ *  view turns them back, so `&amp;lt;` reads `&lt;`. */
+function withoutEntities(value: string): string {
+  return value.replace(
+    BASH_OUTPUT_ENTITY,
+    (entity) => BASH_OUTPUT_ENTITY_CHARACTER[entity] ?? entity,
+  )
+}
+
+/** A stdout value as Claude Code's own view of the row shows it. A saved output is the one
+ *  that starts with the opening tag, and keeps every word as written but that tag and the last
+ *  closing tag; any other has its entities turned back (`withoutEntities`). */
+function shownStdout(stdout: string): string {
+  if (!stdout.startsWith(PERSISTED_OUTPUT_OPEN)) return withoutEntities(stdout)
+  const inside = stdout.slice(PERSISTED_OUTPUT_OPEN.length)
+  const close = inside.lastIndexOf(PERSISTED_OUTPUT_CLOSE)
+  return close === -1
+    ? inside
+    : inside.slice(0, close) + inside.slice(close + PERSISTED_OUTPUT_CLOSE.length)
+}
 
 /**
  * The line a person typed in bash mode, `!` and the command, and which block of the row holds
@@ -176,15 +218,26 @@ export function claudeBashCommandLine(
  * `<bash-exit-code>N</bash-exit-code>` after them for a command sent from outside the terminal,
  * and stderr alone where it did not run the command or the command failed:
  * `<bash-stderr>Not run: …</bash-stderr>`, `<bash-stderr>Command failed: …</bash-stderr>`. Any
- * other text is no such row (`BASH_OUTPUT_ROW`). The exit code is a number and no words, so it
- * is not shown.
+ * other text is no such row (`BASH_OUTPUT_ROW`), nor is one whose value holds its own tag
+ * (`holdsTag`). The exit code is a number and no words, so it is not shown.
+ *
+ * Measured in the 2.1.311 bundle: Claude Code writes each value with `&`, `<` and `>` as
+ * `&amp;`, `&lt;` and `&gt;` (`processBashCommand`), but a stdout it saved to a file because the
+ * output was too long, which is `<persisted-output>` around the path and a preview as printed.
+ * Its own view shows the characters again and the saved output without those two tags, and so
+ * does this (`shownStdout`).
  */
 export function claudeBashOutput(content: readonly ModContentBlock[]): string | undefined {
   const row = BASH_OUTPUT_ROW.exec(claudeRowText(content).trim())
   if (row === null) return undefined
   const [, stdout, stderr] = row
   if (stdout === undefined && stderr === undefined) return undefined
-  return [stdout, stderr]
+  if (stdout !== undefined && holdsTag(stdout, "bash-stdout")) return undefined
+  if (stderr !== undefined && holdsTag(stderr, "bash-stderr")) return undefined
+  return [
+    stdout === undefined ? undefined : shownStdout(stdout),
+    stderr === undefined ? undefined : withoutEntities(stderr),
+  ]
     .flatMap((value) => (value === undefined || value.trim() === "" ? [] : [value.trim()]))
     .join("\n")
 }
