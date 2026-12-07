@@ -165,8 +165,10 @@ func (p *syncedPeer) reconnect(t *testing.T) {
 	p.connect(t)
 }
 
-// closeAndWait closes the peer's connection and returns once the document server has let it go,
-// which is after the room's eviction and last-peer settlement when the peer was the room's last.
+// closeAndWait leaves the room as the SPA's provider does when its page closes (docstest's Leave),
+// so the room holds the peer's last edit when it lets the connection go, and returns once the
+// document server has let the connection go, which is after the room's eviction and last-peer
+// settlement when the peer was the room's last.
 // The departure settles only while the settlement timer is still armed (settleLastPeer): a timer
 // that fired first settles on a goroutine of its own, which closeAndWait does not wait for. A test
 // that reads what the departure stores gives the document service a settle delay that cannot pass
@@ -177,10 +179,16 @@ func (p *syncedPeer) closeAndWait(t *testing.T) {
 	p.mu.Lock()
 	socketID := p.socketID
 	p.mu.Unlock()
-	p.close()
+	if conn := p.connection(); conn != nil {
+		conn.Leave(t)
+	}
 	testwait.Receive(t, "the document server to let go of the browser peer's closed connection", p.sockets.done(socketID))
 }
 
+// close drops the peer's connection at once, as a lost network does (docspeer's Close): the room
+// can lose what the peer sent that it had not read yet. It is for a test's cleanup, and for a row
+// whose peer the room has answered since its last edit (barrier); a row that reads what the peer
+// sent last leaves with closeAndWait.
 func (p *syncedPeer) close() {
 	if conn := p.connection(); conn != nil {
 		conn.Close()
