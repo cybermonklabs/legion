@@ -59,6 +59,21 @@ func TestImpactCommandBuildAndWriteProbeReports(t *testing.T) {
 	if built.Stage != "impact-built" || built.Rows <= 0 || built.SourceItems != 5 || built.TableBytes <= 0 || built.IndexBytes <= 0 || built.ElapsedMS <= 0 {
 		t.Fatalf("build report: %+v", built)
 	}
+	// The one report keeps O5's fields above and adds O5b's extras beside them.
+	var withExtra store.ImpactO5bBuildReport
+	if err := json.Unmarshal(stdout.Bytes(), &withExtra); err != nil {
+		t.Fatal(err)
+	}
+	extra := withExtra.O5bExtra
+	if withExtra.ImpactBuildReport != built || len(extra.Objects) != 11 || len(extra.Triggers) != 2 || len(extra.Functions) != 2 ||
+		extra.UnpostedRows != 0 || extra.ElapsedMS <= 0 {
+		t.Fatalf("O5b build report: %+v", withExtra)
+	}
+	for _, object := range extra.Objects {
+		if object.Kind == "index" && object.Bytes <= 0 {
+			t.Fatalf("unmeasured O5b index: %+v", object)
+		}
+	}
 	t.Logf("actual build: %s", stdout.String())
 	stdout.Reset()
 	stderr.Reset()

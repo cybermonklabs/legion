@@ -322,6 +322,12 @@ type Deps struct {
 	// a parent's status out of line with its children's (R24) is refused 409
 	// PARENT_STATUS_CONFLICT. The zero value is off.
 	ParentStatusRule ParentStatusRule
+	// o5b is what NewDeps read from DISPATCH_O5B_CHANGES and DISPATCH_O5B_REFERENCE_BOUND
+	// (o5bSettingsFromEnvironment), once, for the seeded O5b measurement; register copies it into
+	// the server, whose searches use it only where the build runs O5 (impactSearch). Zero, which
+	// every Deps not built by NewDeps holds and NewDeps holds with both variables unset, is no
+	// change and no reference bound.
+	o5b o5bSettings
 }
 
 // defaultStreamHeartbeat is StreamHeartbeat when DepsInput leaves it zero.
@@ -450,6 +456,12 @@ type DepsInput struct {
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
 // no document service (DepsInput.Docs).
 func NewDeps(input DepsInput) (Deps, error) {
+	// The O5b settings are read first, so a value the measurement mistyped fails the boot before
+	// anything else is built.
+	o5b, o5bErr := o5bSettingsFromEnvironment()
+	if o5bErr != nil {
+		return Deps{}, o5bErr
+	}
 	newIssue, problem := newIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
 	switch problem {
 	case "label":
@@ -552,6 +564,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		BuildCommit:            input.BuildCommit,
 		Clock:                  input.Clock,
 		ParentStatusRule:       input.ParentStatusRule,
+		o5b:                    o5b,
 	}
 	return deps, nil
 }
@@ -594,6 +607,11 @@ type server struct {
 	// server's life; only a test sets it otherwise (testServerOptions.impactSearch). Off, the
 	// default, every search runs exactly as it did before the prototype existed.
 	impactSearch bool
+	// o5b is the O5b changes and reference bound the O5 prototype's searches run
+	// (runImpactSearch), which register copies once from Deps (NewDeps read them from the
+	// environment), so they are fixed for the server's life; only a test sets them otherwise,
+	// before its first request. Zero runs O5's statements exactly.
+	o5b o5bSettings
 	// searchRecordFailures counts the search records that could not be stored
 	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
 	searchRecordFailures *metrics.Counter
@@ -1202,8 +1220,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// computed once here; it reads the embedder's identity, a string, and nothing else of Deps.
 	s.searchPipeline = searchPipelineVersion(searchPipelineInputsOf(deps))
 	s.impactSearch = impactSearchBuilt
+	s.o5b = deps.o5b
 	if s.impactSearch {
-		slog.Info(impactSearchEnabledMessage, "scorer", "seedspeed-impact-o5", "build_tag", impactSearchBuildTag)
+		attributes := []any{"scorer", "seedspeed-impact-o5", "build_tag", impactSearchBuildTag}
+		slog.Info(impactSearchEnabledMessage, append(attributes, s.o5b.logAttributes()...)...)
 	}
 	s.liveKinds = map[string]liveKind{
 		liveEventsView: {resumes: true, start: s.startEventsView},

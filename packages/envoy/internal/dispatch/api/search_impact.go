@@ -33,6 +33,9 @@ type impactRead struct {
 	words      []string
 	prefix     string
 	args       []any
+	// changes are the O5b changes this read runs (search_impact_o5b.go); none, the zero value,
+	// runs O5's statements exactly.
+	changes o5bChanges
 }
 
 type impactCandidate struct {
@@ -328,7 +331,12 @@ func (r impactRead) walk(ctx context.Context, tx pgx.Tx, project, kind string) (
 
 // runImpactSearch is the HTTP-visible present-search seam only. Search at a cut
 // and the related-item check retain their original scorers and statements.
+// A server with an O5b reference bound (o5bSettings.referenceBound) runs every search
+// under that bound instead of bound, as its statement timeout and its deadline.
 func (s *server) runImpactSearch(ctx context.Context, p searchParameters, bound time.Duration, vector []float32) (model.SearchResponse, error) {
+	if s.o5b.referenceBound > 0 {
+		bound = s.o5b.referenceBound
+	}
 	started := time.Now()
 	ctx, cancel := context.WithDeadlineCause(ctx, started.Add(bound), errSearchTimedOut)
 	defer cancel()
@@ -356,7 +364,8 @@ func (s *server) runImpactSearch(ctx context.Context, p searchParameters, bound 
 	if err != nil {
 		return model.SearchResponse{}, impactSearchError(err, ctx, bound)
 	}
-	selection, err := read.selectCandidates(ctx, tx)
+	read.changes = s.o5b.changes
+	selection, err := read.selectImpactCandidates(ctx, tx)
 	if err != nil {
 		return model.SearchResponse{}, impactSearchError(err, ctx, bound)
 	}

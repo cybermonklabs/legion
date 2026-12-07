@@ -1,5 +1,6 @@
-// Command seedspeed-impact builds the static O5 seeded measurement postings and
-// measures rollback-only single-item refreshes. It never starts an online worker.
+// Command seedspeed-impact builds the O5 seeded measurement postings, then O5b's extra objects
+// beside them (store.BuildImpactO5bPostings), and measures rollback-only single-item refreshes.
+// It never starts an online worker.
 package main
 
 import (
@@ -54,12 +55,17 @@ func run(ctx context.Context, args []string, dsn string, stdout, stderr io.Write
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	var report any
 	if args[0] == "build" {
-		report, err = store.BuildImpactPostings(ctx, conn)
+		report, err = store.BuildImpactO5bPostings(ctx, conn)
 		if err == nil {
 			role := pgx.Identifier{*readerRole}.Sanitize()
 			_, err = conn.Exec(ctx, `grant select on public.o5_impact_postings to `+role+`;
 			  grant execute on function public.o5_impact(tsvector,text), public.o5_lexemes(tsquery),
 			    public.o5_score(text,text,tsvector,text,text,text,text[]) to `+role)
+		}
+		if err == nil {
+			// O5b's one extra grant: the count change reads o5b_unposted. Its triggers' functions
+			// run as their owner, so the role gets no write grant.
+			_, err = conn.Exec(ctx, `grant select on public.o5b_unposted to `+pgx.Identifier{*readerRole}.Sanitize())
 		}
 	} else {
 		report, err = store.ProbeImpactWrites(ctx, conn)

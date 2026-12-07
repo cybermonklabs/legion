@@ -201,3 +201,178 @@ func ProbeImpactWrites(ctx context.Context, conn *pgx.Conn) (report ImpactWriteR
 	report.Stage, report.Rollback, report.Sample = "impact-write-probes", true, ImpactWriteSample
 	return report, nil
 }
+
+// ImpactO5bSchema is O5b's extra objects, each named o5b_*, which BuildImpactO5bExtras creates
+// after O5's own build (BuildImpactPostings) has committed. It changes none of O5's objects and
+// no canonical source row, and it is no migration. The api package's O5b statements
+// (search_impact_o5b_plan.go) read these objects; O5's own statements read none of them.
+//
+//   - o5b_unposted holds every search_items row that has no posting at all: a row with no project,
+//     a row whose node was reserved for its author when its postings were last written, and a
+//     row with no lexeme. The count change reads the rows of it that have a project and are not
+//     author-only now, which no posting list reaches.
+//   - o5b_postings_upkeep is a trigger on search_items that runs O5's own refresh (o5_refresh)
+//     for each written row, in the transaction that writes search_items, and keeps the row's
+//     o5b_unposted entry: so o5_impact_postings and o5b_unposted follow every insert, update and
+//     delete of search_items, a change of a row's kind, id or project included. A change of
+//     graph_nodes.visibility alone writes no search_items row, so it moves no posting; every read
+//     checks the live visibility instead, as O5's do. o5b_postings_truncate empties both tables
+//     when search_items is truncated. Both functions run as their owner, the role that ran the
+//     build, so the measured server's role gets no write grant on either table.
+//   - o5b_search_items_node and o5b_search_items_no_project let the author leg read only the rows
+//     that are author-only now or have no project.
+//   - o5b_search_items_written, o5b_issues_updated, o5b_issues_status, o5b_comments_written,
+//     o5b_comments_issue, o5b_asks_written and o5b_messages_written let the filter change read
+//     the rows a status or time filter passes before it reads their vectors. O5's statements test
+//     each filter inside an OR on a column of their materialized q, which an index cannot serve,
+//     so these indexes are not expected to change O5's plans.
+const ImpactO5bSchema = `
+create table if not exists public.o5b_unposted (
+  kind text not null,
+  item text not null,
+  primary key (kind, item)
+);
+create or replace function public.o5b_postings_upkeep() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public as $o5b$
+begin
+  if tg_op = 'DELETE' then
+    perform public.o5_refresh(old.kind, old.id, null);
+    delete from public.o5b_unposted u where u.kind = old.kind and u.item = old.id;
+    return null;
+  end if;
+  if tg_op = 'UPDATE' then
+    if old.kind <> new.kind or old.id <> new.id then
+      perform public.o5_refresh(old.kind, old.id, null);
+      delete from public.o5b_unposted u where u.kind = old.kind and u.item = old.id;
+    end if;
+  end if;
+  perform public.o5_refresh(new.kind, new.id, null);
+  delete from public.o5b_unposted u where u.kind = new.kind and u.item = new.id;
+  insert into public.o5b_unposted (kind, item)
+  select new.kind, new.id
+   where not exists(select from public.o5_impact_postings p where p.kind = new.kind and p.item = new.id);
+  return null;
+end
+$o5b$;
+create or replace function public.o5b_postings_truncate() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public as $o5b$
+begin
+  truncate public.o5_impact_postings, public.o5b_unposted;
+  return null;
+end
+$o5b$;
+drop trigger if exists o5b_postings_upkeep on public.search_items;
+create trigger o5b_postings_upkeep after insert or update or delete on public.search_items
+  for each row execute function public.o5b_postings_upkeep();
+drop trigger if exists o5b_postings_truncate on public.search_items;
+create trigger o5b_postings_truncate after truncate on public.search_items
+  for each statement execute function public.o5b_postings_truncate();
+create index if not exists o5b_search_items_node on public.search_items (node_kind, node_id);
+create index if not exists o5b_search_items_no_project on public.search_items (kind, id) where project_key is null;
+create index if not exists o5b_search_items_written on public.search_items (written_at);
+create index if not exists o5b_issues_updated on public.issues (updated_at);
+create index if not exists o5b_issues_status on public.issues (status);
+create index if not exists o5b_comments_written on public.comments ((coalesce(edited_at, created_at)));
+create index if not exists o5b_comments_issue on public.comments (issue_key);
+create index if not exists o5b_asks_written on public.asks ((coalesce(edited_at, created_at)));
+create index if not exists o5b_messages_written on public.messages ((coalesce(edited_at, created_at)));
+`
+
+// impactO5bFillUnposted lists every search_items row that O5's build left without a posting.
+const impactO5bFillUnposted = `truncate public.o5b_unposted;
+insert into public.o5b_unposted (kind, item)
+select s.kind, s.id from public.search_items s
+ where not exists(select from public.o5_impact_postings p where p.kind = s.kind and p.item = s.id);
+analyze public.o5b_unposted`
+
+// ImpactO5bObject is one relation ImpactO5bSchema creates, with its measured size: pg_table_size
+// for the table, pg_relation_size for an index.
+type ImpactO5bObject struct {
+	Name  string `json:"name"`
+	Kind  string `json:"kind"`
+	Table string `json:"table"`
+	Bytes int64  `json:"bytes"`
+}
+
+// impactO5bRelations is every relation ImpactO5bSchema creates, in its order.
+var impactO5bRelations = []ImpactO5bObject{
+	{Name: "o5b_unposted", Kind: "table", Table: "o5b_unposted"},
+	{Name: "o5b_unposted_pkey", Kind: "index", Table: "o5b_unposted"},
+	{Name: "o5b_search_items_node", Kind: "index", Table: "search_items"},
+	{Name: "o5b_search_items_no_project", Kind: "index", Table: "search_items"},
+	{Name: "o5b_search_items_written", Kind: "index", Table: "search_items"},
+	{Name: "o5b_issues_updated", Kind: "index", Table: "issues"},
+	{Name: "o5b_issues_status", Kind: "index", Table: "issues"},
+	{Name: "o5b_comments_written", Kind: "index", Table: "comments"},
+	{Name: "o5b_comments_issue", Kind: "index", Table: "comments"},
+	{Name: "o5b_asks_written", Kind: "index", Table: "asks"},
+	{Name: "o5b_messages_written", Kind: "index", Table: "messages"},
+}
+
+// ImpactO5bExtraReport is the o5b_extra part of the build's report: each extra relation's bytes,
+// the triggers and functions it adds, the rows o5b_unposted holds, and the extras' own elapsed
+// wall time through their commit, apart from O5's elapsed_ms.
+type ImpactO5bExtraReport struct {
+	Objects      []ImpactO5bObject `json:"objects"`
+	Triggers     []string          `json:"triggers"`
+	Functions    []string          `json:"functions"`
+	UnpostedRows int64             `json:"unposted_rows"`
+	ElapsedMS    float64           `json:"elapsed_ms"`
+}
+
+// ImpactO5bBuildReport is O5's build report with O5b's extras beside it.
+type ImpactO5bBuildReport struct {
+	ImpactBuildReport
+	O5bExtra ImpactO5bExtraReport `json:"o5b_extra"`
+}
+
+// BuildImpactO5bPostings runs O5's build exactly (BuildImpactPostings, its own transaction and
+// report) and then O5b's extras (BuildImpactO5bExtras) in a second transaction. Nothing may
+// write search_items between the two: the extras' list of rows without postings is read from the
+// postings the first transaction committed.
+func BuildImpactO5bPostings(ctx context.Context, conn *pgx.Conn) (report ImpactO5bBuildReport, err error) {
+	if report.ImpactBuildReport, err = BuildImpactPostings(ctx, conn); err != nil {
+		return report, err
+	}
+	report.O5bExtra, err = BuildImpactO5bExtras(ctx, conn)
+	return report, err
+}
+
+// BuildImpactO5bExtras creates ImpactO5bSchema's objects and fills o5b_unposted in one
+// transaction, which holds search_items against writes from its first statement to its commit,
+// and measures them. A failure rolls the whole transaction back.
+func BuildImpactO5bExtras(ctx context.Context, conn *pgx.Conn) (report ImpactO5bExtraReport, err error) {
+	started := time.Now()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return report, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err = tx.Exec(ctx, `lock table public.search_items in share mode`); err != nil {
+		return report, err
+	}
+	if _, err = tx.Exec(ctx, ImpactO5bSchema); err != nil {
+		return report, fmt.Errorf("create the O5b objects: %w", err)
+	}
+	if _, err = tx.Exec(ctx, impactO5bFillUnposted); err != nil {
+		return report, fmt.Errorf("fill o5b_unposted: %w", err)
+	}
+	if err = tx.QueryRow(ctx, `select count(*) from public.o5b_unposted`).Scan(&report.UnpostedRows); err != nil {
+		return report, err
+	}
+	report.Objects = make([]ImpactO5bObject, 0, len(impactO5bRelations))
+	for _, object := range impactO5bRelations {
+		if err = tx.QueryRow(ctx, `select case when $2::text = 'table' then pg_table_size(('public.' || $1::text)::regclass)
+		  else pg_relation_size(('public.' || $1::text)::regclass) end`, object.Name, object.Kind).Scan(&object.Bytes); err != nil {
+			return report, fmt.Errorf("measure %s: %w", object.Name, err)
+		}
+		report.Objects = append(report.Objects, object)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return report, err
+	}
+	report.Triggers = []string{"o5b_postings_upkeep", "o5b_postings_truncate"}
+	report.Functions = []string{"o5b_postings_upkeep", "o5b_postings_truncate"}
+	report.ElapsedMS = float64(time.Since(started).Nanoseconds()) / 1e6
+	return report, nil
+}
