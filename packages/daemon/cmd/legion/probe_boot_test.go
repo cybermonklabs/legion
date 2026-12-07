@@ -83,6 +83,42 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxAndRunsNoKeyCommand(t *testi
 	}
 }
 
+// probe-boot reads a role's prompt file as boot reads a hook's (internal/daemon's readBoot, through
+// the one reader of a prompt file): a missing or an empty one is refused in a hook's words, naming
+// the key and the path beside the file, before anything of the cluster is read, and no OK line
+// is printed.
+func TestProbeBootRefusesARolesPromptFileAsAHooksIsRefused(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (legionState).
+	legionState(t)
+	const checker = "roles: {checker: {type: testing, prompt_file: checker.md}}\n"
+	for _, tc := range []struct {
+		name, extra, file, key string
+		empty                  bool
+	}{
+		{"a hook's missing file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", false},
+		{"a hook's empty file", hookNaming("stuck.md"), "stuck.md", "hook stuck prompt_file", true},
+		{"a role's missing file", checker, "checker.md", "roles.checker.prompt_file", false},
+		{"a role's empty file", checker, "checker.md", "roles.checker.prompt_file", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := kubernetesCheckConfig(t, tc.extra)
+			path := filepath.Join(filepath.Dir(config), tc.file)
+			want := tc.key + " " + path + " could not be read: open " + path + ": no such file or directory"
+			if tc.empty {
+				if err := os.WriteFile(path, []byte(" \n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				want = tc.key + " " + path + " is empty"
+			}
+			var out, errb bytes.Buffer
+			code := run(context.Background(), []string{"legion", "probe-boot", "--config", config}, &out, &errb)
+			if code != 1 || out.Len() != 0 || errb.String() != "legion probe-boot: "+want+"\n" {
+				t.Fatalf("exit code = %d, stdout %q, stderr %q; want 1, no OK line, and %q", code, out.String(), errb.String(), want)
+			}
+		})
+	}
+}
+
 // A cluster read that never reaches the API server fails with a *url.Error, whose text keeps the
 // server URL's user name (Go's client masks only a password). probe-boot writes its refusal to
 // stderr through the URL rule (redact.URLCredentials): the refusal names the CRD and the server's

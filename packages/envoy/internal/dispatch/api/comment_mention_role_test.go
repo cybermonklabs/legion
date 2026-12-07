@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -32,7 +33,7 @@ func TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow(t *testing.T) {
 	ctx := context.Background()
 	listener, _ := newMentionListener(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,
+		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, clock: clocktest.Held(),
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A role route owed before a mention", "before")
 	earlier := decodeMentionedComment(t, sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -91,7 +92,7 @@ func TestAMentionHeldOnOneIssueHoldsNoMentionOfAnotherIssueToTheSameSession(t *t
 	var mu sync.Mutex
 	var sent []string
 	open := false
-	sender := newMentionSender(lifetime, 100*time.Millisecond,
+	sender := newMentionSender(lifetime, nil, 100*time.Millisecond,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -230,7 +231,7 @@ func TestASendInFlightKeepsItsPlaceInTheQueue(t *testing.T) {
 	var mu sync.Mutex
 	var sent []string
 	var gaveUp []mentionKey
-	sender := newMentionSender(lifetime, time.Hour,
+	sender := newMentionSender(lifetime, nil, time.Hour,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			if item.comment.ID == "first" {
 				once.Do(func() { close(started) })
@@ -294,7 +295,7 @@ func TestASendInFlightKeepsItsPlaceInTheQueue(t *testing.T) {
 func TestEverySendOnAHeldLaneIsCounted(t *testing.T) {
 	t.Parallel()
 	lifetime, stop := context.WithCancel(context.Background())
-	sender := newMentionSender(lifetime, time.Hour,
+	sender := newMentionSender(lifetime, nil, time.Hour,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) { return item, true },
 		func(_ context.Context, queued []mentionClaim) ([]mentionClaim, error) { return queued, nil },
 		rereadNone,

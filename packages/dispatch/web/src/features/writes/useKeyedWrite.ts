@@ -39,13 +39,17 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
   /** Whether this surface shows a refusal itself (a form the reader is in front of): the
-   *  indicator then shows the write only while it is out. A function decides it per write. */
-  readonly inline?: boolean | ((variables: TVariables) => boolean);
+   *  indicator then shows the write only while it is out. A function decides it per write, from
+   *  its variables and the refusal, when Dispatch refuses it. */
+  readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean);
   /** An upload's file, kept across a reload with the write. */
   readonly file?: (variables: TVariables) => File | undefined;
   /** Whether the write ends the person's session (a sign-out): a lapse of that session lands it
    *  rather than holding it for the next sign-in (`WriteSpec.endsWithSession`). */
   readonly endsWithSession?: boolean;
+  /** The issue the write changes where its request's path does not name it
+   *  (`WriteSpec.issue`). */
+  readonly issue?: string;
   /** The queries this write's optimistic value stands in, whose reads that start from the press
    *  wait while it is out (`holdBackReads`): until its answer or its refusal is in, its own live
    *  event says Dispatch took it (`ReadHold.endsOn`), or `SEND_DEADLINE_MS` has passed. The press's
@@ -226,33 +230,6 @@ export function useRefusalOfSubject<TVariables>(
   return write.isError && !gone;
 }
 
-/** The variables of `write`'s newest press while that press is out or refused: the press the
- *  surface still shows, with its `…ing` or its refusal and Retry; `undefined` once Dispatch has
- *  decided it, or before any press. A host may draw one control for one subject after another,
- *  so what a live write asks the list around it to hold is this press's subject, never the one
- *  the control is drawn for by then (`useLiveRegistration`). */
-export function livePress<TVariables>(write: {
-  readonly isError: boolean;
-  readonly isPending: boolean;
-  readonly variables: TVariables | undefined;
-}): TVariables | undefined {
-  return write.isPending || write.isError ? write.variables : undefined;
-}
-
-/** Registers `subject` with `register` while a write of it is live: `true` once it is, and
- *  `false` once the write is decided, the subject changes, or the surface goes. `subject` is the
- *  live press's own (`livePress`), and `undefined` registers nothing. */
-export function useLiveRegistration(
-  subject: string | undefined,
-  register: (subject: string, live: boolean) => void
-): void {
-  useEffect(() => {
-    if (subject === undefined) return;
-    register(subject, true);
-    return () => register(subject, false);
-  }, [register, subject]);
-}
-
 /** The callbacks a surface hands one `mutate`, as TanStack calls them with the press the hook made
  *  of it: each is handed that press's variables, as it would be from a `useMutation` of its own. */
 function pressCallbacks<TData, TVariables, TContext>(
@@ -336,6 +313,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   file,
   holds,
   inline,
+  issue,
   keyed,
   kind,
   label,
@@ -383,7 +361,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         detail: (detail === undefined ? null : detail(variables)) as D,
         endsWithSession,
         file: file?.(variables),
-        inline: typeof inline === "function" ? inline(variables) : inline,
+        inline:
+          typeof inline === "function" ? (refusal: Error) => inline(variables, refusal) : inline,
+        issue,
         key,
         keyed,
         kind: (kind ?? plainWrite) as WriteKind<D, K>,
@@ -512,12 +492,14 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   // A held press the shell's Retry lands (the hook's doc says what follows): it is let go, and
   // where it is the press the hook made last, its error is cleared. That is read from the press as
   // it was made (`newestMade`) and not as React last drew it, so a press made just before the
-  // landing, which React has not drawn yet, keeps its own state.
+  // landing, which React has not drawn yet, keeps its own state. The landing is known by the key
+  // the write was pressed under (`Write.pressedKey`), which the write its kind made in its place
+  // keeps though it went under a key of its own (`WriteKind.fallback`).
   const { reset } = mutation;
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
-        const { key } = outcome.write;
+        const key = outcome.write.pressedKey;
         if (outcome.kind !== "landed" || !held.current.some((press) => press.key === key)) return;
         held.current = held.current.filter((press) => press.key !== key);
         if (key === newestMade.current?.key) reset();

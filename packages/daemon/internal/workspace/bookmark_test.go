@@ -19,6 +19,7 @@ import (
 // createWorkspace refuses such a row by its shape before anything is added. Provision's fetch fails
 // on the same clone first, so createWorkspace is called directly.
 func TestCreateWorkspaceRefusesARowItCannotRead(t *testing.T) {
+	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
 	first, err := Provision(context.Background(), run, req)
@@ -51,6 +52,7 @@ func TestCreateWorkspaceRefusesARowItCannotRead(t *testing.T) {
 // it is then, here none, so that provisioning starts at main. Provision's own fetch settles the row
 // first, so createWorkspace is called directly.
 func TestCreateWorkspaceRefusesAnOriginRowConcurrentFetchesConflicted(t *testing.T) {
+	t.Parallel()
 	run := newLocalRunner(t)
 	listed := pushRemoteBranch(t, run.remote, "legion/WIDGETS-42", "fixture.txt")
 	req := provisionRequest(t)
@@ -97,6 +99,7 @@ func TestCreateWorkspaceRefusesAnOriginRowConcurrentFetchesConflicted(t *testing
 // run as printed, lets the next one start at origin's main. Provision's own fetch settles the row
 // first, so createWorkspace is called directly.
 func TestCreateWorkspaceRefusesAMainAtOriginConcurrentFetchesConflicted(t *testing.T) {
+	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
 	first, err := Provision(context.Background(), run, req)
@@ -153,6 +156,7 @@ func TestCreateWorkspaceRefusesAMainAtOriginConcurrentFetchesConflicted(t *testi
 // a state directory whose path holds one, must name the shared clone as one word: it tracks
 // main@origin, and the next provisioning starts there.
 func TestAForgottenMainsWayOutRunsAsPrintedFromAStateDirectoryHoldingASpace(t *testing.T) {
+	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
 	req.StateDir = filepath.Join(t.TempDir(), "legion state")
@@ -199,6 +203,7 @@ func (r *trackRace) Run(ctx context.Context, command Command) (Result, error) {
 // that bookmark: jj refuses the implementer's `jj bookmark set` as sideways. That provisioning is
 // refused before anything is added, and the next one starts at the bookmark.
 func TestProvisionRefusesABranchThatMovedWhileItWasTracked(t *testing.T) {
+	t.Parallel()
 	run := newLocalRunner(t)
 	listed := pushRemoteBranch(t, run.remote, "legion/WIDGETS-42", "fixture.txt")
 	req := provisionRequest(t)
@@ -237,6 +242,7 @@ func TestProvisionRefusesABranchThatMovedWhileItWasTracked(t *testing.T) {
 // origin row that is tracked and has no target. It is a healthy bookmark: the workspace starts at
 // its commit.
 func TestProvisionStartsAtALocalBookmarkTrackedBeforeItsFirstPush(t *testing.T) {
+	t.Parallel()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
 	first, err := Provision(context.Background(), run, req)
@@ -264,15 +270,15 @@ func TestProvisionStartsAtALocalBookmarkTrackedBeforeItsFirstPush(t *testing.T) 
 }
 
 func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *testing.T) {
+	t.Parallel()
 	t.Run("one bookmark commit", func(t *testing.T) {
+		t.Parallel()
 		run := newLocalRunner(t)
 		req := provisionRequest(t)
 		first, err := Provision(context.Background(), run, req)
 		if err != nil {
 			t.Fatalf("initial provision: %v", err)
 		}
-		commit := runSetup(t, first.Dir, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id")
-		commit = strings.TrimSpace(commit)
 		runSetup(t, req.StateDir, "jj", "workspace", "forget", strings.ToLower(req.Issue), "-R", filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets"))
 		if err := os.RemoveAll(first.Dir); err != nil {
 			t.Fatalf("remove forgotten workspace directory: %v", err)
@@ -287,10 +293,6 @@ func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *test
 			t.Errorf("workspace = %#v, want %#v", second, first)
 		}
 		calls := run.Calls()[before:]
-		add := findCall(t, calls, "jj", "workspace", "add")
-		if got := add.Argv[7]; got != commit {
-			t.Errorf("workspace revision = %q, want bookmark commit %q", got, commit)
-		}
 		for _, call := range calls {
 			if commandWith(call.Argv, "jj", "bookmark", "set") {
 				t.Errorf("resolving bookmark should not be moved: %#v", call.Argv)
@@ -299,6 +301,7 @@ func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *test
 	})
 
 	t.Run("conflicted bookmark", func(t *testing.T) {
+		t.Parallel()
 		run := newLocalRunner(t)
 		req := provisionRequest(t)
 		workspace, err := Provision(context.Background(), run, req)
@@ -329,6 +332,54 @@ func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *test
 			t.Errorf("conflicted bookmark created workspace directory: %v", statErr)
 		}
 	})
+}
+
+// The workspace add names the bookmark's commit by its id, not by a ref named with it: jj reads a
+// bare word as a tag or a bookmark before it reads it as a commit id. Here a bookmark or a tag
+// named with the issue bookmark's commit is on main, and the workspace is added again: once with
+// its registration forgotten, and once with jj still registering it, where the first add fails on
+// the name and its retry adds the workspace. Either way the workspace starts on the bookmark's
+// commit.
+func TestProvisionAddsTheWorkspaceAtTheBookmarksCommitNotARefNamedWithIt(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"bookmark", "tag"} {
+		for _, registered := range []bool{false, true} {
+			name := ref + "/forgotten"
+			if registered {
+				name = ref + "/still registered"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				run := newLocalRunner(t)
+				req := provisionRequest(t)
+				first, err := Provision(context.Background(), run, req)
+				if err != nil {
+					t.Fatalf("initial provision: %v", err)
+				}
+				runSetup(t, first.Dir, "jj", "describe", "-m", "work")
+				at := commitOf(t, first.Dir, first.Bookmark)
+				main := commitOf(t, first.Clone, "main")
+				runSetup(t, first.Clone, "jj", ref, "set", at, "-r", "main", "-R", first.Clone)
+				if got := commitOf(t, first.Clone, at); got != main {
+					t.Fatalf("a bare %s reads as %q, want the %s's commit %s", at, got, ref, main)
+				}
+				if !registered {
+					runSetup(t, first.Clone, "jj", "workspace", "forget", filepath.Base(first.Dir), "-R", first.Clone)
+				}
+				if err := os.RemoveAll(first.Dir); err != nil {
+					t.Fatal(err)
+				}
+
+				second, err := Provision(context.Background(), run, req)
+				if err != nil {
+					t.Fatalf("provision: %v", err)
+				}
+				if parent := commitOf(t, second.Dir, "@-"); parent != at {
+					t.Errorf("the workspace's @- is %s, want the bookmark's %s, not the %s's commit %s", parent, at, ref, main)
+				}
+			})
+		}
+	}
 }
 
 // commitOf is the commit id rev names in dir's repository, read without a snapshot.
@@ -455,6 +506,7 @@ func nothingProvisioned(t *testing.T, run *recordingRunner, before int, workspac
 // host's path. The branch's commits are in the workspace, the local bookmark is the remote's, and
 // the issue's next push moves that branch.
 func TestProvisionAdoptsAnIssueBranchOnlyTheRemoteHas(t *testing.T) {
+	t.Parallel()
 	run := newLocalRunner(t)
 	pushed := pushRemoteBranch(t, run.remote, "legion/WIDGETS-42", "fixture.txt")
 	req := provisionRequest(t)
@@ -493,6 +545,7 @@ func TestProvisionAdoptsAnIssueBranchOnlyTheRemoteHas(t *testing.T) {
 // pushed from the remote's default branch, so its commit is a descendant of main, and a provisioning
 // that walked main's history instead would still reach it.
 func TestProvisionStartsAtAnIssueBranchOffTheDefaultBranchsHistory(t *testing.T) {
+	t.Parallel()
 	run := newLocalRunner(t)
 	// seedRemote's main is one empty commit, so main carries a file of its own here: a
 	// workspace started from main would hold it, and this one must not.
@@ -532,6 +585,7 @@ func TestProvisionStartsAtAnIssueBranchOffTheDefaultBranchsHistory(t *testing.T)
 // provisioned after that — its directory gone, as on a later pod's fresh disk — starts from main
 // as a brand-new issue's does, and the merged branch is not brought back.
 func TestProvisionAfterTheMergedBranchIsDeletedStartsFromMain(t *testing.T) {
+	t.Parallel()
 	l := pushedThenLost(t, "merged.txt")
 	runSetup(t, l.req.StateDir, "git", "--git-dir="+l.run.remote, "branch", "-D", l.first.Bookmark)
 
@@ -611,6 +665,7 @@ func cloneSnapshots(t *testing.T, clone string) int {
 // cancelling the deletion start at origin's branch, and deleting the branch on GitHub starts at
 // main.
 func TestProvisionRefusesALocalDeletionNeverPushed(t *testing.T) {
+	t.Parallel()
 	for _, way := range []struct {
 		name       string
 		command    string
@@ -622,6 +677,7 @@ func TestProvisionRefusesALocalDeletionNeverPushed(t *testing.T) {
 		{"delete the branch on GitHub", githubDelete, false, true},
 	} {
 		t.Run(way.name, func(t *testing.T) {
+			t.Parallel()
 			l := pushedThenLost(t, "pushed.txt")
 			runSetup(t, l.clone, "jj", "bookmark", "delete", l.first.Bookmark)
 			var refusal string
@@ -661,6 +717,7 @@ func TestProvisionRefusesALocalDeletionNeverPushed(t *testing.T) {
 // writes it, provisions as it says: keeping an added commit starts there, and starting from main
 // (deleting the branch on GitHub while origin has it, then the local bookmark) starts at main.
 func TestProvisionRefusesALocalConflictAndItsWaysOutHold(t *testing.T) {
+	t.Parallel()
 	moveLocally := func(t *testing.T, l lostWorkspace) string {
 		runSetup(t, l.clone, "jj", "new", "--no-edit", l.first.Bookmark, "-m", "never pushed", "--ignore-working-copy")
 		runSetup(t, l.clone, "jj", "bookmark", "set", l.first.Bookmark, "-r", l.first.Bookmark+"+", "--ignore-working-copy")
@@ -698,6 +755,7 @@ func TestProvisionRefusesALocalConflictAndItsWaysOutHold(t *testing.T) {
 			{"start from main", diverge.fromMain, false},
 		} {
 			t.Run(diverge.name+"/"+way.name, func(t *testing.T) {
+				t.Parallel()
 				l := pushedThenLost(t, "pushed.txt")
 				keep, sides := diverge.sides(t, l)
 				var refusal string
@@ -738,6 +796,7 @@ func TestProvisionRefusesALocalConflictAndItsWaysOutHold(t *testing.T) {
 // provisioning start at origin's branch. Each holds for main and for a default branch whose name
 // holds a slash.
 func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolve(t *testing.T) {
+	t.Parallel()
 	for _, branch := range []string{"main", "release/v7.1"} {
 		remoteRow := branch + "@origin"
 		for _, tc := range []struct {
@@ -776,6 +835,7 @@ func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolv
 			}, "jj bookmark set"},
 		} {
 			t.Run(branch+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				run := newLocalRunnerOnBranch(t, branch)
 				req := provisionRequest(t)
 				req.DefaultBranch = branch
@@ -829,9 +889,10 @@ func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolv
 // refusal. This is the shape a daemon that re-pointed the bookmark at a pane's working copy left in
 // the shared clone: an undescribed child of the pushed commit that adds only an empty file.
 func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
-		described []bool // the commits the local move adds, oldest first: described or not
+		described []bool
 		setAside  bool
 		// mainDeleted deletes main in the shared clone as well, so main does not resolve: the
 		// provisioning is refused before anything is set aside or logged, and, once main is
@@ -849,6 +910,7 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 		{"a move backwards, adding no commit", nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			l := pushedThenLost(t, "pushed.txt")
 			var logged []string
 			l.req.Log = func(line string) { logged = append(logged, line) }
@@ -931,6 +993,49 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 			}
 			if len(logged) != 1 {
 				t.Errorf("the second provision logged again: %q", logged)
+			}
+		})
+	}
+}
+
+// The range of an undescribed move is read from the move's commit ids, not from a ref named with
+// one: jj reads a bare word as a tag or a bookmark before it reads it as a commit id. Here a
+// bookmark or a tag named with the pushed commit's id is on main, below the pushed commit. Read
+// through that ref the range would take in the pushed commit, which is described, and provisioning
+// would refuse the conflict; read from the ids it holds the undescribed child alone, which
+// provisioning sets aside, and the workspace starts at main.
+func TestProvisionReadsAnUndescribedMoveByItsIDsNotARefNamedWithOne(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"bookmark", "tag"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			l := pushedThenLost(t, "pushed.txt")
+			var logged []string
+			l.req.Log = func(line string) { logged = append(logged, line) }
+			runSetup(t, l.clone, "jj", "new", l.first.Bookmark, "-R", l.clone)
+			if err := os.WriteFile(filepath.Join(l.clone, "undescribed.txt"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// Read with a snapshot, which records the file: commitOf reads without one.
+			moved := strings.TrimSpace(runSetup(t, l.clone, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id", "--color=never", "-R", l.clone))
+			runSetup(t, l.clone, "jj", "bookmark", "set", l.first.Bookmark, "-r", "@", "-R", l.clone)
+			runSetup(t, l.clone, "jj", "new", "main", "-R", l.clone)
+			runSetup(t, l.req.StateDir, "git", "--git-dir="+l.run.remote, "update-ref", "-d", "refs/heads/"+l.first.Bookmark)
+			main := commitOf(t, l.clone, "main")
+			runSetup(t, l.clone, "jj", ref, "set", l.pushed, "-r", "main", "-R", l.clone)
+			if got := commitOf(t, l.clone, l.pushed); got != main {
+				t.Fatalf("a bare %s reads as %q, want the %s's commit %s", l.pushed, got, ref, main)
+			}
+
+			working, err := Provision(context.Background(), l.run, l.req)
+			if err != nil {
+				t.Fatalf("provision: %v", err)
+			}
+			if at := commitOf(t, working.Dir, "@-"); at != main {
+				t.Errorf("the workspace starts at %s, want main's %s", at, main)
+			}
+			if setAside := "onto commits nobody described (" + moved + ")"; len(logged) != 1 || !strings.Contains(logged[0], setAside) {
+				t.Errorf("logged %q, want one line saying %q", logged, setAside)
 			}
 		})
 	}

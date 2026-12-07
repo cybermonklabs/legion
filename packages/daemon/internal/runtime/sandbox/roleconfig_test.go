@@ -133,7 +133,7 @@ func TestTheProbesRoleOverlayRefusalIsTheBootsRefusal(t *testing.T) {
 	}
 }
 
-// New refuses role overlays no Legion role or PI_CONFIG_FILES could carry.
+// New refuses role overlays no role of the pod, Legion's or the deployment's, or PI_CONFIG_FILES could carry.
 func TestNewRefusesRoleOverlaysNoRoleCouldCarry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -141,7 +141,7 @@ func TestNewRefusesRoleOverlaysNoRoleCouldCarry(t *testing.T) {
 		files map[claim.Role][]string
 		want  string
 	}{
-		{"an unknown role", map[claim.Role][]string{"coder": {"/etc/a.yml"}}, `sandbox runtime: Oh My Pi overlays for "coder", which is not a Legion role`},
+		{"an unknown role", map[claim.Role][]string{"coder": {"/etc/a.yml"}}, `sandbox runtime: Oh My Pi overlays for "coder", which is no role of an issue pod or the controller`},
 		{"a relative file", map[claim.Role][]string{claim.RoleMerger: {"a.yml"}}, `sandbox runtime: merger's Oh My Pi overlay "a.yml" is not an absolute path PI_CONFIG_FILES can name`},
 		{"the separator", map[claim.Role][]string{claim.RoleMerger: {"/etc/a:b.yml"}}, `sandbox runtime: merger's Oh My Pi overlay "/etc/a:b.yml" is not an absolute path PI_CONFIG_FILES can name`},
 	} {
@@ -239,10 +239,12 @@ func TestAddingARoleOverlaysMountDriftsAnIssuePodMadeWithoutIt(t *testing.T) {
 }
 
 // Moving the overlay volume to another mount path (same volume, role_config_files pointed at the
-// new path) is a move too: the old pod mounts the volume where the role's file is not, so the role
-// is StaleAddress naming the new file. Restarting on the same configuration, a mount of the file's
-// parent directory, and a mount under the image's home (which an issue pod's roles container holds
-// at its HomeMountsDir view) are no move, for an issue pod and the controller's pod alike.
+// new path) is a move too: the old pod mounts the volume where the role's file is not, so
+// movedRoleOverlays names the new file: drift that the update round replaces for an issue pod, and
+// a moved address that the relaunch replaces for the controller's pod. Restarting on the same
+// configuration, a mount of the file's parent directory, and a mount under the image's home (which
+// an issue pod's roles container holds at its HomeMountsDir view) are no move, for an issue pod and
+// the controller's pod alike.
 func TestMovingARoleOverlaysMountPathIsAMove(t *testing.T) {
 	t.Parallel()
 	roles := corev1.Volume{Name: "operator-roles", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{

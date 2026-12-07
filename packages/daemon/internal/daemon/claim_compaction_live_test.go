@@ -312,6 +312,10 @@ func (r *claimCompactionLive) registerController() {
 		t.Fatalf("decode the controller's registration %s: %v", body, err)
 	}
 	r.controllerSecret = registered.Secret
+	// The listener names the registered session the controller role's live holder, as it does once
+	// the controller claims the role, so a notice for it is published there (the outbox's
+	// controllerNotice).
+	r.notices.holds(string(claim.ControllerToken(r.project)), r.controllerSession)
 	r.note("the project's controller is registered as %s (claim %s), and its registration secret mints the grant its own door takes",
 		r.controllerSession, registered.ClaimToken)
 }
@@ -347,9 +351,8 @@ func (r *claimCompactionLive) overrides() overrides {
 // repair: it has an architect's claim and no phase worker's, and the repair would read the
 // planner a planning issue names, find no claim at all and start one. Accepting is the phase
 // whose role is the architect (phase.RoleFor), where no phase worker runs, so the repair
-// passes over it as it passes over every architect. Its slot is the one a daemon would not hold:
-// accepting keeps none (record.KeepsSlot), so admission's release takes it back (admit's
-// releaseSlots).
+// passes over it as it passes over every architect. The issue has no live binding, so
+// admission takes back its seeded slot (record.KeepsSlot, admit's releaseSlots).
 func (r *claimCompactionLive) seed() {
 	t := r.t
 	t.Helper()
@@ -567,7 +570,7 @@ func (r *claimCompactionLive) controllerCompactsAndIsToldTwice() {
 	}
 	r.awaitControllerNotices(r.notice, 1)
 	told := r.controllerNotices(r.notice)
-	r.note("the project's controller was told once on %s: %q", notify.ControllerTopic(r.project), told[0])
+	r.note("the project's controller was told once on %s: %q", notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), told[0])
 	// Six refused turns in a row, twice launch_failure_limit's default, fail no claim: a 529 can
 	// clear, so each turn's task went to the same session again (dispatch://INFRA-4508).
 	if held := r.claim(token); held.State == string(supervise.StateFailed) {
@@ -794,8 +797,8 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 		r.token(r.ladder, r.onClaude), r.ladder, r.onClaude,
 		http.StatusConflict, "CLAIM_NOT_ON_OMP", runtime.Backends[runtime.BackendClaude].Name, compactNamesFreshSession)
 
-	// The project's controller is no role a claim token is built from, so the controller's own
-	// door — the only one that names a role at all — refuses it by name, for both operations.
+	// The controller's own door, the only one that names a role at all, takes only the six
+	// workflow roles, so it refuses the project's controller by name, for both operations.
 	r.refusedByController("compact naming role controller", "/legion/v1/claims/compact",
 		api.ClaimRequest{Issue: r.refusing, Role: string(claim.RoleController)},
 		http.StatusBadRequest, "INVALID_ROLE", "the project's controller is none of them")
@@ -1426,13 +1429,13 @@ func (r *claimCompactionLive) awaitFreshPane(token claim.Token, old string) api.
 }
 
 // controllerNotices is the reason of every provider-errors notice the daemon has published to the
-// project's controller topic for issue, oldest first. The topic carries every claim's notice, so
-// the issue is read off the notice's own summary line (noticeSummary).
+// project's controller's role topic for issue, oldest first. The topic carries every claim's
+// notice, so the issue is read off the notice's own summary line (noticeSummary).
 func (r *claimCompactionLive) controllerNotices(issue string) []string {
 	r.t.Helper()
 	want := noticeSummary(record.ProviderErrorsNotice, issue)
 	var reasons []string
-	for _, published := range r.notices.acceptedOn(notify.ControllerTopic(r.project)) {
+	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))) {
 		if published.Message != want {
 			continue
 		}
@@ -1507,7 +1510,7 @@ func readCompactionEntries(t *testing.T, path string) []compactionEntry {
 		}
 		var entry compactionEntry
 		if err := json.Unmarshal(lines.Bytes(), &entry); err != nil {
-			continue // Not an entry of this shape; every line of the transcript is read here.
+			continue
 		}
 		if entry.Type == "compaction" {
 			entries = append(entries, entry)

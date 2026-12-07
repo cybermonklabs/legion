@@ -83,7 +83,7 @@ func readMemory(value *yaml.Node, key string) (Memory, error) {
 func checkMemory(cfg Config) error {
 	for _, name := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		memory := cfg.Projects[name].Memory
-		field := "projects." + name + ".memory"
+		field := projectField(name, cfg.Projects[name]) + ".memory"
 		if memory.Word() != ExperimentOff && len(memory.ConfigFiles) == 0 {
 			return fmt.Errorf("%s is %s and names no config_files: a memory-group tree's roles read their memory overlays from that key, so name at least one, or set mode: off", field, memory.Mode)
 		}

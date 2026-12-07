@@ -2,27 +2,23 @@ import type { MutationKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
+import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
-  quoteAccentBorder,
-  quoteBodyText,
   textMutedOnSurfaceMuted,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { SendStoppedError } from "../writes/keyed-write";
+import type { AgentNames } from "./CachedAuthor";
 import type { ComposerKind, ReplyTarget } from "./composer-model";
+import { composerNameOf } from "./composer-names";
 import { CHANGED_EDIT_LEAD, OFFER_LABELS } from "./composer-words";
 import { useHeldSend, useHeldSends } from "./held-sends";
 import { GoneReply, type GoneReplyWords } from "./KeptReply";
 import type { SentDraft } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
-import {
-  composerNameOf,
-  type GoneReplyDraft,
-  type KeptDrafts,
-  type OfferedDraft,
-} from "./useKeptDrafts";
+import type { GoneReplyDraft, KeptDrafts, OfferedDraft } from "./useKeptDrafts";
 
 /** Each kind as a kept draft names the one it was written as, beside a compose of another
  *  (`KeptDraftOffers`) or in the margin's list of what its compose kept (`MarginKeptDrafts`). */
@@ -117,11 +113,15 @@ export function DraftOffer({
  */
 export function KeptReplyToDeleted({
   actor,
+  agentNames = "live",
   mutationKey,
   parentKind,
 }: {
   /** The deleted post's author. */
   readonly actor: Actor;
+  /** How the deleted post's author is named (`GoneReply`): `cache` for a host that sends no
+   *  agents read when it draws. */
+  readonly agentNames?: AgentNames;
   readonly mutationKey: MutationKey;
   readonly parentKind: ReplyTarget["parentKind"];
 }): ReactNode {
@@ -133,6 +133,29 @@ export function KeptReplyToDeleted({
   const refused = held?.status === "refused" ? held : undefined;
   const draft = refused?.draft.draft ?? typed;
   if (draft === undefined) return null;
+  if (agentNames === "cache") {
+    return (
+      <div className="mt-2">
+        <DraftOffer
+          body={draft.body}
+          drop={{
+            label: "Discard my draft",
+            press: () => {
+              if (refused !== undefined) store.discard(mutationKey);
+              else unsent.write(name, undefined);
+            },
+          }}
+          lead={<GoneReply actor={actor} agentNames="cache" deleted parentKind={parentKind} />}
+          note={
+            refused?.refusal instanceof SendStoppedError
+              ? "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread."
+              : undefined
+          }
+          replacement={draft.replacement}
+        />
+      </div>
+    );
+  }
   return (
     <div className="mt-2">
       <DraftOffer

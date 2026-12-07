@@ -53,7 +53,7 @@ func admitSocket(t *testing.T, serverURL, id, what string) *gws.Conn {
 		t.Fatalf("%s: the socket was refused (%s: %v), want it admitted", what, status, err)
 	}
 	testcleanup.Add(t, func() { _ = connection.Close() })
-	_ = connection.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = connection.SetReadDeadline(socketDeadline(t))
 	if _, message, err := connection.ReadMessage(); err != nil {
 		t.Fatalf("%s: the socket's first frame = %q (%v), want the room's sync", what, message, err)
 	}
@@ -498,7 +498,7 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 			Store:             database,
 			Events:            events.NewBroker(),
 			Identity:          headerIdentity(database),
-			ServerURL:         "https://dispatch.example",
+			Origins:           testOrigins,
 			Settle:            time.Hour,
 			MaxLiveRooms:      rooms,
 			MaxDocConnections: connections,
@@ -658,7 +658,7 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 		Persistence: store,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
-		ServerURL:   "https://dispatch.example",
+		Origins:     testOrigins,
 		Settle:      time.Hour,
 	})
 	testcleanup.Add(t, func() {

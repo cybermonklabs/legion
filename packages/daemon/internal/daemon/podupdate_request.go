@@ -8,6 +8,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -23,7 +25,10 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 // (openPodUpdateUnderLimits): posted to every claim of the issue that has run a worker, and to
 // every claim whose launch waits on the pod (openPodUpdate, postedClaims), charged to the
 // project's limits as the sweep charges an opening (recordPodUpdateOpening), and carried from then
-// on by the sweep alone. Its reasons say the controller asked for it (requestedPodUpdateReasons).
+// on by the sweep alone. Its reasons say the controller asked for it (requestedPodUpdateReasons),
+// and it records the repository the pod was built from at its open, as a drift's round does
+// (podBuiltFrom), so each message of the round on the issue names the work by that repository
+// where a correction has moved the issue's record since (roundMove).
 // The sweep asks each role of the pod, at the first sweep that reads the round recorded on its
 // claim, to push its work and answer ready_for_update (askRound). The round reaches its end once
 // every role it asks has answered, no turn runs and no claim with a process in the pod reports
@@ -34,10 +39,11 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 // holds. Where that read finds such work, or fails, the round keeps the pod and ends with no
 // replacement (roundKeeps, keepPodForRound), and the open phase's worker or the issue's architect
 // is told (recordPodKept). The request opens its round over a pod an earlier round kept as well,
-// over which the walk opens none (podKeptForWork); that round's read keeps the pod again where it
-// still finds work. No drift is needed for any of that: a round open over the pod its claims
-// record goes on, drift or no drift, until it replaces or keeps its pod, or the pod is gone
-// (reconcileIssuePodUpdate).
+// over which the walk opens none for drift its roles keep working under, and none for a start that
+// waits on it where that keep holds the round back (podKeepStands); that round's read keeps the
+// pod again where it still finds work. No drift is needed for any of that: a round open over the
+// pod its claims record goes on, drift or no drift, until it replaces or keeps its pod, or the pod
+// is gone (reconcileIssuePodUpdate).
 //
 // It reads the issue as the sweep groups it — every claim of the issue that has not retired — and
 // answers, in this order:
@@ -63,19 +69,23 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 //     record, which the next sweep ends: refused, the pod is changing (api.PodUpdatePodChanging).
 //     Opened over the pod in its place, the round would write over the record of the round before
 //     it that the sweep reads to say what that pod took with it (podWentWithoutItsRound).
-//   - no claim records a pod: refused (api.PodUpdateNoPod).
+//   - no claim records a pod, and the issue's pause hold is not unused, or the runtime holds no
+//     pod of the issue: refused (api.PodUpdateNoPod). A pod whose hold nothing needs any more
+//     (podHolds.unused) is one whose roles the pause stopped, so no claim records it; the request
+//     reads it from the runtime (runtime.IssuePodReader).
 //   - no claim whose machine would record the round (noticeClaims) — none has a session or waits
 //     on that pod for its launch, or every one that does has failed: refused (api.PodUpdateNoPod).
-//   - a project's pause holds the issue's pod (store's project_pause_pod_holds, read as the
-//     sweep reads it, podPauseHolds): refused (api.PodUpdatePauseHeld). No round opens over
-//     such a pod whoever asks for it, so the opening step the sweep and this request share
-//     answers that hold first (openPodUpdateUnderLimits), and this request words it. The pause
-//     kept the pod and the work on its disk for its stopped roles, and a round would ask them
-//     to push for a replacement while nothing of theirs runs. The hold ends at the resume where
-//     a role of the pod is live, or once a role of the pod is ready again. While the project is
-//     paused the route refuses the request before it reaches the daemon (api's PROJECT_PAUSED),
-//     so this answers a pause that began after that read, and a hold the resume left on a pod
-//     none of whose roles is live yet.
+//   - a project's pause holds the issue's pod and the hold is still needed (podPauseHolds,
+//     podHolds.held): refused (api.PodUpdatePauseHeld). No round opens over such a pod whoever
+//     asks for it, so the opening step the sweep and this request share answers that hold first
+//     (openPodUpdateUnderLimits), and this request words it. Only a pod a claim records comes
+//     this far with such a hold, since the pod the runtime gives is read only for an unused hold.
+//     So the hold is a pause that began after the route read the project as running (the route
+//     refuses the request with PROJECT_PAUSED while the project is paused, before it asks the
+//     daemon), or, after the resume, a hold that more than launches waiting on this pod's round
+//     still needs (podHolds.awaited). A hold that nothing needs, or only such launches, refuses
+//     nothing: the round's replacement then waits for the launcher's all-heads read of the disk,
+//     and a read that finds work origin lacks, or that cannot be made, keeps the pod.
 //   - this daemon's own opening of the round still in flight, posted and not yet recorded by any
 //     claim (podUpdateOpened, read without pruning: see below): that opening, posted again with
 //     its own reasons, opened nothing new.
@@ -167,7 +177,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
-	_, byIssue := s.podUpdateGroups(claims)
+	_, byIssue := s.supervisor.podUpdateGroups(claims)
 	group := byIssue[issue]
 	if len(group) == 0 {
 		return refusePodUpdate(api.PodUpdateNoClaim,
@@ -185,7 +195,18 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	pod, split := groupPod(group)
 	open := openPodRound(group)
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
-		return api.PodUpdateResponse{Round: open, Reasons: roundReasons(group, open)}, nil, nil
+		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
+	}
+	holds, err := s.podPauseHolds(ctx, group, now)
+	if err != nil {
+		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
+	}
+	if pod == "" && open == "" && holds[issue].unused() {
+		if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
+			if current, read := reader.IssuePod(issue); read {
+				pod = current
+			}
+		}
 	}
 	switch {
 	case split:
@@ -209,15 +230,15 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	for i, c := range asked {
 		tokens[i] = c.Token
 	}
-	holds, err := s.podPauseHolds(ctx, group, now)
+	built, err := s.podBuiltFrom(ctx, issue, group)
 	if err != nil {
-		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
+		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
 	clock := s.roundClockAt(now, holds[issue])
-	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, clock)
+	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock, false)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
-			"a project's pause holds the pod %s of %s: the pause kept the pod and the work on its disk for the roles it stopped, and no update round opens over it until the hold ends. The hold ends when the project is resumed with a role of the pod running, or when a role of the pod is ready again. Nothing was opened; ask again then", pod, issue)
+			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)
 	}
 	if step.held != "" {
 		return refusePodUpdate(api.PodUpdateLimited, "%s", s.podUpdateLimitHolds(issue, step.held))
@@ -227,6 +248,21 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 			"issue", issue, "round", round, "pod", pod, "roles", namesOf(asked))
 	}
 	return api.PodUpdateResponse{Round: round, Reasons: step.reasons, Opened: step.opened}, tokens, nil
+}
+
+// podBuiltFrom is the repository the group's pod was built from, read through the claim the walk
+// reads it through (podRepository) and parsed as the walk parses it (parsePodRepository), for the
+// round the project's controller asks for (postRequestedPodUpdate). That round records it at its
+// open, as a drift's round records the repository groupDrift read (supervise.Claim.UpdateRepository),
+// and the zero Repository for a pod that names none. A read that fails is an error, and the request
+// opens no round on it: the open fixes the round's terms, so a round opened on it would record no
+// repository for its whole life, which is why the walk opens none on such a read either (podUnread).
+func (s *supervision) podBuiltFrom(ctx context.Context, issue string, group []supervise.Claim) (ghrepo.Repository, error) {
+	pod, err := podRepository(ctx, s.runtime, slices.Values(group))
+	if err != nil {
+		return ghrepo.Repository{}, err
+	}
+	return s.parsePodRepository(issue, pod), nil
 }
 
 // defaultPodRoundRecordBound is how long the controller's request waits for the walk's turn

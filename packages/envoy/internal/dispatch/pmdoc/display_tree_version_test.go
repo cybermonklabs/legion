@@ -13,19 +13,41 @@ import (
 )
 
 // displayTreeVersionGolden is testdata/display-tree-version.json: the display-tree version this
-// build must stand at, and the hash of every display corpus document's tree in both read modes.
-// A change to that hash is a change to what a stored tree holds, so the version a reader
-// compares with (DisplayTreeVersion) must move with it.
+// build must stand at, and the hash of every display corpus document's tree in every read mode and
+// of every body of displayBodyCorpus in the body mode. A change to that hash is a change to what a
+// stored tree holds, so the version a reader compares with (DisplayTreeVersion) must move with it.
 type displayTreeVersionGolden struct {
 	DisplayTreeVersion int    `json:"display_tree_version"`
 	TreesSHA256        string `json:"trees_sha256"`
 }
 
+// displayBodyCorpus is the bodies the hash reads in DisplayBody beside the display corpus. The
+// display corpus holds no HTML comment a body reading would drop, so its body trees are its latest
+// ones and a change to the body reading alone would leave the hash where it stood; these hold the
+// comment in each place and shape that reading tells apart - a block, a footer, inside a block of
+// other HTML, inline, closed by `-->`, `--!>` and its own opener, never closed, re-formed at a
+// seam, alone in a container, and inside a typed block it would otherwise break. The list is the
+// golden's own, fixed, and no test row: a row added to the body tests must not move the hash.
+var displayBodyCorpus = []struct{ name, markdown string }{
+	{"footer", legionFooterBody},
+	{"comment-alone", "<!-- legion: {\"session\":\"s1\"} -->"},
+	{"details-holding-a-comment", "<details>\n<summary>Logs</summary>\n<!-- hidden -->\n</details>\n\nAfter **that**."},
+	{"inline", "**Bold** with an <!-- inline --> comment, and a <b>tag</b>."},
+	{"closers", "<!--a--!>b"},
+	{"abrupt-closers", "<!--->shown\n\n<!-->shown"},
+	{"unclosed", "Before.\n\n<!-- a --><!-- b"},
+	{"seam", "<details>\n<!<!---->--\n</details>\n\n<details>\n<!<!---->-->x\n</details>"},
+	{"containers", "- one\n- <!-- c -->\n\n> <!-- c -->\n\n# Head <!-- c -->\n\n| a | b |\n| - | - |\n| <!-- c --> x | y |"},
+	{"typed-block", ":::ask{#q1 urgency=\"low\" multiple=\"true\" state=\"open\"}\nWhich transport?\n\n* REST\n* gRPC\n\n<!-- legion: {\"session\":\"s1\"} -->\n:::"},
+	{"trimmed", "<div>kept</div>   "},
+}
+
 // corpusDisplayTreeHash is the hash of the display corpus's trees, over every document
-// displayCorpusDocuments names and, within a document, DisplayLatest before DisplayVersion, each
-// entry framed by its name and its length so no two corpora hash alike. The trees are encoded as
-// a response carries them (displayReading), since the encoding is as much of what a stored tree
-// holds as the read is.
+// displayCorpusDocuments names and, within a document, DisplayLatest, DisplayVersion and then
+// DisplayBody, and then over every body of displayBodyCorpus in DisplayBody, each entry framed by
+// its name and its length so no two corpora hash alike. The trees are encoded as a response
+// carries them (displayReading), since the encoding is as much of what a stored tree holds as the
+// read is.
 //
 // No block id is minted to be held still here, as the renderer's hashes must do
 // (corpusRenderingAndTokenHashes): the display read names a block only where the markdown does
@@ -52,9 +74,12 @@ func corpusDisplayTreeHash(t *testing.T) string {
 		for _, mode := range []struct {
 			name string
 			mode DisplayMode
-		}{{"latest", DisplayLatest}, {"version", DisplayVersion}} {
+		}{{"latest", DisplayLatest}, {"version", DisplayVersion}, {"body", DisplayBody}} {
 			frame(name+" "+mode.name, displayReading(t, string(markdown), mode.mode))
 		}
+	}
+	for _, body := range displayBodyCorpus {
+		frame("body corpus "+body.name, displayReading(t, body.markdown, DisplayBody))
 	}
 	return hex.EncodeToString(sum.Sum(nil))
 }
@@ -119,7 +144,7 @@ func TestDisplayTreeBuildsCountsTheReadsAndNotTheSnippets(t *testing.T) {
 	if built := DisplayTreeBuilds() - before; built != 1 {
 		t.Errorf("a second read of one text left the count at %d builds, want 1", built)
 	}
-	DisplaySnippetJSON("A snippet of the same kind of line", "\uE000", "\uE001")
+	DisplaySnippetJSON("A snippet of the same kind of line", "\uE000", "\uE001", DisplayLatest)
 	if built := DisplayTreeBuilds() - before; built != 1 {
 		t.Errorf("a snippet left the count at %d builds, want the 1 the text cost", built)
 	}

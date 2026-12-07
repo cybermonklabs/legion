@@ -35,12 +35,15 @@ import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
  * signals the filter row draws (`IssuePresets.tsx`) and the unit tests all read the same model.
  */
 
-/** One of the four filters: every control of the row but Conversation, which turns them off. */
-export type Filter = Exclude<Preset, "conversation">;
+/** One of the four filters: every control of the row but Conversation, which turns them off,
+ *  Dashboard, which draws no view of the tree (dispatch://INFRA-5702/spec#b-r-new-page), and
+ *  Threads, which draws the issue's threads and no view of the tree either
+ *  (dispatch://INFRA-5704/spec#b-r-control). */
+export type Filter = Exclude<Preset, "conversation" | "dashboard" | "threads">;
 
-/** Whether `preset` is a filter rather than the page with no filter on. */
+/** Whether `preset` is a filter rather than the page with no filter on, Dashboard or Threads. */
 export function isFilter(preset: Preset): preset is Filter {
-  return preset !== "conversation";
+  return preset !== "conversation" && preset !== "dashboard" && preset !== "threads";
 }
 
 /** The kinds each filter draws as rows of its own (R2). */
@@ -240,11 +243,12 @@ function filterView(
   };
 }
 
-/** What one control of the filter row draws after its name (R2): its count, then, where the
- *  picture draws one, the noun the count is in or what of it waits on the reader. */
+/** What a filter control or the Threads control draws after its name (R2,
+ *  dispatch://INFRA-5704/spec#b-r-control): its count, with a unit or a flag where applicable.
+ *  Dashboard and Conversation draw no signal. */
 export interface PresetSignal {
-  /** How many nodes of the view's main kind it draws (R2), or for Conversation how many entries
-   *  the Contents list holds, as the prototype's signal counts them. */
+  /** How many nodes of the filter's main kind it draws (R2), or for Threads how many rows Waiting
+   *  on me holds (`slots/view-row.tsx`). */
   readonly count: number;
   /** The part of the count that asks something of the reader, with the word it is drawn with:
    *  the checks that failed, the decisions waiting for the reader's review. */
@@ -265,24 +269,6 @@ function countOf(root: TreeNode, type: NodeType, counts: (node: TreeNode) => boo
   return found.size;
 }
 
-/** The decisions of the view that restate a person's answer: the sections of `decisions.md`
- *  the tree hangs under the answered question they name. The Decisions filter draws that
- *  answer as the decision and the section as no entry (R2, R9, `decisions-filter/
- *  decisions-parts.ts`), so its count leaves them out. */
-function restatedAnswers(root: TreeNode): number {
-  const found = new Set<string>();
-  const walk = (node: TreeNode): void => {
-    for (const child of node.children) {
-      if (node.type === "ask" && node.answer !== undefined && child.type === "decision") {
-        found.add(child.id);
-      }
-      walk(child);
-    }
-  };
-  walk(root);
-  return found.size;
-}
-
 /** The signal each filter's control draws under `query`, which its count follows. */
 export function filterSignals(
   root: TreeNode,
@@ -292,16 +278,19 @@ export function filterSignals(
   const verification = view("verification");
   const decisions = view("decisions");
   // A check's state is the page's one reading of it, as the server reads its results
-  // (`tree-drafts.ts`'s `checkStanding`), so this flag and the Verification body count the same
+  // (`statement-rules.ts`'s `checkStanding`), so this flag and the Verification body count the same
   // checks as failed.
   const failing = countOf(verification.root, "check", (node) => node.state === "failed");
   // The decisions of the review list (R35): an agent's decision that waits and that a link ties
   // to a statement of this issue, which is what the tree marks `waiting` (`decision-review.ts`'s
   // `inReviewList`), so the signal, the list and the header's count cannot disagree.
   const toReview = countOf(decisions.root, "decision", (node) => node.waiting);
+  // Each ask and each decision is one entry of the count: a person's decision is the answered
+  // ask itself (`tree-drafts.ts`'s `addDecisions`), so no decision node restates an answer, and
+  // a decision under an answered question is an agent's own that settles it.
   return {
     decisions: {
-      count: decisions.matches - restatedAnswers(decisions.root),
+      count: decisions.matches,
       ...(toReview === 0 ? {} : { flag: { count: toReview, word: "to_review" } }),
     },
     plan: { count: view("plan").matches, unit: "steps" },

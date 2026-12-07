@@ -1,9 +1,10 @@
-/** Today's issue page on the layout layer's stress issue (`e2e/layout-seed.ts`), read for two facts
+/** @stack stub
+ *  Today's issue page on the layout layer's stress issue (`e2e/layout-seed.ts`), read for two facts
  *  the layout rule's own rows (`e2e/layout-rule.stub.e2e.ts`) do not read: how tall the header is
  *  below its title with Details closed, and whether every tab of the issue is whole and opens its
  *  panel. Each row reads what the page draws from its answers and its sockets, so each runs
- *  against its recording (packages/dispatch/README.md, "The stubbed layer"); re-record after a
- *  change to the stress layer or to what the page reads:
+ *  against its recording (packages/dispatch/e2e/stub/README.md, "The stubbed layer"); re-record
+ *  after a change to the stress layer or to what the page reads:
  *  `bun run e2e:stub:record -- issue-header-layout.stub`. */
 import { expect, type Page } from "@playwright/test";
 
@@ -41,7 +42,7 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   await expect(header.getByTestId("issue-claim")).toBeVisible();
   await expect(header.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
   await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveCount(
-    10
+    11
   );
 }
 
@@ -122,7 +123,7 @@ test("every issue tab lies inside the tab list and the viewport, and opens its p
       expect(list, `the tab list's box at ${width} px`).not.toBeNull();
       const listLeft = list?.x ?? 0;
       const listRight = listLeft + (list?.width ?? 0);
-      // `openIssue` waited for the count of ten, so one read lists every tab.
+      // `openIssue` waited for the count of eleven, so one read lists every tab.
       for (const tab of await tabs.all()) {
         const box = await tab.boundingBox();
         const name = await tab.textContent();
@@ -137,7 +138,7 @@ test("every issue tab lies inside the tab list and the viewport, and opens its p
         expect(left, `${name} at ${width} px starts inside the viewport`).toBeGreaterThanOrEqual(0);
         expect(right, `${name} at ${width} px ends inside the viewport`).toBeLessThanOrEqual(width);
       }
-      // The same ten tabs as above: a press changes the selected tab, never the list.
+      // The same eleven tabs as above: a press changes the selected tab, never the list.
       for (const tab of await tabs.all()) {
         await tab.click();
         await expect(tab).toHaveAttribute("aria-selected", "true");

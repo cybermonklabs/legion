@@ -36,7 +36,7 @@ func TestAResumeOfAMissingSessionStartsFreshUnchargedAndReportsTheLoss(t *testin
 	h.observe(runtime.Gone)
 
 	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{LaunchFailures: 1}) // the death's own charge, and nothing for the lost session
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 	spawn := h.wantCalls("Spawn", 2)[1]
 	if spawn.Spec.ResumeSessionFile != "" {
 		t.Errorf("the fresh start is %+v, want it to resume nothing", spawn.Spec)
@@ -76,7 +76,7 @@ func TestAStartTheSessionStoreCannotAnswerWaitsAndIsReportedHourly(t *testing.T)
 	}
 
 	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{LaunchFailures: 1}) // the death's charge alone: the store fault costs nothing
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 	c := h.claim()
 	if c.Session != session || c.SessionFile != sessionFile {
 		t.Fatalf("claim %+v after the store fault, want its session kept", c)
@@ -118,7 +118,7 @@ func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
 	started, cut := make(chan struct{}), make(chan error, 1)
 	h.rt.OnResume = func(ctx context.Context) error {
 		close(started)
-		<-ctx.Done() // the start waits in the runtime until something ends its context
+		<-ctx.Done()
 		cut <- ctx.Err()
 		return ctx.Err()
 	}
@@ -145,7 +145,7 @@ func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
 	h.rt.OnResume = nil
 
 	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{LaunchFailures: 1}) // the death's charge alone: the cancelled start is charged nothing
+	h.wantBudgets(Budgets{LaunchFailures: 1})
 	if c := h.claim(); c.SuspendedBy != SuspendedByOperator || c.Session != session {
 		t.Fatalf("claim %+v, want it suspended by the operator with its session kept", c)
 	}

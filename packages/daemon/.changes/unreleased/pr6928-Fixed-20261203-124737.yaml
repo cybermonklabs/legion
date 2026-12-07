@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The implementer prompt follows the target repository's rules for held-back CI jobs and their labels.
+    Role prompts no longer use Legion's own CI checks or default branch as instructions for other repositories.
+    The prompts identify cybermonklabs/legion when they cite the product source.
+    The implementer prompt follows the target repository's forward-merge procedure without naming a tool.
+time: 2026-12-03T12:47:37.046051057Z
+custom:
+    Issue: pr6928

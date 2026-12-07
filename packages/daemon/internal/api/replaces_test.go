@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -180,10 +181,11 @@ func TestAnOlderContractIsServedNoReplaces(t *testing.T) {
 	}
 }
 
-// A registration that replaces no session is the same body at every contract, so writeAnswer
-// reads no claims to place its caller; one that carries `replaces`, a role's or the controller's,
-// is placed by its pod, as every answer a band moves is.
-func TestOnlyARegistrationThatReplacesASessionIsPlacedByItsPod(t *testing.T) {
+// A registration that carries no key a band moves is the same body at every contract, so
+// writeAnswer reads no claims to place its caller; one that carries `replaces`, a role's or the
+// controller's, or a controller's that carries the project's watched workflows, is placed by its
+// pod, as every answer a band moves is.
+func TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod(t *testing.T) {
 	for _, tc := range []struct {
 		id     AnswerID
 		body   any
@@ -193,6 +195,7 @@ func TestOnlyARegistrationThatReplacesASessionIsPlacedByItsPod(t *testing.T) {
 		{AnswerRegister, claim.RegisterResponse{Replaces: "ses_first"}, true},
 		{AnswerRegisterController, ControllerRegisterResponse{}, false},
 		{AnswerRegisterController, ControllerRegisterResponse{Replaces: "ses_first"}, true},
+		{AnswerRegisterController, ControllerRegisterResponse{WatchedWorkflows: WatchedWorkflowsOf(testWatchedWorkflows)}, true},
 	} {
 		if got := placedByPod(tc.id, tc.body); got != tc.placed {
 			t.Errorf("placedByPod(%s, %+v) = %v, want %v", tc.id, tc.body, got, tc.placed)
@@ -228,5 +231,35 @@ func TestTheOperatorsControllerIsAnsweredNoReplaces(t *testing.T) {
 			t.Fatalf("register %s with the controller capability = %d, want 200; body %s", session, recorder.Code, recorder.Body)
 		}
 		wantReplaces(t, "the operator's controller's registration of "+session, answerKeys(t, recorder.Body.Bytes()), "")
+	}
+}
+
+// replacedSession hands the registering session the session the claim left behind only where that
+// session was the claim's own agent's. A session another agent held before this start is left as
+// its own (AbandonedSession.OfAnotherAgent): the agent registering is new on its step, and the
+// earlier agent's unread direct and targeted messages are not its own to take. It calls no
+// t.Parallel: the package's tests run one at a time, so its test files write the files they run
+// without the fork lock (testexec.Unguarded).
+func TestReplacedSessionLeavesAnotherAgentsSessionUnhanded(t *testing.T) {
+	const left = "ses_before"
+	for _, tc := range []struct {
+		name         string
+		sessionAgent plan.AgentID
+		abandoned    plan.AgentID
+		want         string
+	}{
+		{name: "the claim's own agent's session", sessionAgent: "key:b", abandoned: "key:b", want: left},
+		{name: "a session another agent held", sessionAgent: "key:b", abandoned: "step:1:a", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := supervise.Claim{
+				SessionAgent: tc.sessionAgent,
+				Abandoned:    supervise.AbandonedSession{Session: left, Agent: tc.abandoned},
+			}
+			if got := replacedSession(c, "ses_now"); got != tc.want {
+				t.Fatalf("replacedSession of a claim whose abandoned session is %s's and whose agent is %s = %q, want %q",
+					tc.abandoned, tc.sessionAgent, got, tc.want)
+			}
+		})
 	}
 }

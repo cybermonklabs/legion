@@ -177,11 +177,8 @@ third_file=toolkit/moz.build
 
 bound_kib=2097152            # 2 GiB, the bound of every row of the image's jj and of the settings
 fetch_floor=104857600        # 100 MiB: a fetch row whose new pack is smaller exercises nothing
-# The fetch row's ladder: the first-parent steps K back from the default branch's tip, the smallest
-# of which whose <tip>~K..<tip> objects take fetch_floor on the clone's disk makes the clone that
-# lacks them.
 fetch_ladder=(4096 6400 8192 12800)
-row_timeout=7200             # seconds any one measured command may run
+row_timeout=7200
 
 # The four pack settings and their values (R1), and git's defaults as c-git-rows forces them.
 # git 2.47.3 takes the suffixes k, m and g only, so the limit's 32 TiB is written in g.
@@ -226,10 +223,6 @@ chunk_kib=8192
 slack_kib=32768
 derived_slack_kib=131072
 control_share=90
-# The copies of the provisioning root, each at $scratch/<copy>: jj 0.45.1's for R3 to R5, then
-# R10's, R10's control's and the released jj's at each budget, with the jj and the budget each runs
-# (copy_jj is filled once the binaries are read). R10's commands, by the names its labels and
-# verdicts take: the role's seven, then provisioning's three.
 r10_copies=(r10-control "${budgets[@]/#/r10-}")
 copies=(control "${r10_copies[@]}")
 declare -A copy_jj=() copy_budget=()
@@ -325,7 +318,6 @@ voids=0
 
 say() { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*"; }
 
-# group <n>: n with its digits grouped in threes, or n as it came when it is no whole number.
 group() {
   local n=$1 grouped=""
   [[ $n =~ ^[0-9]+$ ]] || { printf '%s' "$n"; return; }
@@ -336,7 +328,7 @@ group() {
   printf '%s' "$n$grouped"
 }
 
-verdict() { # verdict <name> <pass|fail|void> <got> <want> [why]
+verdict() {
   local name=$1 word=$2 got=${3//$'\n'/ } want=${4//$'\n'/ } why=${5:-} known=0 each
   why=${why//$'\n'/ }
   for each in "${expected[@]}"; do
@@ -364,11 +356,10 @@ verdict() { # verdict <name> <pass|fail|void> <got> <want> [why]
   esac
 }
 
-same() { # same <name> <got> <want>
+same() {
   if [ "$2" = "$3" ]; then verdict "$1" pass "$2" "$3"; else verdict "$1" fail "$2" "$3"; fi
 }
 
-# The run stops at a step every later row needs; going says whether it has not.
 stopped=""
 stop() {
   stopped=$1
@@ -376,20 +367,17 @@ stop() {
 }
 going() { [ -z "$stopped" ]; }
 
-# --------------------------------------------------------------------------------------------
-# The rows' figures, read back from the results file the sampler appends to.
-# --------------------------------------------------------------------------------------------
 out=$scratch/rows
 results=$scratch/results.jsonl
 time_bin=""
 
-field() { # field <label> <jq path>: the value in the label's last result, "null" when absent
+field() {
   jq -r --arg label "$1" "select(.label == \$label) | ($2 | tostring)" "$results" 2> /dev/null | tail -n 1
 }
 
 has_result() { [ -n "$(field "$1" .label)" ]; }
 
-figures() { # figures <label>: one line of a row's figures, for a verdict's got
+figures() {
   printf 'exit %s, GNU time %s KiB, sampled %s KiB (pack %s KiB, anonymous %s KiB, %s pack mappings, %s resident, of %s files), wall %s s (%s); %s' \
     "$(field "$1" .exit)" "$(group "$(field "$1" .maxrss_kib)")" "$(group "$(field "$1" .sampled_total_kib)")" \
     "$(group "$(field "$1" .sampled_pack_kib)")" "$(group "$(field "$1" .sampled_anon_kib)")" \
@@ -427,8 +415,6 @@ charge() {
 
 whole() { [[ $1 =~ ^[0-9]+$ ]]; }
 
-# under_bound <name> <label>: a row of the image's jj: it exits 0 and both figures are under the
-# bound.
 under_bound() {
   local name=$1 label=$2 maxrss sampled want
   want="exit 0, GNU time and sampled both under $(group "$bound_kib") KiB"
@@ -476,7 +462,6 @@ reaches_bound() {
   fi
 }
 
-# exits_zero <name> <label> <what>: a row whose verdict is that it ran, not what it held.
 exits_zero() {
   if ! has_result "$2"; then
     verdict "$1" fail "no result for $2" "$3 exits 0" "the row did not run"
@@ -487,9 +472,6 @@ exits_zero() {
   fi
 }
 
-# print_processes <label>: each process of a row's tree on a line of its own, largest first: its
-# pid, the first three words of its cmdline and, at the sample where its own total was largest,
-# that total and its .pack, .idx, other file and anonymous memory.
 print_processes() {
   jq -r --arg label "$1" 'select(.label == $label) | .processes // [] | .[] |
     "  \($label) process \(.pid) [\(.name)]: largest total \(.total_kib) KiB at \(.at_s) s: .pack \(.pack_kib) KiB, .idx \(.idx_kib) KiB, other file \(.other_file_kib) KiB, anonymous \(.anon_kib) KiB"' \
@@ -498,9 +480,6 @@ print_processes() {
 
 signed() { [[ $1 =~ ^-?[0-9]+$ ]]; }
 
-# git_holds <name> <label> <field> <what> [void reason]: a git row with the role's settings
-# (c-git-rows): it exits 0 and its figure, the result's field, is under 2 GiB. Its processes are
-# printed before its line. A reason makes the row void instead, whatever its figures.
 git_holds() {
   local name=$1 label=$2 key=$3 what=$4 void=${5:-} value want
   want="exit 0, $what under $(group "$bound_kib") KiB"
@@ -523,9 +502,6 @@ git_holds() {
   fi
 }
 
-# git_control <name> <label> <field> <what> [void reason]: a git row with git's defaults forced, the
-# control of the settings row judged by the same figure: that figure must reach 2 GiB, or the line
-# is VOID. A control that never ran, or whose figure cannot be read, is a MISMATCH.
 git_control() {
   local name=$1 label=$2 key=$3 what=$4 void=${5:-} value want
   want="$what at or over $(group "$bound_kib") KiB (2 GiB)"
@@ -548,7 +524,7 @@ git_control() {
   fi
 }
 
-measure() { # measure <label> [sampler options…] -- <command…>: one measured command, in this directory
+measure() {
   local label=$1
   shift
   python3 "$peak" --label "$label" --time-bin "$time_bin" --out-dir "$out" --results "$results" \
@@ -559,24 +535,24 @@ measure() { # measure <label> [sampler options…] -- <command…>: one measured
 # with the role's block left out, so no pin of the role's reaches a step that is not a row.
 setup_git() { env -u GIT_CONFIG_COUNT /usr/bin/git "$@"; }
 
-largest_pack_bytes() { # largest_pack_bytes <clone>: its largest pack's size, in bytes
+largest_pack_bytes() {
   local bytes
   bytes=$(find "$1/.git/objects/pack" -maxdepth 1 -name '*.pack' -printf '%s\n' 2> /dev/null | sort -n | tail -n 1)
   whole "$bytes" && echo "$bytes"
 }
 
-largest_pack_kib() { # largest_pack_kib <clone>: its largest pack's size, in KiB
+largest_pack_kib() {
   local bytes
   bytes=$(largest_pack_bytes "$1") && echo $((bytes / 1024))
 }
 
-common_dir() { # common_dir <workspace>: the git common dir git names for it, resolved
+common_dir() {
   local dir
   dir=$(setup_git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>&1) && dir=$(realpath -m "$dir")
   printf '%s' "$dir"
 }
 
-common_dir_matches() { # common_dir_matches <name> <workspace> <clone>: the guard, as a verdict
+common_dir_matches() {
   local got want
   got=$(common_dir "$2")
   want=$(realpath -m "$3/.git")
@@ -584,8 +560,8 @@ common_dir_matches() { # common_dir_matches <name> <workspace> <clone>: the guar
   [ "$got" = "$want" ]
 }
 
-copy_clone() { printf '%s' "$scratch/$1/repos/github.com/$owner/$name"; } # copy_clone <copy>
-copy_ws() { printf '%s' "$scratch/$1/workspaces/$owner/$name/${issue,,}"; } # copy_ws <copy>
+copy_clone() { printf '%s' "$scratch/$1/repos/github.com/$owner/$name"; }
+copy_ws() { printf '%s' "$scratch/$1/workspaces/$owner/$name/${issue,,}"; }
 
 # copy_root <to>: a copy of the provisioning root at <to>. The clone's objects/pack/* are hardlinks
 # of the original's, since git writes a pack once and never in place; every other file is copied
@@ -634,7 +610,7 @@ derived_figure() {
   fi
 }
 
-r10_figures() { # r10_figures <label> <derived figure>: one line of an R10 row's figures, for a verdict's got
+r10_figures() {
   printf 'exit %s, pack figure %s KiB (its largest sampled pack Rss), derived figure %s KiB (GNU time %s KiB less anonymous %s KiB and other file %s KiB); %s mappings of its largest pack file; wall %s s (%s); %s' \
     "$(field "$1" .exit)" "$(group "$(field "$1" .max_pack_kib)")" "$(group "${2:-unread}")" \
     "$(group "$(field "$1" .maxrss_kib)")" "$(group "$(field "$1" .max_anon_kib)")" \
@@ -642,16 +618,11 @@ r10_figures() { # r10_figures <label> <derived figure>: one line of an R10 row's
     "$(stops "$1")" "$(charge "$1")"
 }
 
-# same_output <label> <control label>: 0 when both rows ran and their stdout is the same bytes, 1
-# when it is not, 2 when either row has no result.
 same_output() {
   has_result "$1" && has_result "$2" || return 2
   cmp -s "$out/$1.out" "$out/$2.out"
 }
 
-# r10_result <command> <copy> <label> <outputs equal: true, false or null> <derived figure> <stores>
-# <bound>: R10's RESULT line for one command and budget, built from the row's own result. A
-# released row's derived figure is bounded by its bound plus 128 MiB.
 r10_result() {
   local line
   line=$(jq -c --arg command "$1" --arg copy "$2" --arg label "$3" --argjson equal "$4" \
@@ -668,9 +639,6 @@ r10_result() {
   echo "RESULT $line"
 }
 
-# r10_control <name> <label> <pack bytes> <derived figure>: a row of R10's control (r10-control).
-# Its larger figure, the larger of its pack and derived figures, must reach 90% of the .pack file's
-# size, or the check fails: a control row that reads no pack proves nothing about its patched row.
 r10_control() {
   local name=$1 label=$2 bytes=$3 derived=$4 pack least larger want
   if whole "$bytes"; then
@@ -730,8 +698,6 @@ r10_bound() {
   fi
 }
 
-# r10_output <name> <label> <control label> <same_output's status>: the released row's stdout is
-# the control row's.
 r10_output() {
   local name=$1 label=$2 control=$3 same=$4 want
   want="stdout the same bytes as $control's"
@@ -742,9 +708,6 @@ r10_output() {
   esac
 }
 
-# fetch_jj <copy> <url> <asset sha256> <binary sha256>: a release's musl jj at
-# $scratch/<copy>-jj/jj, the asset and its ./jj member each checked by sha256; fetched names the
-# binary when both hold.
 fetched=""
 fetch_jj() {
   local copy=$1 url=$2 asset_sha256=$3 binary_sha256=$4 dir=$scratch/$1-jj asset_got binary_got
@@ -753,8 +716,8 @@ fetch_jj() {
   asset_got=$( (curl -fsSL --retry 3 -o "$dir/jj.tar.gz" "$url" && sha256sum "$dir/jj.tar.gz" | cut -d' ' -f1) 2>&1)
   same "setup $copy jj asset" "$asset_got" "$asset_sha256"
   [ "$asset_got" = "$asset_sha256" ] || return 0
-  # Python's tarfile, not GNU tar: a tar built on glibc 2.43 or later calls openat2, which gVisor
-  # does not implement.
+  # Python's tarfile, not GNU tar: Ubuntu's GNU tar calls openat2, which a gVisor without openat2
+  # answers with ENOSYS.
   binary_got=$(python3 - "$dir/jj.tar.gz" "$dir/jj" 2>&1 << 'PY'
 import hashlib, sys, tarfile
 with tarfile.open(sys.argv[1]) as archive:
@@ -820,9 +783,6 @@ finish() {
   exit 0
 }
 
-# --------------------------------------------------------------------------------------------
-# Arguments.
-# --------------------------------------------------------------------------------------------
 bad_arguments=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -884,9 +844,6 @@ mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$TMPDIR" "$out" "$scratch/logs" || {
 }
 : > "$results"
 
-# --------------------------------------------------------------------------------------------
-# 1. GNU time, and the two control jj.
-# --------------------------------------------------------------------------------------------
 echo
 say "== GNU time 1.9, from Debian trixie's package"
 time_deb=$scratch/time_1.9-0.2_amd64.deb
@@ -916,9 +873,6 @@ if [ -n "$fetched" ]; then
   [ "$printed" != "$r10_control_prints" ] || r10_control_jj=$fetched
 fi
 
-# --------------------------------------------------------------------------------------------
-# 2. The volume, the image and the versions, and the image reads.
-# --------------------------------------------------------------------------------------------
 echo
 say "== the volume, the image and the versions"
 echo "the volume: $(awk -v at="$scratch" '$2 == at' /proc/mounts)"
@@ -935,7 +889,6 @@ echo "JJ_PACK_MAPPED_LIMIT: ${JJ_PACK_MAPPED_LIMIT-unset}"
 echo "the role's git block:"
 env | grep '^GIT_CONFIG_' | sort -V | sed 's/^/  /'
 
-# R10's released jj is the binary the image's jj wrapper runs, as the wrapper's own line names it.
 if [ -x "$released_jj" ] && grep -qxF "real=$released_jj" "$image_jj" 2> /dev/null; then
   verdict "setup r10 released jj" pass "$image_jj runs $released_jj: $("$released_jj" --version 2>&1)" "the binary the image's jj wrapper runs"
 else
@@ -965,9 +918,6 @@ else
   esac
 fi
 
-# --------------------------------------------------------------------------------------------
-# 3. Cache-backed provisioning by the image's own code, and the git daemon the pushes go to.
-# --------------------------------------------------------------------------------------------
 daemon_dir=$scratch/daemon
 github_url=https://github.com/$repo
 
@@ -1139,8 +1089,8 @@ if going; then
     find "$clone/.git/objects/pack" -maxdepth 1 -type f -printf '  %s %f\n' | sort -k2
     tracked=$(setup_git -C "$ws" ls-files --error-unmatch -- "$walk_file" 2>&1)
     same "setup walk file" "$tracked" "$walk_file"
-    # A role pushes to origin, so the leak guard reads only what origin's remote-tracking refs do
-    # not hold. The push rows go there too, with origin's push URL the daemon's copy of the clone.
+    # The leak guard reads the refs advertised by the push URL, the git daemon's copy of the clone.
+    # The push rows use that same URL.
     setup_git --git-dir="$clone/.git" config remote.origin.pushurl "git://127.0.0.1:$daemon_port/source.git"
   else
     stop "the workspace's git common dir is not its own clone's .git"
@@ -1173,9 +1123,6 @@ regex = '''never-pushed-host[.]pack-memory[.]invalid'''
 TOML
 export LEGION_PRIVATE_NAME_RULES_FILE=$scratch/rules/private-name-rules.toml
 
-# --------------------------------------------------------------------------------------------
-# 4. The four pack settings under the role's block.
-# --------------------------------------------------------------------------------------------
 if going; then
   echo
   say "== the four pack settings, in the role's environment"
@@ -1190,11 +1137,6 @@ if going; then
   done
 fi
 
-# --------------------------------------------------------------------------------------------
-# 5. The git rows: git log, git status and the push on the original workspace, and the fetch into a
-# clone that lacks the newer commits of the default branch, each with the role's settings and with
-# git's defaults forced.
-# --------------------------------------------------------------------------------------------
 forced=(--unset GIT_CONFIG_COUNT --env GIT_CONFIG_NOSYSTEM=1)
 # The figure each git row is judged by: the pod's charge, but for the push, whose receiving daemon
 # shares the pod, its own process tree.
@@ -1218,12 +1160,6 @@ pack_objects() { # pack_objects <pack>: the object count its header holds (bytes
   od -An -tu1 -j8 -N4 "$1" | awk '{ print $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 }'
 }
 
-# fetch_rows: c-git-rows' fetch rows. K is the smallest step of fetch_ladder for which the newer
-# objects of the default branch, <tip>~K..<tip> on the workspace's clone, take fetch_floor on its
-# disk. A bare repository holds that branch at <tip>~K alone, fetched by id from GitHub in one
-# pack, and lacks <tip>; each row fetches the branch from GitHub into a fresh `git clone --local
-# --no-checkout` of it. A row whose new pack is under fetch_floor is void, and so are both rows,
-# without running, when no step of the ladder reaches it.
 fetch_rows() {
   local tip k line base="" commits objects bytes chosen="" lack=$scratch/lacking.git arm row
   local before new pack status held absent got want reason void lack_pack branch=$default_branch
@@ -1354,9 +1290,6 @@ if going; then
   fetch_rows
 fi
 
-# --------------------------------------------------------------------------------------------
-# 6. The copies.
-# --------------------------------------------------------------------------------------------
 control_clone=$(copy_clone control)
 control_ws=$(copy_ws control)
 export JJ_TIMESTAMP=$jj_timestamp JJ_OP_TIMESTAMP=$jj_timestamp
@@ -1572,7 +1505,7 @@ shim_rows() {
 # pushed keeps the commit each copy pushed, and authored, by <copy>/before, <copy>/after and
 # <copy>/operation, what the unmeasured adoptionArgs after the measured one showed.
 declare -A pushed=() authored=()
-jj_rows() { # jj_rows <copy> <workspace> <jj> <clone>
+jj_rows() {
   local copy=$1 dir=$2 jj=$3 shared=$4
   echo
   say "== the jj rows on the $copy copy, with $jj ($("$jj" --version 2>&1))"
@@ -1639,9 +1572,6 @@ if going; then
   done
 fi
 
-# --------------------------------------------------------------------------------------------
-# 8. R3 to R5's verdicts.
-# --------------------------------------------------------------------------------------------
 if going; then
   echo
   say "== the jj verdicts"
@@ -1737,8 +1667,6 @@ fi
 # the root is the same for every jj and budget.
 fresh=$scratch/r10-provision
 fresh_clone=$fresh/repos/github.com/$owner/$name
-# The label each R10 command's rows end in: the role's are their own names, and provisioning's
-# are the labels the measuring jj gave the original's provision, read below.
 declare -A r10_label=()
 for command in "${r10_role_commands[@]}"; do
   r10_label[$command]=$command

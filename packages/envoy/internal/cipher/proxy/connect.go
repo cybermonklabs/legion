@@ -8,6 +8,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
 	"io"
 	"net"
@@ -25,8 +26,10 @@ import (
 // enrollment, is bound to is decrypted and read, any other host is a tunnel. Both are refused
 // before any dial when the host resolves somewhere this proxy never goes; the private
 // destination's bound host, when it is bound for the session, is refused when the destination
-// resolves anywhere but where upstreamAddresses allows.
-func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholder string, grant requests.AirlockConnection) {
+// resolves anywhere but where upstreamAddresses allows. reads is the context of the CONNECT's
+// grant reads (grantReads), which its enrollment read runs under; the lookup, the dial and the
+// tunnel keep the request's own, since a tunnel runs for as long as its service answers.
+func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, grant requests.AirlockConnection) {
 	target := r.Host
 	if _, _, err := net.SplitHostPort(target); err != nil {
 		target = net.JoinHostPort(target, "443")
@@ -73,9 +76,9 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 	// port is in it because every name the decision compares - the CONNECT host, the TLS name
 	// and the Host header - carries no port, so 443 is the only port a kind's hosts speak
 	// about and another port of one name is another service.
-	bound, err := s.sessionBinds(r.Context(), s.grants.AirlockRules(), grant, host, connectPort)
+	bound, err := s.sessionBinds(reads, s.grants.AirlockRules(), grant, host, connectPort)
 	if err != nil {
-		s.refuseRead(w, r, call{grant: grant, host: host}, "enrollment", err)
+		s.refuseRead(reads, w, r, call{grant: grant, host: host}, "enrollment", err)
 		return
 	}
 	// The addresses this name has, read and checked once: the tunnel below dials these and
@@ -154,7 +157,7 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		client.Close()
 		return
 	}
-	cut := &cutConn{Conn: newIdleConn(client, s.idle)}
+	cut := &cutConn{Conn: newIdleConn(client, s.idle, s.clock)}
 	decrypted := tls.Server(cut, &tls.Config{
 		// http/1.1 first and h2 after it, and crypto/tls answers the first protocol of this
 		// list the client offers too, so a client that offers both - net/http's own, curl,
@@ -223,8 +226,8 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 	// nothing never ends, and closing the command's side would not wake it. Both wrappers see
 	// the same bytes at the same moment - every byte read from one end is written to the
 	// other - so the window is the one window, counted twice.
-	bounded := newIdleConn(client, s.idle)
-	boundedUpstream := newIdleConn(upstream, s.idle)
+	bounded := newIdleConn(client, s.idle, s.clock)
+	boundedUpstream := newIdleConn(upstream, s.idle, s.clock)
 	ends := bothEnds{client: bounded, upstream: boundedUpstream}
 	s.track(ends)
 	// The one end of this tunnel, whichever copy reaches it first: both connections closed and

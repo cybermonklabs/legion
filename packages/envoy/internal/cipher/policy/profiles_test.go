@@ -3,11 +3,13 @@ package policy_test
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -57,7 +59,8 @@ func repositories(n int) string {
 // TestParseProfilesRefusesEachMalformedField holds one row per rule of the profiles file's shape:
 // each refuses the file, and its refusal names the profile by its index and its name and the field
 // it refuses, so the author of the pull request can find it. The control is the rows' own first
-// profile, with a profile of each other kind beside it: a file the broker serves.
+// profile, with a profile of each other kind beside it and one whose name and source are dotted:
+// a file the broker serves.
 func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -70,6 +73,9 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 		{"a name written with hyphens", `{"name": "GITHUB-WRITE", "proxy": "github"}`, "name", []string{"not an agent secret name"}},
 		{"a name another profile holds", githubRead, "name", []string{"profiles[0]"}},
 		{"a source in lower case", `{"name": "GITHUB_WRITE", "source": "legion-implement-app", "proxy": "github"}`, "source", []string{"not an agent secret name"}},
+		{"a dotted name whose label holds an underscore", `{"name": "github.leg_ion", "proxy": "github"}`, "name", []string{"not an agent secret name"}},
+		{"a dotted name of 201 characters", `{"name": "` + dottedOfLength(policy.MaxDottedName+1) + `", "proxy": "github"}`, "name", []string{"not an agent secret name", "200"}},
+		{"a dotted source whose label holds an underscore", `{"name": "github.legion.read-all", "source": "github.leg_ion", "proxy": "github"}`, "source", []string{"not an agent secret name"}},
 		{"a tier that is neither agent nor human", `{"name": "GITHUB_WRITE", "tier": "admin", "proxy": "github"}`, "tier", []string{`"admin"`}},
 		{"requesters present and empty", `{"name": "GITHUB_WRITE", "requesters": [], "proxy": "github"}`, "requesters", []string{"nobody"}},
 		{"a requester in upper case", `{"name": "GITHUB_WRITE", "requesters": ["Ada@Example.com"], "proxy": "github"}`, "requesters[0]", []string{"Ada@Example.com"}},
@@ -136,9 +142,108 @@ func TestParseProfilesRefusesEachMalformedField(t *testing.T) {
 			`{"name": "GOOGLE_READ", "source": "GCS_READER", "requesters": ["ada@example.com", "legion-daemon"], "maxGrant": "1h", "google": {"scopes": ["devstorage.read_only"]}}`,
 			adminPAT(`"github", "allow": [{"method": "GET", "pathPrefix": "/", "host": "api.github.com"}]`),
 			minted(`{"hosts": ["dispatch.example.com", "*.example.org"], "headers": [], "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}], "kind": "dpop"}`),
+			`{"name": "github.legion.read-all", "source": "github.legion", "github": {"accounts": ["example-org"], "permissions": {"contents": "read", "metadata": "read"}}, "proxy": "github"}`,
 		)
 		if _, err := policy.ParseProfiles([]byte(valid)); err != nil {
 			t.Fatalf("ParseProfiles of a file of valid profiles: %v", err)
+		}
+	})
+}
+
+// TestParseProfilesTakesTheAppValue: a github block's value takes app, the App's own JSON Web
+// Token, beside installations and token, and the profile is read with that value. A value of none
+// of the three is refused naming all three, and an app value beside repositories is refused naming
+// them, since the App's token is the whole App's and reaches no repository of its own.
+func TestParseProfilesTakesTheAppValue(t *testing.T) {
+	const app = `{"name": "github.legion.app", "source": "github.legion", "github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`
+	profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead, app)))
+	if err != nil {
+		t.Fatalf("ParseProfiles of a profile whose value is app: %v", err)
+	}
+	if got := profiles.Lookup("github.legion.app"); got == nil || got.GitHub == nil || got.GitHub.Value != githubname.ValueApp {
+		t.Fatalf("github.legion.app is read as %+v; want a github block whose value is %s", got, githubname.ValueApp)
+	}
+	for _, c := range []struct {
+		name, block, field string
+		want               []string
+	}{
+		{"a value of none of the three", `{"accounts": ["example-org"], "permissions": {"metadata": "read"}, "value": "jwt"}`, "github.value", []string{`"jwt"`, "installations, token and app"}},
+		{"an app value beside repositories", `{"accounts": ["example-org"], "repositories": ["example-org/legion"], "permissions": {"metadata": "read"}, "value": "app"}`, "github.repositories", []string{"value app", "no repository of its own"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(profilesFile(githubRead, githubWrite(c.block))))
+			if err == nil {
+				t.Fatalf("ParseProfiles served a file with %s", c.name)
+			}
+			for _, want := range append([]string{"profiles[1]", c.field}, c.want...) {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the refusal %q does not say %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// resultsProxy is the proxy block of the results capability, oauthwire.AirlockResultsName: one
+// exact host, Authorization alone, the results routes and kind dpop.
+const resultsProxy = `"proxy": {"hosts": ["dispatch.example.test"], "headers": ["Authorization"], "kind": "dpop",
+  "allow": [{"method": "POST", "pathPrefix": "/api/v1/projects/"}, {"method": "POST", "pathPrefix": "/api/v1/issues/"}]}`
+
+// TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock: the results capability,
+// DISPATCH_RESULTS_TOKEN, is a name and a proxy block of kind dpop and nothing else, since the
+// broker mints its credential for a CI run's result grant from no stored secret. A profile of kind
+// dpop that sets a source, a tier, requesters, a maxGrant, a github block or a google block is
+// refused naming that field, whatever its name; the results capability with no proxy block, or
+// with a proxy block of no kind or of kind aws, is refused naming proxy and saying it must be a
+// proxy block of kind dpop. The control is the name and the dpop block alone, which parses into
+// the airlock's entry of kind dpop.
+func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) {
+	// results is a profile of the results capability's name: the fields given, then its proxy
+	// block.
+	results := func(fields string) string {
+		return `{"name": "` + oauthwire.AirlockResultsName + `", ` + fields + resultsProxy + `}`
+	}
+	// resultsOfKind is the results capability's profile with resultsProxy's block, its kind member
+	// written as kind ("" for none).
+	resultsOfKind := func(kind string) string {
+		return `{"name": "` + oauthwire.AirlockResultsName + `", ` + strings.Replace(resultsProxy, `"kind": "dpop",`, kind, 1) + `}`
+	}
+	const mustBeDPoP = "must be a proxy block of kind dpop"
+	for _, c := range []struct {
+		name, profile, profileName, field, says string
+	}{
+		{"a source", results(`"source": "RESULTS_SOURCE", `), oauthwire.AirlockResultsName, "source", ""},
+		{"a tier", results(`"tier": "agent", `), oauthwire.AirlockResultsName, "tier", ""},
+		{"requesters", results(`"requesters": ["legion-daemon"], `), oauthwire.AirlockResultsName, "requesters", ""},
+		{"a maxGrant", results(`"maxGrant": "15m", `), oauthwire.AirlockResultsName, "maxGrant", ""},
+		{"a github block", results(`"github": {"accounts": ["example-org"], "permissions": {"metadata": "read"}}, `), oauthwire.AirlockResultsName, "github", ""},
+		{"a google block", results(`"google": {"scopes": ["cloud-platform"]}, `), oauthwire.AirlockResultsName, "google", ""},
+		{"a source on a dpop block of another name", `{"name": "OTHER_TOKEN", "source": "RESULTS_SOURCE", ` + resultsProxy + `}`, "OTHER_TOKEN", "source", ""},
+		{"no proxy block", `{"name": "` + oauthwire.AirlockResultsName + `"}`, oauthwire.AirlockResultsName, "proxy", mustBeDPoP},
+		{"a proxy block of no kind", resultsOfKind(""), oauthwire.AirlockResultsName, "proxy", mustBeDPoP},
+		{"a proxy block of kind aws", resultsOfKind(`"kind": "aws",`), oauthwire.AirlockResultsName, "proxy", mustBeDPoP},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(profilesFile(githubRead, c.profile)))
+			if err == nil {
+				t.Fatalf("ParseProfiles served a file whose profile %s has %s", c.profileName, c.name)
+			}
+			if want := fmt.Sprintf("profiles[1] %q: %s ", c.profileName, c.field); !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("the refusal %q does not open %q: it must name the profile and the field it refuses", err, want)
+			}
+			if !strings.Contains(err.Error(), c.says) {
+				t.Errorf("the refusal %q does not say %q", err, c.says)
+			}
+		})
+	}
+	t.Run("the control: the name and the dpop block alone", func(t *testing.T) {
+		profiles, err := policy.ParseProfiles([]byte(profilesFile(githubRead, results(""))))
+		if err != nil {
+			t.Fatalf("ParseProfiles of the results capability as a name and a dpop block: %v", err)
+		}
+		entry := profiles.FileRules().Lookup(oauthwire.AirlockResultsName)
+		if entry == nil || entry.Inline == nil || entry.Way != proxyrules.WayDPoP || !reflect.DeepEqual(entry.Inline.Hosts, []string{"dispatch.example.test"}) {
+			t.Fatalf("the airlock's entry %s = %+v; want the profile's block, of kind %s on dispatch.example.test", oauthwire.AirlockResultsName, entry, policy.ProxyBlockKindDPoP)
 		}
 	})
 }
@@ -214,6 +319,50 @@ func TestParseProfilesRefusesUnknownFieldsAndASecondValue(t *testing.T) {
 	})
 }
 
+// TestParseProfilesReadsTheNamespaces: the file's namespaces list is read sorted, as Namespaces
+// answers it, beside its profiles, and a file that declares none has none, as the zero Profiles,
+// a deployment with no file, has none. A namespace is the second label of a dotted name, so
+// ParseProfiles refuses one that is no label (an uppercase letter, an underscore, a dot) and one
+// the list gives twice, naming it by its index and as written. DecodeProfiles, which reads the
+// file in force for `profiles check --against`, reads the list without those rules.
+func TestParseProfilesReadsTheNamespaces(t *testing.T) {
+	profiles, err := policy.ParseProfiles([]byte(`{"namespaces": ["legion", "acme"], "profiles": [` + githubRead + `], "kinds": ` + policytest.Kinds + `}`))
+	if err != nil {
+		t.Fatalf("ParseProfiles of a file of two namespaces: %v", err)
+	}
+	if got, want := profiles.Namespaces(), []string{"acme", "legion"}; !slices.Equal(got, want) {
+		t.Errorf("Namespaces() = %q; want %q, sorted", got, want)
+	}
+	if profiles.Lookup("GITHUB_READ") == nil {
+		t.Errorf("the file's profile GITHUB_READ is not read beside its namespaces")
+	}
+	for _, file := range []string{`{"profiles": []}`, profilesFile(githubRead)} {
+		none, err := policy.ParseProfiles([]byte(file))
+		if err != nil || len(none.Namespaces()) != 0 {
+			t.Errorf("ParseProfiles(%q) = namespaces %q, %v; want none", file, none.Namespaces(), err)
+		}
+	}
+	if got := (policy.Profiles{}).Namespaces(); len(got) != 0 {
+		t.Errorf("the zero Profiles' Namespaces() = %q; want none", got)
+	}
+
+	for _, c := range []struct{ namespaces, want string }{
+		{`["Acme"]`, `namespaces[0] "Acme": is not a label`},
+		{`["a_b"]`, `namespaces[0] "a_b": is not a label`},
+		{`["a.b"]`, `namespaces[0] "a.b": is not a label`},
+		{`["acme", "acme"]`, `namespaces[1] "acme": repeats namespaces[0]`},
+	} {
+		if _, err := policy.ParseProfiles([]byte(`{"namespaces": ` + c.namespaces + `, "profiles": []}`)); err == nil || !strings.HasPrefix(err.Error(), c.want) {
+			t.Errorf("ParseProfiles of the namespaces %s = %v; want a refusal that opens %q", c.namespaces, err, c.want)
+		}
+	}
+
+	decoded, err := policy.DecodeProfiles([]byte(`{"namespaces": ["legion", "Acme"], "profiles": []}`))
+	if got, want := decoded.Namespaces(), []string{"Acme", "legion"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("DecodeProfiles of a namespace ParseProfiles refuses = %q, %v; want %q", got, err, want)
+	}
+}
+
 // TestParseProfilesReadsEachFieldAsTheBrokerServesIt: a profile is answered in the one form the
 // broker serves it in. Its source is its own name when the file names none, and its value
 // installations; its accounts are GitHub logins, lowercased, as GitHub compares them, and sorted;
@@ -253,7 +402,7 @@ func TestParseProfilesReadsEachFieldAsTheBrokerServesIt(t *testing.T) {
 		"SLACK_NONE":  {Name: "SLACK_NONE", Source: "SLACK_TOKEN", ProxyKind: "slack", Allow: []proxyrules.Allow{}},
 		"SLACK_POST":  {Name: "SLACK_POST", Source: "SLACK_TOKEN", Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/chat.postMessage", Host: "slack.com"}}},
 		"TEST_MINTED_TOKEN": {Name: "TEST_MINTED_TOKEN", Source: "TEST_MINTED_TOKEN", Proxy: &policy.ProxyBlock{
-			Hosts: []string{"dispatch.example.com"}, Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v1/"}}, Kind: proxyrules.WayDPoP,
+			Hosts: []string{"dispatch.example.com"}, Allow: []proxyrules.Allow{{Method: "POST", PathPrefix: "/api/v1/"}}, Kind: policy.ProxyBlockKindDPoP,
 		}},
 	} {
 		if got := profiles.Lookup(name); !reflect.DeepEqual(got, want) {

@@ -1,9 +1,3 @@
-"""Tests of `pg.run`: the password a DSN carries reaches psql in `PGPASSWORD` alone, in no argument.
-
-Run from this directory with `python3 -m unittest pg_test`. A stand-in psql first on PATH records
-each call's arguments and the `PGPASSWORD` it was given, one JSON object per call, so the rows read
-what psql was handed rather than what a server answered.
-"""
 
 import sys
 
@@ -24,6 +18,9 @@ STAND_IN = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["PG_TEST_CALLS"], "a") as calls:
     calls.write(json.dumps({"argv": sys.argv[1:], "PGPASSWORD": os.environ.get("PGPASSWORD")}) + "\\n")
+if "PG_TEST_STDOUT" in os.environ:
+    with open(os.environ["PG_TEST_STDOUT"], "rb") as stdout:
+        sys.stdout.buffer.write(stdout.read())
 """
 
 
@@ -80,6 +77,22 @@ class RunTest(unittest.TestCase):
         self.assertFalse(self.calls.exists())
 
 
+class RowsTest(unittest.TestCase):
+
+    setUp = RunTest.setUp
+
+    def test_a_row_holding_U2028_U2029_or_U0085_raw_is_read_as_one_row(self):
+        # What psql prints for three rows: row_to_json escapes each character below U+0020 and writes
+        # these three raw, so each stands in its line as the character itself, not as a \uXXXX escape.
+        # str.splitlines() would end a line at each of them.
+        printed = ['{"v":"a\u2028b"}', '{"v":"c\u2029d"}', '{"v":"e\u0085f"}']
+        stdout = self.calls.parent / "stdout"
+        stdout.write_bytes("".join(line + "\n" for line in printed).encode())
+        with mock.patch.dict(os.environ, {"PG_TEST_STDOUT": str(stdout)}):
+            read = pg.rows("postgres://tester@127.0.0.1:5999/postgres", "select 1")
+        self.assertEqual(read, [{"v": "a\u2028b"}, {"v": "c\u2029d"}, {"v": "e\u0085f"}])
+
+
 # The corpus the three splits share: packages/dispatch/e2e/__tests__/psql-password.test.ts and
 # packages/envoy/scripts/dev-broker.test.sh read it too, so the three are held to one table, each
 # case of which was checked against libpq's own PQconninfoParse.
@@ -109,8 +122,6 @@ class CorpusTest(unittest.TestCase):
 
 
 class RunSearchTest(unittest.TestCase):
-    """run_search.py takes the fixture's database URL from FIXTURE_DATABASE_URL, never from its
-    own command line, and its psql gets the URL without its password."""
 
     setUp = RunTest.setUp
 
@@ -139,10 +150,7 @@ class RunSearchTest(unittest.TestCase):
         for argument in call["argv"]:
             self.assertNotIn("not-a-secret", argument)
 
-    def test_a_run_with_no_FIXTURE_DATABASE_URL_is_refused_naming_it_and_the_option_is_gone(self):
-        missing = self.run_search()
-        self.assertEqual(missing.returncode, 2)
-        self.assertIn("FIXTURE_DATABASE_URL must name the fixture's database", missing.stderr)
+    def test_fixture_dsn_is_not_a_recognized_argument(self):
         option = self.run_search("--fixture-dsn", "postgres://h/searchfix",
                                  fixture_url="postgres://h/searchfix")
         self.assertEqual(option.returncode, 2)

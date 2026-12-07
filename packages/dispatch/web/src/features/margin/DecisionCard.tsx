@@ -1,48 +1,92 @@
-import { type ReactNode, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { type ReactNode, useCallback, useMemo } from "react";
 
+import { decisionUnsureBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
+import { card } from "../../theme/shell-classes";
 import {
-  card,
-  decisionUnsureBorder,
-  decisionUnsureText,
-  linkHoverText,
-  linkText,
-  selectedCardBg,
-  selectedCardBorder,
-  textMutedOnSelectedCard,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
-import { useDecisionHeadingWords } from "../issue/decision-heading";
+  cardPaths,
+  fromEntry,
+  type StatementWords,
+  textBelowHeading,
+  withStatementTexts,
+} from "../decision-card/adapters";
+import {
+  DecisionCard as DecisionCardBody,
+  type DecisionCardProps,
+  type DecisionText,
+} from "../decision-card/DecisionCard";
+import { StatementNamesError } from "../decision-card/StatementNamesError";
+import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
+import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
+import { decisionHeading, useDecisionHeadingWords } from "../issue/decision-heading";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { type TextSource, textSourceOf } from "../refs/text-references";
 import { useCardStack } from "./card-stack";
 import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 
-/** One decision beside a spec block it shaped: whose decision it is, whether its maker was
- *  unsure, its heading as a link to it in `decisions.md`, and the head of its text. Selecting the
- *  card lights up the block, as selecting an anchored comment lights up its text. The heading
- *  names the card and words a link, neither of which holds markup, so there it is read as its
- *  plain words; with no page to link to it is drawn by the renderer, as the passage is. Both
- *  are the record the issue's `decisions.md` is. */
+/** The margin's renderer of a decision's text (R21): the text whole, by `MarkdownBody`, below
+ *  the heading the card draws, so neither a heading of the text nor the plain block that names
+ *  it is drawn again (`textBelowHeading`, as the Dashboard's renderer reads it). The passage is a
+ *  record of the document the decision is written in (`source`). */
+function MarginDecisionText({
+  name,
+  source,
+  text,
+}: {
+  readonly name: string | undefined;
+  readonly source: TextSource | undefined;
+  readonly text: DecisionText;
+}): ReactNode {
+  const body = useMemo(() => textBelowHeading(text, name), [text, name]);
+  return (
+    <MarkdownBody
+      markdown={body.markdown}
+      source={source}
+      surface="margin-decision-passage"
+      tree={body.tree}
+    />
+  );
+}
+
+/** One decision beside a spec block it shaped, drawn by the decision card with its setting off
+ *  (R20, R21): whose decision it is, its name as a link to the node that holds it, its text
+ *  whole, the statements it shaped, its state, and Keep and Change where it waits for review.
+ *  Selecting the card lights up the block, as selecting an anchored comment lights up its text.
+ *  The name names the card and words a link, neither of which holds markup, so there it is read
+ *  as its plain words (`useDecisionHeadingWords`); with no page to link to it is drawn by the
+ *  renderer, as the passage is. Both are the record of the document the decision is written
+ *  in, which its Keep and Change write against (`DecisionMarginItem.documentId`). */
 export function DecisionCard({
   hovered = false,
+  isClosed,
+  issueKey,
   item,
   onSelect,
   selected,
+  statementExcerpt,
 }: {
   hovered?: boolean;
+  /** Whether the issue is closed, where the margin writes no Keep and no Change. */
+  isClosed: boolean;
+  issueKey: string;
   item: DecisionMarginItem;
   onSelect(id: string): void;
   selected: boolean;
+  /** The words of a statement the decision shaped, by its reference, from the list's one read
+   *  of the statements' names (`useStatementExcerpts`). */
+  statementExcerpt: (reference: string) => StatementWords;
 }): ReactNode {
   const { decision } = item;
+  const shown = useMemo(
+    () => withStatementTexts(fromEntry(decision), statementExcerpt),
+    [decision, statementExcerpt]
+  );
   const route = parseDispatchReference(decision.ref);
   // A decision names the record it was made in; one naming no page of this dashboard - a
   // person (R5) - leaves the heading as plain words.
   const href = route === undefined ? undefined : referenceHref(route);
   const active = selected || hovered;
+  const unsure = decision.uncertainty === "high";
   const source = textSourceOf(
     "artifact",
     item.documentId,
@@ -51,6 +95,32 @@ export function DecisionCard({
   // The heading's plain words name the card and word its link (the reading list's
   // `decision-heading-words`); the heading's reading draws it where there is no link.
   const { reads, tree: headingTree, words: heading } = useDecisionHeadingWords(decision, source);
+  const props: DecisionCardProps = {
+    authorLine: false,
+    decision: shown,
+    heading: {
+      node: (
+        <MarkdownBody
+          markdown={decisionHeading(decision)}
+          source={source}
+          surface="margin-decision-passage"
+          tree={headingTree}
+          variant="inline"
+        />
+      ),
+      words: heading,
+    },
+    // A statement of the spec opens at its block's fragment on the issue's spec page, so the card
+    // is handed no spec document (`specBlockPath`).
+    paths: { ...cardPaths(issueKey, undefined), decision: href },
+    renderText: (text) => (
+      <MarginDecisionText
+        name={decision.question === null ? shown.heading : undefined}
+        source={source}
+        text={text}
+      />
+    ),
+  };
   return (
     <article
       aria-current={selected ? "true" : undefined}
@@ -58,11 +128,11 @@ export function DecisionCard({
       aria-label={`Decision: ${heading}`}
       className={`rounded-xl border p-3 text-sm shadow-sm ${
         active ? `${selectedCardBorder} ${selectedCardBg}` : card
-      } ${decision.unsure ? `border-l-4 ${decisionUnsureBorder}` : ""}`}
-      data-decision-unsure={decision.unsure ? "true" : undefined}
+      } ${unsure ? `border-l-4 ${decisionUnsureBorder}` : ""}`}
+      data-decision-unsure={unsure ? "true" : undefined}
       data-margin-item={item.id}
       onClick={(event) => {
-        if (event.target instanceof Element && event.target.closest("a, button") !== null) {
+        if (event.target instanceof Element && event.target.closest("a, button, form") !== null) {
           return;
         }
         event.stopPropagation();
@@ -76,37 +146,17 @@ export function DecisionCard({
         onSelect(item.id);
       }}
     >
-      <p className={`flex flex-wrap gap-x-2 text-xs ${textMutedOnSelectedCard}`}>
-        <span>{decision.kind === "person" ? "A person's decision" : "Agent's decision"}</span>
-        {decision.unsure ? (
-          <span className={`font-semibold ${decisionUnsureText}`}>Unsure</span>
-        ) : null}
-      </p>
-      <h3 className={`mt-1 font-medium ${textPrimaryOnSurface}`}>
-        {reads}
-        {href === undefined ? (
-          <MarkdownBody
-            markdown={decision.heading}
-            source={source}
-            surface="margin-decision-passage"
-            tree={headingTree}
-            variant="inline"
-          />
-        ) : (
-          <Link className={`${linkText} ${linkHoverText}`} to={href}>
-            {/* A link's words hold no markup: the reading list's `decision-heading-words`. */}
-            {heading}
-          </Link>
-        )}
-      </h3>
-      <MarkdownPreview
-        className={`mt-1 ${textPrimaryOnSurface}`}
-        lines={3}
-        markdown={decision.text}
-        source={source}
-        surface="margin-decision-passage"
-        tree={decision.text_tree}
-      />
+      {reads}
+      {decision.waiting_review && !isClosed && item.documentId !== undefined ? (
+        <WritableDecisionCard
+          {...props}
+          documentId={item.documentId}
+          issueKey={issueKey}
+          model={decision}
+        />
+      ) : (
+        <DecisionCardBody {...props} />
+      )}
     </article>
   );
 }
@@ -118,20 +168,34 @@ const decisionKey = (item: DecisionMarginItem): string => item.id;
  * The decision cards, each beside the spec block it shaped: placed at that block's height in the
  * document, below the card before it where two would overlap, as the anchored comments are
  * (`useCardStack`).
+ *
+ * Keep and Change write against the document each decision's block stands in, which its item
+ * names (`DecisionMarginItem.documentId`), and none on a closed issue. A decision beside two
+ * blocks is two cards, which both read `["decisions", <key>]`, so a write from one settles both.
+ * The one read the margin sends of its own is the names of the statements the cards' decisions
+ * shaped, which their read holds no words for: one for the whole list (`useStatementExcerpts`).
+ * Where it fails, the list says so below its cards, as the Decisions tab does
+ * (`StatementNamesError`), and each card still draws each statement as a link.
  */
 export function DecisionList({
   blockPlacements,
   decisions,
   hoveredItemId,
+  isClosed,
+  issueKey,
   onSelect,
   selectedItemId,
 }: {
   blockPlacements: ReadonlyMap<string, MarkPlacement>;
   decisions: readonly DecisionMarginItem[];
   hoveredItemId: string | undefined;
+  isClosed: boolean;
+  issueKey: string;
   onSelect(id: string, blockId: string): void;
   selectedItemId: string | undefined;
 }): ReactNode {
+  const drawn = useMemo(() => decisions.map((item) => item.decision), [decisions]);
+  const { failure: namesFailure, statementOf: statementExcerpt } = useStatementExcerpts(drawn);
   // A card wants its block's height in the document; one whose block has no placement yet
   // stacks below the card before it.
   const wantedTop = useCallback(
@@ -150,21 +214,32 @@ export function DecisionList({
     return null;
   }
   return (
-    <section aria-label="Decisions" className="relative" ref={region} style={{ minHeight: height }}>
-      {decisions.map((item) => (
-        <div
-          key={item.id}
-          ref={cardRef(item.id)}
-          style={{ left: 0, position: "absolute", right: 0, top: topOf(item.id) }}
-        >
-          <DecisionCard
-            hovered={hoveredItemId === item.id}
-            item={item}
-            onSelect={(id) => onSelect(id, item.blockId)}
-            selected={selectedItemId === item.id}
-          />
-        </div>
-      ))}
-    </section>
+    <>
+      <section
+        aria-label="Decisions"
+        className="relative"
+        ref={region}
+        style={{ minHeight: height }}
+      >
+        {decisions.map((item) => (
+          <div
+            key={item.id}
+            ref={cardRef(item.id)}
+            style={{ left: 0, position: "absolute", right: 0, top: topOf(item.id) }}
+          >
+            <DecisionCard
+              hovered={hoveredItemId === item.id}
+              isClosed={isClosed}
+              issueKey={issueKey}
+              item={item}
+              onSelect={(id) => onSelect(id, item.blockId)}
+              selected={selectedItemId === item.id}
+              statementExcerpt={statementExcerpt}
+            />
+          </div>
+        ))}
+      </section>
+      <StatementNamesError failure={namesFailure} />
+    </>
   );
 }

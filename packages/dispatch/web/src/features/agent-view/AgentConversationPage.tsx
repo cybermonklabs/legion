@@ -1,9 +1,14 @@
-import { DELIVERY_CAPABILITIES, type MessageDeliveryMode } from "@legion/contracts";
+import type { MessageDeliveryMode } from "@legion/contracts";
+import {
+  DELIVERY_CAPABILITIES,
+  SHELL_INPUT_CAPABILITY,
+} from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { agentMessageRequest, apiErrorMessage } from "../../api/client";
+import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
@@ -14,14 +19,17 @@ import { useFootInset } from "../../hooks/useFootInset";
 import {
   connectionDotConnecting,
   connectionDotFailed,
+  textMutedOnCanvas,
+} from "../../theme/classes";
+import {
+  canvasText,
   dangerText,
   inputClasses,
   linkHoverText,
   linkText,
   liveDotBg,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
@@ -29,13 +37,18 @@ import { useAgents } from "../conversation/useAgents";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import { sessionCommands, sessionSettingsView } from "./conversation";
 import { MessageBoxHelp } from "./MessageBoxHelp";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
+import {
+  HIDDEN_WITH_KEYBOARD,
+  KEYBOARD_VIEW_CLASSES,
+  useKeyboardOverlay,
+} from "./use-keyboard-overlay";
 import { type SwitchRequest, switchMessageInput, useSessionSwitch } from "./use-session-switch";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
@@ -214,15 +227,36 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
   return advertised.length === 0 ? ["aside"] : advertised;
 }
 
+/** What the composer's placeholder says the `/` list holds. It always holds the delivery modes
+ *  (`deliveryModes` answers with at least one, so there is no list without them), and they lead
+ *  it, so a session that published commands of its own has those below them
+ *  (`AgentThread.tsx`'s `matchingModes` and the adapter that joins the two lists). */
+function slashHint(hasCommands: boolean): string {
+  return hasCommands ? ", / for commands" : ", / for send modes";
+}
+
+/**
+ * One session's live view: its thread, its message box, and the one row under the message box
+ * (R6), which says what a message is delivered as, where the session runs, what it runs on, how
+ * full its window is, and holds the one question mark that holds every rule this page used to
+ * print. That row's groups, in this order: Facts and Window (the context ring and the question
+ * mark). Facts holds three groups, in this order: Delivery (the mode picker), Place (the machine
+ * and the directory, or the line that the session is not listed) and Session (the model and
+ * thinking pickers, `SessionSettings`). A row too narrow for all three facts moves the last group
+ * that does not fit to the next line whole; inside Place the machine and the directory shorten to
+ * an ellipsis, each with its whole text as its title, so on a laptop the row is one line and
+ * nothing scrolls sideways at any width. Window sits outside the facts, so the ring and the
+ * question mark keep the box's right edge however the facts wrap, and their panels open upwards
+ * from there.
+ */
 export function AgentConversationPage({
   front,
+  paneControls,
   sessionId,
 }: {
-  /** Whether this is the view the person is looking at. The shell keeps the view they left
-   *  mounted for the watch window (`MountedLiveViews`, D6), and a view that is not in front
-   *  reads the session as ever while leaving the page in front its title and its read marks
-   *  (D7). */
+  /** A visible pane marks replies read. A mounted view behind it does not. */
   front: boolean;
+  paneControls?: ReactNode;
   /** The session this view shows. It comes from the shell, not from the route: the view outlives
    *  the address that opened it. */
   sessionId: string;
@@ -236,16 +270,23 @@ export function AgentConversationPage({
   // another session starts with nothing seen.
   const [seenListed, setSeenListed] = useState<string | null>(null);
   if (agent !== undefined && seenListed !== sessionId) setSeenListed(sessionId);
-  // The page knows the session id and the registry, not a stamped title: the agent is named by
-  // its registry title, else its short id. Only the view in front names the tab.
+  // The registry gives the composer and pin control the same name as the header.
   const label = useAgentText().sessionText(sessionId, undefined);
-  useDocumentTitle(label, front);
   // The pin is the person's, not this browser's (INFRA-812): pinning here lists the session in
   // the rail, as pinning its row on the Agents page does, and either place unpins it.
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, replays, responding, status } = useAgentStream(sessionId);
+  const { conversation, hasReplayOrCommands, replayedIds, replays, responding, status } =
+    useAgentStream(sessionId);
+  const { turn } = conversation;
+  let stopUnavailable: string | undefined;
+  if (status === "live") {
+    stopUnavailable =
+      turn === undefined && hasReplayOrCommands
+        ? "This session does not report its turns, so Dispatch cannot stop it."
+        : turn?.reason;
+  }
   // What the registry's last list says of the session, read from the kept rows: it holds the
   // session as unresponsive, or no longer at all. That list's word stands through a failed read -
   // refilling or unreachable - since only a read that returns a list changes it, as it does for
@@ -277,18 +318,25 @@ export function AgentConversationPage({
   // assistant turn's own model (LEGION-548), nothing guessed for a client that never sends one.
   const settings = sessionSettingsView(conversation, responding, replays);
   // Only a current list says what the session takes: while it is refilling or unreachable every
-  // mode is offered, as unknown, rather than narrowed to what an empty or earlier list says.
-  const modes = deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES);
+  // mode is offered, as unknown, rather than narrowed to what an empty or earlier list says. One
+  // list until either changes: the page renders at every frame of the stream, and the `/` list
+  // would put its highlight back on its first row for a new one (`AgentThread`'s `NO_COMMANDS`).
+  const modes = useMemo(
+    () => deliveryModes(current ? (agent?.capabilities ?? []) : DELIVERY_CAPABILITIES),
+    [agent?.capabilities, current]
+  );
   // The human's pick holds only while the session still offers it: the session list loads after
   // the page, and a pick the session does not advertise would be refused.
   const [picked, setPicked] = useState<MessageDeliveryMode | null>(null);
   const mode = picked !== null && modes.includes(picked) ? picked : (modes[0] ?? "aside");
+  const supportsShellInput =
+    current && agent?.capabilities?.includes(SHELL_INPUT_CAPABILITY) === true;
+  const shellHint = supportsShellInput && mode !== "btw" ? ", ! for shell" : "";
   // Which panel of the footer row stands open, since both open upwards over the transcript from
-  // the same corner: one at a time, as a `MultiSelect`'s host holds its list.
+  // the same corner: one at a time, as a `MultiSelect`'s host holds its list. The reader opens and
+  // closes it; a session that stops reporting its window leaves an open context panel open,
+  // saying so (`ContextRing`).
   const [panel, setPanel] = useState<"context" | "help" | null>(null);
-  // The ring's panel goes with the ring: a session that stops reporting its window takes the ring
-  // away, and its next reading draws the ring closed rather than reopening a panel by itself.
-  if (panel === "context" && conversation.context === undefined) setPanel(null);
   // The slash commands the composer completes (LEGION-394). The session runs typed input only
   // from a Send or an Aside, so a BTW, a side question it answers, offers none; nor does a
   // session that sent no list, whose host cannot run typed input.
@@ -337,15 +385,106 @@ export function AgentConversationPage({
     target: ({ session }) => `session:${session}`,
     request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
   });
+  // MountedLiveViews keys the page by session. A replay can replace the thread, but not this
+  // press or its outcome. An undefined result is still pending; null means an uncertain stop.
+  const [stopPress, setStopPress] = useState<{
+    turnId: string;
+    ended: boolean;
+    result?: string | null;
+  } | null>(null);
+  if (
+    stopPress !== null &&
+    !stopPress.ended &&
+    stopPress.result == null &&
+    turn !== undefined &&
+    turn.turnId !== stopPress.turnId
+  ) {
+    setStopPress({ ...stopPress, ended: true });
+  }
+  const stopOutcome =
+    stopPress?.result === null
+      ? stopPress.ended
+        ? "The turn has ended."
+        : "The session did not answer. The turn may still stop."
+      : stopPress?.result;
+  const stopping = useRef(false);
+  const stopWrite = useKeyedWrite({
+    inline: true,
+    label: () => "Stop turn",
+    request: (turnId: string) => interruptRequest(sessionId, { turn_id: turnId }),
+    target: () => `stop:${sessionId}`,
+  });
+  const onStop = async (turnId: string) => {
+    if (stopping.current) return;
+    stopping.current = true;
+    setStopPress({ ended: false, turnId });
+    let result: string | null;
+    try {
+      const answer = await stopWrite.mutateAsync(turnId);
+      switch (answer?.outcome) {
+        case "stopped":
+          void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
+          result = "The turn stopped.";
+          break;
+        case "nothing_to_stop":
+          result = "There was nothing to stop.";
+          break;
+        case "cannot_stop":
+          result = answer.reason ?? "This session could not stop the turn.";
+          break;
+        default:
+          result = "Dispatch could not confirm whether the turn stopped.";
+      }
+    } catch (error) {
+      result =
+        error instanceof ApiError && error.status === 409 && error.code === "AGENT_NO_ANSWER"
+          ? error.stopNoAnswerCause === "no_responder"
+            ? "The stop reached no session. Nothing stopped."
+            : null
+          : apiErrorMessage(error, "Could not stop the turn.");
+    } finally {
+      stopping.current = false;
+    }
+    setStopPress((press) => (press === null ? null : { ...press, result }));
+  };
   // Each message is a write of its own in the app's write store, held for its session rather than
   // this view, so every attempt carries its key and a refusal stays for Retry or Discard. The
   // session's Agents row shows and acts on the same writes.
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
+  const sendingAgain = useMemo(() => {
+    const turns = new Set<string>();
+    for (const { mutationKey, status } of sends.pending) {
+      const [scope, , action, turn] = mutationKey;
+      if (
+        scope === "agent-live" &&
+        action === "send-again" &&
+        turn !== undefined &&
+        status !== "refused"
+      ) {
+        turns.add(turn);
+      }
+    }
+    return turns;
+  }, [sends.pending]);
   // Each press names its send beneath the live view's own name, not the Agents row's, so a message
   // out from here holds nothing of the row's - its issue picker, its Reply - which addresses its
   // own sends; both surfaces still show every message to the session (`useSessionSends`).
+  // A Send again from the live view is a live-view send too, so both paths name the live view as
+  // the message's source.
   const onSend = useCallback(
-    (body: string) => sends.send(["agent-live", sessionId], body, mode),
+    (body: string, again?: string, press?: Event) => {
+      setStopPress((press) => (press?.result === undefined ? press : null));
+      if (again === undefined) {
+        sends.send(["agent-live", sessionId], body, mode, press, {
+          messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+        });
+      } else {
+        sends.send(["agent-live", sessionId, "send-again", again], body, mode, press, {
+          messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+          singleFlight: true,
+        });
+      }
+    },
     [mode, sends, sessionId]
   );
   // The switch's status follows the whole keyed write, from the press until Dispatch answers,
@@ -374,12 +513,22 @@ export function AgentConversationPage({
   // in front: one the shell keeps behind it is laid over the page, invisible.
   const footerRef = useRef<HTMLDivElement>(null);
   useFootInset(footerRef, front, "page");
+  // On a phone with the keyboard up, the view lies over the part of the page the person can see,
+  // and the rows under the message box give the thread their height (`useKeyboardOverlay`). The
+  // canvas is the shell's own, so in the page's flow it changes nothing; over the page it hides
+  // the shell's header.
+  const viewRef = useRef<HTMLDivElement>(null);
+  useKeyboardOverlay(viewRef, front);
 
   // The shell hands this route the viewport below its header as a flex column; the page takes
   // all of it and the thread is its only scroller, so the header and composer never leave the
   // screen and the document never scrolls.
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-conversation">
+    <div
+      className={`flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
+      data-testid="agent-conversation"
+      ref={viewRef}
+    >
       <header
         className="flex flex-wrap items-center gap-x-3 gap-y-1"
         data-testid="agent-view-header"
@@ -417,11 +566,6 @@ export function AgentConversationPage({
             Could not check the live session list — Envoy listener unreachable.
           </span>
         )}
-        {/* The header holds the session's name and its state (R6); where it runs and what it
-            runs on are the row under the message box. A session that has missed its heartbeats
-            is listed and named as such, and over a connection that stands this is the header's
-            whole word on it (`livePresence`): the difference between waiting for it and giving
-            up on it. */}
         {agent === undefined ? null : (
           <AgentUnresponsiveNote
             lastSeen={agent.last_seen}
@@ -434,6 +578,7 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
+        {paneControls}
       </header>
       {stored.isError ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
@@ -475,36 +620,46 @@ export function AgentConversationPage({
           commands={commands}
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}
+          firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
           front={front}
+          modes={modes}
           notice={texts?.notice}
+          onPickMode={setPicked}
           onSend={onSend}
           ownSendCount={ownSendCount}
           sends={sends}
           placeholder={
             switchPending
               ? "Waiting for the session to answer the switch…"
-              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${commands === undefined ? "" : ", / for commands"}…`
+              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${shellHint}${slashHint(commands !== undefined)}…`
           }
           replayCount={replays}
+          replayedIds={replayedIds}
           resetKey={sessionId}
+          sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
-          stored={stored.data ?? []}
+          stop={{
+            control:
+              status === "live" && turn?.running === true && turn.stoppable
+                ? {
+                    busy: stopPress !== null && stopPress.result === undefined,
+                    press: () => void onStop(turn.turnId),
+                  }
+                : undefined,
+            outcome: stopOutcome,
+            unavailable: stopUnavailable,
+          }}
+          stored={stored.data}
+          storedPending={stored.isPending}
+          streamStatus={status}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>
-      <div className="shrink-0" ref={footerRef}>
-        {/* The one row under the message box (R6): what a message is delivered as, where the
-            session runs, what it runs on, how full its window is, and the one question mark
-            that holds every rule this page used to print. The facts scroll sideways at a phone
-            width and wrap nowhere from `sm` up, so the row is one line on a laptop; the pickers
-            hold their width (`shrink-0`, `SessionSettings`) and the directory is the one part
-            that shortens. The ring and the question mark sit outside that scroller, so they keep
-            the box's right edge however far the facts scroll, and their panels open upwards
-            from here rather than inside a clipped scroller. */}
+      <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
         <div className="mt-2 flex items-center gap-2 text-xs" data-testid="agent-composer-footer">
           <div
-            className="flex min-w-0 flex-1 flex-nowrap items-center gap-x-3 gap-y-1 overflow-x-auto sm:flex-wrap sm:overflow-x-visible"
+            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
             data-testid="agent-composer-facts"
           >
             <select
@@ -522,30 +677,26 @@ export function AgentConversationPage({
             </select>
             {/* A claim that the session is gone starts only from a current list. The header's
                 presence and the transcript's line keep that fact through a failed read, from the
-                kept rows of the last read that returned a list; this line waits for a current
-                one, and while the list refills or is unreachable the header names why it has
-                none. */}
+                kept rows of the last read that returned a list; this line waits for a current one,
+                and while the list refills or is unreachable the header names why it has none. */}
             {agent === undefined && current ? (
-              <span
-                className={`shrink-0 whitespace-nowrap ${textMutedOnCanvas}`}
-                data-testid="agent-not-listed"
-              >
+              <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-not-listed">
                 Not in the live session list — it may have ended.
               </span>
             ) : null}
             {agent === undefined ? null : (
-              <>
+              <span className="flex min-w-0 flex-1 basis-48 items-center gap-x-3">
                 <span
-                  className={`shrink-0 whitespace-nowrap ${textMutedOnCanvas}`}
+                  className={`min-w-0 truncate ${textMutedOnCanvas}`}
                   data-testid="agent-footer-machine"
-                  title="The machine this session runs on"
+                  title={`The machine this session runs on: ${agent.host}`}
                 >
                   {agent.host}
                 </span>
                 {/* The flex item the ellipsis applies to is the span inside, not this one
                     (`packages/dispatch/AGENTS.md`): a flex container never draws one on its own
-                    text. `min-w-24` keeps a shortened directory readable, so the row scrolls at a
-                    phone width rather than cutting it to nothing. */}
+                    text. `min-w-24` keeps a shortened directory readable: the machine gives way
+                    before it does. */}
                 <span
                   className={`flex min-w-24 flex-1 items-center truncate ${textMutedOnCanvas}`}
                   data-testid="agent-footer-dir"
@@ -554,11 +705,23 @@ export function AgentConversationPage({
                     {agent.dir}
                   </TruncatedText>
                 </span>
-              </>
+              </span>
             )}
-            <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
+            <span
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden"
+              data-testid="agent-session-group"
+            >
+              <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
+            </span>
           </div>
-          <span className="flex shrink-0 items-center gap-1">
+          {/* The place a dialog gives the focus back to when the ring it was opened from has
+              gone: a ring with no reading is drawn only while its panel is open, and a dialog
+              opening over that panel closes it (`closeUnderDialogs`). */}
+          <span
+            className="flex shrink-0 items-center gap-1"
+            tabIndex={-1}
+            {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
+          >
             <ContextRing
               onOpenChange={(next) => setPanel(next ? "context" : null)}
               open={panel === "context"}
@@ -567,11 +730,13 @@ export function AgentConversationPage({
             <MessageBoxHelp
               onOpenChange={(next) => setPanel(next ? "help" : null)}
               open={panel === "help"}
+              supportsShellInput={supportsShellInput}
             />
           </span>
         </div>
-        {/* Under the row, not in it: a line of prose in the row's sideways scroller shrinks to a
-            sliver beside the pickers (`SessionSwitchLines`). */}
+        {/* Under the row, not in it: the facts wrap as groups, and a status sentence among them
+            would be one more flex item that shrinks to a sliver beside the pickers
+            (`SessionSwitchLines`). */}
         <SessionSwitchLines notice={settings.notice} status={sessionSwitch.status} />
       </div>
     </div>

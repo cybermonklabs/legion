@@ -1,18 +1,27 @@
 import { z } from "zod";
-import { LEGION_ROLES } from "./legion-roles";
+import { isStepRole } from "./legion-roles";
 
 /**
  * The two claim recoveries the controller asks for, `fresh_session` and `compact`: the body they
  * share, and the answer each gives through the controller's door and the operator's alike.
  *
- * Go owns all three shapes, `packages/daemon/internal/api/freshsession.go` (`ClaimRequest`,
- * `FreshSessionResponse`) and `compact.go` (`CompactResponse`), and the fixtures pin them as they
- * pin the rest of the API (`legion-api.test.ts`). Importers read them through
+ * Go owns all three shapes, `packages/daemon/internal/api/agentdoor.go` (`ClaimRequest`),
+ * `freshsession.go` (`FreshSessionResponse`) and `compact.go` (`CompactResponse`), and the
+ * fixtures pin them as they pin the rest of the API (`legion-api.test.ts`). Importers read them through
  * `@legion/contracts/legion-api`, which re-exports all three; this module has no export entry of
  * its own (`package.json`).
  */
 
 const nonEmptyString = z.string().min(1);
+
+/** The role of a claim of an issue: one of Legion's six or a role of the deployment (the deployment
+ * roles' contract entry), a name of the step grammar but the controller's and the names an issue
+ * pod uses for itself (`isStepRole`). `legion-api.ts` reads its claims' roles through this one
+ * schema too. */
+export const legionStepRole = z.string().refine(isStepRole, {
+  message:
+    "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller or a name an issue pod uses for itself",
+});
 
 /** `api.ClaimRequest`, what either of the two recoveries names: the agent on `role` of
  * `issue`, under the caller's controller grant. The two are actions on an agent (stop, retry,
@@ -33,10 +42,14 @@ const nonEmptyString = z.string().min(1);
  * request leaves the agent as it was, but where `fresh_session` went further before that suspension
  * took the agent over: its own suspension of the agent ran, which that suspension then took over,
  * and the agent keeps the session its claim recorded; or it left behind the session its claim
- * recorded, so the agent starts in a new session once it is started. `compact` alone is let past
- * the operator's suspension, since a compaction lifts nothing: an agent that suspension holds takes
- * the compaction's own refusal below, whose sentence names the operator's `legion claims resume` as
- * what starts the agent.
+ * recorded, so the agent starts in a new session once it is started. One request is answered no
+ * code: a `fresh_session` of an agent that was suspended before it, whose forget had already left
+ * the session behind when the operator's suspension refused its resume, answers 200 with that
+ * refusal, naming the operator's command, in `phaseNotRestarted` (dispatch://INFRA-5649 R2), as
+ * every refusal after that forget does; a plugin below the claim-start contract entry still reads
+ * `SUSPENDED_BY_OPERATOR` there. `compact` alone is let past the operator's suspension, since a
+ * compaction lifts nothing: an agent that suspension holds takes the compaction's own refusal
+ * below, whose sentence names the operator's `legion claims resume` as what starts the agent.
  *
  * While the project is paused, every action of the door that would start a turn of an agent —
  * `resume_agent`, `retry` and `fresh_session`, which start its session again, and `compact`,
@@ -66,12 +79,15 @@ const nonEmptyString = z.string().min(1);
  * The daemon refuses each with the code and the sentence the controller reads. Each sentence says
  * what the claim is doing when the refusal is given, which operation reaches each state a caller
  * can read of it in `legion claims list`, and nothing of what the next turn, hold, report or
- * relaunch will make of it. Both give `CLAIM_IN_A_TURN` for a claim whose agent runs, since cutting
- * a running turn off would lose the turn that may be the one ending the run of provider errors. Two
- * claims take it: one stored working whose process the read at the request finds running, and one
- * whose session is being compacted, which is not read at all. An agent whose claim is stored
- * working and that a suspension is held over takes that code too, in the words of the hold, except
- * where the door refuses that suspension first, held or landed, because it outranks the caller: the
+ * relaunch will make of it. Both give `CLAIM_IN_A_TURN` for a claim stored working whose process
+ * the read at the request finds running, since cutting a running turn off would lose the turn that
+ * may be the one ending the run of provider errors, and for one whose session is being compacted,
+ * which is not read at all. Where that read found the process running and the claim is no longer
+ * working when read after it (for example because the read gave the claim back from a compaction a
+ * false death dropped), both doors still give `CLAIM_IN_A_TURN`, with a sentence saying the claim
+ * is no longer stored working and naming its state. An agent whose claim is stored working and
+ * that a suspension is held over takes that code too, in the words of the hold, except where the
+ * door refuses that suspension first, held or landed, because it outranks the caller: the
  * operator's for the controller's `fresh_session` (`SUSPENDED_BY_OPERATOR`). No agent with no
  * process behind it takes it at either door, and nor does an agent whose process nobody read. Both
  * give `CLAIM_UNSETTLED` for an agent whose claim has no settled state: one queued, one with a
@@ -81,9 +97,10 @@ const nonEmptyString = z.string().min(1);
  * process the runtime would not answer for, and one whose claim records no process to read. The
  * last two are left exactly as the request found them and told which read did not happen;
  * `fresh_session` gives the same code, with nothing changed, for an agent whose claim moved under
- * the request and that a second read finds no longer working or gone once more; an agent whose
- * claim moved is otherwise answered as that second read finds it, and the compaction gives it for
- * an agent whose claim moved out of working while the request was made.
+ * the request and that a later view finds no longer working before a second read or that a second
+ * read finds gone once more; an agent whose claim moved is otherwise answered as that second read
+ * finds it, and the compaction gives `CLAIM_UNSETTLED` for an agent whose claim moved out of
+ * working before the shared read (without being read as running).
  * The compaction adds three refusals of its own: `CLAIM_NOT_RUNNING` for an agent whose claim is
  * suspended, failed or retired, and for one whose claim is stored working and that no process
  * stands behind, which has no live agent to ask either; all four run no session at all and
@@ -98,20 +115,31 @@ const nonEmptyString = z.string().min(1);
 export const LegionClaimRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
-  role: z.enum(LEGION_ROLES),
+  role: legionStepRole,
 });
 
 /** `api.FreshSessionResponse`, what became of a fresh session. It is empty wherever the claim
- * came back and its start ran. `phaseNotRestarted` carries one of two refusals. The first is the
- * workflow's: the claim came back in a new session owing no task, and the workflow refused the
- * restart that would have handed it one, so the claim is running and holds no work. The second
- * is the machine's: this request stopped the claim, and a step that would have brought it back
- * was refused — the forget of the session it recorded, or the start of it in a new session. That
- * sentence names the state the step left the claim in: a suspended claim is one nothing starts
- * by itself, so a fresh session asked again is what starts it, and a claim in any other state is
- * read in `read_state` before anything more is asked of it. Both refusals ride a success answer,
- * because the request changed the claim either way. A reader of the claim cannot tell the first
- * one, since the state records nowhere that the restart did not run. */
+ * came back and its start is under way or queued: the daemon answers once it has written the
+ * claim `launching`, or once it has queued the start of the claim's phase, which runs at once
+ * while the issue holds its admission slot, and `read_state` shows how the start ended — running,
+ * or failed with the start's failure. `phaseNotRestarted` carries one of four sentences. The first is the workflow's
+ * refusal: the claim came back in a new session owing no task, and the workflow refused the
+ * restart that would have handed it one, so the claim is running and holds no work. The second is
+ * a start that waits for an admission slot: the issue holds none while its phase keeps one, so the
+ * start of its phase waits for that slot, and the sentence names the issue and the issues it waits
+ * on. A suspended claim runs again at once and only its phase's task waits; a failed or retired
+ * claim stays failed or retired, with its session left behind, until the slot comes. The third is
+ * a start refused after the session was left behind: the claim stays failed, retired or
+ * suspended with no session, and the sentence names the refusal. The fourth is the machine's:
+ * this request stopped the claim, and a step that would have brought it back was refused — the
+ * forget of the session it recorded, or the start of it in a new session. That sentence names the
+ * state the step left the claim in: a suspended claim is one nothing starts by itself, so a fresh
+ * session asked again is what starts it, and a claim in any other state is read in `read_state`
+ * before anything more is asked of it. Each rides a success answer, because the request changed
+ * the claim either way. A reader of the claim cannot tell the first three, since the state
+ * records nowhere that the restart did not run or that the start waits. A plugin below the daemon
+ * contract entry claim-start (dispatch://INFRA-5649) is answered the second and the third as
+ * before: no sentence, and the refusal as an error. */
 export const LegionFreshSessionResponse = z.object({
   phaseNotRestarted: nonEmptyString.optional(),
 });

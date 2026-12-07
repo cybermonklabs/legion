@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -81,6 +83,21 @@ func (r servedRepositories) ResolveRepository(resolved string) (workflow.Resolut
 		return workflow.Resolution{Refusal: "the review App is not installed on acme/gadgets", LeftOut: true}, nil
 	}
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
+}
+
+// prepared is fact as the daemon's preparation of a recorded issue's fact leaves it, over these
+// repositories (its prepareRecorded): carrying GitHub's read of the repository it resolves to
+// where both role Apps are installed on it, GitHub's refusal for acme/gadgets, whose review App is
+// not, and neither for a repository GitHub did not answer for. A correction is written from that
+// read and from nothing the daemon keeps (workflow.Engine.ApplyRepositoryChange).
+func (r servedRepositories) prepared(fact intake.DispatchIssue) intake.DispatchIssue {
+	if branch, ok := r[fact.ResolvedRepo]; ok {
+		fact.RepositoryRead = &ghbranch.Repository{Name: ghrepo.MustParse(fact.ResolvedRepo), DefaultBranch: branch}
+	}
+	if fact.ResolvedRepo == "acme/gadgets" {
+		fact.RepositoryRefusal, fact.RepositoryRefusalKind = "the review App is not installed on acme/gadgets", intake.RefusedByGitHub
+	}
+	return fact
 }
 
 func newAdmission(t *testing.T, cap int, log *slog.Logger) *Admission {
@@ -150,7 +167,7 @@ func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key,
 
 func apply(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, fact intake.DispatchIssue, engine intake.Handler) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", eventID, fact, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, fact, engine, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
@@ -182,7 +199,7 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 
 // effects is the outbox as these tests compare it: every row in id order, its payload decoded,
 // with every task-less phase start and every step record left out. A phase worker's start is one
-// row, which carries the task and, in a phase that keeps a slot (record.PhaseKeepsSlot), waits
+// row, which carries the task and, in a phase that keeps a slot (record.SlotRule.PhaseKeepsSlot), waits
 // for the issue's admission slot (workflow.StartOrOwe); a start that names a phase and carries no
 // task is a role admission brings back beside it, which asks that role nothing. These assertions
 // are about the starts that carry work, as the workflow package's own helpers are. A start that
@@ -348,7 +365,11 @@ func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key
 	if err != nil || issue == nil {
 		t.Fatalf("read the record of %s: %+v, %v", key, issue, err)
 	}
-	task, err := engine.ResumeTask(ctx, tx, *issue)
+	s, err := engine.PromotedScope(ctx, tx, *issue, workflow.RoleFor(issue.Phase))
+	if err != nil {
+		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
+	}
+	task, err := engine.ResumeTask(ctx, tx, s)
 	if err != nil {
 		t.Fatalf("compose the resume task of %s: %v", key, err)
 	}
@@ -514,5 +535,6 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 	}); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
+	drainRank(t, pool, admission)
 	return refused
 }

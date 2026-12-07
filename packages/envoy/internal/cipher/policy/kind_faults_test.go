@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // faultKinds are the kinds of the fault tests: tight, which mints alone, caps a grant at an hour
@@ -34,6 +34,9 @@ const faultyProfile = `{"name": "PLAIN_READ", "source": "PLAIN_KEY", "proxy": "t
 // allow. A proxy string that names another kind than the source's tag is a fault before the rest,
 // which are weighed under the tag's kind. A profile with no proxy string and tags not read is held
 // to no kind and has no fault; with them read, a stored value's profile behind no kind has one.
+// The kind rule of a dotted name is the last fault: its first label against the kind its source's
+// tag names, or else its own proxy string, which the file decides alone, and against nothing
+// where it has no string and the tags were not read.
 func TestProxyFaultsAreEveryFaultInTheLoadsOrder(t *testing.T) {
 	profiles := policytest.Profiles(t, policytest.KindsFileOf(faultKinds, faultyProfile,
 		`{"name": "BARE_READ", "source": "PLAIN_KEY"}`), daemonService)
@@ -57,7 +60,7 @@ func TestProxyFaultsAreEveryFaultInTheLoadsOrder(t *testing.T) {
 		t.Errorf("the outside fault says %q, want %q", faults[4].Detail, want)
 	}
 
-	set := policytest.ProfiledCurrent(t, secrets.NewLocal(policytest.Secret("PLAIN_KEY", appOwner, policy.TierAgent, "plain-v1")),
+	set := policytest.ProfiledCurrent(t, memory.New(policytest.Secret("PLAIN_KEY", appOwner, policy.TierAgent, "plain-v1")),
 		policytest.KindsFileOf(faultKinds, faultyProfile), daemonService).Get()
 	if refusal := refusedProfile(t, set, "PLAIN_READ", faults[0].Reason); refusal.Detail != faults[0].Detail {
 		t.Errorf("the load refuses PLAIN_READ for %q, want the first fault's words, %q", refusal.Detail, faults[0].Detail)
@@ -84,6 +87,33 @@ func TestProxyFaultsAreEveryFaultInTheLoadsOrder(t *testing.T) {
 	}
 	if got, want := policy.ProfileKind(profiles.Lookup("PLAIN_READ"), ""), "tight"; got != want {
 		t.Errorf("ProfileKind(PLAIN_READ, no tag) = %q, want its string's %q", got, want)
+	}
+
+	named := policytest.Profiles(t, policytest.KindsFileOf(faultKinds,
+		`{"name": "loose.legion.x", "source": "PLAIN_KEY", "proxy": "tight"}`,
+		`{"name": "tight.legion.y", "source": "PLAIN_KEY"}`), daemonService)
+	for _, row := range []struct {
+		what, profile string
+		source        *policy.Secret
+		want          []string
+		detail        string // the last fault's, the kind rule's; "" where the kind rule has none
+	}{
+		{"behind its own proxy string, after the faults of that kind", "loose.legion.x", &plain,
+			[]string{policy.ReasonProxyWay, policy.ReasonProxyMaxGrant, policy.ReasonNameKindMismatch}, "the first label is loose, and the profile's proxy string names tight"},
+		{"behind its own proxy string, with the tags not read", "loose.legion.x", nil,
+			[]string{policy.ReasonNameKindMismatch}, "the first label is loose, and the profile's proxy string names tight"},
+		{"behind its source's tag", "tight.legion.y", &tagged,
+			[]string{policy.ReasonNameKindMismatch}, "the first label is tight, and its source PLAIN_KEY's proxy tag names loose"},
+		{"with no proxy string and the tags not read", "tight.legion.y", nil, nil, ""},
+	} {
+		faults := named.ProxyFaults(named.Lookup(row.profile), row.source)
+		if got := reasons(faults); !reflect.DeepEqual(got, row.want) {
+			t.Errorf("ProxyFaults(%s) %s = %v, want %v", row.profile, row.what, got, row.want)
+			continue
+		}
+		if row.detail != "" && faults[len(faults)-1].Detail != row.detail {
+			t.Errorf("ProxyFaults(%s) %s says %q of its name, want %q", row.profile, row.what, faults[len(faults)-1].Detail, row.detail)
+		}
 	}
 	if got := policy.RowWords(proxyrules.Allow{Method: "GET", PathPrefix: "/a/", Host: "api.example.com"}); got != "GET /a/ on api.example.com" {
 		t.Errorf("RowWords = %q", got)
@@ -134,9 +164,9 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 	bad := policytest.Secret("BAD_KEY", appOwner, policy.TierAgent, "v1")
 	bad.Tags[policy.TagDefaultGrant], bad.Tags[policy.TagType] = "forever", "no-such-type"
 	profiles := policytest.Profiles(t, policytest.KindsFile(), daemonService)
-	set := policytest.ProfiledCurrent(t, secrets.NewLocal(bad), policytest.KindsFile(), daemonService).Get()
+	set := policytest.ProfiledCurrent(t, memory.New(bad), policytest.KindsFile(), daemonService).Get()
 	refusedSecret(t, set, "BAD_KEY", policy.ReasonDefaultGrantMalformed)
-	if _, reason, _ := profiles.SecretOfTags(secrets.LocalARN(bad.Name), bad.Tags); reason != policy.ReasonDefaultGrantMalformed {
+	if _, reason, _ := profiles.SecretOfTags("BAD_KEY", memory.Source(bad.Name), bad.Tags); reason != policy.ReasonDefaultGrantMalformed {
 		t.Errorf("SecretOfTags refuses BAD_KEY for %q; the load refuses it for %q", reason, policy.ReasonDefaultGrantMalformed)
 	}
 }
@@ -148,24 +178,29 @@ func TestGrantAndTypeReadsTheTagsInTheLoadsOrder(t *testing.T) {
 // catches them drifting apart. The rows cover each way (swap, sign, mint), a narrowed secret, two
 // typed secrets, a secret behind no kind, a cap within a kind's max_grant, and a refusal for each
 // tag SecretOfTags reads: an unknown kind, a way the kind does not hold, a malformed
-// proxy-narrowed tag, a malformed max-grant, a malformed default-grant and an unknown type. The
-// test fails, rather than passing on nothing, if the load serves or refuses fewer rows than it
-// names.
+// proxy-narrowed tag, a malformed max-grant, a malformed default-grant and an unknown type. Two
+// rows are of a dotted name, whose first label its proxy tag holds to its kind: one whose first
+// label is that kind, served, and one whose first label is another, refused; both are of the
+// namespace legion, which the file declares, and owned by shared. Three more rows are of a name the
+// load refuses by its name and its owner alone, before any proxy tag: a secret in another person's
+// namespace, a shared one in a namespace the file does not declare, and one of an access word's
+// shape. The test fails, rather than passing on nothing, if the load serves or refuses fewer rows
+// than it names.
 func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
-	profiles := policytest.Profiles(t, policytest.KindsFile(), daemonService)
-	tag := func(s secrets.LocalSecret, tags map[string]string) secrets.LocalSecret {
+	profiles := policytest.Profiles(t, policytest.Declaring(policytest.KindsFile(), "legion"), daemonService)
+	tag := func(s memory.Secret, tags map[string]string) memory.Secret {
 		for k, v := range tags {
 			s.Tags[k] = v
 		}
 		return s
 	}
-	plain := func(name string) secrets.LocalSecret {
+	plain := func(name string) memory.Secret {
 		return policytest.Secret(name, appOwner, policy.TierAgent, "v1")
 	}
-	federation := func(name string) secrets.LocalSecret {
+	federation := func(name string) memory.Secret {
 		return policytest.TypeSecret(name, appOwner, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation))
 	}
-	rows := []secrets.LocalSecret{
+	rows := []memory.Secret{
 		tag(plain("SWAP_KEY"), map[string]string{policy.TagProxy: "slack"}),
 		tag(plain("SIGN_KEY"), map[string]string{policy.TagProxy: "aws", policy.TagMaxGrant: "2h"}),
 		tag(plain("NARROW_KEY"), map[string]string{policy.TagProxy: "github", policy.TagProxyNarrowed: policy.ProxyNarrowedTrue}),
@@ -180,10 +215,15 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 		tag(plain("GRANT_BAD_KEY"), map[string]string{policy.TagProxy: "slack", policy.TagMaxGrant: "a day"}),
 		tag(plain("DEFAULT_BAD_KEY"), map[string]string{policy.TagProxy: "slack", policy.TagDefaultGrant: "forever"}),
 		tag(plain("TYPE_BAD_KEY"), map[string]string{policy.TagProxy: "slack", policy.TagType: "no-such-type"}),
+		tag(policytest.Secret("github.legion", policy.OwnerShared, policy.TierAgent, "v1"), map[string]string{policy.TagProxy: "github"}),
+		tag(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "v1"), map[string]string{policy.TagProxy: "github"}),
+		policytest.Secret("github.alice", "bob@example.com", policy.TierAgent, "v1"),
+		policytest.Secret("slack.spend", policy.OwnerShared, policy.TierAgent, "v1"),
+		policytest.Secret("github.carol.read", "carol@example.com", policy.TierAgent, "v1"),
 	}
-	wantServed := []string{"SWAP_KEY", "SIGN_KEY", "NARROW_KEY", "FED_KEY", "LOGIN_KEY", "SESSION_KEY", "BARE_KEY", "CAP_KEY"}
-	wantRefused := []string{"UNKNOWN_KEY", "WAY_KEY", "NARROWED_BAD_KEY", "GRANT_BAD_KEY", "DEFAULT_BAD_KEY", "TYPE_BAD_KEY"}
-	loader := policytest.Loader(secrets.NewLocal(rows...), daemonService)
+	wantServed := []string{"SWAP_KEY", "SIGN_KEY", "NARROW_KEY", "FED_KEY", "LOGIN_KEY", "SESSION_KEY", "BARE_KEY", "CAP_KEY", "github.legion"}
+	wantRefused := []string{"UNKNOWN_KEY", "WAY_KEY", "NARROWED_BAD_KEY", "GRANT_BAD_KEY", "DEFAULT_BAD_KEY", "TYPE_BAD_KEY", "slack.legion", "github.alice", "slack.spend", "github.carol.read"}
+	loader := policytest.Loader(memory.New(rows...), daemonService)
 	loader.Profiles = profiles
 	set, err := loader.Load(t.Context())
 	if err != nil {
@@ -201,7 +241,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 	}
 	for _, row := range rows {
 		name := policy.SlugToName(row.Name[len(policytest.Prefix):])
-		got, reason, detail := profiles.SecretOfTags(secrets.LocalARN(row.Name), row.Tags)
+		got, reason, detail := profiles.SecretOfTags(name, memory.Source(row.Name), row.Tags)
 		if refusal, refused := set.Refused[row.Name]; refused {
 			if reason != refusal.Reason || detail != refusal.Detail {
 				t.Errorf("SecretOfTags(%s) = %q, %q; the load refuses it %q, %q", name, reason, detail, refusal.Reason, refusal.Detail)
@@ -235,7 +275,7 @@ func TestSecretOfTagsIsTheLoadsReading(t *testing.T) {
 // profile holds its name, as the load words it.
 func TestSourceMissingFaultWordsEachStateOfASource(t *testing.T) {
 	unknownKind := policytest.Proxied(policytest.Secret("UNKNOWN_KIND_KEY", appOwner, policy.TierAgent, "v1"), "gitlab")
-	store := secrets.NewLocal(
+	store := memory.New(
 		policytest.Secret("BAD_TIER_KEY", appOwner, "admin", "v1"),
 		unknownKind,
 		createdWithoutValue("WAITING_KEY", time.Now()),
@@ -265,14 +305,14 @@ func TestSourceMissingFaultWordsEachStateOfASource(t *testing.T) {
 		{"GHOST_READ", "NO_SUCH_KEY", "", "", "", "source NO_SUCH_KEY: " + policy.ReasonAbsent},
 	} {
 		want := policy.ProfileFault{Reason: policy.ReasonProfileSourceMissing, Detail: row.want}
-		if got := profiles.SourceMissingFault(row.source, row.reason, row.detail); got != want {
+		if got := profiles.SourceMissingFault(profiles.Lookup(row.profile), row.reason, row.detail); got != want {
 			t.Errorf("SourceMissingFault(%s, %q, %q) = %+v, want %+v", row.source, row.reason, row.detail, got, want)
 		}
 		if refusal := refusedProfile(t, set, row.profile, policy.ReasonProfileSourceMissing); refusal.Detail != row.want || refusal.Owner != row.owner {
 			t.Errorf("the load refuses %s with detail %q and owner %q; want %q and %q", row.profile, refusal.Detail, refusal.Owner, row.want, row.owner)
 		}
 	}
-	if got, want := profiles.SourceMissingFault("FIRST_READ", policy.ReasonTierTagMalformed, ""), "source FIRST_READ: "+policy.ReasonTierTagMalformed; got.Detail != want {
+	if got, want := profiles.SourceMissingFault(profiles.Lookup("SECOND_READ"), policy.ReasonTierTagMalformed, ""), "source FIRST_READ: "+policy.ReasonTierTagMalformed; got.Detail != want {
 		t.Errorf("SourceMissingFault of a refused stored secret a profile's name is = %q, want %q: the store's state comes first", got.Detail, want)
 	}
 }

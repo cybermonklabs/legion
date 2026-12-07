@@ -25,8 +25,8 @@ const (
 	// AgentNoRecord is a session with no record, or with a record past the gone horizon. The
 	// listener waits once, and then it reports one wake, so that a released Legion pod comes
 	// back. A row that names this listener does not change that: a released role's plugin
-	// deletes its record, and its row stands until the reaper deletes it, 10 to 20 minutes
-	// later.
+	// deletes its record, and its row stands until the reaper stops or deletes it, 10 to 20
+	// minutes later. A stopped row names no listener, so it leaves the decision to the record.
 	AgentNoRecord
 	// AgentRecordUnread is a record read that did not answer: an error or a timeout. It is not a
 	// record, and it is not the lack of one. The listener sends the message back for the wait and
@@ -43,7 +43,8 @@ const (
 // A row that names another listener makes the message that listener's, whatever the record says:
 // the row names the listener the session registered through most recently (store's
 // mergeForUpsert), and that listener reads this message from its own durable too. A row that
-// names this listener, or no row, leaves the decision to the record.
+// names this listener, or no row, leaves the decision to the record. A stopped row names no
+// listener, so it leaves the decision to the record too.
 func HandleAgentMessage(machineID string, interest *store.Interest, readErr error) AgentOutcome {
 	if interest != nil && interest.MachineID != "" && interest.MachineID != machineID {
 		return AgentOwnedElsewhere

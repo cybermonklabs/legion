@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"regexp"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,9 +40,13 @@ import (
 // testSigningKey is the one-key set the package's people stores seal refresh tokens under.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
+// testOrigins is the server's origins the package's document services read dashboard links with:
+// one canonical origin, https://dispatch.example.
+var testOrigins = text.NewOrigins("https://dispatch.example")
+
 // headerIdentity is the test header identity that records each named person in the database.
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
-	return identity.HeaderIdentity{Header: "X-Dispatch-User", People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+	return identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
 // testServiceDeps are the dependencies every document service of this package's tests is built
@@ -50,22 +56,54 @@ func headerIdentity(database *store.Store) identity.HeaderIdentity {
 // directly.
 func testServiceDeps(database *store.Store) Deps {
 	return Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Identity:  headerIdentity(database),
-		ServerURL: "https://dispatch.example",
-		Settle:    20 * time.Millisecond,
+		Store:    database,
+		Events:   events.NewBroker(),
+		Identity: headerIdentity(database),
+		Origins:  testOrigins,
+		Settle:   20 * time.Millisecond,
 	}
 }
 
+// testLogger is a logger of a test's own for the services it builds (Deps.Logger), so the test
+// reads their lines while the tests beside it write theirs elsewhere: a text handler at level,
+// with no attributes of its own, writing into the returned log, which the services' goroutines
+// write while the test reads it.
+func testLogger(level slog.Level) (*storetest.LockedLog, *slog.Logger) {
+	logs := &storetest.LockedLog{}
+	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: level}))
+}
+
+// linesHolding is the lines of logged that hold substring, as storetest.LockedLog.Lines reads a
+// whole log, for a test that reads its log from a mark on.
+func linesHolding(logged, substring string) string {
+	var matched strings.Builder
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, substring) {
+			matched.WriteString(line)
+		}
+	}
+	return matched.String()
+}
+
 // newTestServiceOn builds a document service on database and shuts it down when the test ends.
+// Its form gate finds no break (formKept), so its carry decides by the carry's rules alone.
 // Where that shutdown runs among the test's other cleanups matters to a test that swaps the
 // schema manifest: pmdoc's readers do not lock it, so the swap's restore must run after this
 // shutdown has stopped the service's room, settlement and flush goroutines, which read it.
 // Cleanups run last in first out, so such a test registers its restore before it calls this.
 func newTestServiceOn(t *testing.T, database *store.Store) *Service {
 	t.Helper()
-	service := New(testServiceDeps(database))
+	return newTestServiceOnTo(t, database, nil)
+}
+
+// newTestServiceOnTo is newTestServiceOn with the service writing its lines to logger
+// (Deps.Logger); nil writes them where the default logger points as each is written.
+func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Logger = logger
+	service := New(deps)
+	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -76,9 +114,16 @@ func newTestServiceOn(t *testing.T, database *store.Store) *Service {
 
 func newTestService(t *testing.T) (*Service, string) {
 	t.Helper()
+	return newTestServiceTo(t, nil)
+}
+
+// newTestServiceTo is newTestService with the service writing its lines to logger
+// (newTestServiceOnTo).
+func newTestServiceTo(t *testing.T, logger *slog.Logger) (*Service, string) {
+	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	return newTestServiceOn(t, database), artifactID
+	return newTestServiceOnTo(t, database, logger), artifactID
 }
 
 func TestRepairingAnUnreadableAskBlockCountsTheAskItOpens(t *testing.T) {
@@ -560,9 +605,13 @@ func TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt(t *testing.T
 	}
 }
 
+// While another build serves (serveTwoBuilds), settlement repairs an ask block's server-owned
+// attributes into step with its answered row for that build's pages (rollWindowAskAttributes),
+// once per version: the settlement after the repair finds the block in step and repairs nothing.
 func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	serveTwoBuilds(t, service.store)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	service.settleRoom(artifactID, 0)
@@ -1208,9 +1257,10 @@ func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 
 	// The paragraph a question would be written over holds no text, but it holds an image, which
 	// no question carries: writing the question would delete it unseen. The refusal quotes it and
-	// names the two places it is kept, since a document edit cannot write a question beside it:
-	// an upload of the document as a new version, which is the path an agent has, and the
-	// document editor, where a person writes it.
+	// names the two places the question is written beside it, which keep it: a document edit
+	// inserting the question after that paragraph's block, which writes it into the decision, and
+	// the document editor, where a person writes it. The insert it names then repairs the block,
+	// image and all.
 	t.Run("a paragraph the question would replace holds an image", func(t *testing.T) {
 		service, artifactID := seedIndexedShipAsk(t, "ask-lists")
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -1224,19 +1274,111 @@ func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 		err := sendAskOptions(service, artifactID, AskBlockEdit{Question: new("Should we ship?")})
 		want := `block: ask block "ask-lists" has an empty question, and writing a question into it would delete ` +
 			`what one of its paragraphs holds, which is no text: block ` + strconv.Quote(photo) +
-			` (paragraph) reads "![a photo](/photo.png)"; no document edit writes a paragraph into a decision, ` +
-			`so none reaches this block - upload the document again as a new version ` +
-			`with the question written beside that paragraph (dispatch artifact --issue <KEY>, or ` +
-			`--project <KEY> for a project's document, --name <the document> --content-file - --force, ` +
-			`and --precondition-json '{"document":"<the token dispatch doc-read prints>"}' where the command ` +
-			`has that flag, which names the text the upload replaces), or write the ` +
-			`question beside it in the document editor; ` +
+			` (paragraph) reads "![a photo](/photo.png)"; write the question beside that paragraph instead - ` +
+			`a document edit inserting it after ` + strconv.Quote("block:"+photo) + ` (dispatch doc-edit) ` +
+			`writes it into the decision, and so does the document editor; ` +
 			`either keeps what the paragraph holds`
 		if err == nil || err.Error() != want {
 			t.Fatalf("refusal =\n%v\nwant\n%s", err, want)
 		}
 		assertAskEditWroteNothing(t, service, artifactID, before, err)
+
+		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+			Op: "insert", After: "block:" + photo, Markdown: "Should we ship?",
+		}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+			t.Fatalf("the insert the refusal names: %v", err)
+		}
+		repaired := firstAsk(liveTree(t, service, artifactID))
+		markdown, err := renderBlock(repaired)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(markdown, "![a photo](/photo.png)\n\nShould we ship?\n\n- ") {
+			t.Fatalf("the decision after the insert = %q, want the image, then the question, then its options", markdown)
+		}
 	})
+
+	// That insert mends the decision only where the decision keeps its content rule: elsewhere the
+	// question leaves it breaking that rule where it stands, and a document edit that leaves a
+	// decision it changes so is refused. The first layout is the review's: an empty question, the
+	// options, then an image, where the insert after the image lands after the options. In the
+	// second an image stands before the options, where the insert lands, and a second bullet list
+	// after them. In the third an image stands before the options and an option holds a decision
+	// with two lists, which the rule reads too, where the refusal named the insert, which is
+	// refused. Each refusal gives the rule's own reason and names the document editor alone, as its
+	// whole text says, and the insert after the image is refused.
+	for _, test := range []struct {
+		name string
+		// layout lays out the decision, which holds its question and then its options.
+		layout func(t *testing.T, ask *pmdoc.Node)
+		// photo is the index of the image's paragraph among the decision's blocks; ask names the
+		// decision that breaks the content rule as its refusal does, and broken what of its blocks
+		// breaks it.
+		photo       int
+		ask, broken string
+	}{
+		{
+			name: "an image after the options of an empty question",
+			layout: func(t *testing.T, ask *pmdoc.Node) {
+				ask.Children[0].Children = nil
+				ask.Children = append(ask.Children, parsedBlock(t, "![a photo](/photo.png)\n"))
+			},
+			photo:  2,
+			ask:    `"ask-lists"`,
+			broken: "a paragraph after its options",
+		},
+		{
+			name: "an image before the options and a second bullet list after them",
+			layout: func(t *testing.T, ask *pmdoc.Node) {
+				ask.Children[0] = parsedBlock(t, "![a photo](/photo.png)\n")
+				ask.Children = append(ask.Children, parsedBlock(t, "- Defer: Wait a week\n"))
+			},
+			photo:  0,
+			ask:    `"ask-lists"`,
+			broken: "a second bullet list",
+		},
+		{
+			name: "an image before the options and an option holding a decision with two lists",
+			layout: func(t *testing.T, ask *pmdoc.Node) {
+				ask.Children[0] = parsedBlock(t, "![a photo](/photo.png)\n")
+				nested := parsedBlock(t, ":::ask{#ask-nested urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich day?\n\n- Monday\n:::\n")
+				nested.Children = append(nested.Children, parsedBlock(t, "- Tuesday\n"))
+				item := ask.Children[1].Children[0]
+				item.Children = append(item.Children, nested)
+			},
+			photo:  0,
+			ask:    `"ask-nested", asking "Which day?",`,
+			broken: "a second bullet list",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := seedIndexedShipAsk(t, "ask-lists")
+			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				test.layout(t, firstAsk(tree))
+				return tree
+			})
+			settleCurrentGeneration(t, service, artifactID)
+			before := liveTree(t, service, artifactID)
+			photo, _ := firstAsk(before).Children[test.photo].Attrs[pmdoc.BlockIDAttr].(string)
+			err := sendAskOptions(service, artifactID, AskBlockEdit{Question: new("Should we ship?")})
+			want := `block: ask block "ask-lists" has an empty question, and writing a question into it would delete ` +
+				`what one of its paragraphs holds, which is no text: block ` + strconv.Quote(photo) +
+				` (paragraph) reads "![a photo](/photo.png)"; ask block ` + test.ask + ` holds ` + test.broken +
+				` where its content rule, paragraph+ bullet_list?, allows one or more paragraphs and then at most ` +
+				`one bullet list, last, and a document edit that leaves it so is refused, so no insert of the ` +
+				`question applies - write the question in the document editor, which keeps what the paragraph holds`
+			if err == nil || err.Error() != want {
+				t.Fatalf("refusal =\n%v\nwant\n%s", err, want)
+			}
+			assertAskEditWroteNothing(t, service, artifactID, before, err)
+
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+				Op: "insert", After: "block:" + photo, Markdown: "Should we ship?",
+			}}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err == nil || !strings.Contains(err.Error(), test.broken) {
+				t.Fatalf("the insert after the image = %v, want it refused for %s", err, test.broken)
+			}
+		})
+	}
 }
 
 // The refusals of a decision whose question a person emptied and which holds a second bullet
@@ -2018,7 +2160,9 @@ func TestSetAskBlockTextRefusalOfNestedDecisionsNamesOnlyWhatBreaksTheRule(t *te
 		})
 		settleCurrentGeneration(t, service, artifactID)
 		before := liveTree(t, service, artifactID)
-		if state := blockByID(before, "ask-lists").Attrs["state"]; state != "answered" {
+		// The holder is decided on its ask, which holds its answer state;
+		// no attribute of its block in the document does.
+		if state := blockAskOn(t, service, artifactID, "ask-lists").State; state != "answered" {
 			t.Fatalf("the decision holding it is %v, want it answered", state)
 		}
 		err := editAskUrgency(service, artifactID, "ask-nested")
@@ -2414,7 +2558,7 @@ func followEmptyQuestionStep(
 // build, so the decision and its ask row are read for them afterwards.
 const askRepairQuestion = "Which way now?"
 
-// emptyQuestionStep is why an ask edit of the decision blockID is refused while no paragraph of
+// emptyQuestionStep is why an ask edit of the ask blockID is refused while no paragraph of
 // it holds text: the one step that repairs it, this same ask edit again carrying a question,
 // which the route writes into the block whatever its content rule says.
 func emptyQuestionStep(blockID string) string {
@@ -2422,7 +2566,7 @@ func emptyQuestionStep(blockID string) string {
 		"which writes it into the block", blockID)
 }
 
-// askEditRefusal is err, the refusal of an ask edit of the decision blockID, as the caller reads
+// askEditRefusal is err, the refusal of an ask edit of the ask blockID, as the caller reads
 // it, held to what no refusal may do: send the caller to edit something else before this decision
 // (sendsTheCallerOn), or name a decision of before that already reads as one, which would send a
 // caller nowhere. A decision it names that is not the one being edited must break the content
@@ -3526,11 +3670,14 @@ func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string
 }
 
 // A decided ask given a second list is marked invalid and keeps its decided row; once the second
-// list is gone, settlement clears invalid and the block carries its decided wording again.
+// list is gone, settlement clears invalid and the block carries its decided wording again. Its
+// decided state is its ask's, on its node and its row, and its block's opener keeps of it only
+// what a version keeps on a fleet of one build (keptAskState): the state, who answered and when.
 func TestSettlementMarksADecidedAskWithASecondBulletListInvalid(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
-	answerIndexedAsk(t, service, artifactID, "ask-lists")
+	answerAskOnItsNode(t, service, blockAskOn(t, service, artifactID, "ask-lists").ID,
+		model.AskAnswer{User: "alice", Selected: []string{"Ship"}, At: time.Now().UTC()})
 	settleCurrentGeneration(t, service, artifactID)
 	assertAnsweredShipAsk := func(stage string) {
 		t.Helper()
@@ -3577,8 +3724,11 @@ func TestSettlementMarksADecidedAskWithASecondBulletListInvalid(t *testing.T) {
 		t.Fatalf("parse repaired ask: %v", err)
 	}
 	want := []model.AskOption{{Label: "Ship", Description: "Release it"}, {Label: "Hold", Description: "Wait for review"}}
-	if block.question != "Should we ship?" || !slices.Equal(block.options, want) || ask.Attrs["state"] != "answered" {
-		t.Fatalf("repaired decided ask = state=%v question=%q options=%#v, want the decided wording", ask.Attrs["state"], block.question, block.options)
+	if block.question != "Should we ship?" || !slices.Equal(block.options, want) {
+		t.Fatalf("repaired decided ask = question=%q options=%#v, want the decided wording", block.question, block.options)
+	}
+	if ask.Attrs["state"] != "answered" || ask.Attrs["answered_by"] != "alice" || ask.Attrs["answered_at"] == nil || ask.Attrs["selected"] != nil || ask.Attrs["answer"] != nil {
+		t.Fatalf("repaired decided ask holds %v in the document, want the state, the answerer and the time a version keeps, and no answer's words", ask.Attrs)
 	}
 }
 
@@ -5034,6 +5184,40 @@ func TestSettleAttributesAnUploadedAskBlockToItsUploaderAfterBrowserEdits(t *tes
 	}
 }
 
+// The ask.opened that settlement writes for a new question block names the document that holds the
+// block (block_artifact), as the ask's own reads name it, so an open page refreshes the question map
+// of that document alone rather than every map it shows (questionMapTargets in the web app's
+// api/event-refresh.ts).
+func TestSettlementsAskOpenedOfANewQuestionBlockNamesItsDocument(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before")
+	settleCurrentGeneration(t, service, artifactID)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if _, err := joinedReplaceText(service, artifactID, "before\n\n:::ask{#named-document urgency=\"med\" multiple=\"false\"}\nWhich transport?\n:::\n", alice); err != nil {
+		t.Fatalf("write the question block: %v", err)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+
+	var named, slug, wantSlug string
+	var primary, wantPrimary bool
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select coalesce(e.payload->'block_artifact'->>'id', ''), coalesce(e.payload->'block_artifact'->>'slug', ''),
+		       coalesce((e.payload->'block_artifact'->>'primary')::boolean, false), d.slug, d.is_primary
+		from events e
+		join asks a on e.payload->>'id' = a.id::text
+		join artifacts d on d.id = a.block_artifact_id
+		where e.type = 'ask.opened' and a.block_artifact_id = $1 and a.block_id = 'named-document'
+	`, artifactID).Scan(&named, &slug, &primary, &wantSlug, &wantPrimary); err != nil {
+		t.Fatalf("read the block ask's ask.opened: %v", err)
+	}
+	if named != artifactID || slug != wantSlug || primary != wantPrimary {
+		t.Fatalf("ask.opened block_artifact = {id %q, slug %q, primary %v}, want {id %q, slug %q, primary %v}",
+			named, slug, primary, artifactID, wantSlug, wantPrimary)
+	}
+}
+
 // A settlement attributes the block ask it indexes to the room's latest editor, whose change its
 // version credits, not to an author still pending from an earlier change: an author whose edits
 // came to nothing - typed and undone - stays pending past the settlement that found nothing to
@@ -5774,14 +5958,13 @@ func waitForDatabaseLock(t *testing.T, database *store.Store) {
 
 // databaseLockWaiters reads how many backends of database's own database wait on a lock, as the
 // reading of a wait for one: the tests beside this one hold the same tables and lock keys in
-// databases cloned from one template, so the predicate names this database (docs/testing.md).
+// databases cloned from one template, so the predicate names this database (docs/testing.md). It
+// reads the wait through lockwaittest (storetest.CountLockWaits), as every lock wait of the three
+// modules is read.
 func databaseLockWaiters(t *testing.T, database *store.Store) (string, bool) {
 	t.Helper()
-	var waiting int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock'
-	`).Scan(&waiting); err != nil {
+	waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
+	if err != nil {
 		t.Fatalf("inspect database locks: %v", err)
 	}
 	return fmt.Sprintf("%d transactions wait on a lock", waiting), waiting > 0
@@ -6132,12 +6315,6 @@ func joinedRejectSuggestion(service *Service, artifactID, id string, actor model
 	})
 }
 
-func joinedSetBlockAttributes(service *Service, artifactID, blockID string, attributes map[string]any, actor model.Actor) error {
-	return joinedWrite(service, func(ctx context.Context) error {
-		return service.SetBlockAttributes(ctx, artifactID, blockID, attributes, actor)
-	})
-}
-
 // namedVersion names a version the way every caller does: inside a transaction joined with
 // Service.Join, whose commit credits the version's authors and publishes its events. It
 // returns NamedVersion's own error, which several tests assert on, and commits only without
@@ -6369,6 +6546,26 @@ func waitForDocumentText(t *testing.T, service *Service, artifactID, want string
 		got, err := service.Text(context.Background(), artifactID)
 		return fmt.Sprintf("%q (%v)", got, err), err == nil && got == want
 	})
+}
+
+// waitForAgentText waits for the document as an agent reads it (TextWithAsks) to be markdown, with
+// asks the lines of its asks member (askLines).
+func waitForAgentText(t *testing.T, service *Service, artifactID, markdown, asks string) {
+	t.Helper()
+	read := func() (string, error) {
+		text, err := service.TextWithAsks(context.Background(), artifactID, false)
+		return text.Markdown + "\nasks:\n" + askLines(text.Asks), err
+	}
+	want := markdown + "\nasks:\n" + asks
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if got, err := read(); err == nil && got == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	got, err := read()
+	t.Fatalf("document text with its asks = %q (%v), want %q", got, err, want)
 }
 
 // waitForDocumentVersion waits for version number of the document to settle and answers it. A

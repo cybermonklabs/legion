@@ -133,7 +133,6 @@ function isRecord(value: Json | undefined): value is { [key: string]: Json } {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Every path to an object field at depth one and two below `value`'s top. */
 function paths(value: Json, depth: number, prefix: string[] = []): string[][] {
   if (!isRecord(value) || depth === 0) return [];
   return Object.keys(value).flatMap((key) => [

@@ -1,10 +1,11 @@
-/** The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
+/** @stack stub
+ *  The layout instrument's own controls: `measureLayout` (`e2e/layout-measure.ts`) and
  *  `judgeReading` (`e2e/layout-check.ts`) read small pages this file writes into the browser with
  *  `page.setContent`, so the rows need no answer at all - no recording, no server, no seed - and
- *  run on every pull request with the stubbed layer (packages/dispatch/README.md, "The stubbed
- *  layer"). Each defect the layout rule names is drawn once and must be reported, by kind and by
- *  the locator a breach list entry would name; each case the rule allows is drawn beside the
- *  others and must report nothing; and the judgement is held to its counts, its required groups
+ *  run on every pull request with the stubbed layer (packages/dispatch/e2e/stub/README.md, "The
+ *  stubbed layer"). Each defect the layout rule names is drawn once and must be reported, by kind
+ *  and by the locator a failing row prints; each case the rule allows is drawn beside the others
+ *  and must report nothing; and the judgement is held to failing every breach, its required groups
  *  and its floor. An instrument whose clean reading has never been seen to fail
  *  proves nothing, and these are the failures it is seen to report: each part below fails one of
  *  these rows when it is broken. */
@@ -13,7 +14,6 @@ import { fileURLToPath } from "node:url";
 
 import { expect, type Page, type Route } from "@playwright/test";
 
-import type { KnownLayoutBreach } from "./layout-breaches";
 import {
   judgeReading,
   type LayoutFailure,
@@ -49,35 +49,19 @@ function entries(count: number): string {
 }
 
 /** What names each failure of `judgeReading`, without its message: its type and its place, and
- *  for a breach no entry accepts its kind, locator and count, or for an entry its reading did not
- *  match the entry's own place, kind and locator and how many it matched. */
+ *  for a breach its kind, locator and count. */
 function failureIdentities(failures: readonly LayoutFailure[]): unknown[] {
-  return failures.map((failure) => {
-    switch (failure.type) {
-      case "unaccepted":
-        return {
+  return failures.map((failure) =>
+    failure.type === "breach"
+      ? {
           count: failure.count,
           element: failure.element,
           kind: failure.kind,
           place: failure.place,
           type: failure.type,
-        };
-      case "entry-mismatch":
-        return {
-          element: failure.entry.element,
-          kind: failure.entry.kind,
-          matched: failure.matched,
-          place: {
-            route: failure.entry.route,
-            state: failure.entry.state,
-            width: failure.entry.width,
-          },
-          type: failure.type,
-        };
-      default:
-        return { place: failure.place, type: failure.type };
-    }
-  });
+        }
+      : { place: failure.place, type: failure.type }
+  );
 }
 
 /** Draws `body` as a page's own region at a phone's width, and reads it as a layout row reads a
@@ -661,36 +645,28 @@ test("a pinned face that does not load fails a reading, and the layout sheet rea
   await expect(pinFontFaces(page)).rejects.toThrow("Liberation Sans 700");
 });
 
-/** How long the settle row holds the shown document's own Inbox read before it answers it. */
-const SHOWN_READ_HOLD_MS = 1500;
+/** How long the settle row holds the shown document's own Inbox read, and then the Inbox mark,
+ *  before it lets each go. */
+const HOLD_MS = 1000;
 
-// The settle wait counts the Inbox number's reads of the document the page shows, and of no
-// document the page replaced: a replaced document's reads stay in `page.requests()` answered by
-// nothing and failed by nothing, and a wait that counted them never settled (dispatch://INFRA-5200:
-// 10 of 80 repeats of the issue-spec-outline row under address changes). The replaced document
-// here leaves two such reads: one sent before its successor's navigation request, and one sent
-// after it and before the successor commits. The shown document's own read is held, and the wait
-// settles only once that read has its answer.
+// The settle wait of a page answered from routes holds while an element carries the Inbox
+// number's mark (`data-inbox-count-pending`), and while a read of the number that the document the
+// page shows sent is in flight, and never for a read of a document the page replaced: such a read
+// stays in `page.requests()` answered by nothing and failed by nothing, and a wait that counted
+// it would never settle. The replaced document here leaves two such reads: one sent before its
+// successor's navigation request, and one sent after it and before the successor commits. The
+// shown document's own read is held first, with no mark on the page; then, with no read in
+// flight, the page's one element carries the mark. The wait must hold through each.
 //
-// The bound. The wait polls every 100 ms, and one poll - reading `inFlight` and the Inbox number
-// - costs d, measured on this box at a load average of about 500 over 934 polls of these rows:
-// a median of 9-14 ms, a 90th percentile of 24-28, a 99th of 57-73 and a maximum of 93. The wait
-// restarts its 500 ms window at the end of the last poll that saw the shown read in flight. That
-// poll began before the read's answer reached the tracker, and the next one, at most 100 + d
-// later, saw no read; so the window starts after answeredAt - 100 - d, and a wait that counts the
-// read settles no earlier than answeredAt + 400 - d. A wait that did not count it would settle
-// 500 ms and at most one poll after it starts, about 600 + d ms into the 1,500 ms hold, so about
-// 900 ms before the answer. The bound of 250 stands between the two: it holds for every d up to
-// 150 ms, well past the slowest poll measured, and a wait that ignored the read would miss it by
-// about 1,150 ms. (A hold of 600 ms with a bound of 500 put the bound at the top of the first
-// range, 400 + 4d to 500 + 5d as the poll's phase falls: CI read 492, dispatch-browser-pr shard 2
-// of run 45450047809.)
+// The bound. The wait has no window, so each half's bound is the moment the row lets the read or
+// the mark go: a wait that reads it returns after that moment, and one that ignored it would
+// return in its second poll, which reads the number final again, about `HOLD_MS` before it.
 //
 // Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
 // given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
-// SLOW(>=2s): a page held mid-reload, then its read held 1,500 ms and the 500 ms quiet after it.
-test("the settle wait waits on the shown document's Inbox reads and on no replaced one's @pr", async ({
+// SLOW(>=2s): a page held mid-reload, then its read held 1 s and the Inbox mark held 1 s.
+test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's @pr", async ({
   page,
 }) => {
   const origin = "http://layout-settle.test";
@@ -710,7 +686,7 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
     reads.push(route);
   });
 
-  const inFlight = await trackDocumentRequests(page);
+  const requests = await trackDocumentRequests(page);
   await page.goto(`${origin}/`);
   await expect.poll(() => reads.length).toBe(1);
   // The replaced document reloads, and sends its second read 50 ms later from a timer of its own,
@@ -737,20 +713,37 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
   }
   expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
 
+  const drawn = { ready: (current: Page) => [current.getByRole("main")] };
+
   let answeredAt = 0;
   const answer = (async () => {
     // Held long enough that a wait which ignored the read would settle well before it is answered.
-    await page.waitForTimeout(SHOWN_READ_HOLD_MS);
+    await page.waitForTimeout(HOLD_MS);
     answeredAt = Date.now();
     await shown.fulfill({ json: [] });
   })();
-  await waitForRouteSettled(page, { ready: (current) => [current.getByRole("main")] }, inFlight);
-  const settledAt = Date.now();
+  await waitForRouteSettled(page, drawn, requests);
+  const settledOnRead = Date.now();
   await answer;
-  expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
+  expect(settledOnRead).toBeGreaterThanOrEqual(answeredAt);
+
+  // The mark, with nothing in flight: the shown read has had its answer.
+  const marked = page.getByRole("main");
+  await marked.evaluate((element) => element.setAttribute("data-inbox-count-pending", ""));
+  let unmarkedAt = 0;
+  const unmark = (async () => {
+    // Held as the read was, so a wait which ignored the mark would settle well before it goes.
+    await page.waitForTimeout(HOLD_MS);
+    unmarkedAt = Date.now();
+    await marked.evaluate((element) => element.removeAttribute("data-inbox-count-pending"));
+  })();
+  await waitForRouteSettled(page, drawn, requests);
+  const settledOnMark = Date.now();
+  await unmark;
+  expect(settledOnMark).toBeGreaterThanOrEqual(unmarkedAt);
 });
 
-test("a layout reading fails on a blank page and on an entry its reading did not match @pr", async ({
+test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({
   page,
 }) => {
   const place = { route: "control", width: 360 } as const;
@@ -776,88 +769,41 @@ test("a layout reading fails on a blank page and on an entry its reading did not
   const drawn = await measure(page, entries(120));
   expect(judgeReading(place, drawn)).toEqual([]);
 
+  // Nothing accepts a breach: a row of chips that scrolls sideways fails the reading.
   const scrolled = await measure(page, `${chipStrip.body}${entries(120)}`);
-  const entry: KnownLayoutBreach = {
-    element: chipStrip.locator,
-    kind: "box-scroll",
-    route: "control",
-    width: 360,
-  };
-  const elsewhere: KnownLayoutBreach = { ...entry, element: '[data-testid="gone"]' };
-  expect(failureIdentities(judgeReading(place, scrolled, {}, [entry, elsewhere]))).toEqual([
-    {
-      element: '[data-testid="gone"]',
-      kind: "box-scroll",
-      matched: 0,
-      place: { route: "control", state: undefined, width: 360 },
-      type: "entry-mismatch",
-    },
+  expect(failureIdentities(judgeReading(place, scrolled))).toEqual([
+    { count: 1, element: chipStrip.locator, kind: "box-scroll", place, type: "breach" },
   ]);
 });
 
-test("a layout entry accepts its own count of breaches and no new one in its region @pr", async ({
-  page,
-}) => {
+test("a layout reading counts the breaches of one element as one failure @pr", async ({ page }) => {
   const place = { route: "counted", width: 360 } as const;
   // Two cut blocks in one named region, whose nearest name is the region's.
   const cut = '<div style="height: 20px; width: 400px">a block wider than its box</div>';
-  const region = (cuts: number) =>
-    `<div data-testid="region" style="overflow: hidden; width: 200px">${cut.repeat(cuts)}</div>${entries(120)}`;
-  const entry: KnownLayoutBreach = {
-    element: '[data-testid="region"]',
-    kind: "clipped",
-    route: "counted",
-    width: 360,
-  };
-  const two = await measure(page, region(2));
-  expect(judgeReading(place, two, {}, [{ ...entry, count: 2 }])).toEqual([]);
-  // A new breach in the listed region fails, and so does an entry with fewer breaches than its
-  // count: each entry is one breach, or the number it says.
-  expect(failureIdentities(judgeReading(place, two, {}, [entry]))).toEqual([
-    { count: 1, element: '[data-testid="region"]', kind: "clipped", place, type: "unaccepted" },
+  const two = await measure(
+    page,
+    `<div data-testid="region" style="overflow: hidden; width: 200px">${cut.repeat(2)}</div>${entries(120)}`
+  );
+  const failures = judgeReading(place, two);
+  expect(failureIdentities(failures)).toEqual([
+    { count: 2, element: '[data-testid="region"]', kind: "clipped", place, type: "breach" },
   ]);
-  const one = await measure(page, region(1));
-  expect(failureIdentities(judgeReading(place, one, {}, [{ ...entry, count: 2 }]))).toEqual([
-    {
-      element: '[data-testid="region"]',
-      kind: "clipped",
-      matched: 1,
-      place: { route: "counted", state: undefined, width: 360 },
-      type: "entry-mismatch",
-    },
-  ]);
+  expect(failures[0]?.message).toContain("(2 of them)");
 });
 
-test("a layout entry names a required group no shown entry marks, and a page-scroll breach matches only its own locator @pr", async ({
+test("a layout reading fails on a required group no shown entry marks, and names a page-scroll breach by its own locator @pr", async ({
   page,
 }) => {
   const place = { route: "grouped", width: 360 } as const;
   const drawn = await measure(page, entries(120));
-  const missing: KnownLayoutBreach = {
-    element: "labels",
-    kind: "group-missing",
-    route: "grouped",
-    width: 360,
-  };
   expect(failureIdentities(judgeReading(place, drawn, { groups: ["labels"] }))).toEqual([
-    { count: 1, element: "labels", kind: "group-missing", place, type: "unaccepted" },
+    { count: 1, element: "labels", kind: "group-missing", place, type: "breach" },
   ]);
-  expect(judgeReading(place, drawn, { groups: ["labels"] }, [missing])).toEqual([]);
   const marked = await measure(
     page,
     `<div data-layout-group="labels">${entries(3)}</div>${entries(120)}`
   );
-  expect(failureIdentities(judgeReading(place, marked, { groups: ["labels"] }, [missing]))).toEqual(
-    [
-      {
-        element: "labels",
-        kind: "group-missing",
-        matched: 0,
-        place: { route: "grouped", state: undefined, width: 360 },
-        type: "entry-mismatch",
-      },
-    ]
-  );
+  expect(judgeReading(place, marked, { groups: ["labels"] })).toEqual([]);
   // A marked copy the page does not show - hidden, or in a closed Details - marks nothing.
   for (const hidden of [
     `<div data-layout-group="labels" style="display: none">${entries(3)}</div>`,
@@ -865,38 +811,25 @@ test("a layout entry names a required group no shown entry marks, and a page-scr
   ]) {
     const copy = await measure(page, `${hidden}${entries(120)}`);
     expect(failureIdentities(judgeReading(place, copy, { groups: ["labels"] }))).toEqual([
-      { count: 1, element: "labels", kind: "group-missing", place, type: "unaccepted" },
+      { count: 1, element: "labels", kind: "group-missing", place, type: "breach" },
     ]);
   }
 
   // Two elements past the viewport inside one region: one named for itself, one named for the
-  // region. Each breach matches the entry that names its own locator, and an entry that names the
-  // region does not take the breach of the element named for itself inside it.
-  const deep = '[data-testid="deep"]';
-  const region = '[data-testid="region"]';
+  // region. Each is reported by its own locator, so the region's does not swallow the other's.
   const scrolled = await measure(
     page,
     `<div data-testid="region"><div data-testid="deep" style="height: 10px; width: 900px"></div>` +
       `<div style="height: 10px; width: 900px"></div></div>${entries(120)}`
   );
-  const pageScroll = (element: string, count?: number): KnownLayoutBreach => ({
-    count,
-    element,
-    kind: "page-scroll",
-    route: "grouped",
-    width: 360,
-  });
-  expect(judgeReading(place, scrolled, {}, [pageScroll(region), pageScroll(deep)])).toEqual([]);
-  expect(failureIdentities(judgeReading(place, scrolled, {}, [pageScroll(region, 2)]))).toEqual([
-    { count: 1, element: deep, kind: "page-scroll", place, type: "unaccepted" },
-    {
-      element: region,
-      kind: "page-scroll",
-      matched: 1,
-      place: { route: "grouped", state: undefined, width: 360 },
-      type: "entry-mismatch",
-    },
-  ]);
+  const pageScrolls = failureIdentities(judgeReading(place, scrolled));
+  expect(pageScrolls).toHaveLength(2);
+  expect(pageScrolls).toEqual(
+    expect.arrayContaining([
+      { count: 1, element: '[data-testid="deep"]', kind: "page-scroll", place, type: "breach" },
+      { count: 1, element: '[data-testid="region"]', kind: "page-scroll", place, type: "breach" },
+    ])
+  );
 });
 
 /** `count` closed groups of eleven, each with a "+1" control as `CappedGroup` draws it: it reads
@@ -915,16 +848,20 @@ test("openCappedGroups opens every closed group, one press each, and stops at it
   page,
 }) => {
   await measure(page, closedGroups(3));
-  expect(await openCappedGroups(page)).toBe(3);
+  expect(await openCappedGroups(page, { atLeast: 3 })).toBe(3);
   expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(0);
-  expect(await openCappedGroups(page)).toBe(0);
+  expect(await openCappedGroups(page, { atLeast: 0 })).toBe(0);
+  // A state that needs a group to open fails where none is closed.
+  await expect(openCappedGroups(page, { atLeast: 1 })).rejects.toThrow("fewer than 1");
 
   // Kept to one group by name, it leaves the others closed.
   await measure(page, closedGroups(3));
-  expect(await openCappedGroups(page, { group: "g2" })).toBe(1);
+  expect(await openCappedGroups(page, { atLeast: 1, group: "g2" })).toBe(1);
   expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(2);
 
   // Past its bound it throws rather than pressing on.
   await measure(page, closedGroups(3));
-  await expect(openCappedGroups(page, { maxPresses: 2 })).rejects.toThrow("still closed");
+  await expect(openCappedGroups(page, { atLeast: 0, maxPresses: 2 })).rejects.toThrow(
+    "still closed"
+  );
 });

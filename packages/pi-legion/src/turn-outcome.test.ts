@@ -27,6 +27,8 @@ interface Rig {
   readonly report: TurnOutcomeReporter["report"];
   readonly inputArrived: TurnOutcomeReporter["inputArrived"];
   readonly runStarted: TurnOutcomeReporter["runStarted"];
+  readonly stopPassed: TurnOutcomeReporter["stopPassed"];
+  readonly requestSent: TurnOutcomeReporter["requestSent"];
   /** Every body posted to `claims/turn-outcome`, in the order the daemon received it. */
   readonly posted: Record<string, unknown>[];
   readonly debugged: string[];
@@ -78,6 +80,8 @@ function rig(
     report: reporter.report,
     inputArrived: reporter.inputArrived,
     runStarted: reporter.runStarted,
+    stopPassed: reporter.stopPassed,
+    requestSent: reporter.requestSent,
     posted,
     debugged,
     warned,
@@ -133,11 +137,20 @@ test("a turn the provider refused is reported refused, with the provider's own m
 // The sequence is this producer's own: it is what keys the outcome the daemon stores, so two
 // turns must never share one, and the order it gives them out is the order the turns ended in.
 test("the sequence counts this plugin's own turns, from one and in order, within the generation", async () => {
-  const { report, posted } = rig();
+  const { report, runStarted, stopPassed, posted } = rig();
+  const first = { role: "assistant", stopReason: "stop" };
+  const second = { role: "assistant", stopReason: "error" };
+  const third = { ...first };
 
-  await report(SESSION, clean);
-  await report(SESSION, { messages: [{ role: "assistant", stopReason: "error" }] });
-  await report(SESSION, clean);
+  runStarted(SESSION);
+  stopPassed(SESSION, first);
+  await report(SESSION, { messages: [first] });
+  runStarted(SESSION);
+  stopPassed(SESSION, second);
+  await report(SESSION, { messages: [first, second] });
+  runStarted(SESSION);
+  stopPassed(SESSION, third);
+  await report(SESSION, { messages: [first, second, third] });
 
   expect(posted.map((body) => body.sequence)).toEqual([1, 2, 3]);
   expect(posted.map((body) => body.outcome)).toEqual(["clean", "refused", "clean"]);
@@ -149,9 +162,11 @@ test("the sequence counts this plugin's own turns, from one and in order, within
 // refused turn waits on the host's classifier before it is sent, so it can arrive after a later
 // clean one; what this holds is the number each turn took, whatever order the bodies came in.
 test("overlapping reports take their numbers in the order the turns ended", async () => {
-  const { report, posted } = rig();
+  const { report, runStarted, posted } = rig();
 
+  runStarted(SESSION);
   const refused = report(SESSION, { messages: [{ role: "assistant", stopReason: "error" }] });
+  runStarted(SESSION);
   const answered = report(SESSION, clean);
   await Promise.all([refused, answered]);
 
@@ -177,7 +192,7 @@ test("a session holding no claim reports nothing and spends no sequence", async 
 // A refusal the daemon itself gives will not pass on a retry, so the turn goes uncounted and the
 // pane says so once: a report dropped in silence is a run of refusals that comes up short.
 test("a report the daemon refuses is warned about, and the next turn still reports", async () => {
-  const { report, posted, warned } = rig({
+  const { report, runStarted, posted, warned } = rig({
     answer: (attempt) =>
       attempt === 1
         ? Response.json({ error: "sequence is required" }, { status: 400 })
@@ -185,6 +200,7 @@ test("a report the daemon refuses is warned about, and the next turn still repor
   });
 
   await report(SESSION, { messages: [{ role: "assistant", stopReason: "error" }] });
+  runStarted(SESSION);
   await report(SESSION, { messages: [{ role: "assistant", stopReason: "error" }] });
 
   expect(warned).toEqual(["legion: a turn's outcome did not reach the daemon"]);
@@ -202,11 +218,18 @@ const step: AgentEndEvent = {
 // fallback chain Oh My Pi ends the run with `willContinue`, the refused attempt's message last, and
 // goes on to the next model. The steps and the end that settles them are one turn.
 test("a refusal Oh My Pi goes on from reports nothing and spends no sequence", async () => {
-  const { report, posted } = rig();
+  const { report, runStarted, stopPassed, posted } = rig();
+  const first = { role: "assistant", stopReason: "error", errorMessage: "429 rate limit" };
+  const second = { ...first };
+  const third = { ...first };
 
-  await report(SESSION, step);
-  await report(SESSION, step);
-  await report(SESSION, { messages: [{ role: "assistant", stopReason: "error" }] });
+  runStarted(SESSION);
+  await report(SESSION, { ...step, messages: [first] });
+  runStarted(SESSION);
+  await report(SESSION, { ...step, messages: [second] });
+  runStarted(SESSION);
+  stopPassed(SESSION, third);
+  await report(SESSION, { messages: [third] });
 
   expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
 });
@@ -245,6 +268,380 @@ test("a refusal that waits only on a background job's result is reported", async
   expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
 });
 
+// The pinned host publishes a second, terminal `agent_end` for a run whose background wait ended
+// with no wake, or whose scheduled continuation was dropped (docs/rpc.md, "agent_end", at
+// v18.18.6-sami.20261130-161159). No run starts between the two, and the daemon counts one turn.
+test("a republished async-wait end does not post another outcome", async () => {
+  const { report, runStarted, stopPassed, posted, debugged } = rig();
+  const reply = { role: "assistant", stopReason: "error", errorStatus: 503 };
+  const refused = { messages: [reply] };
+  runStarted(SESSION);
+
+  await report(SESSION, { ...refused, willContinue: true, awaitingAsyncWork: true });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
+
+  stopPassed(SESSION, reply);
+  await report(SESSION, refused);
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
+  expect(debugged).toContain("legion: skipped a republished turn end");
+});
+
+test("a republished clean continuation end closes the prompt without spending a sequence", async () => {
+  const { report, inputArrived, runStarted, stopPassed, posted } = rig();
+  const reply = { role: "assistant", stopReason: "stop" };
+  inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
+  runStarted(SESSION);
+
+  await report(SESSION, { messages: [reply], willContinue: true });
+  expect(posted.map((body) => [body.sequence, body.unprompted])).toEqual([[1, undefined]]);
+  stopPassed(SESSION, reply);
+  await report(SESSION, { messages: [reply] });
+  expect(posted).toHaveLength(1);
+
+  runStarted(SESSION);
+  const resumed = { ...reply };
+  stopPassed(SESSION, resumed);
+  await report(SESSION, { messages: [reply, resumed] });
+  expect(posted.map((body) => [body.sequence, body.unprompted])).toEqual([
+    [1, undefined],
+    [2, true],
+  ]);
+});
+
+// Oh My Pi saves a taken hook's end and publishes it again without another pass if its hidden
+// prompt starts no run (`AgentSession.#emitSessionStopEvent` and `#maybeFinishDeferredAgentEnd`).
+test("a dropped clean hook continuation posts one outcome", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const reply = { role: "assistant", stopReason: "stop" };
+  const messages = [reply];
+  runStarted(SESSION);
+  stopPassed(SESSION, reply);
+  await report(SESSION, { messages, willContinue: true });
+  expect(posted.map((body) => body.outcome)).toEqual(["clean"]);
+
+  await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "clean"]]);
+});
+
+test("a clean hook continuation whose hidden run replies posts a second outcome", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const reply = { role: "assistant", stopReason: "stop" };
+  const messages = [reply];
+  runStarted(SESSION);
+  stopPassed(SESSION, reply);
+  await report(SESSION, { messages, willContinue: true });
+  expect(posted.map((body) => body.outcome)).toEqual(["clean"]);
+
+  const next = { ...reply };
+  runStarted(SESSION);
+  stopPassed(SESSION, next);
+  await report(SESSION, { messages: [...messages, { role: "custom" }, next] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "clean"],
+  ]);
+});
+
+// The cost cap or an expired deadline can stop a run before the model call without appending a
+// message. Its end shares the previous end's last message, but a run started between them. The run
+// sent no provider request, so it reports refused, as a route stop's run does.
+test("a run stopped before appending a message posts its own outcome", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const reply = { role: "assistant", stopReason: "stop" };
+  const messages = [reply];
+
+  runStarted(SESSION);
+  await report(SESSION, { messages, willContinue: true });
+  expect(posted).toHaveLength(1);
+
+  runStarted(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "refused"],
+  ]);
+});
+
+// A job's result starts a run after the end the host published while it waited on that job, and
+// the host drops its saved end when the run starts (`agent-session.ts:6992-6998`). The cost cap can
+// stop that run before its model call: its end carries the last
+// message of the end before it, and it is still the run's own end, not a republication.
+test("a run a job's result starts that appends no reply posts its own outcome", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const reply = { role: "assistant", stopReason: "toolUse" };
+  const messages = [reply];
+
+  runStarted(SESSION);
+  await report(SESSION, { messages, willContinue: true, awaitingAsyncWork: true });
+  expect(posted).toHaveLength(1);
+
+  runStarted(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "refused"],
+  ]);
+});
+
+/** What the reporter writes for a run Oh My Pi ended before its first provider request with no
+ * reply of its own (`STOPPED_BEFORE_REQUEST`). */
+const STOPPED = "Oh My Pi ended this run with no reply and sent no provider request for it";
+
+// LINUX-2309's R4. Oh My Pi's router ends a run it may let no route serve (`no_route`, or
+// `model_cooldown`) before any provider request, with no assistant reply, and gives an extension
+// neither the stop's code nor its text: the end carries the context's messages, whose last reply
+// is an earlier run's, and the run's `session_stop` pass has no reply. The daemon's prompt result
+// carries the code and judges the turn; reported clean, the run ended the daemon's run of provider
+// errors, so the notice at six never came while the daemon sent the task again. So the run reports
+// refused, in this plugin's words and with no code or status, and the host's classifier is asked
+// nothing.
+test("a run Oh My Pi ended before its first provider request with no reply reports refused", async () => {
+  const { report, inputArrived, runStarted, stopPassed, posted, classified } = rig();
+  const answered = { role: "assistant", stopReason: "stop" };
+  runStarted(SESSION);
+  stopPassed(SESSION, answered);
+  await report(SESSION, { messages: [{ role: "user" }, answered] });
+
+  inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
+  runStarted(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [{ role: "user" }, answered, { role: "user" }] });
+
+  expect(posted[1]).toEqual({
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: SESSION,
+    secret: "U2VjcmV0",
+    generation: 3,
+    sequence: 2,
+    outcome: "refused",
+    message: STOPPED,
+  });
+  expect(classified).toEqual([]);
+});
+
+// The same run while a background job of the session runs: the host defers its end on the job
+// and publishes it before any pass (`AgentSession.#settleStoppedAgentEnd`), and an abort's end
+// never waits so. Its end after the deferred pass is the same run's, published again.
+test("a run stopped before its first request whose end waits on a background job reports refused once", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const answered = { role: "assistant", stopReason: "stop" };
+  runStarted(SESSION);
+  stopPassed(SESSION, answered);
+  await report(SESSION, { messages: [answered] });
+
+  runStarted(SESSION);
+  await report(SESSION, { messages: [answered], willContinue: true, awaitingAsyncWork: true });
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [answered] });
+
+  expect(posted.map((body) => [body.sequence, body.outcome, body.message])).toEqual([
+    [1, "clean", undefined],
+    [2, "refused", STOPPED],
+  ]);
+});
+
+// A run that sent a provider request and still ended with no reply of its own did not stop before
+// its first request, and an end with neither a pass nor a wait on a background job can be an
+// abort's, which the host closes so. Each stays clean.
+test("a run that sent a request, and an aborted run, report clean with no reply", async () => {
+  const { report, runStarted, stopPassed, requestSent, posted } = rig();
+  const answered = { role: "assistant", stopReason: "stop" };
+  runStarted(SESSION);
+  stopPassed(SESSION, answered);
+  await report(SESSION, { messages: [answered] });
+
+  runStarted(SESSION);
+  requestSent(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [answered] });
+
+  runStarted(SESSION);
+  await report(SESSION, { messages: [answered] });
+
+  // A request of a session that holds no claim, a `task` subagent's, is no request of this run.
+  runStarted(SESSION);
+  requestSent("ses_subagent");
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [answered] });
+
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "clean"],
+    [3, "clean"],
+    [4, "refused"],
+  ]);
+});
+
+test("a republished refusal posts only once the host stops continuing it", async () => {
+  const { report, inputArrived, runStarted, stopPassed, posted } = rig();
+  inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
+  runStarted(SESSION);
+  const reply = { role: "assistant", stopReason: "error", errorStatus: 503 };
+  const terminal = { messages: [reply] };
+  await report(SESSION, { ...terminal, willContinue: true });
+  expect(posted).toEqual([]);
+
+  stopPassed(SESSION, reply);
+  await report(SESSION, terminal);
+  expect(
+    posted.map((body) => [body.sequence, body.outcome, body.httpStatus, body.unprompted])
+  ).toEqual([[1, "refused", 503, undefined]]);
+});
+
+// A job's result that wakes the session starts a run of its own, which reports as any run does.
+test("a new run reports after an async wait, but its republished end does not", async () => {
+  const { report, inputArrived, runStarted, stopPassed, posted } = rig();
+  const first = { role: "assistant", stopReason: "stop" };
+  inputArrived(SESSION, { text: "Continue the task.", source: "rpc" });
+  runStarted(SESSION);
+  await report(SESSION, { messages: [first], willContinue: true, awaitingAsyncWork: true });
+
+  runStarted(SESSION);
+  const reply = { ...first };
+  const resumed = { messages: [first, reply] };
+  await report(SESSION, { ...resumed, willContinue: true });
+  expect(posted.map((body) => [body.sequence, body.outcome, body.unprompted])).toEqual([
+    [1, "clean", undefined],
+    [2, "clean", true],
+  ]);
+
+  stopPassed(SESSION, reply);
+  await report(SESSION, resumed);
+  expect(posted).toHaveLength(2);
+});
+
+// Manual compaction can abort a run without publishing its end. That missing end must not
+// make the next run's terminal republication count as a second outcome.
+test("a republished async-wait end posts once after a run with no end", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const reply = { role: "assistant", stopReason: "error" };
+  const messages = [reply];
+  runStarted(SESSION);
+  runStarted(SESSION);
+
+  await report(SESSION, { messages, willContinue: true, awaitingAsyncWork: true });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
+
+  stopPassed(SESSION, reply);
+  await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
+});
+
+// The host can start a continuation's run before it publishes the end that run continues: its retry
+// of an empty stop is scheduled (`handleUnexpectedAssistantStop`) before `settleContinuing` publishes
+// the end, so the plugin hears the retry's `agent_start` first and the retried end's `agent_end` after
+// it (seen at v18.18.6-sami.20261128-225428 in RPC mode: a run a background job's result started ended
+// with no text, the host retried it, and the retry's own terminal end was logged as "skipped a
+// republished turn end"). The retry's end is the first end of its own run, so it is reported.
+test("a run whose start reaches the plugin before the end it continues still reports its own end", async () => {
+  const { report, runStarted, posted } = rig();
+  const emptyStop: AgentEndEvent = {
+    messages: [{ role: "user" }, { role: "assistant", stopReason: "stop" }],
+  };
+  const answered: AgentEndEvent = {
+    messages: [
+      { role: "user" },
+      { role: "assistant", stopReason: "stop" },
+      { role: "assistant", stopReason: "stop" },
+    ],
+  };
+  // The run a background job's result started.
+  runStarted(SESSION);
+  // The host's retry of that run's empty stop starts before the empty stop's end reaches the plugin.
+  runStarted(SESSION);
+  await report(SESSION, { ...emptyStop, willContinue: true });
+  const before = posted.length;
+
+  // The retry ends, and the host does not continue it.
+  await report(SESSION, answered);
+  expect(posted).toHaveLength(before + 1);
+  expect(posted.at(-1)).toMatchObject({ outcome: "clean" });
+});
+
+// A retry that the cost cap or an expired deadline stops before its first model call appends no
+// message, so its end carries the last message of the end it retries, and no start comes between
+// the two ends when the retry's start reached the plugin first. Its `session_stop` pass, which has
+// no reply, comes before its end and makes that end the retry's own. It sent no request, so it
+// reports refused.
+test("a retry stopped before replying posts its own outcome even when its start arrived early", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const reply = { role: "assistant", stopReason: "stop" };
+  const messages = [reply];
+  runStarted(SESSION);
+  runStarted(SESSION);
+  await report(SESSION, { messages, willContinue: true });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "clean"]]);
+
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "refused"],
+  ]);
+});
+
+// The same retry when the host defers its end on a background job: that end comes before any
+// `session_stop` pass (`AgentSession.#settleStoppedAgentEnd`), and no start comes
+// between it and the end it retries. The earlier end already carried the same assistant message,
+// so the retry appended no reply, and it sent no request, so it reports refused.
+test("a deferred retry stopped before replying posts its own outcome even when its start arrived early", async () => {
+  const { report, runStarted, posted } = rig();
+  const reply = { role: "assistant", stopReason: "stop" };
+  const messages = [reply];
+  runStarted(SESSION);
+  runStarted(SESSION);
+  await report(SESSION, { messages, willContinue: true });
+  await report(SESSION, { messages: [...messages], willContinue: true, awaitingAsyncWork: true });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "refused"],
+  ]);
+});
+
+// A run with no reply that the host deferred on a background job: its first end, with
+// `awaitingAsyncWork`, had no pass, and its deferred pass has no reply either. The end after that
+// pass is the same run's end published again, so it posts nothing more.
+test("a run with no reply that waited on a background job posts once when its end comes again", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const messages = [{ role: "assistant", stopReason: "stop" }];
+  runStarted(SESSION);
+  stopPassed(SESSION, messages[0]);
+  await report(SESSION, { messages });
+  const before = posted.length;
+
+  runStarted(SESSION);
+  await report(SESSION, { messages, willContinue: true, awaitingAsyncWork: true });
+  expect(posted).toHaveLength(before + 1);
+
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...messages] });
+  expect(posted).toHaveLength(before + 1);
+});
+
+// A wake can start the next run while a deferred stop pass is open. No end follows that pass. The
+// first run ended with no reply and no request, so it reports refused.
+test("a deferred pass with no reply does not hide the wake's refused reply", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const request = { role: "user" };
+  runStarted(SESSION);
+  await report(SESSION, { messages: [request], willContinue: true, awaitingAsyncWork: true });
+  stopPassed(SESSION, undefined);
+
+  runStarted(SESSION);
+  const reply = { role: "assistant", stopReason: "error", errorStatus: 503 };
+  await report(SESSION, {
+    messages: [request, reply],
+    willContinue: true,
+    awaitingAsyncWork: true,
+  });
+  expect(posted.map((body) => [body.sequence, body.outcome, body.httpStatus])).toEqual([
+    [1, "refused", undefined],
+    [2, "refused", 503],
+  ]);
+});
+
 /** A refusal as Oh My Pi records it, with the status the provider answered where it gave one. */
 function refusedWith(errorStatus?: number): AgentEndEvent {
   return {
@@ -265,15 +662,21 @@ function refusedWith(errorStatus?: number): AgentEndEvent {
 // a number that is no HTTP status, which the contract does not admit and the daemon would take as
 // no status with a warning.
 test("a refused turn's report carries the status the host recorded, and only that", async () => {
-  const { report, posted } = rig();
+  const { report, runStarted, posted } = rig();
 
+  runStarted(SESSION);
   await report(SESSION, refusedWith(529));
+  runStarted(SESSION);
   await report(SESSION, refusedWith(400));
+  runStarted(SESSION);
   await report(SESSION, {
     messages: [{ role: "assistant", stopReason: "error", errorMessage: "429 rate limit" }],
   });
+  runStarted(SESSION);
   await report(SESSION, refusedWith(0));
+  runStarted(SESSION);
   await report(SESSION, refusedWith(1000));
+  runStarted(SESSION);
   await report(SESSION, {
     messages: [{ role: "assistant", stopReason: "stop", errorStatus: 500 }],
   });
@@ -324,7 +727,7 @@ test("input that is not the daemon's prompt leaves the run it starts unprompted"
 });
 
 // The host reports a prompt's result at the first end it does not go on from itself, whatever
-// waits to run next (`rpc-prompt-results.ts:164-169` at the pinned tag): a retry and a hook's
+// waits to run next (`rpc-prompt-results.ts:234-239` at the pinned tag): a retry and a hook's
 // continuation carry the prompt's run on, so every report up to that end is the prompt's, and the
 // run after it is not.
 test("a prompt's turn runs through the ends the host goes on from, up to the end its result reports", async () => {
@@ -335,6 +738,7 @@ test("a prompt's turn runs through the ends the host goes on from, up to the end
   await report(SESSION, { ...clean, willContinue: true });
   runStarted(SESSION);
   await report(SESSION, step);
+  runStarted(SESSION);
   await report(SESSION, refusedWith(503));
   runStarted(SESSION);
   await report(SESSION, refusedWith(503));
@@ -392,9 +796,12 @@ const marksCyberRefusals = async (message: unknown) =>
 // gives the refused message (`isCyberPolicyRefusal`, the reading that sets a prompt result's
 // `code`), and the daemon fails the claim on it rather than sending the session another prompt.
 test("a refused turn the host classes as OpenAI's cyber-policy refusal is reported with its code", async () => {
-  const { report, posted, classified } = rig({ cyberPolicyRefusal: marksCyberRefusals });
+  const { report, runStarted, posted, classified } = rig({
+    cyberPolicyRefusal: marksCyberRefusals,
+  });
 
   await report(SESSION, cyberRefused(503));
+  runStarted(SESSION);
   await report(SESSION, cyberRefused());
 
   expect(posted[0]).toMatchObject({
@@ -410,12 +817,110 @@ test("a refused turn the host classes as OpenAI's cyber-policy refusal is report
   expect(classified).toEqual([cyberRefused(503).messages?.[0], cyberRefused().messages?.[0]]);
 });
 
+test("a dropped hook continuation reports the original refusal and status once", async () => {
+  const { report, runStarted, stopPassed, posted } = rig({
+    cyberPolicyRefusal: marksCyberRefusals,
+  });
+  const { messages = [] } = cyberRefused(503);
+  runStarted(SESSION);
+  stopPassed(SESSION, messages[0]);
+  await report(SESSION, { messages, willContinue: true });
+  expect(posted).toEqual([]);
+
+  await report(SESSION, { messages: [...messages] });
+  expect(posted).toHaveLength(1);
+  expect(posted[0]).toMatchObject({
+    sequence: 1,
+    outcome: "refused",
+    httpStatus: 503,
+    code: "cyber_policy",
+  });
+});
+
+// The host publishes the end of a run that appended no reply with the whole context, so its last
+// assistant message is the run before's (`AgentSession.#settleAgentEnd`). The
+// daemon fails a claim for a `cyber_policy` refusal of an unprompted turn, so that run must not
+// carry the earlier refusal: its `session_stop` pass, with no reply, says it has none. It sent no
+// request, so it reports refused in this plugin's words, with neither that refusal's code nor its
+// status.
+test("a run stopped before replying reports no earlier cyber-policy refusal", async () => {
+  const { report, runStarted, stopPassed, posted } = rig({
+    cyberPolicyRefusal: marksCyberRefusals,
+  });
+  const reply = {
+    role: "assistant",
+    stopReason: "error",
+    errorMessage: "synthetic refusal: the request was flagged for cyber_policy",
+    errorStatus: 503,
+  };
+  const earlier = { messages: [reply] };
+  runStarted(SESSION);
+  stopPassed(SESSION, reply);
+  await report(SESSION, earlier);
+  expect(posted[0]).toMatchObject({
+    sequence: 1,
+    outcome: "refused",
+    httpStatus: 503,
+    code: "cyber_policy",
+  });
+
+  runStarted(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...(earlier.messages ?? [])] });
+  expect(posted[1]).toMatchObject({
+    sequence: 2,
+    outcome: "refused",
+    unprompted: true,
+    message: STOPPED,
+  });
+  expect(posted[1]).not.toHaveProperty("httpStatus");
+  expect(posted[1]).not.toHaveProperty("code");
+});
+
+// The host removes the failed reply when it schedules a retry. If the retry adds no reply and
+// waits on a background job, its first end carries an older refusal but comes before any stop pass.
+test("a deferred retry with no reply does not report the refusal before the reply the host removed", async () => {
+  const { report, runStarted, stopPassed, posted } = rig({
+    cyberPolicyRefusal: marksCyberRefusals,
+  });
+  const older = {
+    role: "assistant",
+    stopReason: "error",
+    errorMessage: "synthetic refusal: the request was flagged for cyber_policy",
+    errorStatus: 503,
+  };
+  const retryable = { role: "assistant", stopReason: "error", errorMessage: "429 rate limit" };
+  runStarted(SESSION);
+  stopPassed(SESSION, older);
+  await report(SESSION, { messages: [older] });
+  runStarted(SESSION);
+  await report(SESSION, { messages: [older, retryable], willContinue: true });
+
+  runStarted(SESSION);
+  const deferred = [older];
+  await report(SESSION, { messages: deferred, willContinue: true, awaitingAsyncWork: true });
+  expect(posted.map((body) => [body.sequence, body.outcome, body.httpStatus])).toEqual([
+    [1, "refused", 503],
+    [2, "refused", undefined],
+  ]);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...deferred] });
+
+  expect(posted).toHaveLength(2);
+  expect(posted[1]).toHaveProperty("message", STOPPED);
+  expect(posted[1]).not.toHaveProperty("httpStatus");
+  expect(posted[1]).not.toHaveProperty("code");
+});
+
 // Every other refusal goes with no class, and an answered turn is asked nothing: the daemon reads
 // one class alone, and a turn the provider took is no refusal of any kind.
 test("a refusal the host does not class, and an answered turn, are reported with no code", async () => {
-  const { report, posted, classified } = rig({ cyberPolicyRefusal: marksCyberRefusals });
+  const { report, runStarted, posted, classified } = rig({
+    cyberPolicyRefusal: marksCyberRefusals,
+  });
 
   await report(SESSION, refusedWith(400));
+  runStarted(SESSION);
   await report(SESSION, clean);
 
   expect(posted.map((body) => [body.outcome, body.code])).toEqual([

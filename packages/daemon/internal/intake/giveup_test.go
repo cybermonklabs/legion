@@ -365,7 +365,7 @@ func failingHandler(calls *int) Handler {
 }
 
 // registerCaptureController records CAPTURE's controller as registered, as `legion controller
-// start` and its session's registration leave the row ControllerRegistered reads.
+// start` and its session's registration leave the row ControllerSession reads.
 func registerCaptureController(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	token, err := claim.ProjectToken("CAPTURE")
@@ -702,7 +702,7 @@ func TestAnotherProjectsIssueEventIsNoFactBeforeItsPayloadIsRead(t *testing.T) {
 		{subject: "notifications.dispatch.issue.CAPTURE.issue.updated", data: []byte(`{`), fails: true},
 		{subject: "notifications.dispatch.issue.CAPTURE.issue.updated", data: captured, fails: true, neither: true},
 	} {
-		decoded, err := decodeMessage(row.subject, "CAPTURE", capturedRepositories, row.data)
+		decoded, err := decodeMessage(row.subject, "CAPTURE", capturedRepositories, row.data, nil)
 		switch {
 		case !row.fails && (err != nil || decoded.Fact != nil):
 			t.Errorf("decode %s of %q = %#v, %v; want no fact and no error", row.subject, row.data, decoded.Fact, err)

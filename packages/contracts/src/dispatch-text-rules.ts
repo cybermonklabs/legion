@@ -1,14 +1,15 @@
 /**
- * Ten rules every TypeScript reader and writer of Dispatch text shares, so no copy drifts: the
+ * Nine rules every TypeScript reader and writer of Dispatch text shares, so no copy drifts: the
  * session id an agent's conversation is addressed by, whether an id is written short, how many
- * UTF-8 bytes a string holds, the most bytes a reference's target id may hold, the tabs of an
- * issue's page whose address names the issue, the caption a picture line carries, the syntax that
- * line is written in, the text a streamed row carries for a block it renders no other way, which
- * uploads are pictures, and the lines a person's message is compared by when a session says it
- * delivered it. The Go server holds the same session-id rule (`text.IsSessionID`), short-id rule
- * (`text.IsIDPrefix`), target bound (`text.MaxTargetBytes`) and issue tabs (`text.issueTabs`),
- * all pinned against the TypeScript readers by `DISPATCH_TEXT_REFERENCES`, and classifies an
- * upload as a picture by the same four types, read from its bytes.
+ * UTF-8 bytes a string holds, the most bytes a reference's target id may hold, the caption a
+ * picture line carries, the syntax that line is written in, the text a streamed row carries for a
+ * block it renders no other way, which uploads are pictures, and the lines a person's message is
+ * compared by when a session says it delivered it. The Go server holds the same session-id rule
+ * (`text.IsSessionID`), short-id rule (`text.IsIDPrefix`) and target bound
+ * (`text.MaxTargetBytes`), all pinned against the TypeScript readers by
+ * `DISPATCH_TEXT_REFERENCES`, and classifies an upload as a picture by the same four types, read
+ * from its bytes. The tabs of an issue's page whose address names the issue are a module of their
+ * own (`dispatch-issue-tabs.ts`), which a reader of the tabs imports without these.
  */
 
 /**
@@ -21,7 +22,6 @@ export const SESSION_ID_PATTERN = "[^/?#\\s\\p{Z}\\p{Cc}<>\"'`\\[\\]|]+";
 
 const sessionIdOnly = new RegExp(`^${SESSION_ID_PATTERN}$`, "u");
 
-/** Whether `value` is a session id a reference can name: non-empty and within the pattern. */
 export function isSessionId(value: string): boolean {
   return sessionIdOnly.test(value);
 }
@@ -81,25 +81,6 @@ export function referenceTargetFits(target: string): boolean {
 }
 
 /**
- * The tabs of an issue's page whose whole route is the tab itself - no block, no slug, no id -
- * each the segment of its own name after the issue's key, in a reference
- * (`dispatch://CORE-1/plan`) and in the dashboard's path (`/issues/CORE-1/plan`) alike. Either
- * reads as the issue, as the dashboard draws it and the server's graph stores it (`text.issueTabs`,
- * which adds the conversation, written `conversation` in both and `log` in a reference too).
- * `DISPATCH_TEXT_REFERENCES` holds a row per tab, so a tab added here that the server does not
- * read fails its table.
- */
-export const PLAIN_ISSUE_TABS = [
-  "verification",
-  "plan",
-  "steps",
-  "activity",
-  "children",
-  "artifacts",
-  "collaborators",
-] as const;
-
-/**
  * A file name as the caption of its picture line, `![<caption>](<address>)`. A caption is
  * CommonMark link text: a bracket or backslash would end it or escape what follows, a backtick
  * would open a code span across it, and a line break would end the picture, so those are escaped
@@ -108,6 +89,21 @@ export const PLAIN_ISSUE_TABS = [
  */
 export function pictureCaption(name: string): string {
   return name.replace(/[\\[\]`]/g, "\\$&").replace(/\s+/g, " ");
+}
+
+/** An image source that identifies an upload, not a stored file. */
+export const PENDING_PICTURE_PREFIX = "pending-upload:";
+
+const pendingPicturePattern = new RegExp(
+  `^${PENDING_PICTURE_PREFIX}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
+);
+
+export function pendingPictureAddress(id: string): string {
+  return `${PENDING_PICTURE_PREFIX}${id}`;
+}
+
+export function isPendingPictureAddress(src: string): boolean {
+  return pendingPicturePattern.test(src);
 }
 
 /**
@@ -214,7 +210,9 @@ const PICTURE_TYPES: Readonly<Record<string, true>> = {
   "image/webp": true,
 };
 
-/** Whether a stated MIME type (no parameters) is one of the picture types. */
+/** The accepted MIME types for a picture file input. */
+export const PICTURE_ACCEPT = Object.keys(PICTURE_TYPES).join(",");
+
 export function isPictureType(mime: string): mime is PictureType {
   return PICTURE_TYPES[mime] === true;
 }

@@ -1,18 +1,22 @@
 import { describe, expect, test } from "bun:test";
-
+import type {
+  AgentStreamCommand,
+  AgentStreamFrame,
+  AgentStreamSettings,
+  AgentStreamSettingsReported,
+  AgentStreamTurnFrame,
+} from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
-  type AgentStreamCommand,
-  type AgentStreamFrame,
-  type AgentStreamSettings,
-  type AgentStreamSettingsReported,
-} from "@legion/contracts";
+} from "@legion/contracts/agent-stream";
+
+import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
 
 import {
   type AgentStreamContextFrame,
-  applyFrame,
   applyFrames,
+  applyRenderableFrame,
   currentModel,
   dispatchTurns,
   EMPTY_CONVERSATION,
@@ -47,6 +51,44 @@ function message(
 }
 
 describe("the live conversation", () => {
+  test("a turn frame fills the turn slot by the newest seq", () => {
+    const running = {
+      kind: "turn",
+      running: true,
+      seq: 4,
+      stoppable: true,
+      turnId: "turn-1",
+      v: 1,
+    } as const satisfies AgentStreamTurnFrame;
+    const idle = {
+      kind: "turn",
+      running: false,
+      seq: 5,
+      stoppable: true,
+      v: 1,
+    } as const satisfies AgentStreamTurnFrame;
+    const thread = applyRenderableFrame(
+      EMPTY_CONVERSATION,
+      message(1, "a1", 50, "Still here", false)
+    );
+    const first = applyRenderableFrame(thread, running);
+    expect(first.turn).toEqual(running);
+    const ended = applyRenderableFrame(first, idle);
+    expect(ended.turn).toEqual(idle);
+    expect(applyRenderableFrame(ended, running)).toBe(ended);
+    expect(ended.messages).toBe(thread.messages);
+  });
+
+  test("each invalid turn frame of fixtures/agent-stream-stop.json is dropped and the thread is unchanged", () => {
+    const thread = applyRenderableFrame(
+      EMPTY_CONVERSATION,
+      message(1, "a1", 50, "Still here", false)
+    );
+    for (const { name, valid, value } of stop.turnFrames) {
+      if (!valid) expect(applyFrames(thread, [value]), name).toBe(thread);
+    }
+  });
+
   test("a snapshot that lost its race never overwrites a newer one", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
       message(2, "a50", 50, "Hello there", false),
@@ -598,10 +640,9 @@ describe("the session's settings", () => {
       settingsFrame(17, { v: 2 }),
     ];
     const before = settingsFrame(1);
-    let state = applyFrame(EMPTY_CONVERSATION, before);
+    const state = applyRenderableFrame(EMPTY_CONVERSATION, before);
     for (const frame of bad) {
-      state = applyFrame(state, frame);
-      expect(state.settings).toEqual(before);
+      expect(applyFrames(state, [frame])).toBe(state);
     }
   });
 
@@ -615,7 +656,8 @@ describe("the session's settings", () => {
     ];
     let state = EMPTY_CONVERSATION;
     for (const frame of allowed) {
-      state = applyFrame(state, frame);
+      expect(isRenderableFrame(frame)).toBe(true);
+      state = applyRenderableFrame(state, frame);
       expect(state.settings).toEqual(frame);
     }
   });
@@ -686,7 +728,7 @@ describe("the session's context figures", () => {
       contextFrame(12, { v: 2 }),
     ];
     for (const frame of bad) {
-      expect(applyFrame(EMPTY_CONVERSATION, frame).context).toBeUndefined();
+      expect(applyFrames(EMPTY_CONVERSATION, [frame])).toBe(EMPTY_CONVERSATION);
     }
   });
 
@@ -723,16 +765,18 @@ describe("the session's context figures", () => {
   });
 
   test("a clearing frame no newer than the reading changes nothing", () => {
-    const read = applyFrame(EMPTY_CONVERSATION, contextFrame(5));
-    expect(applyFrame(read, clearedFrame(4))).toBe(read);
-    expect(applyFrame(read, clearedFrame(5))).toBe(read);
+    const read = applyRenderableFrame(EMPTY_CONVERSATION, contextFrame(5));
+    expect(applyRenderableFrame(read, clearedFrame(4))).toBe(read);
+    expect(applyRenderableFrame(read, clearedFrame(5))).toBe(read);
     expect(read.context).toEqual(contextFrame(5));
   });
 
   test("a reading newer than a clearing frame draws the figures again, and an older one does not", () => {
     const cleared = applyFrames(EMPTY_CONVERSATION, [contextFrame(5), clearedFrame(6)]);
-    expect(applyFrame(cleared, contextFrame(6, { tokens: 4_000 })).context).toBeUndefined();
-    expect(applyFrame(cleared, contextFrame(7, { tokens: 4_000 })).context).toEqual(
+    expect(
+      applyRenderableFrame(cleared, contextFrame(6, { tokens: 4_000 })).context
+    ).toBeUndefined();
+    expect(applyRenderableFrame(cleared, contextFrame(7, { tokens: 4_000 })).context).toEqual(
       contextFrame(7, { tokens: 4_000 })
     );
   });
@@ -749,7 +793,7 @@ describe("the session's context figures", () => {
   });
 
   test("a clearing frame with no seq, or of another version, is dropped", () => {
-    const read = applyFrame(EMPTY_CONVERSATION, contextFrame(5));
+    const read = applyRenderableFrame(EMPTY_CONVERSATION, contextFrame(5));
     const bad: unknown[] = [
       { kind: "context-cleared", v: 1 },
       { kind: "context-cleared", seq: "6", v: 1 },
@@ -757,7 +801,7 @@ describe("the session's context figures", () => {
     ];
     for (const frame of bad) {
       expect(isRenderableFrame(frame)).toBe(false);
-      expect(applyFrame(read, frame)).toBe(read);
+      expect(applyFrames(read, [frame])).toBe(read);
     }
     expect(isRenderableFrame(clearedFrame(6))).toBe(true);
   });

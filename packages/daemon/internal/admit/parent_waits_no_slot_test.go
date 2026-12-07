@@ -53,6 +53,12 @@ func pnMerged(child string, number int) string {
 	return fmt.Sprintf("%s (pull request #%d)", child, number)
 }
 
+// pnImplementHandoffRead is the command the tester's task names for the implementer's handoff at
+// version 2, the version its completion held. The test asserts what the task's Handoff sentence
+// names and keeps none of its words: workflow's TestTheHandoffLineExtractIsTheSentenceTheTaskWrites
+// holds those.
+const pnImplementHandoffRead = "dispatch handoff-read --issue LEGION-300 --phase implement --version 2"
+
 // pnChildMerged records child, a child of parent in parent's tree, as a child that ran and merged
 // leaves the daemon's record and Dispatch: its record at done, its pull request number merged, and
 // Dispatch showing it done at sequence 2.
@@ -253,7 +259,7 @@ func pnMoveParent(t *testing.T, pool *pgxpool.Pool, from phase.Phase, seed func(
 ) (*Admission, record.ChildrenWait) {
 	t.Helper()
 	admission := pnAdmission(t, pool, 2)
-	spSeedParent(t, pool, spParent, from, record.PhaseKeepsSlot(from), nil)
+	spSeedParent(t, pool, spParent, from, record.MainRule.PhaseKeepsSlot(from), nil)
 	pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	seedMirrorChild(t, pool, spChild, "todo", spParent)
 	if seed != nil {
@@ -465,7 +471,7 @@ type pnTestingPath struct {
 // the ready, the silence and the boot as facts.
 func pnTestingPaths() []pnTestingPath {
 	slotted := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
-		spSeedParent(t, pool, spParent, at, record.PhaseKeepsSlot(at), nil)
+		spSeedParent(t, pool, spParent, at, record.MainRule.PhaseKeepsSlot(at), nil)
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	}
 	// testerOnItsEntry is the tester's claim in state, suspended by by, level with the entry 3 its
@@ -624,6 +630,7 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 // the hand-over, the held list and the stalled measure). Every case runs through the workflow
 // engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
+	t.Parallel()
 	// The first case is the check's own run of the wait. Its first read is what the negative
 	// control fails at: with no child open, the implementer's completion moves the parent to
 	// testing, which keeps its slot.
@@ -788,7 +795,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 		work := starts[0].task
 		for _, want := range []string{"Phase: testing.", "start of testing", wait.Reason, pnMergedChildren(spParent, pnMerged(spChild, 51)),
-			"Handoff: implement version 2 (dispatch handoff-read --issue LEGION-300 --phase implement --version 2)."} {
+			pnImplementHandoffRead} {
 			if !strings.Contains(work, want) {
 				t.Fatalf("the tester's task = %q, want it to say %q", work, want)
 			}
@@ -953,7 +960,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		work := starts[0].task
 		for _, want := range []string{"Phase: testing.", "start of testing", wait.Reason,
 			pnMergedChildren(spParent, pnMerged(spChild, 51), pnMerged(late, 54)) + ".",
-			"Handoff: implement version 2 (dispatch handoff-read --issue LEGION-300 --phase implement --version 2)."} {
+			pnImplementHandoffRead} {
 			if !strings.Contains(work, want) {
 				t.Fatalf("the tester's task = %q, want it to say %q", work, want)
 			}

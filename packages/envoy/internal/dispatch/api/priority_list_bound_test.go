@@ -14,8 +14,9 @@ import (
 
 // What a priority's issue list is held to, from R1 of dispatch://INFRA-5609: 9 of 10 reads within
 // 200 ms, read 200 times on one connection after ten reads that warm it. The bound is a time, which
-// the race detector stretches, so this file is out of the race build and envoy-go's plain step runs
-// it (ci_job_reads.py derives that step's list from this tag).
+// the race detector stretches, so this file is out of the race build, and envoy-go-alone's step
+// "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone" runs
+// it (ci_job_reads.py's RACE_IMPOSSIBLE_ALONE_TESTS names it there).
 const (
 	priorityListBound    = 200 * time.Millisecond
 	priorityListReads    = 200
@@ -23,28 +24,39 @@ const (
 	priorityListQuantile = 0.9
 )
 
-// priorityListRequest is one of the two requests R1 holds: the list with no `limit`, as the
-// priorities page and a priority's own page send it, which runs the unpaged statement, and its
-// first page of 50, which runs the paged one.
+// priorityListRequest is one of the requests R1 holds: the list with no `limit`, as the
+// priorities page and a priority's own page send it, which runs the unpaged statement; the same
+// list of open work alone (`&open=true`), which runs the unpaged statement too; the list's first
+// page of 50, which runs the paged one; and that first page as GET /api/v2/issues answers it
+// (v2), which runs the paged statement of /api/v2 (listIssuesV2PageQuery), a text no /api/v1
+// request sends, and answers its page in the /api/v2 envelope.
 type priorityListRequest struct {
 	name  string
 	query string
 	paged bool
+	v2    bool
+	// answers is how many issues the request answers: the list's length, or a page's total.
+	answers int
 }
 
 var priorityListRequests = []priorityListRequest{
-	{name: "the list"},
-	{name: "a page of 50", query: fmt.Sprintf("&limit=%d", priorityListPage), paged: true},
+	{name: "the list", answers: listCorpusLargest},
+	{name: "the open list", query: "&open=true", answers: listCorpusLargestOpen},
+	{name: "a page of 50", query: fmt.Sprintf("&limit=%d", priorityListPage), paged: true, answers: listCorpusLargest},
+	{name: "a page of 50 on /api/v2", query: fmt.Sprintf("&limit=%d", priorityListPage), paged: true, v2: true, answers: listCorpusLargest},
 }
 
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan holds GET /api/v1/issues?advances=<the
 // largest priority>, as the priorities page and a priority's own page send it with no `limit`,
-// and the same request's first page of 50, to 200 ms at the 90th percentile under each of the two
-// plans a connection runs a statement with (speedCustomPlans): the generic plan every run after
-// the fifth may take, and the plan made for its arguments. Each plan is forced on the connection
-// (newForcedPlan), so the plan measured is the one named whatever Postgres would choose, and the
-// connection runs with JIT off, as production's Cloud SQL does. The corpus is production's counts
-// (seedListCorpus), whose largest priority has 598 open issues.
+// the same request for open work alone (`&open=true`), the first request's first page of 50, and
+// that page as GET /api/v2/issues answers it, to 200 ms at the 90th percentile under each of the
+// two plans a connection runs a statement with (speedCustomPlans): the generic plan every run
+// after the fifth may take, and the plan made for its arguments. Each plan is forced on the
+// connection (newForcedPlan), so the plan measured is the one named whatever Postgres would
+// choose, and the connection runs with JIT off, as production's Cloud SQL does. The corpus is
+// production's counts (seedListCorpus), whose largest priority holds listCorpusLargest issues,
+// listCorpusLargestOpen of them open, so the open list reads fewer rows than the list, as
+// production's 989 open of 2,210 do.
 //
 // The reads are timed as the server answers them, sign-in and encoding included, on a server
 // whose pool holds one connection, and the connection is held to having run every read under the
@@ -80,17 +92,28 @@ func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, request priorityListRequest, name string) {
 	t.Helper()
 	target := "/api/v1/issues?advances=" + corpus.priorities[0] + request.query
+	if request.v2 {
+		target = "/api/v2/issues?advances=" + corpus.priorities[0] + request.query
+	}
 	described := request.name + " under " + name
 
 	// What the read answers, before any read is timed: a timing of a wrong answer is worth nothing.
 	answer, statement := listingRequest(t, forced.handler, forced.trace, target)
-	if request.paged {
-		page := decodeBody[model.IssueSummaryPage](t, answer)
-		if len(page.Issues) != priorityListPage || page.Total != listCorpusLargest {
-			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(page.Issues), page.Total, priorityListPage, listCorpusLargest)
+	switch {
+	case request.v2:
+		listed := decodeBody[page[model.IssueSummary]](t, answer)
+		if len(listed.Items) != priorityListPage || listed.Total != request.answers {
+			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
 		}
-	} else if issues := decodeBody[[]model.IssueSummary](t, answer); len(issues) != listCorpusLargest {
-		t.Fatalf("%s answers %d issues, want %d", target, len(issues), listCorpusLargest)
+	case request.paged:
+		page := decodeBody[model.IssueSummaryPage](t, answer)
+		if len(page.Issues) != priorityListPage || page.Total != request.answers {
+			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(page.Issues), page.Total, priorityListPage, request.answers)
+		}
+	default:
+		if issues := decodeBody[[]model.IssueSummary](t, answer); len(issues) != request.answers {
+			t.Fatalf("%s answers %d issues, want %d", target, len(issues), request.answers)
+		}
 	}
 	warmed := forced.warm(t, target, time.Now(), time.Hour)
 
@@ -133,10 +156,4 @@ func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, req
 		t.Errorf("%s answers %s at the 90th percentile, over the bound of %s (%d of %d reads over it); its plan's widest join filter is %q, which threw away %.0f rows over its runs",
 			described, p90.Round(time.Millisecond), priorityListBound, over, len(reads), node.name(), removed)
 	}
-}
-
-// nearestRank is the q quantile of sorted by the nearest-rank rule: the smallest read that at
-// least q of the reads are at or under.
-func nearestRank(sorted []time.Duration, q float64) time.Duration {
-	return sorted[int(math.Ceil(q*float64(len(sorted))))-1]
 }

@@ -74,7 +74,7 @@ func (s *server) queueLoggedEvent(ledger *docs.Ledger, event model.Event, logins
 }
 
 // queueLoggedEventOn is queueLoggedEvent's step on b itself, for a route that runs its write
-// phase as a batch of its own (store.RunWrite: createStoredMessage, editMessage, deleteMessage):
+// phase as a batch of its own (store.RunWrite: createStoredMessage, editMessageAs, deleteMessageAs):
 // the event's insert with the thread_logins it reads, then the stamp of fromKind/fromID's new
 // reference edges with the event's id, none for an empty fromKind. appended receives the event
 // once the batch has run it, for the route to publish after its commit.
@@ -106,7 +106,7 @@ func (s *server) queueLoggedEventOn(
 func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
 	document := refs.PendingAskDocument(ask)
-	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.ServerURL, document).Mentions(ask.Question)
+	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
 	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -129,8 +129,8 @@ func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *d
 // question block.
 func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, fromKind, fromID, previous, body string) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
-	found := text.Refs(refs.NewReader(ctx, tx, writer, fromKind, fromID, s.deps.ServerURL).Mentions(body))
-	replacement, changes, err := planFoundReferences(ctx, tx, fromKind, fromID, found, refs.EditedTargets(previous, body, s.deps.ServerURL, found))
+	found := text.Refs(refs.NewReader(ctx, tx, writer, fromKind, fromID, s.deps.Origins).Mentions(body))
+	replacement, changes, err := planFoundReferences(ctx, tx, fromKind, fromID, found, refs.EditedTargets(previous, body, s.deps.Origins, found))
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -194,13 +194,13 @@ func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, ledge
 // text, which each of its edges shows (refs.EditedTargets, which reads both texts with the shared
 // grammar against this server's deployment). It is the one plan of every such rewrite, which its
 // caller queues where it makes the write: on a comment's ledger (queueEditedItemReferences, and
-// deleteComment's through clearDeletedPostBody) or on the batch a message's route runs itself
-// (editMessage, and deleteMessage's through clearDeletedPostBody).
+// deleteCommentAs's through clearDeletedPostBody) or on the batch a message's route runs itself
+// (editMessageAs, and deleteMessageAs's through clearDeletedPostBody).
 func (s *server) planEditedItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
 	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, func(found []text.Ref) []refs.Target {
-		return refs.EditedTargets(previous, body, s.deps.ServerURL, found)
+		return refs.EditedTargets(previous, body, s.deps.Origins, found)
 	})
 }
 
@@ -248,9 +248,9 @@ func (s *server) planItemWrite(
 	}
 	var located []text.Located
 	if cites {
-		located = refs.NewReaderInScope(ctx, tx, writer, string(kind), itemID, s.deps.ServerURL, document).Mentions(body)
+		located = refs.NewReaderInScope(ctx, tx, writer, string(kind), itemID, s.deps.Origins, document).Mentions(body)
 	}
-	indexing, err := refs.PlanItemIndex(index, kind, itemID, body, s.deps.ServerURL, at, located, carried)
+	indexing, err := refs.PlanItemIndex(index, kind, itemID, body, s.deps.Origins, at, located, carried)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}

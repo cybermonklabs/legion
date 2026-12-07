@@ -1,4 +1,5 @@
-// comment_delete.go is DELETE /api/v1/comments/{id}: the author withdraws its own comment. The
+// comment_delete.go is DELETE /api/v1/comments/{id} and DELETE /api/v2/comments/{id}, one work
+// (deleteCommentAs): the author withdraws its own comment. The
 // row and its place in the thread stay; the body goes, and with it every copy a read serves as
 // the comment's own text that does not follow the cleared column — the block index, each
 // block's stored excerpt, the text each revision recorded of a block, the document margin mark,
@@ -9,7 +10,8 @@
 // of the reply but its own delete, written before this one - keep the preview they froze. The
 // delete's own comment.deleted, of a comment that is itself a reply, carries no text of the post
 // it answers (commentCorrectionPayload). A pending suggestion's proof is in the document itself,
-// so the same transaction rejects it before the clear, and where that reject takes an insert's
+// so the same transaction rejects it before the clear, except in a retired document, which keeps
+// it in its frozen text (docs.ErrRetiredDocumentKeepsText), and where that reject takes an insert's
 // words out of the document, writes the document's next version as its settlement would
 // (docs.SettleVersion), so every store built from the latest version is written without the words
 // before it commits. The document's history keeps them, as it keeps the words of every reject:
@@ -24,17 +26,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deleteComment answers DELETE /api/v1/comments/{id}. Its prologue is the comment twin of the
-// message delete's (lockedCommentForCorrection): the owner locked without the closed refusal,
-// then the author and a post already deleted.
+// deleteComment answers DELETE /api/v1/comments/{id}: the delete deleteCommentAs makes, by the
+// caller correctionActor resolves from the body's actor.
 func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
-	if !requireUUIDPath(w, r, "comment") {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	var input actorInput
@@ -45,9 +48,18 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.deleteCommentAs(w, r, actor)
+}
+
+// deleteCommentAs deletes the comment the path's {id} names as actor, once the route has resolved
+// who acts: the work of DELETE /api/v1/comments/{id} and DELETE /api/v2/comments/{id}. Its
+// prologue is the comment twin of the message delete's (lockedCommentForCorrection): the owner
+// locked without the closed refusal, then the author and a post already deleted. It answers the
+// comment as the delete leaves it, or the refusal.
+func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -67,7 +79,7 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	documentCtx = docs.WithCommentMarks(documentCtx)
 	artifactName, err := s.commentArtifactName(r.Context(), tx, comment)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A pending suggestion's mark is proof in the document that the suggestion stands, and an
@@ -79,7 +91,11 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	// owner lock this transaction holds: a closed issue still takes the delete of its comment,
 	// so its document takes this reject too, where the accept and the reject routes are refused.
 	// An orphaned mark is already out of the document: the delete records that on the anchor and
-	// stands, where an accept and a reject answer 409.
+	// stands, where an accept and a reject answer 409. A retired document takes no new text, so
+	// its suggestion can never apply there and stays in its frozen text
+	// (docs.ErrRetiredDocumentKeepsText): the delete rejects nothing and writes no version, clears
+	// the suggestion off the row alone, and decides the quote by the stored kind as for an
+	// orphaned mark, recording no orphaning on the anchor, whose mark stays in the frozen text.
 	//
 	// An insert suggestion's mark wraps the text it inserted, so its anchor's quote is that text
 	// (resolveAnchor), the comment's own words; a replace's and a delete's wrap document text,
@@ -122,20 +138,24 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	if comment.Suggestion != nil && comment.Anchor != nil && (comment.Suggestion.Accepted == nil || !*comment.Suggestion.Accepted) {
 		storedKind, err := loadStoredSuggestion(r.Context(), tx, comment.ID)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		var kind string
 		markGone := comment.Suggestion.Accepted != nil
+		// retired is that the anchor's document is retired, so the reject read no kind.
+		retired := false
 		if !markGone {
 			kind, err = s.deps.Docs.RejectDeletedCommentSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
-			if err != nil {
+			if errors.Is(err, docs.ErrRetiredDocumentKeepsText) {
+				retired = true
+			} else if err != nil {
 				if !errors.Is(err, docs.ErrAnchorOrphaned) {
-					s.writeHandlerError(w, err)
+					s.writeHandlerError(w, r, err)
 					return
 				}
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
-					s.writeHandlerError(w, err)
+					s.writeHandlerError(w, r, err)
 					return
 				}
 				markGone = true
@@ -143,7 +163,7 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 		}
 		rejectedInsert = kind == "insert"
 		quoteIsBody = rejectedInsert || storedKind == "insert" ||
-			(markGone && storedKind == "" && comment.Anchor.Quote == comment.Suggestion.ReplaceWith)
+			((markGone || retired) && storedKind == "" && comment.Anchor.Quote == comment.Suggestion.ReplaceWith)
 	}
 	// An accepted suggestion's proof is a version of the document, which the accept named
 	// after the comment's body (acceptedVersionName); every read of the document's versions
@@ -154,7 +174,7 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	if comment.Suggestion != nil && comment.Suggestion.Accepted != nil && *comment.Suggestion.Accepted && comment.Anchor != nil {
 		renamed, err := renameAcceptedVersion(r.Context(), tx, ledger, comment)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		renamedVersion = renamed
@@ -163,18 +183,18 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	// projection, the event and the answer carry it before that update runs.
 	deletedAt, err := ledger.Now(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	deletedAt = deletedAt.UTC()
 	referenceChanges, clear, err := s.clearDeletedPostBody(
 		ledger.ReadContext(r.Context()), tx, refs.ItemComment, comment.ID, comment.Body, quoteIsBody, comment.Author, actor, deletedAt)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := ledger.Queue(clear); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	comment.Body = ""
@@ -185,7 +205,7 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	comment.DeletedAt = &deletedAt
 	comment.DeletedBy = &actor
 	if err := s.projectThreadMark(documentCtx, tx, ledger, comment, actor); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// A pending insert's words were the post's own and never document text, and every store a
@@ -206,12 +226,31 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	if rejectedInsert && !s.deleteLeavesSettlement {
 		written, err := s.deps.Docs.SettleVersion(documentCtx, comment.Anchor.ArtifactID, actor)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		if written.Wrote {
 			settled = &written
 		}
+	}
+	// A delete made for a run (store.WithRun, which withinGoingRun puts on a request naming its
+	// run) names the comment as changed by that run (spec requirement r-interaction), as an edit of
+	// its words does. The clear writes the comment's row alone and no node (clearDeletedPostBody),
+	// so the delete writes the comment's node for the run (planCommentChangedForRun), queued after
+	// the row's clear, its mark and every document write the reject and the settle above made, and
+	// what it states right after comment.deleted (graphstore.QueueCaused over
+	// graphstore.LatestEvent, below).
+	commentNode, err := planCommentChangedForRun(r.Context(), tx, comment, deletedAt, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, commentNode)
+		return nil
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	// The answer is read here, in the read phase, with the attempts as they stand: the settle
 	// below is queued, so the attempts it settles are set in the answer as it leaves them, and
@@ -219,7 +258,7 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 	// this read found it (queueDeletedPostSettlement).
 	answer, err := s.hydrateWrittenComment(r.Context(), tx, actor, comment)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var pending []model.CommentDelivery
@@ -237,14 +276,14 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 		queueDeletedPostSettlement(b, comment.ID, commentAttemptsRead(pending))
 		return nil
 	}); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	events := make([]*model.Event, 0, len(receipts)+1)
 	for _, receipt := range receipts {
 		appended, err := s.queueEvent(ledger, receipt)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		events = append(events, appended)
@@ -266,12 +305,12 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 		update comment_fallback_copies set settled_at = now(), published = false
 		where comment_id = $1 and settled_at is null
 	`, comment.ID); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	payload.RenamedVersion = renamedVersion
@@ -281,22 +320,31 @@ func (s *server) deleteComment(w http.ResponseWriter, r *http.Request) {
 		payload,
 	), logins, "comment", comment.ID)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	events = append(events, event)
+	// The stamp queueLoggedEvent queues with the event appends no event, so the id sequence still
+	// names comment.deleted here, before the settled version's event below.
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, commentNode, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// The settled version's artifact.version follows the delete's own event, as the settlement's
 	// would have, and carries no diff, as the settlement's carries none.
 	if settled != nil {
 		versionEvent, err := s.commitArtifactVersionEvent(ledger, ownerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, *settled, nil)
 		if err != nil {
-			s.writeHandlerError(w, err)
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		events = append(events, versionEvent)
 	}
 	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)

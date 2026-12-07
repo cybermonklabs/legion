@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -23,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
-
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 // The tests in this file run the listener binary of this checkout in the environment
 // gcp:ClusteredNatsHub renders for its listener pod, so they carry the natslive tag. The unit
@@ -43,7 +40,7 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 // not what these tests read — they read the listener's own behaviour against a bus with
 // JetStream — and the versions the hub actually deploys are TestClusteredNatsHubChart's and
 // TestClusteredNatsHubCluster's to prove. The listener is built from packages/envoy/cmd/listener
-// under the repository's root go.work, as core/permissions_live_test.go's buildEnvoyCommand
+// in the workspace of packages/envoy/go.work, as core/permissions_live_test.go's buildEnvoyCommand
 // builds it, and a build that fails fails the test the same way.
 const (
 	// clusteredHubListenerLiveHost is the one name ENVOY_ALLOWED_HOSTS carries here: the tailnet
@@ -77,7 +74,10 @@ const (
 
 // liveListenerClient reads the listener's HTTP answers. Every read is one answer counted by its
 // caller, so no assertion here passes on an empty set.
-var liveListenerClient = &http.Client{Timeout: 10 * time.Second}
+var liveListenerClient = &http.Client{
+	Transport: http.DefaultTransport.(*http.Transport).Clone(),
+	Timeout:   10 * time.Second,
+}
 
 // buildLiveListener builds the listener of this checkout, as core/permissions_live_test.go's
 // buildEnvoyCommand does; gcp and core are the same two directories below packages/envoy.
@@ -256,6 +256,7 @@ func nonLoopbackIPv4(t *testing.T) string {
 // the open port to the tailnet entry's pods is the policy, and what keeps a rebound name from
 // using it is this fence.
 func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
+	t.Parallel()
 	binary := buildLiveListener(t)
 	_, natsURL := testnats.Start(t)
 
@@ -342,6 +343,7 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 // rendered environment carries no open flag and that the token check is what lets it bind off
 // loopback at all.
 func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.T) {
+	t.Parallel()
 	binary := buildLiveListener(t)
 	_, natsURL := testnats.Start(t)
 	issuer := oidctest.New(t)
@@ -437,6 +439,7 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 // land inside durableBindDeadline, the 135 s at which the second listener would give up its start
 // instead (cmd/listener/durable.go).
 func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
+	t.Parallel()
 	binary := buildLiveListener(t)
 	_, natsURL := testnats.Start(t)
 

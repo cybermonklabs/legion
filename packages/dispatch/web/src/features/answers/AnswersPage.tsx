@@ -10,24 +10,25 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, Pill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AskCard } from "../inbox/AskCard";
 import { AskOwnerLink } from "../inbox/AskOwnerLink";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { PostBody } from "../refs/PostBody";
+import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
+import { focusOnDocument } from "../shell/roving";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
 const PAGE_SIZE = 50;
@@ -35,7 +36,13 @@ const PAGE_SIZE = 50;
 /** The ask a row's Change answer opens, read through the same `["ask-thread", id]` key the
  *  card's own thread query uses, so one fetch serves both; mounted in `change` mode, the card
  *  opens its form seeded with the current answer. */
-function ChangeAnswerCard({ askId }: { askId: string }): ReactNode {
+function ChangeAnswerCard({
+  askId,
+  takeFocus,
+}: {
+  askId: string;
+  takeFocus: () => boolean;
+}): ReactNode {
   const thread = useQuery({
     queryFn: () => api.getAsk(askId),
     queryKey: ["ask-thread", askId],
@@ -47,7 +54,14 @@ function ChangeAnswerCard({ askId }: { askId: string }): ReactNode {
       <p className={`text-sm ${dangerText}`}>Could not load the ask: {thread.error.message}</p>
     );
   }
-  return <AskCard ask={thread.data.ask} initialThread={thread.data} mode="change" />;
+  return (
+    <AskCard
+      ask={thread.data.ask}
+      initialThread={thread.data}
+      mode="change"
+      takeInitialChangeFocus={takeFocus}
+    />
+  );
 }
 
 /** Why a current answer offers no Change answer, or undefined when it can be changed: the
@@ -96,6 +110,9 @@ function AnswerRow({
         <AskOwnerLink owner={row.owner} />
         {row.kind === "answer" && !row.current ? <LabelPill>Changed since</LabelPill> : null}
       </div>
+      {/* The question is Markdown its asker wrote, so it is formatted and then cut to two lines,
+          as the reply below is to three; the note the person answered with is drawn whole
+          (`MarkdownBody`). */}
       <MarkdownPreview
         className={`mt-1 text-sm font-medium ${textPrimaryOnCanvas}`}
         fullTitle
@@ -144,21 +161,21 @@ function AnswerRow({
         </div>
       ) : null}
       {row.kind === "reply" && row.reply !== undefined ? (
-        <p className={`mt-2 text-sm ${textPrimaryOnCanvas}`}>
-          {/* The reply's own edit, on its label: the row has no byline of the reply's. */}
-          <span className={`font-medium ${textMutedOnCanvas}`}>
+        <div className={`mt-2 flex items-baseline gap-1 text-sm ${textPrimaryOnCanvas}`}>
+          <span className={`shrink-0 font-medium ${textMutedOnCanvas}`}>
             Replied
             <EditedMark at={row.reply.edited_at} deleted={postDeletion(row.reply)} />:
           </span>{" "}
-          <PostBody
+          <PostPreview
+            className="min-w-0 flex-1"
             deleted={postDeletion(row.reply)}
+            lines={3}
             markdown={row.reply.body}
             source={source}
             surface="answers-reply"
             tree={row.reply.body_tree}
-            variant="inline"
           />
-        </p>
+        </div>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
         {/* The server's `ref` is the ask's own item route: an issue ask's lands an anchored ask on
@@ -191,13 +208,30 @@ function AnswerRow({
  *  causes, which puts the new answer at the top and marks the old row "Changed since". */
 export function AnswersPage(): ReactNode {
   useDocumentTitle("Answered by you · Dispatch");
-  const [changingAsk, setChangingAsk] = useState<string | null>(null);
+  const [changing, setChanging] = useState<{ askId: string; takeFocus: () => boolean } | null>(
+    null
+  );
   const answers = useInfiniteQuery({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
     queryFn: ({ pageParam }) => api.listMyAnswers({ limit: PAGE_SIZE, offset: pageParam }),
     queryKey: ["me", "answers"],
   });
+
+  const openChange = (askId: string) => {
+    // The thread read can outlast the press. Give its form the focus once, unless the reader
+    // has moved it elsewhere in the meantime.
+    const from = document.activeElement;
+    let taken = false;
+    setChanging({
+      askId,
+      takeFocus: () => {
+        const take = !taken && (focusOnDocument() || document.activeElement === from);
+        taken = true;
+        return take;
+      },
+    });
+  };
 
   if (answers.isPending) return <LoadingSkeleton label="Loading your answers" />;
   if (answers.isError) {
@@ -208,9 +242,9 @@ export function AnswersPage(): ReactNode {
   // the new answer's row, so the card the person is looking at stays mounted where they are. A
   // reply the person wrote on the same ask can sort above it, and is never the card's row.
   const cardRow =
-    changingAsk === null
+    changing === null
       ? -1
-      : rows.findIndex((row) => row.kind === "answer" && row.ask_id === changingAsk);
+      : rows.findIndex((row) => row.kind === "answer" && row.ask_id === changing.askId);
 
   return (
     <section aria-label="Answered by you">
@@ -241,15 +275,15 @@ export function AnswersPage(): ReactNode {
                 key={
                   row.kind === "reply" ? `reply:${row.reply?.id}` : `answer:${row.ask_id}:${row.at}`
                 }
-                onChange={() => setChangingAsk(row.ask_id)}
+                onChange={() => openChange(row.ask_id)}
                 row={row}
               />
             );
-            return index === cardRow
+            return index === cardRow && changing !== null
               ? [
                   item,
                   <li data-answer-card={row.ask_id} key={`card:${row.ask_id}`}>
-                    <ChangeAnswerCard askId={row.ask_id} />
+                    <ChangeAnswerCard askId={row.ask_id} takeFocus={changing.takeFocus} />
                   </li>,
                 ]
               : [item];

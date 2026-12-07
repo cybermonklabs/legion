@@ -5,7 +5,6 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -47,9 +46,16 @@ var queryKeyExceptions = map[string]string{
 // `query[field]`, so the pin carries that site twice. Every key either is called with is named by
 // a parameters struct, checked by hand as this pin's own instruction says: parseQueryInt with
 // `limit`, `offset` and `max_chars`, and parseQueryBool with `keywords_only`, which both
-// searchResultsRouteQuery and the related route's query struct declare. searchRouteQuery, the
-// other search route's, declares it no longer: the five members a build released before them
-// drops are declared on GET /api/v1/search/results alone (routes_shapes.go).
+// searchResultsRouteQuery and the related route's query struct declare, and with
+// `planned_or_rated`, which GET /api/v1/projects/{key}/plans reads (parsePlansFilter) and
+// projectPlansQuery declares. searchRouteQuery, the other search route's, declares
+// `keywords_only` no longer: the five members a build released before them drops are declared on
+// GET /api/v1/search/results alone (routes_shapes.go). server.go also reads one key through a
+// constant, asOfGate's `query[asOfParameter]`, which the last entry pins.
+// issue_as_of.go holds refuseParameterAtCut, which reads its key as `Has(parameter)`: it is
+// called with `route_status` and `pinned`, which issueListQuery declares, with `at`, which
+// issueResultsQuery declares (results_as_of.go), and with `order`, which issueAsksQuery,
+// issueCommentsQuery and issueMessagesQuery declare (refuseThreadPageAtCut).
 var queryKeysReadThroughAHelper = []string{
 	// multipartJSONField reads one named JSON field of an upload's form: `actor` and
 	// `precondition`, each a field of the multipart body the upload routes declare.
@@ -58,6 +64,12 @@ var queryKeysReadThroughAHelper = []string{
 	`delivery.go: Has(name)`,
 	`server.go: query[field]`,
 	`server.go: query[field]`,
+	`issue_as_of.go: Has(parameter)`,
+	// asOfGate reads as_of on every row through the constant asOfParameter. The query struct of
+	// each GET route that answers as_of names it, but GET /api/v1/search's (searchRouteQuery), and
+	// no other GET route's struct does, as TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument
+	// holds.
+	`server.go: query[asOfParameter]`,
 }
 
 func TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters(t *testing.T) {
@@ -142,18 +154,35 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 			}
 		}
 	}
+	// A route file's handler is a method expression, which v1Route binds in a closure that names
+	// no method (server.bound), so it is read off the declaration: at its /api/v1 path, and for a
+	// test hook at its /api/v2/_test path too. A routeRow's mount carries its method value.
+	declared := map[string]any{}
+	for _, declaration := range routeRegistry {
+		declared[declaration.Method+" "+declaration.Pattern] = declaration.Handler
+		if declaration.TestHook {
+			declared[declaration.Method+" "+testHookV2Pattern(declaration.Pattern)] = declaration.Handler
+		}
+	}
 	byFile := map[string]namedKeys{}
 	anywhere := namedKeys{params: map[string]bool{}, bodies: map[string]bool{}}
 	for _, route := range routes {
-		file, known := declaredIn[handlerName(route.routeDecl.Handler)]
+		var handler any = route.Handler
+		if !route.columns {
+			var named bool
+			if handler, named = declared[route.Method+" "+route.Pattern]; !named {
+				t.Fatalf("%s %s: no route file declares it", route.Method, route.Pattern)
+			}
+		}
+		file, known := declaredIn[handlerName(handler)]
 		if !known {
 			t.Fatalf("%s %s: no file of this package declares its handler %s",
-				route.Method, route.Pattern, handlerName(route.routeDecl.Handler))
+				route.Method, route.Pattern, handlerName(handler))
 		}
 		if _, started := byFile[file]; !started {
 			byFile[file] = namedKeys{params: map[string]bool{}, bodies: map[string]bool{}}
 		}
-		shape := route.Shape
+		shape := route.shape()
 		named := namedKeys{params: map[string]bool{}, bodies: map[string]bool{}}
 		for _, key := range queryTagsOf(shape.Params) {
 			named.params[key] = true
@@ -172,9 +201,9 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 	return byFile, anywhere
 }
 
-// handlerName is the method behind a route's declared handler, a method expression, which
-// runtime names "<package>.(*server).listIssues".
-func handlerName(handler func(*server, http.ResponseWriter, *http.Request)) string {
+// handlerName is the method behind a handler: runtime names a method expression
+// "<package>.(*server).listIssues", and a method value the same with "-fm" after it.
+func handlerName(handler any) string {
 	full := runtime.FuncForPC(reflect.ValueOf(handler).Pointer()).Name()
 	return strings.TrimSuffix(full[strings.LastIndex(full, ".")+1:], "-fm")
 }
