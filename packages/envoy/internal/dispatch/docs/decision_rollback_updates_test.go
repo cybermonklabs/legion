@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -271,5 +272,130 @@ func TestTheDecisionsStepOwesARetiredDocumentWithOnlyACheckpointAboveItsMark(t *
 	issue.requireRetiredAndOwedNothing(decisions)
 	if got := issue.retirement(decisions).updatesThrough; got != ceiling {
 		t.Errorf("the new retirement marks updates through %d, want the checkpoint's ceiling %d", got, ceiling)
+	}
+}
+
+// A retired decisions document that a rollback edit makes owed again, and whose block index that
+// edit leaves owed (a null version), is restored and retired again within a few passes of the
+// decisions step, with the block index's ticks between them. The restore clears the retirement in
+// its own transaction and then answers errBlockIndexOwed while any document of the issue owes its
+// block index (restoreIssueDecisions), and it rolls that clear back, so only a tick of the block
+// index can end that debt. Each case owes the index one way: a version of the release before,
+// numbered above the retirement's version mark, whose insert owes the index
+// (document_block_versions_owe), with the artifact.version its write appends; RebuildAll's mark
+// of every document (refs.RebuildMarkStatement), then such a version; and that mark, then a
+// content-changing update above the retirement's update mark, stored with no version. The
+// control writes the rollback version with its block index, so the first pass restores it.
+func TestARetiredDecisionsDocumentOwedAgainWithItsBlockIndexOwedIsRestored(t *testing.T) {
+	t.Parallel()
+	const passes = 5
+	const section = "## Check the replica before switching\n\nWe check the replica before moving traffic.\n"
+	markEveryDocument := func(t *testing.T, issue *restoreIssue) {
+		t.Helper()
+		if _, err := issue.database.Pool.Exec(context.Background(), refs.RebuildMarkStatement, refs.BlockIndexMarkingRule); err != nil {
+			t.Fatalf("mark every document owed a block index (RebuildMarkStatement): %v", err)
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		// owe makes the retired document decisions of issue owed again.
+		owe func(t *testing.T, issue *restoreIssue, decisions string)
+		// indexOwed is whether owe leaves the document's block index owed.
+		indexOwed bool
+	}{
+		{"a version written after the retirement", func(t *testing.T, issue *restoreIssue, decisions string) {
+			writeRollbackVersionOwingTheIndex(t, issue, decisions)
+		}, true},
+		{"RebuildAll's mark, then a version written after the retirement", func(t *testing.T, issue *restoreIssue, decisions string) {
+			markEveryDocument(t, issue)
+			writeRollbackVersionOwingTheIndex(t, issue, decisions)
+		}, true},
+		{"RebuildAll's mark, then a content-changing update", func(t *testing.T, issue *restoreIssue, decisions string) {
+			markEveryDocument(t, issue)
+			mark := issue.retirement(decisions).updatesThrough
+			issue.writeDuringRollback(decisions, "# Decisions\n\n"+section, false)
+			var above int
+			if err := issue.database.Pool.QueryRow(context.Background(),
+				`select count(*) from doc_updates where artifact_id = $1 and version > $2 and content_changed`, decisions, mark).Scan(&above); err != nil || above == 0 {
+				t.Fatalf("the rollback edit stored %d content-changing updates above the update mark %d (%v), want some", above, mark, err)
+			}
+		}, true},
+		{"control: the rollback version written with its block index", func(t *testing.T, issue *restoreIssue, decisions string) {
+			issue.writeDuringRollback(decisions, "# Decisions\n\n"+section, true)
+		}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			issue, decisions := newRetiredDecisionsDocument(t)
+			tt.owe(t, issue, decisions)
+			if at := blockIndexAt(t, issue.database, decisions); (at == nil) != tt.indexOwed {
+				t.Fatalf("the rollback edit left the decisions document's block index at %v, want it owed %t: this case proves nothing", derefOrNil(at), tt.indexOwed)
+			}
+			if census, err := ReadDecisionsCensus(ctx, issue.database.Pool); err != nil || census.Documents != 1 {
+				t.Fatalf("after the rollback edit the census reads %+v (%v), want the one decisions document owed: this case proves nothing", census, err)
+			}
+			var left []string
+			for pass := 1; pass <= passes; pass++ {
+				for range 3 {
+					reconcileBlockIndex(t, issue.service, "")
+				}
+				step := NewDecisionStep(issue.database, "", nil)
+				step.UseDocuments(issue.service)
+				result, err := step.RestoreAndConvert(ctx, "DOC", true, false)
+				if err != nil || len(result.Failed) > 0 {
+					t.Fatalf("pass %d of the third phase answered %v with failures %+v", pass, err, result.Failed)
+				}
+				for _, done := range result.Done {
+					if done.Issue != issue.key {
+						continue
+					}
+					if !done.Retired {
+						t.Errorf("pass %d did %+v, want the decisions document retired again", pass, done)
+					}
+					issue.requireRetiredAndOwedNothing(decisions)
+					return
+				}
+				for _, owed := range result.Left {
+					left = append(left, fmt.Sprintf("pass %d: %v", pass, owed.Reason))
+				}
+			}
+			t.Errorf("after %d passes, each after three ticks of the block index, the decisions step has not restored %s, whose decisions document's block index stands at %v; it left the issue %d time(s): %v",
+				passes, issue.key, derefOrNil(blockIndexAt(t, issue.database, decisions)), len(left), left)
+		})
+	}
+}
+
+// writeRollbackVersionOwingTheIndex stores a version of the retired document decisions numbered
+// one past its newest, a copy of the newest one's text dated a microsecond after its latest
+// retirement, and appends the artifact.version its write appends, as a writer of the release
+// before stores one (writeRollbackVersionAlone), and leaves the block index as that insert leaves
+// it: owed (document_block_versions_owe).
+func writeRollbackVersionOwingTheIndex(t *testing.T, issue *restoreIssue, decisions string) {
+	t.Helper()
+	ctx := context.Background()
+	mark := issue.retirement(decisions).versionsThrough
+	var number int64
+	if err := issue.database.Pool.QueryRow(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version, created_at)
+		select v.artifact_id, v.number + 1, v.markdown, v.authors, v.doc_update_version, r.last_retired_at + interval '1 microsecond'
+		from artifact_versions v join artifact_retirements r on r.artifact_id = v.artifact_id
+		where v.artifact_id = $1 order by v.number desc limit 1
+		returning number
+	`, decisions).Scan(&number); err != nil {
+		t.Fatalf("write the rollback version: %v", err)
+	}
+	if number <= mark {
+		t.Fatalf("the rollback version is number %d, want one above the retirement's version mark %d", number, mark)
+	}
+	if err := joinedWrite(issue.service, func(ctx context.Context) error {
+		tx, _ := txFromContext(ctx)
+		_, err := issue.service.events.Append(ctx, tx, model.Event{
+			IssueKey: &issue.key, Type: "artifact.version", Actor: agentOfTheReleaseBefore,
+			Payload: map[string]string{"artifact_id": decisions},
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("append the rollback version's event: %v", err)
 	}
 }
