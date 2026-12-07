@@ -132,7 +132,7 @@ func TestMergeWindowQueueCapsSetting(t *testing.T) {
 // either one with no repository in DISPATCH_MERGE_WINDOW_REPOS stop startup, naming the settings.
 func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 	t.Parallel()
-	const settings = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: "
+	const prefix = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: "
 	for _, row := range []struct {
 		name, repos, check, app string
 		want                    mergewindow.ApprovalCheck
@@ -141,21 +141,21 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 		{name: "unset", repos: "acme/widgets"},
 		{name: "a check and its App", repos: "acme/widgets", check: " dispatch-approval ", app: " 123456 ", want: mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 123456}},
 		{name: "a check with no App", repos: "acme/widgets", check: "dispatch-approval",
-			refusal: settings + `the approval check "dispatch-approval" has no App id: set both or neither`},
+			refusal: prefix + `the approval check "dispatch-approval" has no App id: set both or neither`},
 		{name: "an App with no check", repos: "acme/widgets", app: "123456",
-			refusal: settings + `the App id "123456" has no approval check: set both or neither`},
+			refusal: prefix + `the App id "123456" has no approval check: set both or neither`},
 		{name: "an App id that is not a whole number", repos: "acme/widgets", check: "dispatch-approval", app: "app-1",
-			refusal: settings + `the App id "app-1" is not a positive whole number`},
+			refusal: prefix + `the App id "app-1" is not a positive whole number`},
 		{name: "an App id of zero", repos: "acme/widgets", check: "dispatch-approval", app: "0",
-			refusal: settings + `the App id "0" is not a positive whole number`},
+			refusal: prefix + `the App id "0" is not a positive whole number`},
 		{name: "an App id above GraphQL's Int", repos: "acme/widgets", check: "dispatch-approval", app: "2147483648",
-			refusal: settings + `the App id "2147483648" is above 2147483647, the most GitHub's GraphQL Int holds`},
+			refusal: prefix + `the App id "2147483648" is above 2147483647, the most GitHub's GraphQL Int holds`},
 		{name: "the window's own check run", repos: "acme/widgets", check: mergewindow.CheckRunName, app: "123456",
-			refusal: settings + `the approval check "merge-window" is the merge window's own check run`},
+			refusal: prefix + `the approval check "merge-window" is the merge window's own check run`},
 		{name: "a check and its App with the window off", check: "dispatch-approval", app: "123456",
-			refusal: settings + "set while the merge window serves no repository"},
+			refusal: prefix + "set while the merge window serves no repository"},
 		{name: "a check alone with the window off", check: "dispatch-approval",
-			refusal: settings + `the approval check "dispatch-approval" has no App id: set both or neither`},
+			refusal: prefix + `the approval check "dispatch-approval" has no App id: set both or neither`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			boot, err := resolveBootConfig(bootEnvironment(map[string]string{

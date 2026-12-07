@@ -19,22 +19,14 @@ func queuedAndRead(pr PullRequest) bool {
 	return pr.Queued && !queuePlaceUnread(pr)
 }
 
-// checkMode is whether a repository whose rules require required takes its approval from approval,
-// the deployment's approval check: one is configured and the rules require it. Else it is in
-// review mode, and approval is a standing approving review. Each caller reads the mode from its
-// arguments, so a repository's cutover takes effect at the next evaluation.
-func checkMode(required []string, approval ApprovalCheck) bool {
-	return approval.Name != "" && slices.Contains(required, approval.Name)
-}
-
 // Ready applies the spec's rule of a ready pull request with required, the repository's required
 // checks, and approval, the deployment's approval check, which with required decides the
-// repository's mode (checkMode). A queued pull request is ready on the "queued" basis whatever
-// else is known, its checks and its approval included, in both modes, since queued work lands,
-// but only while its queue place was read: a queue place that was not read is never that basis.
-// Otherwise a draft is not ready, and a state fact that was not read at the head answers Unread
-// rather than a verdict. A pull request GitHub answered CONFLICTING at its head and base
-// (Conflicting) is then not ready, whatever its approval, so it holds nothing.
+// repository's mode (ApprovalCheck.CheckMode). A queued pull request is ready on the "queued"
+// basis whatever else is known, its checks and its approval included, in both modes, since queued
+// work lands, but only while its queue place was read: a queue place that was not read is never
+// that basis. Otherwise a draft is not ready, and a state fact that was not read at the head
+// answers Unread rather than a verdict. A pull request GitHub answered CONFLICTING at its head and
+// base (Conflicting) is then not ready, whatever its approval, so it holds nothing.
 //
 // In review mode a reviews fact that was not read then answers Unread. An approval counts only
 // with a ready Approval.Proof: the evaluator proves independent resolution reads and a clean
@@ -79,8 +71,8 @@ func approvalReadiness(pr PullRequest, required []string, approval ApprovalCheck
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
 	}
 	var approved Readiness
-	approvalCheck := "" // the approval check's name in check mode, which checkApproval reads
-	if checkMode(required, approval) {
+	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
+	if approval.CheckMode(required) {
 		approved, approvalCheck = checkApproval(pr, approval, short), approval.Name
 	} else {
 		approved = reviewApproval(pr)

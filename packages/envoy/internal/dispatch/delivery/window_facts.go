@@ -473,7 +473,8 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // (askWindowApprovalCheckRead), which wakes a refresh (WindowReconcile.Refresh), so a run of the
 // check counts at that refresh rather than at the next complete pass: the listener's CI record
 // keys runs by name and names no App, so only GitHub's check run says whose run it is
-// (windowApprovalCheckOf).
+// (windowApprovalCheckOf). The ask runs in the observation's transaction, after its checks row is
+// written (recordWindowObservation), so its notifications go with the observation's commit.
 func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
 	number, err := e.number()
 	if err != nil {
@@ -483,23 +484,26 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope,
 	if err != nil {
 		return false, err
 	}
-	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement)
-	if err != nil || check.Name == "" {
-		return wrote, err
+	var asked bool
+	var ask func(pgx.Tx) error
+	if check.Name != "" {
+		if i := slices.IndexFunc(settlement.CheckRuns, func(run cistore.CheckRunRef) bool { return run.Name == check.Name }); i >= 0 {
+			run := settlement.CheckRuns[i]
+			ask = func(tx pgx.Tx) (err error) {
+				asked, err = askWindowApprovalCheckRead(ctx, tx, e.repo, number, e.p["sha"], check.Name, run)
+				return err
+			}
+		}
 	}
-	i := slices.IndexFunc(settlement.CheckRuns, func(run cistore.CheckRunRef) bool { return run.Name == check.Name })
-	if i < 0 {
-		return wrote, nil
-	}
-	asked, err := askWindowApprovalCheckRead(ctx, pool, e.repo, number, e.p["sha"], check.Name, settlement.CheckRuns[i])
-	return wrote || asked, err
+	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, ask)
+	return wrote || asked && err == nil, err
 }
 
 // askWindowApprovalCheckRead asks for one direct read of repo's pull request number for run, a run
 // of the approval check named name that a settlement at head names, and notifies
 // MergeWindowRefreshChannel in the same statement: it records run's id as the row's
 // approval_check_asked and the time as its approval_check_asked_at, which the refresh's read ends
-// (WindowReconcile.answerApprovalCheckAsks, writeWindowApprovalCheck). It asks only where head is
+// (WindowReconcile.answerApprovalCheckAsks, WindowReconcile.writePull). It asks only where head is
 // the facts row's head, the repository's rules as its last complete read recorded them require the
 // check (check mode), run's id is greater than every id asked for before, and the read stored at
 // that head holds no newer run, nor this one completed where the settlement says it completed. So
@@ -507,8 +511,8 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope,
 // which no read holds, asks once. The ask moves no updated_at, so it fences off no read in flight,
 // whose write ends only an ask recorded before that read began: this one stays due. It answers
 // whether it asked.
-func askWindowApprovalCheckRead(ctx context.Context, pool *store.Pool, repo string, number int, head, name string, run cistore.CheckRunRef) (bool, error) {
-	tag, err := pool.Exec(ctx, `
+func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, name string, run cistore.CheckRunRef) (bool, error) {
+	tag, err := tx.Exec(ctx, `
 		with asked as (
 			update pull_request_window_facts f set approval_check_asked = $4, approval_check_asked_at = clock_timestamp()
 			where f.repo = $1 and f.number = $2 and f.head_sha = $3 and $4 > coalesce(f.approval_check_asked, 0)
@@ -736,20 +740,13 @@ func windowSubject(p WindowPullRequest, repository *WindowRepository, check merg
 	return !known || (p.Facts.StackBaseRef != nil && *p.Facts.StackBaseRef == repository.DefaultBranch)
 }
 
-// windowCheckMode is whether a repository whose rules require required takes its approval from
-// check, the deployment's approval check: one is configured and the rules require it, as
-// mergewindow.Ready decides the mode. Else it is in review mode.
-func windowCheckMode(required []string, check mergewindow.ApprovalCheck) bool {
-	return check.Name != "" && slices.Contains(required, check.Name)
-}
-
-// windowCheckEvidence is whether p has the approval evidence of check mode in repository, as
-// mergewindow's subject and unread read it of the pull request the snapshot holds (checkEvidence,
-// windowPullRequest): a run of check read at its head, whatever its App or conclusion, or the check
-// unread (windowApprovalCheck). In review mode, or before the first complete read gives the
-// repository's rules, it has none.
+// windowCheckEvidence is whether p has the approval evidence of check mode in repository
+// (mergewindow.ApprovalCheck.CheckMode), as mergewindow's subject and unread read it of the pull
+// request the snapshot holds (checkEvidence, windowPullRequest): a run of check read at its head,
+// whatever its App or conclusion, or the check unread (windowApprovalCheck). In review mode, or
+// before the first complete read gives the repository's rules, it has none.
 func windowCheckEvidence(p WindowPullRequest, repository *WindowRepository, check mergewindow.ApprovalCheck) bool {
-	if repository == nil || !windowCheckMode(repository.RequiredChecks, check) {
+	if repository == nil || !check.CheckMode(repository.RequiredChecks) {
 		return false
 	}
 	run, unread := windowApprovalCheck(p, check)

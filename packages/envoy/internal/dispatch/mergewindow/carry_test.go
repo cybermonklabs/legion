@@ -221,8 +221,7 @@ func TestApprovalCarry(t *testing.T) {
 		t.Cleanup(server.Close)
 		worker := h.Evaluator.Worker
 		h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
-		h.Evaluator.ApprovalCheck = mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 7}
-		defer func() { h.Evaluator.Worker, h.Evaluator.ApprovalCheck = worker, mergewindow.ApprovalCheck{} }()
+		defer func() { h.Evaluator.Worker = worker }()
 		reads := h.GitHub.CommitAccountReads()
 		p := pull(400, issueRank(2, "ACME", "A"), atHead(resolved))
 		p.Approvals = []mergewindow.Approval{approve("alice", same)}
@@ -230,6 +229,7 @@ func TestApprovalCarry(t *testing.T) {
 		p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: resolved, AppID: 7, ID: 1, Conclusion: "success"}
 		s := window(p)
 		s.Repo, s.BaseSHA, s.RequiredChecks = mergewindowtest.Repo, nextBase, append(s.RequiredChecks, "dispatch-approval")
+		s.ApprovalCheck = mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 7}
 		h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 		h.Pass()
 		posts := h.Posted()
@@ -240,7 +240,7 @@ func TestApprovalCarry(t *testing.T) {
 		if calls.Load() != 0 || h.GitHub.CommitAccountReads() != reads {
 			t.Fatalf("check mode asked for approval proof: worker calls=%d, account reads=%d -> %d", calls.Load(), reads, h.GitHub.CommitAccountReads())
 		}
-		h.Evaluator.ApprovalCheck = mergewindow.ApprovalCheck{}
+		s.ApprovalCheck = mergewindow.ApprovalCheck{}
 		h.Pass()
 		posts = h.Posted()
 		got = posts[len(posts)-1]

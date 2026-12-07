@@ -14,11 +14,12 @@ import (
 // in delivery), the heads of its open merge groups, its merge queue as the last read of the queue
 // found it, front first, with QueueUnread naming the queue where no read of it is recorded ("" where
 // one is), the repository's queue cap (QueueCaps.Apply; 0 for none), the deployment's approval
-// check (Evaluator.ApprovalCheck; Name "" for none), which with RequiredChecks decides the
-// repository's approval source (Ready), and, in Unread, why its GitHub facts cannot be trusted as
-// a whole ("" when they can). Published is, of the heads of the pull requests whose queue move
-// waits for a read, those at which a merge-window run is published (merge_window_verdicts), which
-// a keep needs (keptAsRecorded); the evaluator fills it.
+// check as LoadWindowSnapshot in delivery loads it (Attributor.WithApprovalCheck; Name "" for
+// none), which with RequiredChecks decides the repository's approval source
+// (ApprovalCheck.CheckMode, Ready), and, in Unread, why its GitHub facts cannot be trusted as a
+// whole ("" when they can). Published is, of the heads of the pull requests whose queue move waits
+// for a read, those at which a merge-window run is published (merge_window_verdicts), which a keep
+// needs (keptAsRecorded); the evaluator fills it.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
@@ -147,7 +148,10 @@ const maxChain = 30
 // window holds a snapshot's pull requests in number order, with the facts and effective ranks
 // the rule reads. The evaluator uses one window for both the questions and the verdicts.
 type window struct {
-	s          Snapshot
+	s Snapshot
+	// checkMode is whether the snapshot's repository takes its approval from the approval check
+	// (ApprovalCheck.CheckMode), read once from the snapshot.
+	checkMode  bool
 	prs        []PullRequest
 	readiness  []Readiness
 	trunk      []string
@@ -169,7 +173,7 @@ type window struct {
 func newWindow(s Snapshot) *window {
 	prs := slices.Clone(s.PullRequests)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
-	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
+	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
 		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
 		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}}
 	// LoadWindowSnapshot keeps a HeadRef only for the reader's selected in-repository layer.
@@ -311,7 +315,7 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
 	approved := len(p.Approvals) > 0
-	if checkMode(w.s.RequiredChecks, w.s.ApprovalCheck) {
+	if w.checkMode {
 		approved = checkEvidence(p)
 	}
 	if !p.Queued && (p.Draft || !approved) {
@@ -350,7 +354,7 @@ func (w *window) holder(i int) bool {
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
 	approval := len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
-	if checkMode(w.s.RequiredChecks, w.s.ApprovalCheck) {
+	if w.checkMode {
 		approval = checkEvidence(p)
 	}
 	maybe := p.Queued || approval || queuePlaceUnread(p)

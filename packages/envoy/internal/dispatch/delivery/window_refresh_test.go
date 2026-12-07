@@ -656,7 +656,7 @@ func TestAnEventWrittenAfterAReadStartsSurvivesThatRead(t *testing.T) {
 			if err := testwait.Receive(t, "committed event", written); err != nil {
 				t.Fatal(err)
 			}
-			_, err = r.writePull(t.Context(), repo, windowGitHubPull{Number: 7, Head: "head-7", BaseRef: "main"}, true, started)
+			_, err = r.writePull(t.Context(), repo, windowGitHubPull{Number: 7, Head: "head-7", BaseRef: "main"}, true, started, nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}

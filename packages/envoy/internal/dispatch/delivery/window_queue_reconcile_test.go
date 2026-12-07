@@ -71,7 +71,7 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 				t.Helper()
 				wrote, err := r.writePull(t.Context(), repo, windowGitHubPull{
 					Number: 7, Head: "head-7", BaseRef: base, StackUnread: stackUnread,
-				}, true, time.Now())
+				}, true, time.Now(), nil, false)
 				if err != nil || !wrote {
 					t.Fatalf("record the pull at base %q: wrote=%t, %v", base, wrote, err)
 				}

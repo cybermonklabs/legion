@@ -588,7 +588,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if err != nil {
 		return err
 	}
-	if err := r.readRetained(ctx, repo, seen, windowCheckMode(required, r.approvalCheck), cost); err != nil {
+	if err := r.readRetained(ctx, repo, seen, r.approvalCheck.CheckMode(required), cost); err != nil {
 		return err
 	}
 	// The checks of a head that is no open pull request's head are kept only as long as a late
@@ -1079,20 +1079,21 @@ func (r *WindowReconcile) readApproved(ctx context.Context, repo windowRepo, cos
 // that answers clears a pull request's reviews from unread, no event does, so one whose approval
 // went after a failed read is read here too, else the mark would outlive the approval.
 //
-// In a repository in check mode (checkMode, windowCheckMode), whose approval no search finds, it
-// also reads each pull request whose head's checks (pull_request_window_checks, from the listener's
-// CI record) name a run of the approval check's name that the window's last read of the check at
-// that head does not hold, or holds still running where the checks say it completed; each whose
-// approval check is unread (mergewindow.UnreadApprovalCheck); and each whose last read found a run
-// at another head than the head row's, or of another name. The CI record keys runs by name and
-// names no App, so GitHub's answer decides (windowApprovalCheckOf), and the loader takes each of
-// these as unread until this read (windowApprovalCheck). A run of that name by another App is read
-// again at each pass while the checks name it, since no answer holds it. In review mode, or with no
-// approval check, it reads nothing more.
+// In a repository in check mode (mergewindow.ApprovalCheck.CheckMode), whose approval no search
+// finds, it also reads each pull request whose head's checks (pull_request_window_checks, from the
+// listener's CI record) name a run of the approval check's name that the window's last read of the
+// check at that head does not hold, or holds still running where the checks say it completed; each
+// whose approval check is unread (mergewindow.UnreadApprovalCheck); and each whose last read found
+// a run at another head than the head row's, or of another name. The CI record keys runs by name
+// and names no App, so GitHub's answer decides (windowApprovalCheckOf), and the loader takes each
+// of these as unread until this read (windowApprovalCheck). A run of that name by another App is
+// read again at each pass while the checks name it, since no answer holds it. In review mode, or
+// with no approval check, it reads nothing more.
 func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, seen map[int]bool, checkMode bool, cost *windowPassCost) error {
 	statement, args := windowRetained, []any{repo.full, mergewindow.UnreadReviews}
 	if checkMode {
-		statement, args = windowRetainedInCheckMode, append(args, mergewindow.UnreadApprovalCheck, r.approvalCheck.Name)
+		statement = windowRetainedHead + windowRetainedCheckArms + windowRetainedTail
+		args = append(args, mergewindow.UnreadApprovalCheck, r.approvalCheck.Name)
 	}
 	rows, err := r.pool.Query(ctx, statement, args...)
 	if err != nil {
@@ -1105,19 +1106,25 @@ func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, see
 	return r.readDirect(ctx, repo, slices.DeleteFunc(retained, func(n int) bool { return seen[n] }), cost)
 }
 
-// windowRetained is readRetained's statement of the open pull requests of $1 it reads ($2 is
-// mergewindow.UnreadReviews).
-const windowRetained = `
+// windowRetainedHead and windowRetainedTail are readRetained's statement of the open pull requests
+// of $1 it reads ($2 is mergewindow.UnreadReviews), windowRetained, cut where check mode adds its
+// arms (windowRetainedCheckArms): UNION and EXCEPT group left to right, so each arm adds its rows
+// before the tail takes out every pull request that is not open and orders the rest.
+const (
+	windowRetainedHead = `
 		select number from pull_request_reviews where repo = $1 and state = 'APPROVED'
-		union select number from pull_request_window_facts where repo = $1 and (queued or $2 = any(unread))
+		union select number from pull_request_window_facts where repo = $1 and (queued or $2 = any(unread))`
+	windowRetainedTail = `
 		except select number from pull_request_heads where lower(repo) = lower($1) and state <> 'open'
 		order by number`
+	windowRetained = windowRetainedHead + windowRetainedTail
+)
 
-// windowRetainedInCheckMode is windowRetained in check mode, $3 being mergewindow.UnreadApprovalCheck
-// and $4 the approval check's name.
-const windowRetainedInCheckMode = `
-		select number from pull_request_reviews where repo = $1 and state = 'APPROVED'
-		union select number from pull_request_window_facts where repo = $1 and (queued or $2 = any(unread) or $3 = any(unread))
+// windowRetainedCheckArms is what readRetained reads more in check mode, between
+// windowRetainedHead and windowRetainedTail, $3 being mergewindow.UnreadApprovalCheck and $4 the
+// approval check's name.
+const windowRetainedCheckArms = `
+		union select number from pull_request_window_facts where repo = $1 and $3 = any(unread)
 		union select f.number from pull_request_window_facts f
 			join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 			where f.repo = $1 and (
@@ -1127,9 +1134,7 @@ const windowRetainedInCheckMode = `
 					where c.repo = f.repo and c.number = f.number and c.head_sha = h.head_sha and run->>'name' = $4
 						and not coalesce(f.approval_check_head = h.head_sha and f.approval_check_name = $4
 							and f.approval_check_run_id = (run->>'id')::bigint
-							and (f.approval_check_conclusion is not null or run->>'conclusion' is null), false)))
-		except select number from pull_request_heads where lower(repo) = lower($1) and state <> 'open'
-		order by number`
+							and (f.approval_check_conclusion is not null or run->>'conclusion' is null), false)))`
 
 // readDirect reads numbers directly, 20 to a query as aliased pullRequest fields of the
 // reconcile's selection (WindowReconcile.selection) beside the repository's nameWithOwner, and
@@ -1260,18 +1265,19 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	if p.Stack != nil && (p.Stack.Number <= 0 || p.Stack.BaseRef == "") {
 		p.Stack, p.StackUnread = nil, true
 	}
-	wrote, err := r.writePull(ctx, repo, p, open, started)
+	var checkRun *mergewindow.ApprovalCheckRun
+	var checkAnswered bool
+	if r.approvalCheck.Name != "" {
+		checkRun, checkAnswered = windowApprovalCheckOf(p, r.approvalCheck)
+	}
+	wrote, err := r.writePull(ctx, repo, p, open, started, checkRun, checkAnswered)
 	if err != nil {
 		return wrote, err
 	}
 	if err := r.headRow(ctx, repo, p, open, wrote, cost); err != nil || !open {
 		return wrote, err
 	}
-	approved := slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool { return v.opinion() && v.State == "APPROVED" })
-	if !approved && r.approvalCheck.Name != "" {
-		run, _ := windowApprovalCheckOf(p, r.approvalCheck)
-		approved = run != nil
-	}
+	approved := checkRun != nil || slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool { return v.opinion() && v.State == "APPROVED" })
 	if wrote && approved {
 		return true, r.readChecks(ctx, repo, p.Number, p.Head, cost)
 	}
@@ -1479,12 +1485,16 @@ func (r *WindowReconcile) readReviewDismissals(ctx context.Context, repo windowR
 // head and base (readWindowPullRequests), so an answer at one head or base never holds another.
 //
 // Where an approval check is configured, the read of it at the head this read answered goes in
-// the same fenced write too (writeWindowApprovalCheck): GitHub's newest run of it by its App there,
-// or none, where the answer is a read of it (windowApprovalCheckOf), which takes the check from
-// unread; and, where it is not, mergewindow.UnreadApprovalCheck, and nothing of the check, so the
-// last read stands as the read of the head it was made at. With none configured, this read asks
-// GitHub nothing of it and writes nothing of it.
-func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time) (wrote bool, err error) {
+// the same fenced write too: checkRun and checkAnswered are p's answer of it
+// (windowApprovalCheckOf, which readPull reads once). Where the answer is a read of it, the write
+// records GitHub's newest run of it by its App there, or none, and takes the check from unread;
+// where it is not, it adds mergewindow.UnreadApprovalCheck and writes nothing of the check, so the
+// last read stands as the read of the head it was made at. Either way it ends a settlement's ask
+// recorded before this read began (approval_check_asked_at, recordWindowChecks): the read
+// answered what the ask asked for, and one that is no read leaves the check to the next complete
+// pass (readRetained). With none configured, this read asks GitHub nothing of it and writes
+// nothing of it.
+func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time, checkRun *mergewindow.ApprovalCheckRun, checkAnswered bool) (wrote bool, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -1574,13 +1584,19 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		clear = append(clear, mergewindow.UnreadStack)
 	}
 	checkRead := open && r.approvalCheck.Name != ""
-	var checkRun *mergewindow.ApprovalCheckRun
-	var checkAnswered bool
-	if checkRead {
-		if checkRun, checkAnswered = windowApprovalCheckOf(p, r.approvalCheck); checkAnswered {
-			clear = append(clear, mergewindow.UnreadApprovalCheck)
-		} else {
-			add = append(add, mergewindow.UnreadApprovalCheck)
+	answered := checkRead && checkAnswered
+	if answered {
+		clear = append(clear, mergewindow.UnreadApprovalCheck)
+	} else if checkRead {
+		add = append(add, mergewindow.UnreadApprovalCheck)
+	}
+	var checkID, checkApp *int64
+	var checkConclusion *string
+	var checkCompleted *time.Time
+	if answered && checkRun != nil {
+		checkID, checkApp = &checkRun.ID, &checkRun.AppID
+		if checkRun.Conclusion != "" {
+			checkConclusion, checkCompleted = &checkRun.Conclusion, &checkRun.CompletedAt
 		}
 	}
 	if _, err := tx.Exec(ctx, `
@@ -1599,15 +1615,18 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			closed_head = case when $14 then null else $3 end,
 			conflicting_head = case $15::text when 'CONFLICTING' then $3 when 'MERGEABLE' then null else conflicting_head end,
 			conflicting_base_ref = case $15::text when 'CONFLICTING' then $7 when 'MERGEABLE' then null else conflicting_base_ref end,
+			approval_check_head = case when $17 then $3 else approval_check_head end,
+			approval_check_name = case when $17 then $18 else approval_check_name end,
+			approval_check_run_id = case when $17 then $19::bigint else approval_check_run_id end,
+			approval_check_app_id = case when $17 then $20::bigint else approval_check_app_id end,
+			approval_check_conclusion = case when $17 then $21::text else approval_check_conclusion end,
+			approval_check_completed_at = case when $17 then $22::timestamptz else approval_check_completed_at end,
+			approval_check_asked_at = case when $23 and approval_check_asked_at < $24 then null else approval_check_asked_at end,
 			unread = `+unreadEdit("$11", "$12")+`
 		from stamp where repo = $1 and number = $2`,
-		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, p.Mergeable, history); err != nil {
+		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, p.Mergeable, history,
+		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started); err != nil {
 		return false, err
-	}
-	if checkRead {
-		if err := writeWindowApprovalCheck(ctx, tx, repo, p.Number, started, p.Head, r.approvalCheck.Name, checkRun, checkAnswered); err != nil {
-			return false, err
-		}
 	}
 	// A refresh may have checked for queue work before it saw the new base.
 	if refreshQueue {
@@ -1616,36 +1635,6 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		}
 	}
 	return true, tx.Commit(ctx)
-}
-
-// writeWindowApprovalCheck writes, in writePull's fenced transaction, the read of the approval
-// check named name that began at started and answered at head: run, GitHub's newest run of it by
-// its App there, nil for none, where answered says the answer is a read of it, and nothing of the
-// check where it is not. Either way it ends a settlement's ask recorded before the read began
-// (approval_check_asked_at, recordWindowChecks): the read answered what the ask asked for, and one
-// that is no read leaves the check to the next complete pass (readRetained).
-func writeWindowApprovalCheck(ctx context.Context, tx pgx.Tx, repo windowRepo, number int, started time.Time, head, name string, run *mergewindow.ApprovalCheckRun, answered bool) error {
-	var id, app *int64
-	var conclusion *string
-	var completed *time.Time
-	if run != nil {
-		id, app = &run.ID, &run.AppID
-		if run.Conclusion != "" {
-			conclusion, completed = &run.Conclusion, &run.CompletedAt
-		}
-	}
-	_, err := tx.Exec(ctx, `
-		update pull_request_window_facts set
-			approval_check_head = case when $4 then $5 else approval_check_head end,
-			approval_check_name = case when $4 then $6 else approval_check_name end,
-			approval_check_run_id = case when $4 then $7::bigint else approval_check_run_id end,
-			approval_check_app_id = case when $4 then $8::bigint else approval_check_app_id end,
-			approval_check_conclusion = case when $4 then $9::text else approval_check_conclusion end,
-			approval_check_completed_at = case when $4 then $10::timestamptz else approval_check_completed_at end,
-			approval_check_asked_at = case when approval_check_asked_at < $3 then null else approval_check_asked_at end
-		where repo = $1 and number = $2`,
-		repo.full, number, started, answered, head, name, id, app, conclusion, completed)
-	return err
 }
 
 // headRow writes the head row of an open pull request the read returned and no open head row
@@ -1960,7 +1949,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 			repo.full, number, head, started)
 		return err
 	}
-	_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state))
+	_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), nil)
 	return err
 }
 

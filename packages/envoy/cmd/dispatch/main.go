@@ -1617,19 +1617,18 @@ func main() {
 		// The window's evaluator posts the merge-window check run to each head whose verdict
 		// changed, through the App, asking the conflict worker for the answers it lacks.
 		evaluator := &mergewindow.Evaluator{
-			Pool:          database.Pool,
-			GitHub:        appCtx.GitHub(),
-			Worker:        conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
-			Repos:         mergeWindow,
-			QueueCaps:     boot.MergeWindowQueueCaps,
-			ApprovalCheck: boot.MergeWindowApprovalCheck,
-			Log:           slog.Default(),
+			Pool:      database.Pool,
+			GitHub:    appCtx.GitHub(),
+			Worker:    conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+			Repos:     mergeWindow,
+			QueueCaps: boot.MergeWindowQueueCaps,
+			Log:       slog.Default(),
 			Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 				return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 			},
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
-			"approval_check", boot.MergeWindowApprovalCheck.Name, "approval_app_id", boot.MergeWindowApprovalCheck.AppID, "worker", redact.URL(boot.MergeWindowWorkerURL))
+			"approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)

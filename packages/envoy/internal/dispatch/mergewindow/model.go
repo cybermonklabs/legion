@@ -56,24 +56,6 @@ type Approval struct {
 	Proof            Readiness `json:"-"`
 }
 
-// ApprovalCheck is the deployment's approval check: the check run's name and the GitHub App
-// whose run of it counts. Name "" means none is configured, and every repository is in review
-// mode. A repository is in check mode while its required checks name Name (Ready).
-type ApprovalCheck struct {
-	Name  string
-	AppID int64
-}
-
-// ApprovalCheckRun is GitHub's newest run of the approval check by the trusted App at a commit,
-// as the loader read it from GitHub's check run.
-type ApprovalCheckRun struct {
-	Head        string    // the commit GitHub's run is at
-	AppID       int64     // the App GitHub's run names
-	ID          int64     // GitHub's check run id
-	Conclusion  string    // GitHub's conclusion word, "" while the run has not completed
-	CompletedAt time.Time // zero while the run has not completed
-}
-
 // conflictMerge is a merge the base lacks with at least one parent the base holds, at any position.
 // It has more than two parents, or its clean re-merge conflicts or writes another tree.
 // Commit names the merge. Author and Committer are its linked GitHub logins as GitHub gives them,
