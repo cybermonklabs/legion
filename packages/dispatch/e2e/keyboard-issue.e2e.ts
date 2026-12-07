@@ -85,6 +85,8 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     const labelSearch = page.getByRole("combobox", { name: "Search or create label" });
     await expect(labelSearch).toBeFocused();
     await expect(labelSearch).toHaveAccessibleDescription("No labels yet.");
+    // The listbox is on the page, empty and so with no box, until Escape takes it away.
+    await expect(page.getByRole("listbox", { name: "Labels options" })).toBeAttached();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("listbox", { name: "Labels options" })).toHaveCount(0);
     await focusThePage(page);

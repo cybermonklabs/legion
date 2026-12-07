@@ -1310,6 +1310,8 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     const prioritySearch = page.getByRole("combobox", { name: CONTROL_LABELS.priority_to_advance });
     await expect(prioritySearch).toBeVisible();
     await expect(prioritySearch).not.toHaveAccessibleDescription(ANSWER_LINES.loading_priorities);
+    // The listbox is on the page, empty and so with no box, which the count below reads into.
+    await expect(priorityPicker(page)).toBeAttached();
     await expect(
       priorityPicker(page).getByRole("option", { name: PRIORITY_TITLE }),
       "TWO can remove the priority it inherits from ONE"
