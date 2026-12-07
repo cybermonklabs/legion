@@ -939,7 +939,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseRemoteNATS(urls, environment); err != nil {
+	if err := RefuseRemoteNATS(urls, environment); err != nil {
 		return nil, err
 	}
 	credential, _, err := credential(environment)
@@ -1009,7 +1009,7 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 }
 
 // newClient makes the client Connect and ConnectOwningStream return, from what every try of its
-// start shares: the servers it may reach (refuseRemoteNATS), and the credential and the proxy the
+// start shares: the servers it may reach (RefuseRemoteNATS), and the credential and the proxy the
 // environment names, each refused before any dial. A start in the foreground (credentialStart)
 // with WithCredentialWait waits out a refusal of the credential (waitOutCredentialRefusals), each
 // of its tries a client of its own whose start dials once (startClient) and whose check then runs
@@ -1028,7 +1028,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
+	if err := RefuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
 	credential, bySeed, err := credential(opts.environment)
@@ -1063,7 +1063,7 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 	refused := func(err error, next time.Duration) {
 		if next > 0 {
 			// The servers by their count, as every bus line names them (options' failed-reconnect
-			// line): a host can be a piece of a credential (refuseRemoteNATS). The error prints as
+			// line): a host can be a piece of a credential (RefuseRemoteNATS). The error prints as
 			// it is, since only a refusal of the credential reaches here (credentialRefusal): a
 			// dial's prints as its class (connectTrying, natsconn.ConnectionError), and a start
 			// check's (WithStartCheck) is the server's refusal under the check's own words. It goes

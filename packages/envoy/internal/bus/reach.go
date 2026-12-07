@@ -30,12 +30,14 @@ const AllowRemoteEnvVar = "ENVOY_ALLOW_REMOTE_NATS"
 // ErrRemoteNATS is what a connect refuses a NATS server this machine does not run with.
 var ErrRemoteNATS = errors.New("bus: refusing a NATS server that is not this machine's")
 
-// refuseRemoteNATS reports the first of urls, the list as it was configured, that names another
+// RefuseRemoteNATS reports the first of urls, the list as it was configured, that names another
 // machine, unless the run opted in through lookup (the connect's environment, WithEnvironment). An
 // empty urls is nats.go's own default, this machine's server, and passes, and so does a blank
 // entry, which the connect drops (natsurl.Check). A set SOCKS5ProxyEnvVar is remote reach whatever
 // the URLs say: the proxy chooses the server a connection reaches, so a loopback URL no longer
-// names this machine's.
+// names this machine's. It is the one rule of which NATS a process may reach: every connect of
+// this package asks it, and so does the edge listener's start (cmd/listener, resolveEdgeSettings),
+// which dials the hub with no bus client.
 //
 // The refusal names the URL by its position in urls alone (`NATS server URL 2 of 3`), never by any
 // of its text, and so does every line the bus logs about a server (serverOf, natsconn.ConnectionClass). A
@@ -43,7 +45,7 @@ var ErrRemoteNATS = errors.New("bus: refusing a NATS server that is not this mac
 // leaves its head a URL of its own, whose host is a piece of the credential: natsurl's tail rule
 // lets such a list through, since a later URL that carries a user name and names a NATS scheme is
 // one a person writes, and nothing that reads the head can tell it from a host.
-func refuseRemoteNATS(urls []string, lookup func(string) (string, bool)) error {
+func RefuseRemoteNATS(urls []string, lookup func(string) (string, bool)) error {
 	if allow, _ := lookup(AllowRemoteEnvVar); allow == "1" {
 		return nil
 	}
@@ -62,7 +64,7 @@ func refuseRemoteNATS(urls []string, lookup func(string) (string, bool)) error {
 
 // checkedNATSURLs is urls trimmed, the list Dial and newClient dial, or a refusal naming by its
 // position the first URL nats.go would read other than as written (natsurl.Check), before any
-// dial: refuseRemoteNATS reads no URL of a run that may reach remote NATS, so this reads them for
+// dial: RefuseRemoteNATS reads no URL of a run that may reach remote NATS, so this reads them for
 // every run. nats.go would refuse such a URL with url.Parse's error, which quotes it whole, after
 // the connect's ten attempts, or dial a credential's head as a host name and log it.
 func checkedNATSURLs(urls []string) ([]string, error) {

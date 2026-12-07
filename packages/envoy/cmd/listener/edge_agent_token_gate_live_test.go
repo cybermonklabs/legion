@@ -123,8 +123,10 @@ func TestEdgeAgentTokenIsUnavailableWhileDispatchIsDown(t *testing.T) {
 // (ciphertoken.DefaultAddressLimit, which the edge keys on the caller's address), so a caller that
 // sends tokens Dispatch does not accept is refused 429 with Retry-After once its bucket is spent,
 // with Dispatch not asked; another address's caller is not; and an accepted request gives back
-// what it took, so a caller sending accepted requests is never refused. Control: more accepted
-// requests than the bucket holds, from one address, are each forwarded.
+// what it took, so a caller's accepted requests spend nothing of its address's bucket (its token's
+// own bucket bounds them, TestEdgeAgentTokenBucketBoundsAnAdmittedToken). Control: more accepted
+// requests than the address's bucket holds, and fewer than the token's, from one address, are
+// each forwarded.
 func TestEdgeAgentTokenJunkSpendsTheCallersBucket(t *testing.T) {
 	t.Parallel()
 	const project = "PJUNK"

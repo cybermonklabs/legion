@@ -200,17 +200,20 @@ func writeAgentTokenUnanswered(w http.ResponseWriter, unavailable *agenttoken.Un
 
 // edgeAccountOnly reports whether r, which carries no agent token, presents the edge's own
 // platform token as its bearer: an edge account only forwards, so apiAuth answers it 403 rather
-// than serve the edge as a caller of its own. Only a bearer that names the hop's audience and is
-// of the hop's issuer is asked about, so a token of the listener's own ENVOY_OIDC_* pair, which
-// may share the issuer, is judged by its own branch with no read of the hop's. A token the hop's
-// verifier refuses, or could not judge, is left to the other branches too.
+// than serve the edge as a caller of its own. Only a bearer that is of the hop's issuer, names the
+// hop's audience and names as its subject an account ENVOY_EDGE_ACCOUNTS lists, each read without
+// verifying anything, is asked of the hop's verifier. So a token of the listener's own
+// ENVOY_OIDC_* pair, which may share the hop's issuer and its audience too, is judged by its own
+// branch alone, verified once and with no edge hop token rejected line, unless it names an edge
+// account, which is the edge's own token. A token the hop's verifier refuses, or could not judge,
+// is left to the other branches too.
 func (a listenerAPIAuth) edgeAccountOnly(r *http.Request) bool {
 	hop := a.edgeHop
 	if hop == nil {
 		return false
 	}
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), bearerPrefix)
-	if !ok || !oidc.LooksLikeJWT(raw) || !hop.verifier.Issues(raw) || !oidc.NamesAudience(raw, hop.audience) {
+	if !ok || !oidc.LooksLikeJWT(raw) || !hop.verifier.Issues(raw) || !oidc.NamesAudience(raw, hop.audience) || !oidc.NamesSubject(raw, hop.accounts) {
 		return false
 	}
 	_, err := a.admitsHop(r, raw)

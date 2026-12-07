@@ -208,7 +208,9 @@ const (
 //
 // A shared listener answers this body to a request an edge listener forwarded with its caller's
 // agent token (AgentTokenHeader) with three reasons of its own: EdgeReasonSessionNotBound,
-// EdgeReasonGitHubNotServed and EdgeReasonSessionsAtBound.
+// EdgeReasonGitHubNotServed and EdgeReasonSessionsAtBound. An edge listener answers it, with
+// Retry-After, to a request its gate refuses before it asks Dispatch about the request's agent
+// token, with two: EdgeReasonAgentTokenRateLimited and EdgeReasonAgentTokensAtBound.
 type EdgeRefusal struct {
 	Error    string   `json:"error"`
 	Reason   string   `json:"reason"`
@@ -233,6 +235,17 @@ const (
 	EdgeReasonSessionNotBound = "session_not_bound"
 	EdgeReasonGitHubNotServed = "github_not_served"
 	EdgeReasonSessionsAtBound = "edge_sessions_at_bound"
+)
+
+// The reasons of an edge listener's refusal of a request before it asks Dispatch about the
+// request's agent token (EdgeRefusal.Reason). EdgeReasonAgentTokenRateLimited is a request whose
+// agent token has spent its bucket at the edge replica: 429, with the wait until the bucket holds
+// one request as Retry-After. EdgeReasonAgentTokensAtBound is a request of a token the replica
+// keeps no bucket for, while it keeps as many buckets as it holds and every one of them holds
+// what its token spent: 503, with the wait until the first of them is full again as Retry-After.
+const (
+	EdgeReasonAgentTokenRateLimited = "agent_token_rate_limited"
+	EdgeReasonAgentTokensAtBound    = "agent_tokens_at_bound"
 )
 
 // CodeAgentTokenUnanswered is the code of a shared listener's 503, with Retry-After, for an

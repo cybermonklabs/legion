@@ -9,11 +9,15 @@ package main
 //
 //   - The gate (edgeGate): every request but /healthz, /readyz and /livez first spends one request
 //     of its caller's address bucket (edgeAddressLimit, keyed as edge_forwarded.go reads the
-//     caller's address), and then needs a bearer that Dispatch accepts at that moment as a person's
-//     agent token that sees a project (agenttoken.Admit, asked at every request, no answer kept).
-//     Every other request is refused 401 with the body every unknown credential gets, or 503 with
-//     Retry-After while Dispatch gives no answer about the token, and nothing of it is forwarded.
-//     An accepted request gives its bucket's request back, so only junk spends a caller's bucket.
+//     caller's address) and one of its bearer's own bucket (edgeTokenLimit), and then needs a
+//     bearer that Dispatch accepts at that moment as a person's agent token that sees a project
+//     (agenttoken.Admit, asked at every request, no answer kept). Every other request is refused
+//     401 with the body every unknown credential gets, 429 or 503 with Retry-After at a bucket's
+//     bound, or 503 with Retry-After while Dispatch gives no answer about the token, and nothing
+//     of it is forwarded. An accepted request gives its address's request back, so the address
+//     bucket bounds the asks about bearers Dispatch admits nothing on, and the token's bucket the
+//     requests of a token it admits. An admitted request is answered inside the server's
+//     deadlines (edgeAnswerMargin).
 //   - The forward (edgeForward): the shared listener's /v1 session routes the clients call
 //     (packages/envoy-client/src/transport.ts) and the edge's own check of a session, each to
 //     ENVOY_EDGE_UPSTREAM_URL, proven with the edge's projected platform token
@@ -32,6 +36,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -56,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natscred"
@@ -167,8 +173,10 @@ func validateEdgeMode(edge bool, environ []string) error {
 // settings the edge reads. lookup is the process's environment (os.LookupEnv) and environ the same
 // as os.Environ writes it. Each refusal names the variable: one validateEdgeMode refuses, an
 // upstream that is no http(s) origin, a hop token file or a Dispatch URL missing, a hop token file
-// that cannot be read, no NATS platform token or both of them, and a NATS server URL that is not
-// this machine's unless ENVOY_ALLOW_REMOTE_NATS=1, as every listener's bus client refuses one.
+// that cannot be read, no NATS platform token or both of them, a NATS server URL nats.go would
+// read other than as written, one that carries a user name or a password (edgeNATSURLWithUser),
+// and one that is not this machine's unless ENVOY_ALLOW_REMOTE_NATS=1, by the rule every
+// listener's bus client keeps (bus.RefuseRemoteNATS).
 func resolveEdgeSettings(cfg config.Service, lookup func(string) (string, bool), environ []string) (*edgeSettings, error) {
 	value := func(name string) string {
 		raw, _ := lookup(name)
@@ -208,15 +216,12 @@ func resolveEdgeSettings(cfg config.Service, lookup func(string) (string, bool),
 	if why != "" {
 		return nil, fmt.Errorf("NATS_URLS: server URL %d of %d cannot be read: %s", position, len(cfg.NATSURLs), why)
 	}
-	if value(bus.AllowRemoteEnvVar) != "1" {
-		// Positions count in the list as configured, blank entries included, as the refusal
-		// above and every listener's bus client count them (bus.refuseRemoteNATS).
-		for index, raw := range cfg.NATSURLs {
-			if strings.TrimSpace(raw) == "" || bus.LocalNATSURL(raw) {
-				continue
-			}
-			return nil, fmt.Errorf("NATS_URLS: server URL %d of %d names another machine (set %s=1 to reach it)", index+1, len(cfg.NATSURLs), bus.AllowRemoteEnvVar)
-		}
+	if withUser := edgeNATSURLWithUser(cfg.NATSURLs); withUser > 0 {
+		return nil, fmt.Errorf("NATS_URLS: server URL %d of %d carries a user name or a password, which nats.go presents in place of the edge-session credential of each session connection (natscred.EdgeSession), so the hub would admit every such connection as that one user and not through the NATS auth service; write the URL with no user name and no password",
+			withUser, len(cfg.NATSURLs))
+	}
+	if err := bus.RefuseRemoteNATS(cfg.NATSURLs, lookup); err != nil {
+		return nil, fmt.Errorf("NATS_URLS: %w", err)
 	}
 	return &edgeSettings{upstream: upstreamURL, hopToken: hopToken, dispatchURL: dispatchURL, natsURLs: urls, natsToken: natsToken}, nil
 }
@@ -231,6 +236,29 @@ func edgeOrigin(setting, raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("%s must be an http or https URL naming a host, with no user, query or fragment", setting)
 	}
 	return parsed, nil
+}
+
+// edgeNATSURLWithUser is the position, in urls as configured and blank entries counted as every
+// refusal of NATS_URLS counts them, of the first URL that carries a user name or a password, and 0
+// for none. natsurl.Check has read each one as nats.go reads it by then, a URL with no scheme with
+// a scheme in front of it. Such a URL's user name, or its user name and password, is what nats.go
+// sends in CONNECT before any option of the connection (nats.Conn.connectProto), so an edge
+// session's connection would log in as that user and not present its platform token and agent
+// token to the auth service.
+func edgeNATSURLWithUser(urls []string) int {
+	for index, raw := range urls {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if !strings.Contains(trimmed, "://") {
+			trimmed = "nats://" + trimmed
+		}
+		if parsed, err := url.Parse(trimmed); err == nil && parsed.User != nil {
+			return index + 1
+		}
+	}
+	return 0
 }
 
 // edgeNATSToken is the platform token every session connection presents to the NATS auth service,
@@ -261,35 +289,111 @@ func edgeNATSToken(value func(string) string) (natscred.TokenReader, error) {
 // so a connection admitted on a token reconnects before that token lapses.
 const edgeGoogleTokenMargin = time.Minute
 
-// edgeAddressLimit is the bucket each caller's address has at the edge, spent once by every gated
-// request before Dispatch is asked about its token: the broker-token check's introspection bucket,
-// a burst of 20 and five a second (ciphertoken.DefaultAddressLimit), which bounds the asks one
-// address makes Dispatch do. An admitted request gives its request back (edgeGate), so a caller
-// whose token Dispatch accepts never runs its bucket dry, and only junk spends it.
+// edgeAddressLimit is the bucket each caller's address has at the edge, a burst of 20 and five a
+// second (ciphertoken.DefaultAddressLimit, the broker-token check's introspection bucket), spent
+// once by every gated request before anything of its bearer is read. A request Dispatch admits
+// gives its request back, and so does one its token's own bucket refuses, which Dispatch was not
+// asked about (edgeGate.wrap). So what the bucket keeps is one address's asks of Dispatch about
+// bearers Dispatch admits no request on: a request with no bearer, junk, a revoked or read-only
+// token, and a token Dispatch gives no answer about. The requests of a token Dispatch admits are
+// bounded by that token's own bucket (edgeTokenLimit).
 var edgeAddressLimit = ciphertoken.DefaultAddressLimit
 
-// edgeGate is the edge's admission (R1): the caller's address bucket, then Dispatch's answer for
-// the request's bearer, asked at every request.
+// edgeTokenLimit is the bucket each agent token has at an edge replica, spent once by every gated
+// request that presents the token, before Dispatch is asked about it: a burst of 64 and two a
+// second, so one token makes Dispatch answer at most two of its requests a second here, each of
+// which the shared listener asks about once more. It is what one person's clients send through a
+// replica when they hold the most sessions the edge serves one person (relaySocketMaxPerCaller and
+// edgeSessionsPerPerson, 16), all on one token:
+//
+//   - 16 registrations every 90 s, each session's heartbeat (contracts.SessionHeartbeat): about
+//     0.18 a second;
+//   - 16 relay sockets, each one request at its open. An open socket asks Dispatch and forwards the
+//     session's edge check every 20 s (relaySocketCheckDefault) from inside the socket, through no
+//     gate, so that spends nothing here: the socket caps bound it, at 16 sockets of a person on a
+//     replica (relaySocketMaxPerCaller), 0.8 rechecks a second;
+//   - the rest, about 1.8 a second, the agents' sends, publishes, role claims and reads: about seven
+//     a minute for each session.
+//
+// The burst is those 16 sessions starting at once, each opening its socket, registering, claiming
+// a role and reading the session list: 4 × 16.
+var edgeTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 64}
+
+// edgeTokenBucketsKept bounds the token buckets one edge replica keeps (ratelimit.Bounded): a
+// bucket is dropped once it is full again, which a token's is at most 32 s after its last request
+// (64 requests at two a second), and at once when Dispatch refuses the token, whose requests the
+// address bucket bounds instead. With as many buckets kept and every one still holding what its
+// token spent, a request of a token with no bucket is refused 503 agent_tokens_at_bound, with the
+// wait until the first of them is full as Retry-After, and logged; no kept token's spending is
+// dropped to make room.
+const edgeTokenBucketsKept = 10000
+
+// edgeServerWait is the edge's HTTP server's read deadline (newHTTPServer's readTimeout, which
+// newEdgeServer passes), and the same 10 s as its write deadline in every deployed build: a
+// request's header and body must be read within it of the request's first byte, and its answer
+// written within it of the end of its header, past which the server cuts the connection with no
+// answer. It does not end the request's context: a handler that waits on runs past it, and only
+// its answer is lost. gorilla/websocket clears both deadlines when it upgrades a relay socket
+// (websocket.Upgrader.Upgrade), so an open socket outlives them, and bounds each of its own writes
+// (relaySocketWriteWait).
+const edgeServerWait = 10 * time.Second
+
+// edgeAnswerMargin is what the gate keeps of edgeServerWait to write a refusal in: every request
+// it admits is answered within edgeServerWait less this of reaching the gate
+// (edgeAdmitted.answerBy), so a forward that the shared listener has not answered by then ends
+// there, and so does a relay socket's open, its edge check and its session connection's first
+// connect, and the client reads the 503 with Retry-After 1 (edgeForward.unreached,
+// relaySockets.serve) and not a connection the server cut.
+//
+// The forward's wait is then what is left of the 9 s once the gate asked Dispatch (at most 5 s),
+// which the shared listener's answers fit: each forwarded request asks its hop's verifier (at most
+// identityBudget, 4 s, and no time once the hop's issuer is read) and Dispatch (at most 5 s, as the
+// gate's ask), and then its route answers within the route budget (sendRequestBudget, 3.5 s:
+// a registration's work and consumer calls, a send's or a publish's, a role claim's, and the reads
+// of the session list, a role and a session's interests), a registration's known-session write
+// within 1 s more (knownRecordWriteTimeout), a role send's forward within its window
+// (publishDeliveryWindow, 4 s), and the edge check within a 1 s read (sendSessionReadTimeout) and
+// the record's recheck. The shared listener's own server cuts every answer 10 s after its header,
+// and the client gives up on its attempt after 5 s (contracts.ListenerCallTimeout), so a longer
+// wait would hold the client's connection for an answer that reaches nobody.
+const edgeAnswerMargin = time.Second
+
+// edgeGate is the edge's admission (R1): the caller's address bucket, then the bearer's own bucket,
+// then Dispatch's answer for the bearer, asked at every request.
 type edgeGate struct {
 	tokens *agenttoken.Admission
+	// bucket is each caller address's bucket (edgeAddressLimit).
 	bucket *ratelimit.Keyed
+	// spent is each agent token's bucket (edgeTokenLimit), kept under the token's hash
+	// (edgeTokenKey).
+	spent  *ratelimit.Bounded
 	logger *logging.Logger
 	now    func() time.Time
 }
 
 func newEdgeGate(tokens *agenttoken.Admission, logger *logging.Logger) *edgeGate {
-	return &edgeGate{tokens: tokens, bucket: ratelimit.NewKeyed(edgeAddressLimit), logger: logger, now: time.Now}
+	return &edgeGate{tokens: tokens, bucket: ratelimit.NewKeyed(edgeAddressLimit), spent: ratelimit.NewBounded(edgeTokenLimit, edgeTokenBucketsKept),
+		logger: logger, now: time.Now}
+}
+
+// edgeTokenKey is what the gate keeps raw's bucket under: its SHA-256, so the gate's memory holds
+// no token. The key reaches no log line and no answer.
+func edgeTokenKey(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return string(sum[:])
 }
 
 // edgeCallerKey is the context key the gate carries an admitted caller under (withEdgeCaller).
 type edgeCallerKey struct{}
 
-// edgeAdmitted is a caller the gate admitted: Dispatch's answer for its token, and the token
-// itself, which the forward carries in listenerwire.AgentTokenHeader and the relay socket presents
-// at each recheck and on its session connection. The token reaches no log line.
+// edgeAdmitted is a caller the gate admitted: Dispatch's answer for its token, the token itself,
+// which the forward carries in listenerwire.AgentTokenHeader and the relay socket presents at each
+// recheck and on its session connection, and answerBy, the moment by which the request is answered
+// (edgeAnswerMargin). The token reaches no log line.
 type edgeAdmitted struct {
-	caller agenttoken.Caller
-	token  string
+	caller   agenttoken.Caller
+	token    string
+	answerBy time.Time
 }
 
 func withEdgeCaller(ctx context.Context, admitted edgeAdmitted) context.Context {
@@ -310,19 +414,25 @@ func edgeHealthPath(path string) bool {
 
 // wrap is the gate in front of next, the edge's routes. A request from Google's load balancer that
 // names no address the balancer forwarded is refused 400 (edgeCallerAddress); one whose address has
-// no request left in its bucket is refused 429 with the wait as Retry-After, with nothing asked of
-// Dispatch. A bearer Dispatch does not accept as a person's agent token that sees a project, and a
-// request with no bearer, is refused 401 with the body every unknown credential gets; one Dispatch
-// gave no answer about is refused 503 with the Retry-After Dispatch named, or 1, and the code
-// listenerwire.CodeAgentTokenUnanswered. An admitted request gives back the request it took and
-// reaches next carrying its caller (withEdgeCaller). Each refusal logs one line naming the path and
-// the class, never the token.
+// no request left in its bucket is refused 429 with the wait as Retry-After. A request with no
+// bearer is refused 401 with the body every unknown credential gets. One whose bearer has no
+// request left in its own bucket is refused 429 agent_token_rate_limited, and one whose bearer the
+// gate has no room to keep a bucket for 503 agent_tokens_at_bound, each with the wait as
+// Retry-After and the body listenerwire.EdgeRefusal. None of these asks Dispatch anything. A
+// bearer Dispatch does not accept as a person's agent token that sees a project is refused 401
+// with the body every unknown credential gets, and its bucket is dropped; one Dispatch gave no
+// answer about is refused 503 with the Retry-After Dispatch named, or 1, and the code
+// listenerwire.CodeAgentTokenUnanswered. An admitted request gives back its address's request and
+// reaches next carrying its caller (withEdgeCaller), to be answered by edgeServerWait less
+// edgeAnswerMargin after it reached the gate. Each refusal logs one line naming the path and the
+// class, never the token.
 func (g *edgeGate) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if edgeHealthPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
+		arrived := g.now()
 		address, forwarded, err := edgeCallerAddress(r)
 		if err != nil {
 			g.logger.Warn("edge: request without the address Google's load balancer forwards",
@@ -334,7 +444,7 @@ func (g *edgeGate) wrap(next http.Handler) http.Handler {
 			r = r.WithContext(withCallerAddress(r.Context(), address))
 		}
 		key := listenerSourceAddress(r)
-		giveBack, ok := g.bucket.TakeAt(key, g.now())
+		giveBack, ok := g.bucket.TakeAt(key, arrived)
 		if !ok {
 			g.logger.Warn("edge: request refused: its address has no request left in its bucket",
 				slog.String("path", r.URL.Path), slog.String("address", key))
@@ -348,6 +458,23 @@ func (g *edgeGate) wrap(next http.Handler) http.Handler {
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
+		tokenKey := edgeTokenKey(raw)
+		switch take, wait := g.spent.TakeAt(tokenKey, g.now()); take {
+		case ratelimit.Empty:
+			giveBack(g.now())
+			g.logger.Warn("edge: request refused: its agent token has no request left in its bucket",
+				slog.String("path", r.URL.Path), slog.String("reason", listenerwire.EdgeReasonAgentTokenRateLimited))
+			writeEdgeGateRefusal(w, http.StatusTooManyRequests, wait, listenerwire.EdgeReasonAgentTokenRateLimited,
+				"too many requests with this agent token; try again after the wait Retry-After names")
+			return
+		case ratelimit.NoRoom:
+			giveBack(g.now())
+			g.logger.Warn("edge: request refused: the edge keeps as many agent token buckets as it holds, each still holding what its token spent",
+				slog.String("path", r.URL.Path), slog.String("reason", listenerwire.EdgeReasonAgentTokensAtBound), slog.Int("buckets", edgeTokenBucketsKept))
+			writeEdgeGateRefusal(w, http.StatusServiceUnavailable, wait, listenerwire.EdgeReasonAgentTokensAtBound,
+				"the edge is counting the requests of as many agent tokens as it holds; try again after the wait Retry-After names")
+			return
+		}
 		caller, err := g.tokens.Admit(r.Context(), raw)
 		if err != nil {
 			var unavailable *agenttoken.UnavailableError
@@ -357,14 +484,24 @@ func (g *edgeGate) wrap(next http.Handler) http.Handler {
 				writeAgentTokenUnanswered(w, unavailable)
 				return
 			}
+			g.spent.Forget(tokenKey)
 			g.logger.Warn("edge: request refused: its bearer is no agent token Dispatch accepts",
 				slog.String("path", r.URL.Path), slog.String("reason", err.Error()))
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
 		giveBack(g.now())
-		next.ServeHTTP(w, r.WithContext(withEdgeCaller(r.Context(), edgeAdmitted{caller: caller, token: raw})))
+		admitted := edgeAdmitted{caller: caller, token: raw, answerBy: arrived.Add(edgeServerWait - edgeAnswerMargin)}
+		next.ServeHTTP(w, r.WithContext(withEdgeCaller(r.Context(), admitted)))
 	})
+}
+
+// writeEdgeGateRefusal answers a request the gate refuses before it asks Dispatch about its token:
+// status, the wait as Retry-After (ratelimit.RetryAfterSeconds), and listenerwire.EdgeRefusal of
+// reason, which names no session and no project.
+func writeEdgeGateRefusal(w http.ResponseWriter, status int, wait time.Duration, reason, message string) {
+	w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(wait)))
+	writeJSON(w, status, listenerwire.EdgeRefusal{Error: message, Reason: reason})
 }
 
 // edgeForwardedPatterns are the routes the edge forwards to the shared listener (R4): the client's
@@ -417,11 +554,6 @@ func edgeServing(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "serving", "mode": "edge"})
 }
 
-// edgeUpstreamWait bounds one forward's wait for the shared listener's answer headers, and the
-// edge's check of a session whole: above the budget the shared listener gives a route
-// (sendRequestBudget), so its own answer, a refusal or a 503, is what reaches the client.
-const edgeUpstreamWait = 30 * time.Second
-
 // edgeForward is the forward (R4) to the shared listener at upstream, each request proven with
 // the token hopToken reads at that moment.
 type edgeForward struct {
@@ -436,13 +568,19 @@ type edgeForward struct {
 // rewrite.
 type edgeHopKey struct{}
 
+// newEdgeForward is the forward to upstream. Neither of its two ways there follows a redirect, as
+// agenttoken.New's client follows none, so the caller's agent token is sent to the upstream alone:
+// its check's client refuses one (redirects.Refused), and a 3xx of the shared listener's address
+// is, to the forward and to the check alike, an answer the edge does not take (edgeRedirected),
+// which the forward answers as unreached and the check as an error. Each waits for the shared
+// listener no longer than its context allows: the request's answerBy for a forward and a socket's
+// open, relaySocketCheckWait for a recheck.
 func newEdgeForward(upstream *url.URL, hopToken natscred.TokenReader, logger *logging.Logger) *edgeForward {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = edgeUpstreamWait
 	// Every forward and every socket's check goes to the one upstream host: keep as many idle
 	// connections to it as a replica holds sockets, not the default two.
 	transport.MaxIdleConnsPerHost = relaySocketMaxPerListener
-	f := &edgeForward{upstream: upstream, hopToken: hopToken, logger: logger, client: &http.Client{Transport: transport, Timeout: edgeUpstreamWait}}
+	f := &edgeForward{upstream: upstream, hopToken: hopToken, logger: logger, client: redirects.Refused(&http.Client{Transport: transport})}
 	f.proxy = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			admitted, _ := edgeCallerOf(pr.In)
@@ -451,11 +589,27 @@ func newEdgeForward(upstream *url.URL, hopToken natscred.TokenReader, logger *lo
 			edgeHopHeaders(pr.Out.Header, hop, admitted.token)
 		},
 		Transport: transport,
+		// A redirect is answered as one the shared listener did not answer (unreached): passed on,
+		// its Location would send the client, with its agent token, to a host the edge does not
+		// forward to.
+		ModifyResponse: func(response *http.Response) error {
+			return edgeRedirected(response.StatusCode)
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			f.unreached(w, r.URL.Path, err)
 		},
 	}
 	return f
+}
+
+// edgeRedirected is the error of a shared listener's answer of status, a 3xx, and nil for any
+// other status: no route of the shared listener answers a redirect, so one comes from something
+// else at ENVOY_EDGE_UPSTREAM_URL, whose target the edge does not know.
+func edgeRedirected(status int) error {
+	if status < 300 || status > 399 {
+		return nil
+	}
+	return fmt.Errorf("the listener it forwards to answered %d, a redirect, which the edge does not follow", status)
 }
 
 // edgeHopHeaders makes header, a forward's, the hop's: the caller's own credentials are dropped,
@@ -473,14 +627,22 @@ func edgeHopHeaders(header http.Header, hopToken, agentToken string) {
 
 // ServeHTTP forwards r, a request the gate admitted on one of edgeForwardedPatterns, to the shared
 // listener, and answers the client with the shared listener's answer as it is. A hop token that
-// cannot be read, and a shared listener that does not answer, are 503 with Retry-After 1, logged.
+// cannot be read, a shared listener that does not answer by the request's answerBy, and a redirect
+// are 503 with Retry-After 1, logged (unreached).
 func (f *edgeForward) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	admitted, ok := edgeCallerOf(r)
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
 	hop, err := f.hopToken.Read()
 	if err != nil {
 		f.unreached(w, r.URL.Path, err)
 		return
 	}
-	f.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), edgeHopKey{}, hop)))
+	ctx, cancel := context.WithDeadline(context.WithValue(r.Context(), edgeHopKey{}, hop), admitted.answerBy)
+	defer cancel()
+	f.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // unreached answers a forward that reached no answer of the shared listener, for err, which is
@@ -505,7 +667,8 @@ const edgeCheckBodyLimit = 64 << 10
 
 // check forwards the edge's check of session, POST /v1/sessions/<session>/edge-check, as the token
 // token's caller, and answers the shared listener's answer, or an error for a check that got none
-// (a hop token that cannot be read, a transport error, a body past edgeCheckBodyLimit).
+// (a hop token that cannot be read, a transport error, ctx's end, a redirect, a body past
+// edgeCheckBodyLimit).
 func (f *edgeForward) check(ctx context.Context, session, token string) (upstreamAnswer, error) {
 	hop, err := f.hopToken.Read()
 	if err != nil {
@@ -522,6 +685,9 @@ func (f *edgeForward) check(ctx context.Context, session, token string) (upstrea
 		return upstreamAnswer{}, err
 	}
 	defer response.Body.Close()
+	if err := edgeRedirected(response.StatusCode); err != nil {
+		return upstreamAnswer{}, err
+	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, edgeCheckBodyLimit+1))
 	if err != nil {
 		return upstreamAnswer{}, err
@@ -553,6 +719,13 @@ func listenerSocket(cfg config.Service) (net.Listener, error) {
 	return net.Listen("tcp", cfg.ListenAddress())
 }
 
+// newEdgeServer is the edge's HTTP server: the gate in front of the edge's routes (newEdgeMux), on
+// newHTTPServer's deadlines with edgeServerWait as its read deadline, the ones the gate answers
+// every request it admits inside (edgeAnswerMargin).
+func newEdgeServer(gate *edgeGate, forward *edgeForward, socket http.Handler) *http.Server {
+	return newHTTPServer(gate.wrap(newEdgeMux(forward, socket, nil)), edgeServerWait)
+}
+
 // runEdge runs the edge from settings until SIGTERM or SIGINT: it serves the gate and its routes
 // on cfg's address, logs the listening line every listener logs ("envoy-listener listening"),
 // and at the signal closes every relay socket 1012, so its client opens it again on another
@@ -572,7 +745,7 @@ func runEdge(cfg config.Service, settings edgeSettings, logger *logging.Logger) 
 		slog.String("upstream", redact.URL(settings.upstream.String())),
 		slog.String("dispatch", redact.URL(settings.dispatchURL)),
 		slog.Int("nats_servers", len(settings.natsURLs)))
-	server := newHTTPServer(gate.wrap(newEdgeMux(forward, http.HandlerFunc(sockets.serve), nil)), 10*time.Second)
+	server := newEdgeServer(gate, forward, http.HandlerFunc(sockets.serve))
 	fatal := make(chan error, 1)
 	go func() {
 		if err := server.Serve(ln); !errors.Is(err, http.ErrServerClosed) {

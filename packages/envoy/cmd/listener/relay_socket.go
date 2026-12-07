@@ -289,11 +289,14 @@ func relaySocketNotServed(w http.ResponseWriter, _ *http.Request) {
 // serve opens one socket. The gate admitted its token (edgeGate); here the session the path names
 // is refused 400 unless it is one NATS subject token (bus.SubjectToken), since its relay subject
 // would otherwise be a wildcard, or reach under another session's, and the upgrade is refused 400
-// without the subprotocol. Then the session's edge check is forwarded, and a refusal of it is the
-// upgrade's answer as the shared listener wrote it; a check that got no answer is 503. Then the
-// caps hold (admit): 429 past relaySocketMaxPerPair or relaySocketMaxPerCaller, and 503 past
-// the replica's cap of sockets or once the listener is stopping. Then the pair's connection is
-// taken, a connection that did not open being 503.
+// without the subprotocol. Every wait before the upgrade's answer ends by the request's answerBy
+// (edgeAnswerMargin), so a refusal is written before the server's deadline cuts the connection.
+// The session's edge check is forwarded, and a refusal of it is the upgrade's answer as the shared
+// listener wrote it; a check that got no answer by then, or a redirect, is 503. Then the caps hold
+// (admit): 429 past relaySocketMaxPerPair or relaySocketMaxPerCaller, and 503 past the replica's
+// cap of sockets or once the listener is stopping. Then the pair's connection is taken, a
+// connection that did not open by then being 503 with Retry-After 1; once the socket is upgraded,
+// that connection's reconnects keep nats.go's own waits (edgeSessionConns.dial).
 func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	session := r.PathValue("session")
 	if !bus.SubjectToken(session) {
@@ -309,9 +312,9 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "the relay socket speaks the subprotocol "+relaySubprotocol)
 		return
 	}
-	checkCtx, cancel := context.WithTimeout(r.Context(), relaySocketCheckWait)
-	answer, err := s.forward.check(checkCtx, session, admitted.token)
-	cancel()
+	opening, cancel := context.WithDeadline(r.Context(), admitted.answerBy)
+	defer cancel()
+	answer, err := s.forward.check(opening, session, admitted.token)
 	switch {
 	case err != nil:
 		s.logger.Warn("edge: the relay socket's edge check got no answer; its upgrade is refused 503",
@@ -343,7 +346,7 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.release(socket)
-	conn, err := s.conns.acquire(socket.pair(), admitted.token)
+	conn, err := s.conns.acquire(opening, socket.pair(), admitted.token)
 	if err != nil {
 		s.logger.Warn("edge: the relay socket's session connection did not open; its upgrade is refused 503",
 			slog.String("session_id", session), slog.String("token_id", admitted.caller.TokenID), slog.String("error", err.Error()))

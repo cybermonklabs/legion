@@ -456,24 +456,18 @@ func serviceCaller(ctx context.Context, deps Deps, raw string) (identity.Caller,
 }
 
 // decideService is the answer to a service's request: the grant of the entry of services whose
-// account the platform token names and whose CONNECT user (config.NATSService.User) is the one
-// req sent, natscred.StepDownUser for a stepdown entry and natscred.ServiceUser for every other.
-// One account may be named in a stepdown entry and in an entry of another kind, and each
-// connection is answered one entry's grant, never both; a token whose account has no entry for
+// account the platform token names and whose CONNECT user is the one req sent
+// (config.NATSServiceFor), natscred.StepDownUser for a stepdown entry and natscred.ServiceUser for
+// every other. One account may be named in a stepdown entry and in an entry of another kind, and
+// each connection is answered one entry's grant, never both; a token whose account has no entry for
 // the user sent is refused service_not_listed, whatever other entry its account has.
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	caller, err := serviceCaller(ctx, deps, req.Password)
 	if err != nil {
 		return Decision{}, err
 	}
-	var entry *config.NATSService
-	for index := range services {
-		if services[index].Account == caller.Account && services[index].User() == req.User {
-			entry = &services[index]
-			break
-		}
-	}
-	if entry == nil {
+	entry, listed := config.NATSServiceFor(services, caller.Account, req.User)
+	if !listed {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User
@@ -481,9 +475,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
 	if entry.Kind == config.NATSOperator {
-		return decideOperator(ctx, deps, *entry, caller.Expiry)
+		return decideOperator(ctx, deps, entry, caller.Expiry)
 	}
-	grant, err := scopeGrant(*entry, serviceGrant(*entry))
+	grant, err := scopeGrant(entry, serviceGrant(entry))
 	if err != nil {
 		return Decision{}, err
 	}
@@ -502,14 +496,14 @@ const edgeSessionLife = 30 * time.Second
 // decideEdgeSession is the answer to an edge session's request: user
 // natscred.EdgeSessionUserPrefix and the session's id, the edge's platform identity token as the
 // password and the Dispatch agent token of the caller its relay socket serves as the token. The
-// platform token is verified as a service's is (serviceCaller), and its account must be one an
-// edge-session entry of services names, or the request is refused edge_account_not_listed; the
-// session's id must be one subject token (bus.SubjectToken), or it is refused
-// edge_bad_session. Then Dispatch is asked about the agent token (Deps.AgentTokens, one ask inside
-// the decision's budget): a token it does not accept, or one of no agent token's shape, is refused
-// edge_token_not_accepted, and an ask Dispatch gave no answer to, or a broker that asks no
-// Dispatch, edge_dispatch_unavailable. An accepted token is answered with natsgrant.EdgeSession of
-// the id Dispatch answered for it and the session, named edge-session/<machine id>/<session id>.
+// platform token is verified as a service's is (serviceCaller), and its account must be the one of
+// the edge-session entry that user asks for (config.NATSServiceFor), or the request is refused
+// edge_account_not_listed; the session's id must be one subject token (bus.SubjectToken), or it
+// is refused edge_bad_session. Then Dispatch is asked about the agent token (Deps.AgentTokens, one
+// ask inside the decision's budget): a token it does not accept, or one of no agent token's shape,
+// is refused edge_token_not_accepted, and an ask Dispatch gave no answer to, or a broker that asks
+// no Dispatch, edge_dispatch_unavailable. An accepted token is answered with natsgrant.EdgeSession
+// of the id Dispatch answered for it and the session, named edge-session/<machine id>/<session id>.
 //
 // The grant comes from the token the connection presents, never from the session's record: a
 // connection whose token did not register the session is granted the subjects spelled with its own
@@ -523,14 +517,8 @@ func decideEdgeSession(ctx context.Context, deps Deps, services []config.NATSSer
 	if err != nil {
 		return Decision{}, err
 	}
-	var entry *config.NATSService
-	for index := range services {
-		if services[index].Kind == config.NATSEdgeSession && services[index].Account == caller.Account {
-			entry = &services[index]
-			break
-		}
-	}
-	if entry == nil {
+	entry, listed := config.NATSServiceFor(services, caller.Account, req.User)
+	if !listed {
 		return Decision{}, refuse(labelEdgeAccountNotListed, "edge account not listed: "+caller.Account.Address)
 	}
 	sessionID := strings.TrimPrefix(req.User, natscred.EdgeSessionUserPrefix)

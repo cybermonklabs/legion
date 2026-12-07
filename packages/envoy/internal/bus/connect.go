@@ -463,7 +463,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 	// broker that is down leaves no line at all in the process's log. The line names how many
 	// servers this client was configured with (urls) and the failure's class (natsconn.ConnectionClass),
 	// never a server's URL or the error's text, which names the server it failed at by its host
-	// (refuseRemoteNATS says why that host can be a piece of a credential). The line goes, through
+	// (RefuseRemoteNATS says why that host can be a piece of a credential). The line goes, through
 	// the connection's writer, to the writer's logger, the client's (WithLogger), which in a
 	// deployed process is followsDefault and so writes where slog.Default() points, like every
 	// other bus line, because a listener process test fails if a bus line stops being Go's text
@@ -604,7 +604,7 @@ const (
 // it. The address carries no credentials: CheckSOCKS5Proxy admits only an IP address with no zone
 // or a DNS name. A failed connect prints as its class alone (natsconn.ConnectionError): a
 // dial's error names the server by the host its URL spells, the proxy's among them, and that host
-// can be a piece of a credential (refuseRemoteNATS).
+// can be a piece of a credential (RefuseRemoteNATS).
 func connectWithContext(ctx context.Context, lines *callbackLines, name string, urls []string, settings nats.Option, dialer *socks5Dialer, dialClock clock.Clock, callbacks connectCallbacks, now func() time.Time) (*nats.Conn, error) {
 	return connectTrying(ctx, connectTries, connectRetryWait, dialClock, lines, name, urls, settings, dialer, callbacks, now)
 }

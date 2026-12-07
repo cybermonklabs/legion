@@ -40,7 +40,7 @@ type NATSServiceKind string
 // and deliver each to a subject of its choosing, so the deployment runs an ossv-find-consumers
 // entry's account only in the Job of its apply. A client asks for a stepdown entry with the
 // CONNECT user natscred.StepDownUser, and for an entry of every other kind but edge-session with
-// natscred.ServiceUser (User), so an account may hold one stepdown entry beside one entry of
+// natscred.ServiceUser (Asks), so an account may hold one stepdown entry beside one entry of
 // another kind.
 //
 // An edge-session entry names the edge listener of a machine, whose account opens one connection
@@ -85,9 +85,10 @@ type NATSService struct {
 	// ServiceAccount subject, or a Google account address.
 	Account identity.Account
 	// AllProjects is the grant whole, the entry written with *; otherwise the projects come from
-	// the broker's exchange list for Account. An edge-session entry is always written with *, which
-	// there means that the entry names no project: its grant names none (natsgrant.EdgeSession). An
-	// edge listener's entry, which names projects in place of * or -, sets neither.
+	// the broker's exchange list for Account. An edge-session entry, written with *, which there
+	// means that the entry names no project, sets it false, and so does an edge listener's entry,
+	// which names projects in place of * or -: neither entry's grant is held to projects
+	// (natsgrant.EdgeSession names none, and no grant serves an edge listener).
 	AllProjects bool
 	// Text is the entry as the setting gives it, which every refusal naming the entry quotes.
 	Text string
@@ -103,19 +104,39 @@ func (s NATSService) Name() string {
 	return string(s.Kind) + "/" + s.Account.Address
 }
 
-// User is the CONNECT user a client sends with its platform token to ask for this entry
-// (natscallout's decideService): natscred.StepDownUser for a stepdown entry, and
-// natscred.ServiceUser for an entry of every other kind but edge-session. An edge session's
-// connection sends natscred.EdgeSessionUserPrefix and its session's id, and User answers that
-// prefix for an edge-session entry, which no service's user is.
-func (s NATSService) User() string {
-	switch s.Kind {
-	case NATSStepDown:
+// Asks reports whether user, the CONNECT user a client sent with its platform token, asks for this
+// entry (NATSServiceFor): natscred.StepDownUser for a stepdown entry, natscred.EdgeSessionUserPrefix
+// and the session's id for an edge-session entry, each of whose connections sends a user of its
+// own session, and natscred.ServiceUser for an entry of every other kind.
+func (s NATSService) Asks(user string) bool {
+	if s.Kind == NATSEdgeSession {
+		return strings.HasPrefix(user, natscred.EdgeSessionUserPrefix)
+	}
+	return user == s.serviceUser()
+}
+
+// serviceUser is the one CONNECT user that asks for an entry of every kind but edge-session:
+// natscred.StepDownUser for a stepdown entry and natscred.ServiceUser for the others.
+func (s NATSService) serviceUser() string {
+	if s.Kind == NATSStepDown {
 		return natscred.StepDownUser
-	case NATSEdgeSession:
-		return natscred.EdgeSessionUserPrefix
 	}
 	return natscred.ServiceUser
+}
+
+// NATSServiceFor is the entry of services a client asks for (Asks) with a platform token of
+// account and the CONNECT user user, and false for none. It is the one lookup of an entry, a
+// service's and an edge session's alike (natscallout's decideService and decideEdgeSession), and
+// at most one entry answers it: ParseNATSServices names an account once for each user, and an
+// edge-session entry's account in no other entry but an edge listener's, which no edge session's
+// user asks for.
+func NATSServiceFor(services []NATSService, account identity.Account, user string) (NATSService, bool) {
+	for _, entry := range services {
+		if entry.Account == account && entry.Asks(user) {
+			return entry, true
+		}
+	}
+	return NATSService{}, false
 }
 
 // noMachineID is how an entry writes a kind that takes no machine id, and allProjectsScope and
@@ -152,30 +173,47 @@ const (
 // entry, since a deployment has one operator identity and one probe; an edge listener's entry with
 // * or -, or whose projects are no list of at most oauthwire.MaxProjects project keys named once
 // each; an account ParseAccount refuses (a namespace's default account, a Google default or
-// service-agent account); and an account given twice for one CONNECT user (User), since one
-// account connects as one service for each user: two stepdown entries of one account, two
-// edge-session entries of one account, or two of one account of other kinds, naming both. An
-// account may hold one stepdown entry and one edge-session entry beside one entry of another kind,
-// the user telling them apart. A deployment may list more than one jsread entry and more than one
-// stepdown entry, each its own account.
+// service-agent account); an account given twice for one CONNECT user, since one account connects
+// as one service for each user: two stepdown entries of one account, or two of one account of
+// other kinds, naming both; and an edge-session entry whose account another entry names, but an
+// edge listener's, naming both, since the edge's platform token would then connect, as the user
+// that other entry answers, with that entry's grant, which no agent token holds to its projects.
+// An account may hold one stepdown entry beside one entry of another kind, the user telling them
+// apart, and an edge-session entry beside an edge listener's, whose connection the auth service
+// refuses. A deployment may list more than one jsread entry and more than one stepdown entry, each
+// its own account.
 func ParseNATSServices(raw string) ([]NATSService, error) {
 	var services []NATSService
 	type asked struct{ user, account string }
 	seen := map[asked]string{}
 	kinds := map[NATSServiceKind]string{}
+	// named is the first entry of each account but an edge listener's, which an edge-session
+	// entry of that account is refused beside.
+	named := map[string]NATSService{}
 	for _, text := range strings.Fields(raw) {
 		entry, err := parseNATSService(text)
 		if err != nil {
 			return nil, err
 		}
-		key := asked{entry.User(), entry.Account.Address}
-		if other, twice := seen[key]; twice {
-			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, entry.User())
+		account := entry.Account.Address
+		if entry.Kind != NATSEdgeListener {
+			if other, twice := named[account]; twice && (entry.Kind == NATSEdgeSession || other.Kind == NATSEdgeSession) {
+				return nil, fmt.Errorf("%s names the account %s in both %q and %q; an edge-session entry's account is the public edge's, whose platform token would connect as the other entry's service with its grant, which no agent token holds to its projects, so give the edge an account of its own", NATSServicesVariable, account, other.Text, text)
+			}
+			if _, twice := named[account]; !twice {
+				named[account] = entry
+			}
+		}
+		if entry.Kind != NATSEdgeSession {
+			key := asked{entry.serviceUser(), account}
+			if other, twice := seen[key]; twice {
+				return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, account, other, text, entry.serviceUser())
+			}
+			seen[key] = text
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
 		}
-		seen[key] = text
 		kinds[entry.Kind] = text
 		services = append(services, entry)
 	}
@@ -222,6 +260,8 @@ func parseNATSService(text string) (NATSService, error) {
 		}
 	case entry.Kind == NATSEdgeSession && scope != allProjectsScope:
 		return NATSService{}, fmt.Errorf("%s entry %q gives an edge session %s, and an edge session's grant names no project: its connections serve the projects Dispatch answers each caller's agent token sees, so write *", NATSServicesVariable, text, scope)
+	case entry.Kind == NATSEdgeSession:
+		// * names no project here, so the entry is held to none: AllProjects stays false.
 	case scope == allProjectsScope:
 		entry.AllProjects = true
 	case scope == exchangeScope:

@@ -53,7 +53,7 @@ const olderServerDeployedCap = 1000
 // Docker daemon is this machine (a unix socket, as on a CI runner), and otherwise at the daemon's
 // host, which is the machine DOCKER_HOST names, or the gateway through which a test running in a
 // container reaches the host's daemon. A start refuses every URL it cannot read as this machine's
-// (LocalNATSURL, refuseRemoteNATS) unless the environment opts in. Handing the environment also
+// (LocalNATSURL, RefuseRemoteNATS) unless the environment opts in. Handing the environment also
 // keeps a NATS_NKEY_SEED the run happens to hold out of a connect to a server that wants no
 // credential.
 func liveServerEnvironment(key string) (string, bool) {

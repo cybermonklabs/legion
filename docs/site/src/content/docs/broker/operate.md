@@ -172,7 +172,10 @@ An **edge listener**, an Envoy listener that serves sessions to agents outside t
 network, opens one NATS connection for each session that holds a relay socket on it, and the
 NATS auth service admits each by the edge's `BROKER_NATS_SERVICES` entry of kind `edge-session`:
 `edge-session/<machine id>/*=<account>`, whose `*` names no project; any other scope refuses the
-start, naming the entry. Such a connection presents the CONNECT user
+start, naming the entry. The entry's account is the edge's alone: another entry of that account,
+of any kind but `edge-listener`, refuses the start, naming both entries, since the edge's platform
+token would then connect as that entry's service with its grant. Such a connection presents the
+CONNECT user
 `edge-session/<session id>`, the edge's platform token as the password, verified as a service's
 against its NATS audience, and, as the token, the Dispatch agent token of the caller the socket
 serves. The auth service asks the Dispatch at `BROKER_PROJECT_ACCESS_URL` about that agent token

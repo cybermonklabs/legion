@@ -62,23 +62,38 @@ func TestParseNATSServicesStillReadsAnEdgeListenersEntry(t *testing.T) {
 }
 
 // TestEdgeSessionEntryNamesNoProject: an edge session's entry is edge-session/<machine id>/*=<account>,
-// read with its machine id, its account and the * that names no project, named
-// edge-session/<machine id>, and asked for by the CONNECT user natscred.EdgeSessionUserPrefix and a
-// session's id, which is no service's user, so its account may also hold an edge-listener entry or
-// an entry of another kind. Every other scope - a project, a list of them, the exchange's projects
-// (-) - is refused at the broker's start naming the entry and saying that the entry names no
-// project, and so are an entry with no machine id, one whose machine id the listener refuses, and
-// a second edge-session entry of one account.
+// read with its machine id, its account and the * that names no project, so it holds neither
+// AllProjects nor any project of its own, named edge-session/<machine id>, and asked for by the
+// CONNECT user natscred.EdgeSessionUserPrefix and a session's id (Asks, NATSServiceFor), which is
+// no service's user, so its account may also hold an edge-listener entry, whose connection the auth
+// service refuses. Every other scope - a project, a list of them, the exchange's projects (-) - is
+// refused at the broker's start naming the entry and saying that the entry names no project, and
+// so are an entry with no machine id, one whose machine id the listener refuses, and an entry of
+// any other kind that names the account, a second edge-session entry among them, in either order,
+// naming both entries: the edge's platform token would connect as that entry's service with its
+// grant.
 func TestEdgeSessionEntryNamesNoProject(t *testing.T) {
 	const edgeSession = "edge-session/example-edge/*=" + edgeAccount
 	services, err := ParseNATSServices(edgeSession + " edge-listener/edge-a/PRIV=" + edgeAccount)
 	require.NoError(t, err)
-	require.Equal(t, NATSService{Kind: NATSEdgeSession, MachineID: "example-edge", Account: inCluster(edgeAccount), AllProjects: true, Text: edgeSession}, services[0])
+	require.Equal(t, NATSService{Kind: NATSEdgeSession, MachineID: "example-edge", Account: inCluster(edgeAccount), Text: edgeSession}, services[0])
 	require.Equal(t, "edge-session/example-edge", services[0].Name())
-	require.Equal(t, natscred.EdgeSessionUserPrefix, services[0].User())
-	require.Equal(t, natscred.ServiceUser, services[1].User())
-	_, err = ParseNATSServices(edgeSession + " listener/host-a/*=" + edgeAccount)
-	require.NoError(t, err, "an edge-session entry beside a listener entry of one account")
+	require.True(t, services[0].Asks(natscred.EdgeSessionUserPrefix+"ses_a"))
+	require.False(t, services[0].Asks(natscred.ServiceUser))
+	require.True(t, services[1].Asks(natscred.ServiceUser))
+	require.False(t, services[1].Asks(natscred.EdgeSessionUserPrefix+"ses_a"))
+	for user, want := range map[string]string{natscred.EdgeSessionUserPrefix + "ses_a": edgeSession, natscred.ServiceUser: services[1].Text} {
+		entry, listed := NATSServiceFor(services, inCluster(edgeAccount), user)
+		require.True(t, listed, "the entry the user %q asks for", user)
+		require.Equal(t, want, entry.Text, "the entry the user %q asks for", user)
+	}
+	for _, other := range []string{"listener/host-a/*=", "dispatch/example-dispatch/*=", "daemon/-/-=", "stepdown/-/*=", "jsread/-/*=", "edge-session/example-edge-b/*="} {
+		for _, pair := range [][2]string{{edgeSession, other + edgeAccount}, {other + edgeAccount, edgeSession}} {
+			_, err := ParseNATSServices(pair[0] + " " + pair[1])
+			require.ErrorContains(t, err, fmt.Sprintf("names the account %s in both %s and %s", edgeAccount, strconv.Quote(pair[0]), strconv.Quote(pair[1])), "an edge-session entry beside %q", other)
+			require.ErrorContains(t, err, "an edge-session entry's account is the public edge's", "an edge-session entry beside %q", other)
+		}
+	}
 
 	for _, scope := range []string{"PRIV", "PRIV,OTHER", "-"} {
 		entry := "edge-session/example-edge/" + scope + "=" + edgeAccount
@@ -87,10 +102,9 @@ func TestEdgeSessionEntryNamesNoProject(t *testing.T) {
 		require.ErrorContains(t, err, "an edge session's grant names no project", "scope %q", scope)
 	}
 	for name, raw := range map[string]string{
-		"no machine id":                           "edge-session/-/*=" + edgeAccount,
-		"a machine id holding the escape":         "edge-session/a%2Eb/*=" + edgeAccount,
-		"a machine id holding a wildcard":         "edge-session/a*b/*=" + edgeAccount,
-		"two edge-session entries of one account": edgeSession + " edge-session/example-edge-b/*=" + edgeAccount,
+		"no machine id":                   "edge-session/-/*=" + edgeAccount,
+		"a machine id holding the escape": "edge-session/a%2Eb/*=" + edgeAccount,
+		"a machine id holding a wildcard": "edge-session/a*b/*=" + edgeAccount,
 	} {
 		_, err := ParseNATSServices(raw)
 		require.ErrorContains(t, err, "BROKER_NATS_SERVICES", name)
@@ -296,7 +310,7 @@ func TestParseNATSServicesReadsTheOSSVFindKinds(t *testing.T) {
 	require.Equal(t, "ossv-find/"+runner, services[0].Name())
 	require.Equal(t, "ossv-find-consumers/"+consumers, services[1].Name())
 	for _, entry := range services {
-		require.Equal(t, natscred.ServiceUser, entry.User(), "the CONNECT user that asks for %q", entry.Text)
+		require.True(t, entry.Asks(natscred.ServiceUser), "the CONNECT user that asks for %q", entry.Text)
 	}
 }
 
@@ -330,7 +344,7 @@ func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t
 // account its Legion pods run under in both, in either order: a client asks for the stepdown entry
 // with the CONNECT user stepdown (natscred.StepDownUser) and for the other with the user service
 // (natscred.ServiceUser), so each connection asks for one entry. Each entry is read with its own
-// kind, and User answers the user that asks for it.
+// kind, and Asks answers for the user that asks for it alone.
 func TestParseNATSServicesTakesOneAccountInAJSReadAndAStepDownEntry(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-legion"
 	jsread, stepdown := "jsread/-/*="+account, "stepdown/-/*="+account
@@ -345,8 +359,8 @@ func TestParseNATSServicesTakesOneAccountInAJSReadAndAStepDownEntry(t *testing.T
 		require.NoError(t, err, "ParseNATSServices(%q)", raw)
 		require.Equal(t, want, services, "ParseNATSServices(%q)", raw)
 	}
-	require.Equal(t, natscred.ServiceUser, jsreadEntry.User())
-	require.Equal(t, natscred.StepDownUser, stepdownEntry.User())
+	require.True(t, jsreadEntry.Asks(natscred.ServiceUser) && !jsreadEntry.Asks(natscred.StepDownUser))
+	require.True(t, stepdownEntry.Asks(natscred.StepDownUser) && !stepdownEntry.Asks(natscred.ServiceUser))
 }
 
 // An account is named once for each CONNECT user: two stepdown entries of one account, asked for

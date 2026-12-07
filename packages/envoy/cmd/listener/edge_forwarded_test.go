@@ -85,6 +85,7 @@ func newEdgeLBSender(t *testing.T, logged io.Writer) *edgeLBSender {
 	gate := &edgeGate{
 		tokens: agenttoken.New(agenttoken.Options{DispatchURL: dispatch.server.URL, HTTPClient: dispatch.server.Client()}),
 		bucket: ratelimit.NewKeyed(ratelimit.Limit{Every: time.Hour, Burst: 2}),
+		spent:  ratelimit.NewBounded(edgeTokenLimit, edgeTokenBucketsKept),
 		logger: logging.NewWithWriter("test-machine", logged),
 		now:    func() time.Time { return frozen },
 	}

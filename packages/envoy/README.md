@@ -232,14 +232,19 @@ That shared listener asks Dispatch about the token again and holds the session t
 
 - **Start**: the edge needs `ENVOY_EDGE_UPSTREAM_TOKEN_FILE`, `ENVOY_AGENT_TOKEN_DISPATCH_URL`, `NATS_URLS`, and `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`.
   It refuses to start beside any setting that admits a caller by something other than an agent token, holds a project list, reaches the secrets broker, connects to NATS by a stored seed or through a proxy, or serves a webhook (`validateEdgeMode`, `resolveEdgeSettings`).
+  It refuses a `NATS_URLS` URL that carries a user name or a password, since nats.go would present that user in place of each session connection's edge-session credential, and one of another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`, by the rule every listener's bus client keeps (`bus.RefuseRemoteNATS`).
   Each refusal names the variable.
 
 - **The gate**: every request but `GET /healthz`, `GET /readyz` and `GET /livez` first spends one request of its caller's address bucket, a burst of 20 and then five a second for each address and process (`edgeAddressLimit`, `ciphertoken.DefaultAddressLimit`); an address with none left is refused `429` with `Retry-After`, and Dispatch is asked nothing.
+  Then it spends one request of its bearer's own bucket, a burst of 64 and then two a second for each agent token and process, kept under the token's SHA-256 (`edgeTokenLimit`): what 16 sessions of one person send on one token, each with its heartbeat and its relay socket, and their sends.
+  A token with none left is refused `429` with `Retry-After` and the reason `agent_token_rate_limited`, and Dispatch is asked nothing.
+  A replica keeps at most 10,000 such buckets, each dropped once it is full again or once Dispatch refuses its token; past that, a token with no bucket is refused `503` with `Retry-After` and the reason `agent_tokens_at_bound`, logged (`edgeTokenBucketsKept`).
+  Both bodies are `listenerwire.EdgeRefusal`.
   Then its bearer must be an agent token that Dispatch accepts at that moment, asked at every request with no answer kept (`agenttoken.Admit`): a person's token, not revoked and not read-only, whose answer names at least one project.
   A request with no bearer, or with any other bearer (a revoked or read-only token, one whose person sees no project, a broker token, the shared listener token, an identity token), is refused `401` with the body every unknown credential gets, `{"error":"unauthorized"}`.
   A request whose token Dispatch gives no answer about is refused `503` with the `Retry-After` Dispatch named, or 1, and the code `agent_token_unanswered`.
   Nothing of a refused request is forwarded, and each refusal logs one line naming the path and the class, never the token.
-  An admitted request gives its request back to the bucket, so only junk spends a caller's bucket (`edgeGate`).
+  An admitted request gives its request back to the address bucket, and so does one its token's bucket refused, so the address bucket bounds the asks about bearers Dispatch admits nothing on, and the token's bucket the requests of a token it admits (`edgeGate`).
 
 - **Behind Google's load balancer**: the edge is reached through Google's global external Application Load Balancer, so every request comes from one of its proxies, in `35.191.0.0/16` or `130.211.0.0/22`, or `2600:2d00:1:1::/64` over IPv6 (Google's "GFE proxy ranges").
   That holds for container-native backends (zonal NEGs), which the edge's route uses: behind instance-group backends kube-proxy rewrites the source to a node's address, and every request would be keyed on the node.
@@ -253,7 +258,9 @@ That shared listener asks Dispatch about the token again and holds the session t
 - **The forward**: the edge forwards only the shared listener's `/v1` session routes that the clients call (`packages/envoy-client/src/transport.ts`) and its own check of a session: `POST /v1/interests/subscribe`, `POST /v1/interests/unsubscribe`, `GET /v1/interests/{session}`, `POST /v1/messages/send`, `POST /v1/messages/publish`, `POST /v1/roles/set`, `GET /v1/roles/{role}`, `GET /v1/sessions`, `DELETE /v1/sessions/{session}` and `POST /v1/sessions/{session}/edge-check` (`edgeForwardedPatterns`).
   Each goes to `ENVOY_EDGE_UPSTREAM_URL` with the edge's projected platform token as its bearer, read from `ENVOY_EDGE_UPSTREAM_TOKEN_FILE` at each forward, and the caller's agent token in the header `Envoy-Agent-Token` (`listenerwire.AgentTokenHeader`).
   The caller's own `Authorization`, any DPoP proof, its cookies and any `Envoy-Agent-Token` it wrote itself are dropped (`edgeHopHeaders`).
-  The client gets the shared listener's answer as it is; a hop token that cannot be read, and a shared listener that does not answer within 30 seconds (`edgeUpstreamWait`), are `503` with `Retry-After: 1`.
+  The client gets the shared listener's answer as it is; a hop token that cannot be read, a redirect, which the edge never follows, and a shared listener that does not answer within 9 seconds of the request reaching the gate, less whatever the gate's ask of Dispatch took, are `503` with `Retry-After: 1` (`edgeAnswerMargin`).
+  That leaves a second of the edge server's 10-second write deadline (`edgeServerWait`) to write the `503`, and the client's own attempt ends after 5 seconds, so a longer wait would hold the connection for an answer that reaches nobody.
+  An open relay socket is not held to those deadlines: the upgrade clears them, and the socket bounds each of its own writes.
   Every other path is `404` at the edge, each of the broker's among them (`/v1/oauth/token`, `/v1/oauth/device_authorization`, `/v1/project-repositories`, `/v1/secrets/…`): the edge holds no broker client and no broker URL.
   `/metrics` is not served on the edge's port.
 
@@ -272,6 +279,7 @@ A listener without them admits no edge-forwarded request, and every other caller
   Every other such request (the header beside no bearer, the shared token, a broker token or a token of an unlisted account, or a token Dispatch refused) gets the `401` and the body every unknown credential gets, which name no session and no project.
   A hop whose issuer cannot be read yet is `503` with `Retry-After: 1`, and a token Dispatch gives no answer about is `503` with the code `agent_token_unanswered`.
   A listed account's token with no `Envoy-Agent-Token` is `403`: an edge account only forwards (`edgeAccountOnly`).
+  Only a bearer of the hop's issuer, naming its audience and, as its subject, an account `ENVOY_EDGE_ACCOUNTS` lists, each read before anything is verified, is asked of the hop's verifier, so a token of the listener's own `ENVOY_OIDC_*` pair is verified once, by its own branch, even where the hop shares that pair.
   Each request admitted this way is counted as `credential="agent_token"` in `envoy_listener_requests_total`.
 
 - **The hold**: the request is held as a limited member's is (**A held request**, below), to the projects Dispatch answered for the token, each in the form the listener's view of `envoy_private_projects` gives it, as for every session.
@@ -369,13 +377,13 @@ A session that holds no NATS connection of its own, an outside person's agent, r
 Every other listener answers the path `404`, an upgrade included (`relaySocketNotServed`).
 
 - **The upgrade**: the gate admits the agent token first, as on every route (`Authorization: Bearer <token>`); then a `{session}` that is not one NATS subject token (it holds a `.`, `*`, `>`, white space or a control character) gets `400`, since its relay subject would be a wildcard or reach under another session's, and so does an upgrade without the subprotocol `envoy-relay.v1`.
-  The edge then forwards the session's edge check: an upgrade the shared listener refuses gets that answer as the shared listener wrote it, `403 session_not_bound` for a session another token or an in-house credential registered, and a check that gets no answer is `503`.
+  The edge then forwards the session's edge check: an upgrade the shared listener refuses gets that answer as the shared listener wrote it, `403 session_not_bound` for a session another token or an in-house credential registered, and a check that gets no answer within the gate's 9 seconds (**The forward**, above), or gets a redirect, is `503` with `Retry-After: 1`.
   An id with no record is served, since a client opens its socket before it registers, and the registration's create alone binds the id.
   A fifth socket of one pair of a token and a session on one replica (`relaySocketMaxPerPair`), or a person's seventeenth on one replica, over all of their sessions and tokens (`relaySocketMaxPerCaller`), gets `429` with `Retry-After: 5`; an upgrade past the replica's 256 sockets, or while the listener stops, gets `503`, on which the client opens it on another replica.
   An `Origin` of another host gets `403` (a client outside a browser sends none).
 
 - **The connection**: the socket takes the NATS connection of its pair of token and session (`edgeSessionConns`, `cmd/listener/relay_socket_conn.go`): one for each pair that holds a socket on the replica, which that pair's sockets share and which closes with its last socket, and which a socket another token opened for the same session id never shares, so a stranger's token cannot hold the connection a session needs.
-  The NATS auth service admits it with the edge's platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`) and the agent token (`natscred.EdgeSession`), lists it as `edge-session/<machine id>/<session id>`, and grants it the session's relay subject spelled with the token's id and the publish of that session's own receipts, and nothing else (`natsgrant.EdgeSession`); a connection that does not open is `503`.
+  The NATS auth service admits it with the edge's platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`) and the agent token (`natscred.EdgeSession`), lists it as `edge-session/<machine id>/<session id>`, and grants it the session's relay subject spelled with the token's id and the publish of that session's own receipts, and nothing else (`natsgrant.EdgeSession`); a connection that does not open, or has not opened within the gate's 9 seconds (**The forward**, above) whatever each of the hub's servers takes to answer, is `503` with `Retry-After: 1`, and a connection every socket of its pair gave up on is closed once it opens.
   The hub ends the connection's user at most 30 seconds after the auth service's decision, and the connection reconnects with the same credential, so the auth service asks Dispatch again; a frame published while it reconnects gets no receipt, and the shared listener's relay sends it again.
 
 - **Frames**: text frames of JSON. The listener sends a frame of more than 4 KiB as one text message in fragments of 4 KiB (`relaySocketWriteFragment`), which a WebSocket client joins again.

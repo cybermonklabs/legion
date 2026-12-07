@@ -13,7 +13,9 @@ package main
 // token, or a Dispatch that does not answer, ends the connection's reach within that life.
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -53,7 +55,8 @@ type edgeSessionConns struct {
 }
 
 // edgeSessionConn is one pair's connection: ready is closed once its first connect has ended, nc
-// set where it connected and err where it did not, and sockets counts the sockets holding it.
+// set where it connected and err where it did not, each written under the conns' lock before ready
+// closes, and sockets counts the sockets holding it or waiting for it.
 type edgeSessionConn struct {
 	pair    edgePair
 	ready   chan struct{}
@@ -72,43 +75,59 @@ func newEdgeSessionConns(urls []string, platform natscred.TokenReader, machine s
 var errEdgeConnsClosed = errors.New("the edge is stopping and opens no session connection")
 
 // acquire is pair's connection for one more socket: the one a socket of the pair holds already, or
-// a new one, opened with token, the pair's agent token. A socket that asks while another socket of
-// the pair is opening it waits for that open and shares its outcome. A connection that did not open
-// is answered as an error and forgotten, so the next socket of the pair opens it anew.
-func (c *edgeSessionConns) acquire(pair edgePair, token string) (*edgeSessionConn, error) {
+// a new one, opened with token, the pair's agent token, by a connect of its own (open). Every
+// socket that asks, the first among them, waits for that connect until ctx ends, and a socket
+// whose ctx ends first gives its place back (release) and is answered ctx's end: a socket's open
+// waits no longer than its upgrade's answer may (edgeAdmitted.answerBy), whatever the connect's own
+// bound across the hub's servers (edgeSessionConnWait for each). A connection that did not open is
+// answered as an error and forgotten, so the next socket of the pair opens it anew; one every
+// asking socket gave up on is closed once it opens.
+func (c *edgeSessionConns) acquire(ctx context.Context, pair edgePair, token string) (*edgeSessionConn, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return nil, errEdgeConnsClosed
 	}
-	if held := c.held[pair]; held != nil {
-		held.sockets++
-		c.mu.Unlock()
-		<-held.ready
-		if held.err != nil {
-			return nil, held.err
-		}
-		return held, nil
+	held := c.held[pair]
+	if held == nil {
+		held = &edgeSessionConn{pair: pair, ready: make(chan struct{})}
+		c.held[pair] = held
+		go c.open(held, token)
 	}
-	held := &edgeSessionConn{pair: pair, ready: make(chan struct{}), sockets: 1}
-	c.held[pair] = held
+	held.sockets++
 	c.mu.Unlock()
-	held.nc, held.err = c.dial(pair, token)
-	if held.err != nil {
-		c.mu.Lock()
-		if c.held[pair] == held {
-			delete(c.held, pair)
-		}
-		c.mu.Unlock()
+	select {
+	case <-held.ready:
+	case <-ctx.Done():
+		c.release(held)
+		return nil, fmt.Errorf("the session connection did not open before the upgrade's answer was due: %w", ctx.Err())
 	}
-	close(held.ready)
 	if held.err != nil {
 		return nil, held.err
 	}
 	return held, nil
 }
 
-// release gives back held for one socket, and closes it with the pair's last.
+// open makes held's first connect, with token, and records its outcome. A connection that did not
+// open is forgotten; one that opened after every socket that asked for it gave up is forgotten and
+// closed, since no socket will release it.
+func (c *edgeSessionConns) open(held *edgeSessionConn, token string) {
+	nc, err := c.dial(held.pair, token)
+	c.mu.Lock()
+	held.nc, held.err = nc, err
+	abandoned := err == nil && held.sockets == 0
+	if (err != nil || abandoned) && c.held[held.pair] == held {
+		delete(c.held, held.pair)
+	}
+	c.mu.Unlock()
+	close(held.ready)
+	if abandoned {
+		nc.Close()
+	}
+}
+
+// release gives back held for one socket, and closes it with the pair's last. A connection still
+// opening when its last socket gives it back is closed once it opens (open).
 func (c *edgeSessionConns) release(held *edgeSessionConn) {
 	c.mu.Lock()
 	held.sockets--
@@ -116,9 +135,10 @@ func (c *edgeSessionConns) release(held *edgeSessionConn) {
 	if last && c.held[held.pair] == held {
 		delete(c.held, held.pair)
 	}
+	nc := held.nc
 	c.mu.Unlock()
-	if last && held.nc != nil {
-		held.nc.Close()
+	if last && nc != nil {
+		nc.Close()
 	}
 }
 

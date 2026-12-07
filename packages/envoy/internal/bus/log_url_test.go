@@ -48,9 +48,9 @@ func TestLoggedNATSURLsCarryNoUserinfo(t *testing.T) {
 	}
 
 	unset := func(string) (string, bool) { return "", false }
-	err := refuseRemoteNATS([]string{"nats://127.0.0.1:4222", " ", "nats://user-marker-6:" + "pw-marker-4@nats.example.test:4222"}, unset)
+	err := RefuseRemoteNATS([]string{"nats://127.0.0.1:4222", " ", "nats://user-marker-6:" + "pw-marker-4@nats.example.test:4222"}, unset)
 	if !errors.Is(err, ErrRemoteNATS) {
-		t.Fatalf("refuseRemoteNATS = %v, want a %v", err, ErrRemoteNATS)
+		t.Fatalf("RefuseRemoteNATS = %v, want a %v", err, ErrRemoteNATS)
 	}
 	if !strings.Contains(err.Error(), "NATS server URL 3 of 3 names another machine") {
 		t.Errorf("refusal %q does not name the server by its position", err)
