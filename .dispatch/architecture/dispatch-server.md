@@ -2,12 +2,11 @@
 title: Dispatch server
 parent: envoy
 depends_on: [contracts, envoy-listener, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-pmdoc, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-text, dispatch-textversions]
-paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes, packages/envoy/internal/dispatch/accesslog]
 ---
 `cmd/dispatch` reads boot configuration and assembles Dispatch.
 Most of the subsystems it assembles have child notes below.
 `accesslog` imports `internal/contracts` for the header and query parameter it reads a page's build from and the upload and message sources its access line writes, which is the `contracts` edge, and the server's other wire types match the language-neutral contracts by rule, not by a Go source dependency.
-Some packages it composes, for example `dashboard`, `processes`, `roles` and `testlimits`, have no note of their own and stay under the root note `envoy`; `roles` also serves the infra component (`infra/gcp/dispatch_roles.go`).
+The packages it composes belong to the module notes below it: `cmd/dispatch` to `dispatch-app`; `routes`, `accesslog`, `dashboard`, `processes` and `testlimits` to `dispatch-platform`; and `roles`, which imports only the standard library and also serves the infra component (`infra/gcp/dispatch_roles.go`), to `dispatch-lib`.
 
 `DISPATCH_ROLES` accepts a comma-separated list of distinct `api`, `rooms` and `worker` roles; `all` on its own or an empty setting selects all three.
 The `roles` package parses that set without folding case or trimming whitespace.
@@ -15,6 +14,11 @@ The `roles` package parses that set without folding case or trimming whitespace.
 A `worker`-only process mounts no application routes, but the router still provides background operations for the worker.
 The outer HTTP mux mounts `/healthz`, `/livez` and `/metrics` for every role.
 `/healthz` reports only the issuers and background GitHub reads configured and run on the process; its outbox field is false without a local publisher.
+
+`api.Register` (`dispatch-api`) reads `Deps.ProcessRoles`; zero means all roles for callers that register the complete API without the process router.
+With `api`, it mounts the native route table and `/ws/live` and takes the event horizon's boot mark.
+With `rooms`, it mounts the document WebSocket at `/ws/doc/{room}` when the document service provides a handler.
+Without `api` or `rooms`, it mounts no application routes but still returns the worker's background operations, including `ResumeDeliveries` and `EventHorizon`.
 
 `cmd/dispatch/roles.go` declares each job's role mask and lease callers, including callers declared by the intakes and keyword fill.
 Any selected role in a job's mask makes that job eligible to run; configuration can leave it idle without changing its reservations.
@@ -31,6 +35,22 @@ Every role can start the shared listener hub, room sync, schema installer, start
 The deploy fan-out (`delivery.RunDeployFanOut`) is a `worker` job with no lease: it locks each owed deploy row with `skip locked` and announces it on its issues in batches, using the shared pool and listener hub.
 The worker's maintenance sweep (`api.RunMaintenanceSweep`) and delivery resume (`api.RunDeliveryResume`) run once a minute under separate leases, `suggestion-outcomes` and `delivery-resume`.
 The Legion state intake (`legion.StartIntake`, `dispatch-legion`) starts on `worker` with NATS and consumes the held durable `legion-state-events`.
+`legion.LeaseCallers` declares the intake's three callers for `legion-state-events`: the take-over lease, hold statements and hold renewal.
+`legion.ReserveLeases` reserves these callers at `worker` boot even when NATS is disabled.
+The intake's lock of the Legion observations (`legion.QueueLockObservations`) lifts only the session's default `statement_timeout` for its wait and keeps any bound the transaction set of its own (`store.QueueLockWait`), since another write of observations ahead holds the lock to its commit.
+The Legion bench harness (`legionbench`) writes the keyword fill's rules version in the fill's cursor (`dispatch-textversions`), and its drive's chain read stops at the depth cap `refs.IssueDepthCap` (`dispatch-refs`).
+
+`api.RunDeliveryResume` retries what a process left owed under its own `delivery-resume` lease, separate from `api.RunMaintenanceSweep` on `suggestion-outcomes`.
+Both passes have a cutoff one interval after they start; the production interval is one minute.
+Delivery resume starts no new reads, settlements or sends at the cutoff, but keeps its lease until sends already handed out finish: at most one interval plus about 17 seconds, the bound of one send.
+Before each statement in a resume settlement, including each statement of a batch, `settlementTx` sets PostgreSQL's `lock_timeout` and `statement_timeout` to the remaining interval, using transaction-local settings (`set_config(..., true)`, equivalent to `SET LOCAL`).
+A settlement cut short rolls back and leaves the attempt to a later pass.
+A pass reads up to 100 attempts of each kind (`deliverySweepBatch`) and sends what it can before the cutoff.
+On `worker`, `api.RunMaintenanceSweep` runs four sweeps: expired Idempotency-Keys, spent DPoP proofs, overdue and expired answer runs, and expired search records.
+Each delete removes at most 1,000 rows from its target table per statement and commits separately.
+`sweepSearchRecords` runs only one such statement per pass; it deletes the oldest records more than 90 days old, with their opened hits by cascade.
+On `worker`, `api.RunSuggestionOutcomeSweep` judges whether a write's `advice.suggestions` were acted on or overridden.
+It is a woken loop (`duty.RunWoken`) on `dispatch_events`, with passes at least a minute apart and no lease: each page holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes.
 
 The shared `pglisten.Hub` uses `dispatch-listener <process id>` in `pg_stat_activity` and carries the room-sync channels and the wakes of background loops.
 It signals registered loops after each successful LISTEN because Postgres does not replay a notification sent before reconnect; the loops need not wait for it to run their boot passes.
@@ -83,5 +103,10 @@ With `DISPATCH_TEST_HOOKS=1`, the setting `DISPATCH_TEST_CREATE_STAGED=1` makes 
 Before anything connects, `resolveBootConfig` checks the connection budget (`cmd/dispatch/connection_budget.go`): with `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` both set, the process multiplies the process count by the demand of its own role set at the configured pool sizes (`store.ConnectionsFor`). It refuses to start when the product exceeds the budget and otherwise logs one `dispatch: connection budget` line. Both name the four numbers. Setting only one refuses startup; with both unset, the process logs `dispatch: no connection budget is set`. `envoy-infra`'s `gcp:Dispatch` renders the two from its `connectionBudget` input for each role entry (`envoy`).
 
 `cmd/dispatch` builds one `accesslog.Shares` on the process's metrics registry and the real clock, hands it to the router and to the API, so every access line, the router's refusals included (`accesslog.Refused`), charges its `db_ms` to its caller, and runs the ledger's loop (`Shares.Run`), which logs a `dispatch: caller share` line at each UTC minute boundary for each caller over a tenth of the minute's database time. `/metrics` serves the ledger's counter `envoy_dispatch_caller_database_seconds_total{caller_kind}` and, from `store.Pool.Stats` and the registry's own pool (`processes.Registration.PoolStat`), the `dispatch_db_pool_in_use_conns`, `dispatch_db_pool_open_conns` and `dispatch_db_pool_max_conns` gauges by `pool`, read at the scrape (`cmd/dispatch/pool_metrics.go`). Every statement of the server's role runs under the role's default `statement_timeout` of 30 s unless its path sets its own bound or lifts it for a lock wait (`dispatch-store`).
+
+In the API (`dispatch-api`), each request's database time is charged to its caller on the server's ledger (`accesslog.Shares`, built by `cmd/dispatch` and held as `Deps.Shares`): the route's access line charges its `db_ms` to a signed-in person, else a session, else a token's own id, else the caller's address, which takes the shared token with no session, so a heavy caller shows on `/metrics` by kind and in the minute's share lines, and no request is refused for it.
+The credential layer notes what the charge keys by (`accesslog.NoteToken`): `optionalActor` notes a personal token's own id beside its owner, and `serviceTokenActor` a service-account token's verified `jti`, read through `oidc.LazyVerifier.VerifyClaims`, else its bound pod's uid, beside its subject, on every route; on the credential-request routes `noteActingAgent` notes the session the act names, else the act's personal token by its id beside its owner; and `brokerTokenActor` notes the session a broker-issued token proved (`accesslog.NoteBrokerToken`), so that token's line reads `caller_kind=session` with `credential=broker-token:<writer>` on every route, a read included, and keeps `broker-token` only for a token that proves no session; `accesslog.Caller`, and so a search's record, still name the writer.
+Four request and background paths of `internal/dispatch/api` run past the role's default under bounds of their own: an issue's read at a cut (`issueReadAtCutStatementTimeout`, 140 s, `boundIssueReadAtCut`), the full priorities read (`priorityReadStatementTimeout`, 70 s, in a read-only pipeline of its own), the suggestion outcomes sweep's page (`suggestionPageStatementTimeout`, 140 s) and the search terms refresh (`searchTermRefreshStatementTimeout`, 140 s).
+The API's lock-only statements, its row locks among them, lift the session's default `statement_timeout` for that statement alone and keep any bound the transaction set of its own (`store.ExecLockWait`, `store.WriteBatch.QueueLockWait`), so the Inbox's mark-all, dismissal and marks transactions keep their 10 s bound (`boundInboxStatements`) on their lock waits too: a conversation's artifacts, a project's and the deployment's issue dependencies, a project's rank allocation, a root's spec terms, a person's marks, the messages a stop withdraws (`lockWithdrawnMessages`), the message a delivery is accepted on (`lockDeliveredMessage`) and the parent a reply names a block of (`queueReplyParentMessageLock`), the Inbox's Agent roots, dismissals and threads (`lockInboxAgentRoots`, `lockInboxAgentThreads`, `lockInboxThreads`) and, through the owner lock, `lockIssueOwners` (`TestTheRequestWritersLocksWaitPastTheRolesDefault`, `TestTheInboxsLockWaitsKeepItsOwnBound`).
 
 The README lists the two delivery-rank routes: `POST /api/v1|v2/projects/{key}/delivery-rank`, the read-only decision for an exact set of a project's returned and starting issues, and `GET /api/v2/legion/admission-blocks`, each configured project's newest stored admission block with the time Dispatch stored it, which `legion rank-readers` reads.
