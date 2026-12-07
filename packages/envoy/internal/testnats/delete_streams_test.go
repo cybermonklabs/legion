@@ -14,11 +14,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// natsGoWait is how long nats.go waits for the answer to a JetStream request whose context has no
-// deadline (jetstream.go:461 and js.go:303 in v1.55.0), the wait the cleanup's deletes had until
-// they waited until the test's deadline.
-const natsGoWait = 5 * time.Second
-
 // errorRecorder is t with each Errorf recorded rather than failing t, and with a deadline of its
 // own, end, once endIn has set it: a wait that begins then ends halfway to end (testDeadline), as
 // one of a test run with a short -timeout does. Until then its deadline is t's.
@@ -183,7 +178,7 @@ func TestTheCleanupDeletesEveryStreamOfTheTestsAccount(t *testing.T) {
 // nats.go's 5 s, and a cleanup that returned sooner than lateDelete did not wait for that answer.
 func TestTheCleanupWaitsForADeleteAnsweredPastNatsGosOwnWait(t *testing.T) {
 	t.Parallel()
-	lateDelete := natsGoWait + time.Second
+	lateDelete := natsDefaultWait + time.Second
 	uri, _, deleteAsked := lateJetStream(t, 0, lateDelete, nil)
 	recorder := &errorRecorder{TB: t}
 	begun := time.Now()

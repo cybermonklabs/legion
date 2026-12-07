@@ -2,7 +2,6 @@ package integration
 
 import (
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -30,7 +29,7 @@ func TestEveryBucketIsCreatedAtThreeCopiesOnAThreeCopyDeployment(t *testing.T) {
 	// (bus.RequestTimeout), a bound of one send: on the three-member cluster the redelivery state's
 	// start sends again a request the members leave unanswered (bus.EnsureKeyValue), which never
 	// draws an answer later, so a send that waited for the test's deadline would hold it that long.
-	js, err := conn.JetStream(natsgo.MaxWait(10 * time.Second))
+	js, err := conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

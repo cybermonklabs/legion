@@ -53,7 +53,7 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	bucket := func(replicas int) *natsgo.KeyValueConfig {
 		return &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: replicas}
 	}
-	listener, listenerJS, listenerErrs := connectGranted(t, cluster.URL(), listenerSeed, 10*time.Second)
+	listener, listenerJS, listenerErrs := connectGranted(t, cluster.URL(), listenerSeed, bus.RequestTimeout)
 	// The listener's own grant creates the bucket, the request bus.EnsureKeyValue's create path
 	// sends; through the cluster, so the member each client below is on answers for the bucket
 	// before that client looks it up.
