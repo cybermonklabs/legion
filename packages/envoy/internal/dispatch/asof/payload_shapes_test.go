@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 // testdata/capture.sh writes both: the shape list, one row per event type and top-level key set
@@ -958,14 +959,22 @@ func readMessageDelivery(s *shapeSeed) {
 	}, "message_id = $1 and attempt = $2", messageID, int(attempt))
 }
 
-// readProjectSettings checks the project settings the shadow takes from project.created and
-// project.updated. The captured events predate rank_order and leave it null.
+// readProjectSettings checks the project settings the shadows take from project.created and
+// project.updated: gated_steps on projects, and rank_order on project_rank_orders. The project
+// holds the row the create writes: null, or the other setting where the payload carries one, so a
+// shadow that read the row in place of the payload fails. A payload that omits rank_order, or
+// holds null, gives the column's default, null, which reads priority_first
+// (deliveryrank.SettingColumn). The captured events predate rank_order, so each omits it.
 func readProjectSettings(s *shapeSeed) {
+	var present *string
+	if carried := s.optionalString("rank_order"); carried != "" {
+		other := otherThan([]string{string(deliveryrank.PriorityFirst), string(deliveryrank.BoardRankAlone)}, carried)
+		present = &other
+	}
+	s.exec(`insert into project_rank_orders (project_key, rank_order) values ('ACME', $1)`, present)
 	s.appendCaptured()
-	s.checkFields("projects", []payloadField{
-		field("gated_steps", textsValue, "gated_steps"),
-		field("rank_order", textValue, "rank_order"),
-	}, "key = $1", "ACME")
+	s.checkFields("projects", []payloadField{field("gated_steps", textsValue, "gated_steps")}, "key = $1", "ACME")
+	s.checkFields("project_rank_orders", []payloadField{field("rank_order", textValue, "rank_order")}, "project_key = $1", "ACME")
 }
 
 // readProjectDefault: a settings.project_default_assignee.updated payload names the project's
