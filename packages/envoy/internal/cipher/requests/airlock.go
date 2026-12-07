@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -574,32 +573,6 @@ type AirlockConnection struct {
 	// read below joins the request and the launcher login already.
 	Account string
 	Epoch   *epochfence.Epoch
-}
-
-// The runners of an airlock connection that are no pod's ServiceAccount name
-// (AirlockConnection.Runner).
-const (
-	RunnerMachine = "machine"
-	RunnerMinted  = "minted"
-)
-
-// airlockRunner is the runner of a connection of a grant of enr (AirlockConnection.Runner): the
-// name of a pod's ServiceAccount, read from the subject the pod's own token proved, and
-// RunnerMachine for a session, the one other kind of enrollment since migration 0026 dropped vm.
-// A pod enrollment always records its ServiceAccount subject; one that recorded none answers "".
-func airlockRunner(enr enrollmentRow) string {
-	if enr.Kind != "pod" {
-		return RunnerMachine
-	}
-	if enr.Subject == nil {
-		return ""
-	}
-	rest, account := strings.CutPrefix(*enr.Subject, oauthwire.AccountSubjectPrefix)
-	_, name, named := strings.Cut(rest, ":")
-	if !account || !named {
-		return ""
-	}
-	return name
 }
 
 // AirlockGrantName is one name a connection may carry: the placeholder of each of its slots, and
