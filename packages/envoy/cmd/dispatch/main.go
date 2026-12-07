@@ -1877,7 +1877,7 @@ func main() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, clock.Real(), natsClient, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
@@ -3183,14 +3183,16 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 // or fail with Postgres, NATS or the file store. /metrics is unauthenticated like the other two,
 // so whoever reaches Dispatch's HTTP port can read it, and registry serves it.
 //
+// c is the clock the /healthz database probe arms its bound on (healthzHandler).
+//
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, c clock.Clock, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", healthzHandler(database, natsClient, publisher, fileStore, commit, announcer,
+	mux.Handle("GET /healthz", healthzHandler(database, c, natsClient, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
@@ -3484,6 +3486,12 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // unreachable is right for readiness and wrong for liveness: a liveness probe on it would restart
 // every server process during a database failover.
 //
+// The database probe arms store.HealthProbeTimeout on c (store.Pool.HealthyOn): clock.Real in
+// main, so a deployment's probe ends at two seconds. A test whose claim is not that bound passes a
+// clocktest.Fake it never moves, so its probe ends on the database's answer. The health pool opens
+// on its first read, so a fresh store's first probe pays a cold dial, and on a loaded runner that
+// dial can take the two seconds by itself.
+//
 // `nats` reports whether the server's publisher is connected to NATS (null when NATS is disabled),
 // and that is all it does: it never decides `ok`. A process serves reads and writes while the bus
 // is down or cut, and its outbox publishes what was written once the bus answers again, so a probe
@@ -3550,7 +3558,7 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
 // DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
 // the step, so the probe adds no statement to the database. It never decides `ok`.
-func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func healthzHandler(database *store.Store, c clock.Clock, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.HandlerFunc {
@@ -3581,7 +3589,7 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			// pool, a deadline on a stalled link, an authentication failure and a refused
 			// dial are four incidents with four next steps, and the body distinguishes
 			// none of them. One line per failed poll, for as long as the outage lasts.
-			version, err := database.Pool.Healthy(req.Context())
+			version, err := database.Pool.HealthyOn(req.Context(), c)
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false
