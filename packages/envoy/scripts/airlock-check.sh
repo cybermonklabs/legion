@@ -1850,7 +1850,12 @@ check_k6() {
 # setting, with the public URL changed too because this broker must serve the release as well as
 # the proxy, and a session's proof is verified against the public URL it was signed for. Its
 # whole environment is the first stack broker's own, read out of /proc/<pid>/environ, so nothing
-# of the stack's settings is left out.
+# of the stack's settings is left out. Its profiles file is a change of the stack's, so it is at
+# the generation after the stack's (k7_consumer_add_fixtures): the broker's first load commits
+# that generation as the policy head, and from then on the stack's own brokers, at the stack's
+# generation, answer 503 POLICY_STALE to every request, decision and release. Every step after
+# k7_broker goes through this broker; the pod session's lease renewal, which the policy fence does
+# not cover, still goes through the stack's.
 #
 # The pod sets NO_PROXY=* and GIT_CONFIG_COUNT=9 with a GitHub credential helper. NO_PROXY=* is
 # left exactly as it is: the CLI must drop it, and that it does is part of what this check
@@ -1884,7 +1889,9 @@ k7_dotfiles() {
 # A release names the proxy's URL (BROKER_AIRLOCK_PROXY_URL), which the broker must hold at boot
 # while its proxy's port is known only once it has bound, so the proxy is named by a front bound
 # before the broker, pointed at the port the broker logs, as dev-airlock.sh's and dev-broker.sh's
-# fronts are.
+# fronts are. The ca stand is given the policy of this broker's file first
+# (k7_consumer_ca_policy), and the broker is ready once it logs its intermediate: one with no
+# intermediate binds its proxy port and completes no TLS handshake on it.
 k7_broker() {
 	local d="$WORK_DIR/k7" front_pid started proxy_addr
 	: >"$d/proxy-front.log"
@@ -1902,11 +1909,16 @@ k7_broker() {
 		BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" \
 		BROKER_AIRLOCK_PROXY_URL="$K7_PROXY_URL" \
 		BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0"
+	K7_CONSUMER_WORK_DIR="$d" k7_consumer_ca_policy || {
+		echo "airlock-check: the ca stand at $PROXY_CA_URL refused the policy of k7's profiles file" >&2
+		exit 1
+	}
 	: >"$d/broker.log"
 	( with_broker_env "$BROKER_BIN" ) >"$d/broker.log" 2>&1 &
 	started=$!
 	EXTRA_BROKER_PIDS+=("$started")
 	await "k7's broker" 120 "$d/broker.log" '"message":"airlock proxy listening"' "$started"
+	await "k7's proxy intermediate" 60 "$d/broker.log" '"message":"proxy intermediate"' "$started"
 	K7_API_URL="http://$(logged_addr 'broker listening' "$d/broker.log")"
 	proxy_addr="$(logged_addr 'airlock proxy listening' "$d/broker.log")"
 	if [ "$K7_API_URL" = "http://" ] || [ -z "$proxy_addr" ]; then
@@ -2021,7 +2033,7 @@ check_k7() {
 	K7_CONSUMER_WORK_DIR="$WORK_DIR/k7" \
 		k7_consumer_add_fixtures
 	k7_broker
-	observe "this check's own broker is the stack's first broker's environment with its profiles file, its ports, its proxy's URL and its public URL changed: api $K7_API_URL, proxy $K7_PROXY_URL (a front over the broker's own proxy port), names $(jq -c '[.profiles[].name]' "$WORK_DIR/k7/profiles.json")"
+	observe "this check's own broker is the stack's first broker's environment with its profiles file, its ports, its proxy's URL and its public URL changed: api $K7_API_URL, proxy $K7_PROXY_URL (a front over the broker's own proxy port), names $(jq -c '[.profiles[].name]' "$WORK_DIR/k7/profiles.json"), profile generation $(jq -c '.generation' "$WORK_DIR/k7/profiles.json") after the stack's $(jq -c '.generation // 0' "$AIRLOCK_PROFILES_FILE")"
 
 	K7_CONSUMER_WORK_DIR="$WORK_DIR/k7" \
 		k7_consumer_write_pulumi

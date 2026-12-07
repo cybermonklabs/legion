@@ -17,7 +17,10 @@
 #   (e) report says UNKNOWN, and fails, when the run evaluated no property, and names how many
 #       of how many failed;
 #   (f) policy_of, the ca stand's policy, names each kind's hosts and each dpop block's hosts,
-#       the hosts the broker asks its intermediate to permit, in a file of either alone or both.
+#       the hosts the broker asks its intermediate to permit, in a file of either alone or both;
+#   (g) wider_profiles, the file step 6 rolls a broker onto, is the stack's with t.airlock.test
+#       added to the stest kind and nothing else changed but its generation, the one after the
+#       stack's: a broker on a changed file at the stack's own generation is refused its start.
 # Each function is read out of the script that defines it and run in this shell. Needs bash,
 # jq and openssl.
 set -euo pipefail
@@ -54,7 +57,7 @@ check "--help prints the usage" grep -q '^usage: proxy-chain-check.sh' "$work/us
 check "a usage error leaves no work directory behind" test -z "$(find "$work" -mindepth 1 -maxdepth 1 -name 'proxy-chain-check-*' -print -quit)"
 
 SCRIPT_DIR="$script_dir"
-for function in serial_norm set_clock_at clock_now intermediates intermediate_count await_count policy_of call assert report digest shape; do
+for function in serial_norm set_clock_at clock_now intermediates intermediate_count await_count policy_of wider_profiles call assert report digest shape; do
 	# A one-line function is its one line; any other runs to the first line that is a lone "}".
 	definition="$(grep -E "^${function}\(\) \{.*\}$" "$script" || true)"
 	if [ -z "$definition" ]; then
@@ -205,6 +208,28 @@ check "policy_of of a file of dpop blocks alone names their hosts" \
 	test "$(policy_read "$work/dpop-only.json")" = '0:{"names":["dispatch.test","results.test"]}'
 check "policy_of of a file of kinds alone names the kinds' hosts" \
 	test "$(policy_read "$work/kinds-only.json")" = '0:{"names":["api.deel.com"]}'
+
+# --- (g) wider_profiles. Step 6's brokers share the stack's database, where the stack's broker
+# committed the stack's file at its generation; one generation names one file, so a broker's first
+# load of a changed file at that same generation is refused (policyrev.ErrConfiguration) and the
+# process ends before it listens. The file must be the stack's at the next generation, with the one
+# host added. ---
+cat >"$work/stack-profiles.json" <<'EOF'
+{"generation": 4,
+ "kinds": [{"name": "stest", "hosts": ["s.airlock.test"], "ways": ["swap"]}, {"name": "aws", "hosts": ["aws.airlock.test"], "ways": ["sign"]}],
+ "profiles": [{"name": "AIRLOCK_PLAIN_GITHUB", "source": "github-app", "github": {"accounts": ["example"], "permissions": {"contents": "read"}}}]}
+EOF
+jq 'del(.generation)' "$work/stack-profiles.json" >"$work/stack-profiles-unnumbered.json"
+wider_read() { # <stack's file>: the generation wider_profiles wrote, then the rest of its file
+	local wider
+	wider="$(wider_profiles "$1")" || return 1
+	printf '%s:%s' "$(jq -c '.generation' <<<"$wider")" "$(jq -cS 'del(.generation)' <<<"$wider")"
+}
+wider_rest='{"kinds":[{"hosts":["s.airlock.test","t.airlock.test"],"name":"stest","ways":["swap"]},{"hosts":["aws.airlock.test"],"name":"aws","ways":["sign"]}],"profiles":[{"github":{"accounts":["example"],"permissions":{"contents":"read"}},"name":"AIRLOCK_PLAIN_GITHUB","source":"github-app"}]}'
+check "wider_profiles of a stack file at generation 4 is that file at generation 5, with t.airlock.test added to stest alone" \
+	test "$(wider_read "$work/stack-profiles.json")" = "5:$wider_rest"
+check "wider_profiles of a stack file that writes no generation (generation 0) is that file at generation 1, with t.airlock.test added to stest alone" \
+	test "$(wider_read "$work/stack-profiles-unnumbered.json")" = "1:$wider_rest"
 
 if [[ "$failed" -ne 0 ]]; then
 	echo "proxy-chain-check.test: $failed failed" >&2

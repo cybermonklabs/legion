@@ -158,6 +158,38 @@ for slug in gcloud-example-login gws-example-view-2 gws-example-admin-2; do
   grep -qFx "k7-fixture-$slug" "$work/k7-names"
 done
 jq -e -s 'length == 3 and all(.[]; type == "object" and .type == "authorized_user" and (.client_id | type == "string") and (.client_secret | type == "string") and (.refresh_token | type == "string"))' "$work/k7-google-logins" >/dev/null
+# k7's broker runs on the stack's database, where the stack's brokers committed the stack's file at
+# its generation, and one generation names one file: at that same generation the broker's first
+# load of its changed file is refused (policyrev.ErrConfiguration) and it ends before it listens. So
+# its file is the stack's at the next generation: 1 after a stack file that writes none, as
+# dev-airlock.sh's does, and 5 after one at 4.
+status=0
+output="generation $(jq -c '.generation' "$work/k7/profiles.json")"
+label="k7's profiles file is at generation 1, the one after a stack file that writes no generation (generation 0)"
+check test "$output" = "generation 1"
+output="$(
+  add_fake_secret() { :; }
+  jq '.generation = 4' "$AIRLOCK_PROFILES_FILE" >"$work/k7-profiles-4.json"
+  AIRLOCK_PROFILES_FILE="$work/k7-profiles-4.json" K7_CONSUMER_WORK_DIR="$work/k7-generation-4" k7_consumer_add_fixtures
+  printf 'generation %s, kinds %s' "$(jq -c '.generation' "$work/k7-generation-4/profiles.json")" "$(jq -c '[.kinds[].name]' "$work/k7-generation-4/profiles.json")"
+)"
+label="k7's profiles file is at generation 5 after a stack file at 4, with the consumers' kinds added"
+check test "$output" = 'generation 5, kinds ["stest","slack","github","tailscale","gcloud","gwsread","gwsadmin"]'
+# k7's broker binds the consumers' real hosts beside the stack's. The ca stand signs an
+# intermediate that permits exactly its policy's names, and a broker takes only one that permits
+# exactly its own bound hosts, so before k7's broker starts, k7_consumer_ca_policy posts the stand
+# the policy of k7's file (lib/ca-policy.jq). A stand-in curl first on PATH records the post.
+mkdir -p "$work/ca-bin"
+cat >"$work/ca-bin/curl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >"$work/ca-post"
+EOF
+chmod +x "$work/ca-bin/curl"
+status=0
+output="$(PATH="$work/ca-bin:$PATH" PROXY_CA_URL=http://ca.airlock.test K7_CONSUMER_WORK_DIR="$work/k7" k7_consumer_ca_policy 2>&1)" || status=$?
+output="$status:$(grep -A1 -x -- '--data' "$work/ca-post" 2>/dev/null | tail -n 1 || true):$(tail -n 1 "$work/ca-post" 2>/dev/null || true)"
+label="k7_consumer_ca_policy posts the ca stand the names of k7's file's hosts, the stack's and the consumers'"
+check test "$output" = '0:{"names":["admin.googleapis.com","api.github.com","api.tailscale.com","cloudkms.googleapis.com","cloudresourcemanager.googleapis.com","github.com","oauth2.googleapis.com","s.airlock.test","slack.com","www.googleapis.com"]}:http://ca.airlock.test/policy'
 consumer="$work/k7-consumer"
 mkdir -p "$consumer/gws" "$work/k7/pulumi"
 jq -n --arg key "$AIRLOCK_GWS_TIER_KEY" \

@@ -46,9 +46,8 @@ body: |-
   grant is reused only for the same profile, target and profile entry (a live grant of an edited
   profile ends at the next request for it), the target is checked after the requesters, an
   approval is refused when the target is no longer inside the profile, and the approval page's form
-  carries the digest of each record's shown scope, so a decision after that scope changed leaves
-  the record pending and names it with `SCOPE_CHANGED` in the page's redirect (the shown-scope
-  binding). The profile's digest is compared at every release. A GitHub
+  carries the digest of each profile it printed, so an approval after the profile changed is
+  refused `403 PROFILE_CHANGED`. The profile's digest is compared at every release. A GitHub
   profile with a `proxy` block is minted by the proxy for the grant's target, and a
   `value: token` profile is released as one placeholder, which the proxy swaps for the token in
   a header the block names or inside a git Basic credential (`x-access-token:<placeholder>`). A

@@ -201,9 +201,10 @@ be read, or that is not a JSON array of log entries, exits 1 naming why.
 `approvals count` reads no configuration, opens no database and binds nothing.
 `envoy-broker policy-config settings` prints, one a line, every setting the broker's policy parse
 reads in this build (`config.LoadPolicyInputs`, which the boot runs): the secret store, its
-prefixes and key, the registered services, `BROKER_SERVICE_ACCOUNT_SECRETS`, the service logins and
-enrollers, the project check's URL, the sign-in, uppercase-names and GitHub-field switches and
-lists, and the identity providers' service bindings (`BROKER_VM_SERVICES`).
+prefixes and key, the memory store's file (`BROKER_MEMORY_SECRETS_FILE`), the registered services,
+`BROKER_SERVICE_ACCOUNT_SECRETS`, the service logins and enrollers, the project check's URL, the
+sign-in, uppercase-names and GitHub-field switches and lists, and the identity providers' service
+bindings (`BROKER_VM_SERVICES`).
 It holds no credential and no setting whose value is one, and no sign-in client setting.
 `envoy-broker policy-config descriptor --settings-json <file>` reads that file and nothing else,
 never the process environment: one JSON object naming every listed setting, each a string, `""` for
@@ -245,15 +246,17 @@ On Google that costs two metadata reads per differing source, in addition to the
 While replicas disagree, the head can alternate with each catch-up operation and each flip is audited.
 Google states no maximum convergence time; the driver's six-hour `ListLag` is its chosen anchor window.
 
-Every decision, reuse and release runs in a transaction that reads that head for share first and
-compares its revision, profile generation and both digests with the set the operation captured, and
-holds the lock through its writes; a grant end the policy calls for commits under it or not at all.
+Every decision, reuse and release runs in a transaction that reads the policy head for share before
+it decides or writes, compares its revision, profile generation and both digests with the set the
+operation captured, and holds the lock through its writes; a grant end the policy calls for commits
+under it or not at all.
 A process that finds the head moved loads once and runs the operation again; one still behind, or
 whose generation or configuration cannot reach the head, answers `503 POLICY_STALE` and commits
 nothing.
-Approvals and releases also refuse with `POLICY_STALE` when the head's shared full validation is
-600 seconds old or more, or absent; creation, reuse and denials keep every other check but not that
-bound.
+Approvals and releases also refuse with `POLICY_STALE` at once, with no load, when the head's
+shared full validation began 600 seconds ago or more; when no full load validated the head, they
+take the one catch-up load and refuse only if the head is still unvalidated or moved again after
+it; creation, reuse and denials keep every other check but not that bound.
 `broker_policy_age_seconds` reports that validation's age, or `NaN` when it is not this process's
 revision or cannot be read.
 
