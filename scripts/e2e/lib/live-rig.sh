@@ -58,7 +58,9 @@
 #                   where the pod's memory holds no compile of that package: the check then
 #                   holds that LIVE_RIG_DRIVER_COMMIT, the commit the Job built, is root's HEAD
 #                   and that root's packages/daemon carries no change, copies the binary in place
-#                   of the build, notes its sha256, and builds nothing.
+#                   of the build, notes its sha256, and builds nothing. The Job builds in a
+#                   directory at root's own absolute path, since the driver finds the checkout
+#                   through the paths of its own source files (proofCheckoutRoot).
 #   proof           the driver with PATTERN as -test.run and LIVE_RIG_TEST_TIMEOUT (90m when unset)
 #                   as -test.timeout, its environment holding none of the caller's own Envoy,
 #                   Dispatch, NATS or Oh My Pi session variables, since this may run inside an
