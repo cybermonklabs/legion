@@ -128,7 +128,9 @@ func (f *cancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("Retry-After", "3600")
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+		if _, err := fmt.Fprint(w, `{"message":"API rate limit exceeded"}`); err != nil {
+			f.t.Errorf("write the answer to %s: %v", route, err)
+		}
 	case override != nil:
 		override(w, r)
 	case issuer != "" && r.Method == http.MethodGet && (r.URL.Path == "/repos/acme/web/installation" || r.URL.Path == app):
@@ -138,9 +140,13 @@ func (f *cancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		setHeaders(w, appRate)
 		f.mint(w, installation, body)
 	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
-		fmt.Fprint(w, list)
+		if _, err := fmt.Fprint(w, list); err != nil {
+			f.t.Errorf("write the answer to %s: %v", route, err)
+		}
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/web/"):
-		fmt.Fprint(w, `{}`)
+		if _, err := fmt.Fprint(w, `{}`); err != nil {
+			f.t.Errorf("write the answer to %s: %v", route, err)
+		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/acme/web/actions/runs/") && strings.HasSuffix(r.URL.Path, "/force-cancel"):
 		w.WriteHeader(http.StatusAccepted)
 	default:
@@ -461,7 +467,9 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	fake.change(func(f *cancelGitHub) {
 		f.answer["POST /repos/acme/web/actions/runs/7/force-cancel"] = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprint(w, `{"message":"Bad credentials"}`)
+			if _, err := fmt.Fprint(w, `{"message":"Bad credentials"}`); err != nil {
+				t.Errorf("write the 401 to run 7's force-cancel: %v", err)
+			}
 		}
 	})
 	forceCancel(t, 7, http.StatusUnauthorized)
@@ -476,7 +484,9 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("X-RateLimit-Reset", reset)
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 88."}`)
+			if _, err := fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 88."}`); err != nil {
+				t.Errorf("write the rate-limited 403 to run 9's force-cancel: %v", err)
+			}
 		}
 	})
 	if status, err := cancel.ForceCancel(ctx, "acme", "web", 9); status != http.StatusForbidden || !isRateLimit(err) {
@@ -490,7 +500,9 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	fake.change(func(f *cancelGitHub) {
 		f.answer["GET /repos/acme/web/actions/runs/11"] = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+			if _, err := fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`); err != nil {
+				t.Errorf("write the 403 to run 11's read: %v", err)
+			}
 		}
 	})
 	if _, status, _, err := cancel.Read(ctx, "acme", "web", "/repos/acme/web/actions/runs/11", ""); err != nil || status != http.StatusForbidden {
@@ -659,7 +671,9 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			setHeaders(w, headers(remaining))
 			w.WriteHeader(status)
-			fmt.Fprint(w, body)
+			if _, err := fmt.Fprint(w, body); err != nil {
+				t.Errorf("write the %d answer %q: %v", status, body, err)
+			}
 		}
 	}
 	fake := startCancelGitHub(t)
@@ -673,10 +687,14 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
-			fmt.Fprint(w, `{"id":5,"status":"queued"}`)
+			if _, err := fmt.Fprint(w, `{"id":5,"status":"queued"}`); err != nil {
+				t.Errorf("write run 5's read: %v", err)
+			}
 		}
 		f.answer["GET /repos/acme/web/git/ref/heads/gh-readonly-queue/main/pr-17-"+head] = func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprintf(w, `{"ref":"refs/heads/gh-readonly-queue/main/pr-17-%s","object":{"sha":%q}}`, head, head)
+			if _, err := fmt.Fprintf(w, `{"ref":"refs/heads/gh-readonly-queue/main/pr-17-%s","object":{"sha":%q}}`, head, head); err != nil {
+				t.Errorf("write the queue branch's ref: %v", err)
+			}
 		}
 		f.answer["GET /repos/acme/web/compare/"+head+"...main"] = answer(4997, http.StatusOK, `{"status":"behind"}`)
 		f.answer["POST /repos/acme/web/actions/runs/5/force-cancel"] = answer(4996, http.StatusAccepted, "")

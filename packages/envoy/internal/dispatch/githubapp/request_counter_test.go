@@ -46,7 +46,9 @@ func TestRequestCounterGroupsChangingRateHeaders(t *testing.T) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		fmt.Fprint(w, `{"id":5}`)
+		if _, err := fmt.Fprint(w, `{"id":5}`); err != nil {
+			t.Errorf("write run 5's read: %v", err)
+		}
 	}})
 	_, pemText := testKeyPEM(t)
 	client, err := New(&auth.AppConfig{ID: cancelTestAppID, ClientID: cancelTestClientID, PEM: pemText}, base)
