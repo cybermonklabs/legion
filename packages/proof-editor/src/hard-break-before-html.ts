@@ -141,17 +141,34 @@ function breakBeforeHtmlHandler(
 // the text before escape its own trailing backslash (`x\\`), which is the Go renderer's spelling.
 breakBeforeHtmlHandler.peek = defaultHandlers.break;
 
-/** Whether nothing follows the first line of inline HTML whose value is `value` on that line, `next`
- *  being the node after it: the value holds a line ending, which ends that line, or nothing follows
- *  it in its paragraph, or the text after it opens with a line ending. Milkdown's commonmark
- *  preset writes a soft line break (`hardbreak` with `isInline`) as the text "\n", so a soft break
- *  after the HTML is such a text, as is a text whose own value opens with a line feed. Anything
- *  else is written on the HTML's line: a hard break after it, for one, writes its backslash there. */
-function firstLineEnds(value: string, next: Parent["children"][number] | undefined): boolean {
+/** The phrasing parents that are blocks, whose last child ends its line: a paragraph, a heading
+ *  and a table cell. A break writes no line ending in a table cell or an ATX heading, so of these
+ *  only a paragraph and a setext heading hand `firstLineEnds` their HTML. */
+const BLOCK_PARENTS: Readonly<Record<string, true>> = {
+  paragraph: true,
+  heading: true,
+  tableCell: true,
+};
+
+/** Whether nothing follows the first line of inline HTML whose value is `value` on that line,
+ *  `parent` being the HTML's parent and `next` the node after it there: the value holds a line
+ *  ending, which ends that line, or the HTML is the last child of a block (`BLOCK_PARENTS`), or the
+ *  text after it opens with a line ending. The handler is handed the HTML's own phrasing parent,
+ *  and the last child of an emphasis, strong, delete or link has that mark's closing (`*`, `**`,
+ *  `~~`, `](…)`) after it on its line. Milkdown's commonmark preset writes a soft line break
+ *  (`hardbreak` with `isInline`) as the text "\n", so a soft break after the HTML is such a text,
+ *  as is a text whose own value opens with a line feed. Anything else is written on the HTML's
+ *  line: a hard break after it, for one, writes its backslash there. */
+function firstLineEnds(
+  value: string,
+  parent: Parent,
+  next: Parent["children"][number] | undefined
+): boolean {
   return (
     value.includes("\n") ||
-    next === undefined ||
-    (next.type === "text" && next.value.startsWith("\n"))
+    (next === undefined
+      ? BLOCK_PARENTS[parent.type] === true
+      : next.type === "text" && next.value.startsWith("\n"))
   );
 }
 
@@ -169,7 +186,7 @@ function htmlAfterBreakHandler(
   if (parent === undefined) return value;
   const index = indexIn(parent, node, state);
   if (!breaksLineBeforeHtml(parent, index - 1, state, info)) return value;
-  const alone = firstLineEnds(value, parent.children[index + 1]);
+  const alone = firstLineEnds(value, parent, parent.children[index + 1]);
   return `\n${interruptsParagraph(value, alone) ? PAST_ANY_BLOCK : ""}${value}`;
 }
 htmlAfterBreakHandler.peek = defaultHandlers.html.peek;

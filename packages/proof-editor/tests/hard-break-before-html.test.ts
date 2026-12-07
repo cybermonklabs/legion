@@ -18,17 +18,29 @@
  * must write exactly the markdown of its row, the two the same bytes, and the headless engine must
  * read that back as the tree. A bullet list writes back with remark's `*`.
  *
+ * Then the paragraph of the text `x`, a hard break and `<meta\ta="b">` or `<div>`, each of them
+ * under one mark: emphasis, strong, strikethrough or a link. Only a person's mark command puts a
+ * mark on an html node, in the live editor: Go's reader and the headless engine put none there,
+ * and every import takes it off (`src/editor/schema/leaf-marks.ts`), so Go's grid holds no such
+ * tree. The mark's closing follows the HTML on its line, where goldmark opens no block on
+ * `<meta\ta="b">` (its type 7 takes nothing but spaces after the tag), so both writers write it at
+ * the line's start, and `<div>`, on which micromark opens a block whatever follows it, four spaces
+ * in. Each writer must write exactly the markdown of its row, and the headless engine must read
+ * that back as the tree with the marks off its leaves.
+ *
  * The last tests hold both writers to Go's writing of every row of the grid Go's test of the rule
  * writes (`TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine`, in
  * packages/envoy/internal/dispatch/pmdoc), or to the writing that test gives for them where they
  * spell the row otherwise than Go (a soft line break, a line feed in text, a later line of the
- * HTML), and the headless engine to reading each writing back as Go's reader does.
+ * HTML, a delimiter row after HTML four spaces in), and the headless engine to reading each
+ * writing back as Go's reader does.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { type DocumentJSON, documentFromJSON } from "../src/document-json";
+import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
+import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
 
@@ -145,6 +157,61 @@ for (const [after, where, written] of rows) {
   });
 }
 
+/** Each row: the mark on the text `x`, on the hard break after it and on the HTML after that, the
+ *  HTML, and what both writers write. */
+const markedRows: readonly (readonly [mark: DocumentMarkJSON, html: string, written: string])[] = [
+  [{ type: "emphasis" }, '<meta\ta="b">', '*x\\\n<meta\ta="b">*\n'],
+  [{ type: "strong" }, '<meta\ta="b">', '**x\\\n<meta\ta="b">**\n'],
+  [{ type: "strike_through" }, '<meta\ta="b">', '~~x\\\n<meta\ta="b">~~\n'],
+  [
+    { type: "link", attrs: { href: "https://a.b" } },
+    '<meta\ta="b">',
+    '[x\\\n<meta\ta="b">](https://a.b)\n',
+  ],
+  [{ type: "emphasis" }, "<div>", "*x\\\n    <div>*\n"],
+];
+
+for (const [mark, html, written] of markedRows) {
+  test(`both writers keep a hard break before ${JSON.stringify(html)} under ${mark.type}`, async () => {
+    const engine = await createHeadlessProof();
+    const tree: DocumentJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "x", marks: [mark] },
+            { type: "hardbreak", marks: [mark] },
+            { type: "html", attrs: { value: html }, marks: [mark] },
+          ],
+        },
+      ],
+    };
+    const doc = documentFromJSON(engine.schema, tree);
+
+    // The headless engine's writer, then the live editor's. `setDocumentJSON` takes the marks off
+    // each inline leaf, as every import does, so the tree reaches the live editor's view in a
+    // transaction of its own, which keeps them.
+    expect(engine.serializeMarkdown(doc)).toBe(written);
+    let live: string | undefined;
+    await withMarksEditor(
+      "",
+      ({ handle, view }) => {
+        const { state } = view;
+        const content = documentFromJSON(state.schema, tree).content;
+        view.dispatch(state.tr.replaceWith(0, state.doc.content.size, content));
+        live = handle.getMarkdown();
+      },
+      { proofMarks: false }
+    );
+    expect(live).toBe(written);
+
+    expect(withoutBlockIds(engine.parseMarkdown(written).toJSON() as DocumentJSON)).toEqual(
+      withoutBlockIds(withoutLeafMarks(doc).toJSON() as DocumentJSON)
+    );
+  });
+}
+
 /** Inline nodes of the grid, as Go's test writes them. */
 type GridNodes = readonly DocumentJSON[];
 
@@ -152,10 +219,11 @@ type GridNodes = readonly DocumentJSON[];
  *  `x` and a hard break; the html node, whose value each value's HTML replaces; each ending's
  *  nodes, which follow the HTML, with the nodes both readers read Go's writing of them back as
  *  where those are otherwise (`read`), and this package's writers' where those are not `read`'s
- *  (`editorRead`); and each value's HTML and ending (an index of `endings`), which follow the
- *  break there to make a row's tree, with Go's writing of that tree in each container, in the
- *  order of `containers`, and this package's writers' where they write it otherwise in one of them
- *  (`editor`, with Go's `-` for a bullet list's `*`). */
+ *  (`editorRead`), an html node among them holding the value's HTML again; and each value's HTML
+ *  and ending (an index of `endings`), which follow the break there to make a row's tree, with
+ *  Go's writing of that tree in each container, in the order of `containers`, and this package's
+ *  writers' where they write it otherwise in one of them (`editor`, with Go's `-` for a bullet
+ *  list's `*`). */
 type Grid = {
   readonly containers: readonly { readonly name: string; readonly tree: DocumentJSON }[];
   readonly html: DocumentJSON;
@@ -214,23 +282,27 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
   const ending = gridEndings[value.ending ?? 0];
   if (ending === undefined) throw new Error(`the grid holds no ending ${value.ending}`);
   const html = { ...gridHtml, attrs: { ...gridHtml.attrs, value: value.html } };
-  const read = ending.read ?? ending.after;
+  const withValue = (nodes: GridNodes): GridNodes =>
+    nodes.map((node) => (node.type === "html" ? html : node));
+  const after = withValue(ending.after);
+  const read = withValue(ending.read ?? ending.after);
+  const editorRead = ending.editorRead === undefined ? read : withValue(ending.editorRead);
   return gridContainers.map((container, index) => {
     const markdown = value.markdown[index] ?? "";
     return {
       name: `${JSON.stringify(value.html)} ${ending.name === "" ? "" : `${ending.name} `}${container.name}`,
       bulleted: container.name === "in a bullet list item",
-      tree: withAfter(container.tree, [html, ...ending.after]),
+      tree: withAfter(container.tree, [html, ...after]),
       markdown,
       read: withAfter(container.tree, [html, ...read]),
       editor: value.editor?.[index] ?? markdown,
-      editorRead: withAfter(container.tree, [html, ...(ending.editorRead ?? read)]),
+      editorRead: withAfter(container.tree, [html, ...editorRead]),
     };
   });
 });
 
-/** How many of the grid's rows each test below writes: the whole grid takes some seconds, and each
- *  test keeps well inside Bun's default guard. */
+/** How many of the grid's rows each test below writes: the chunks keep each test well under the
+ *  command's `--timeout`, where the whole grid in one test would not be. */
 const GRID_CHUNK = 500;
 
 describe("Go's grid", () => {

@@ -362,7 +362,9 @@ func typedFenceReach(typed, prefix string) bool {
 // label, as written, of the footnote definition the read begins with, or empty: its opener stands
 // in the columns its later lines are indented, so the lines are read as its content with the
 // opener written as those columns' spaces, and a quote opening its first line is read as the one
-// its later lines carry.
+// its later lines carry. Where the line before is inline HTML written four columns in, which
+// reads as the textblock's line only after the line above it, before begins at that line
+// (paragraphLineAbove).
 func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool {
 	if footnote != "" {
 		opener := "[^" + footnote + "]: "

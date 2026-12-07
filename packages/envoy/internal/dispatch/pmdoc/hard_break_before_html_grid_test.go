@@ -87,6 +87,18 @@ const (
 	beforeSoftBreak
 	// beforeLineFeed: the text "\ny", whose line feed the browser editor draws as a line break.
 	beforeLineFeed
+	// beforeSetextEquals: a hard break and the text `===`, which after a line of the paragraph is
+	// a setext heading's underline.
+	beforeSetextEquals
+	// beforeSetextEqual: a hard break and the text `=`, an underline too.
+	beforeSetextEqual
+	// beforeSetextDashes: a hard break and the text `--`, a level-2 heading's underline.
+	beforeSetextDashes
+	// beforeDelimiterRow: a hard break and the text `|-|`, which makes the line above it a table's
+	// head row where a head row can start.
+	beforeDelimiterRow
+	// beforeHTMLAndSetext: a hard break, the same HTML again, a hard break and the text `===`.
+	beforeHTMLAndSetext
 	// hardBreakGridEndings is how many endings there are.
 	hardBreakGridEndings
 )
@@ -94,12 +106,34 @@ const (
 // String names the ending in the golden and in a failure.
 func (e hardBreakGridEnding) String() string {
 	return [...]string{
-		endsParagraph:   "",
-		beforeTail:      "before the text tail",
-		beforeHardBreak: "before a hard break and y",
-		beforeSoftBreak: "before a soft line break and y",
-		beforeLineFeed:  `before the text "\ny"`,
+		endsParagraph:       "",
+		beforeTail:          "before the text tail",
+		beforeHardBreak:     "before a hard break and y",
+		beforeSoftBreak:     "before a soft line break and y",
+		beforeLineFeed:      `before the text "\ny"`,
+		beforeSetextEquals:  "before a hard break and ===",
+		beforeSetextEqual:   "before a hard break and =",
+		beforeSetextDashes:  "before a hard break and --",
+		beforeDelimiterRow:  "before a hard break and |-|",
+		beforeHTMLAndSetext: "before a hard break, the same HTML, a hard break and ===",
 	}[e]
+}
+
+// underline is the text an ending writes on a line of its own after its last hard break, which a
+// reader can read as a setext heading's underline or a table's delimiter row under the line above
+// it; or empty, for an ending that writes none.
+func (e hardBreakGridEnding) underline() string {
+	switch e {
+	case beforeSetextEquals, beforeHTMLAndSetext:
+		return "==="
+	case beforeSetextEqual:
+		return "="
+	case beforeSetextDashes:
+		return "--"
+	case beforeDelimiterRow:
+		return "|-|"
+	}
+	return ""
 }
 
 // hardBreakGridValue is an html node's value and what follows it in the paragraph.
@@ -109,16 +143,24 @@ type hardBreakGridValue struct {
 }
 
 // written is the markdown a writer writes for the value's HTML and what follows it, the prefix of
-// the paragraph's later lines being prefix: Go's writer, or the browser editor's writers (editor).
-// Go writes the HTML's value as it is, so a later line of it stands with no prefix, where goldmark
-// and the engine read it as a lazy continuation of the paragraph, and it writes a soft break as a
-// space and a line feed in text as a hard break (asWritten). The browser editor's writers write a
-// later line of the HTML behind the prefix, and both a soft break and a line feed in text as a
-// line ending, so there the HTML's line ends right after it.
-func (v hardBreakGridValue) written(prefix string, editor bool) string {
+// the paragraph's later lines being prefix and indent standing before each line the value's HTML
+// opens: Go's writer, or the browser editor's writers (editor). Go writes the HTML's value as it
+// is, so a later line of it stands with no prefix, where goldmark and the engine read it as a lazy
+// continuation of the paragraph, and it writes a soft break as a space and a line feed in text as
+// a hard break (asWritten). The browser editor's writers write a later line of the HTML behind the
+// prefix, and both a soft break and a line feed in text as a line ending, so there the HTML's line
+// ends right after it. Both escape the first character of an ending's underline, but Go's writer
+// writes a delimiter row after HTML four columns in as it is: neither reader opens a table on a head
+// row four columns past the paragraph's content, so the row reads as text there.
+func (v hardBreakGridValue) written(prefix, indent string, editor bool) string {
 	html := v.html
 	if editor {
 		html = strings.ReplaceAll(html, "\n", "\n"+prefix)
+	}
+	html = indent + html
+	underline := `\` + v.ending.underline()
+	if v.ending == beforeDelimiterRow && indent != "" && !editor {
+		underline = v.ending.underline()
 	}
 	switch v.ending {
 	case beforeTail:
@@ -135,12 +177,17 @@ func (v hardBreakGridValue) written(prefix string, editor bool) string {
 			return html + "\n" + prefix + "y"
 		}
 		return html + "\\\n" + prefix + "y"
+	case beforeSetextEquals, beforeSetextEqual, beforeSetextDashes, beforeDelimiterRow:
+		return html + "\\\n" + prefix + underline
+	case beforeHTMLAndSetext:
+		return html + "\\\n" + prefix + html + "\\\n" + prefix + underline
 	}
 	return html
 }
 
 // nodes is the paragraph's nodes after its hard break: an html node holding the value's HTML, as
-// html is, and what follows it, a hard break being as hardBreak is.
+// html is, and what follows it, a hard break being as hardBreak is and the same HTML again as that
+// node.
 func (v hardBreakGridValue) nodes(html, hardBreak *Node) []*Node {
 	node := cloneNode(html)
 	node.Attrs["value"] = v.html
@@ -156,6 +203,10 @@ func (v hardBreakGridValue) nodes(html, hardBreak *Node) []*Node {
 		nodes = append(nodes, softBreak, &Node{Type: "text", Text: "y"})
 	case beforeLineFeed:
 		nodes = append(nodes, &Node{Type: "text", Text: "\ny"})
+	case beforeSetextEquals, beforeSetextEqual, beforeSetextDashes, beforeDelimiterRow:
+		nodes = append(nodes, cloneNode(hardBreak), &Node{Type: "text", Text: v.ending.underline()})
+	case beforeHTMLAndSetext:
+		nodes = append(nodes, cloneNode(hardBreak), cloneNode(node), cloneNode(hardBreak), &Node{Type: "text", Text: v.ending.underline()})
 	}
 	return nodes
 }
@@ -193,7 +244,11 @@ func (v hardBreakGridValue) String() string {
 // backslash on the tag's line, and before a soft line break and before a text that opens with a
 // line feed, after either of which the browser editor's writers end the line right after the tag.
 // goldmark reads only a tag's first line, so a tag also breaks its line after its name and after
-// an attribute, alone and before `tail`.
+// an attribute, alone and before `tail`. A line the writers indent reads on its own as indented
+// code, and after the paragraph's line above it as a line of that paragraph, which an underline
+// after it makes a heading. So the tag `<n>` and the tag `<n\ta="b">` of each name, and the
+// comment, the processing instruction, the declarations and the CDATA section, stand before each
+// ending that writes an underline (hardBreakGridEnding.underline).
 func hardBreakGridValues() []hardBreakGridValue {
 	names := slices.Concat(goldmarkBlockTags, htmlRawNames, htmlBlockNames, []string{"span", "custom-el"})
 	slices.Sort(names)
@@ -212,6 +267,17 @@ func hardBreakGridValues() []hardBreakGridValue {
 		{html: "<%s\ta=\"b\"\t>", ending: beforeHardBreak}, {html: "<%s\ta=\"b\"\t>", ending: beforeSoftBreak},
 		{html: "<%s\ta=\"b\"\t>", ending: beforeLineFeed},
 	}
+	var underlined []hardBreakGridEnding
+	for ending := range hardBreakGridEndings {
+		if ending.underline() != "" {
+			underlined = append(underlined, ending)
+		}
+	}
+	for _, html := range []string{"<%s>", "<%s\ta=\"b\">"} {
+		for _, ending := range underlined {
+			forms = append(forms, hardBreakGridValue{html: html, ending: ending})
+		}
+	}
 	var values []hardBreakGridValue
 	for _, name := range names {
 		for _, cased := range []string{name, strings.ToUpper(name)} {
@@ -223,6 +289,9 @@ func hardBreakGridValues() []hardBreakGridValue {
 	}
 	for _, html := range []string{"<!-- c -->", "<?x?>", "<!DOCTYPE html>", "<!doctype html>", "<![CDATA[x]]>"} {
 		values = append(values, hardBreakGridValue{html: html}, hardBreakGridValue{html: html, ending: beforeTail})
+		for _, ending := range underlined {
+			values = append(values, hardBreakGridValue{html: html, ending: ending})
+		}
 	}
 	return values
 }
@@ -250,7 +319,8 @@ type hardBreakGridContainer struct {
 // hardBreakGridAfter is an ending (hardBreakGridEnding), in their order: its name, the nodes that
 // follow the HTML in the paragraph, and where a writing of them reads back otherwise (readBack),
 // the nodes both readers read Go's writing of them back as (Read), and the browser editor's
-// writers' where those are not Read's (EditorRead).
+// writers' where those are not Read's (EditorRead). An html node among them holds the value's HTML
+// again, which the golden writes empty.
 type hardBreakGridAfter struct {
 	Name       string      `json:"name"`
 	After      []*jsonNode `json:"after"`
@@ -283,9 +353,8 @@ type hardBreakGridEntry struct {
 // break and a line feed in text, which markdown has no form for, read back as each writer writes
 // them). The browser editor's bytes are in the golden where they are not Go's.
 //
-// A value that is not one inline html node when read, four columns in where no block opens, is
-// skipped and counted. The rows are the golden hardBreakGridPath, which the browser editor's half
-// of the rule reads; -update writes it, and the test fails where it differs from what it computes.
+// The rows are the golden hardBreakGridPath, which the browser editor's half of the rule reads;
+// -update writes it, and the test fails where it differs from what it computes.
 func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *testing.T) {
 	t.Parallel()
 	if linked := goldmarkLinked(t); linked != goldmarkBlockTagsVersion {
@@ -300,7 +369,7 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 		if err != nil {
 			t.Fatalf("ParseWithBlockIDs(%q): %v", markdown, err)
 		}
-		paragraph := hardBreakGridParagraph(tree)
+		paragraph := firstNodeOfType(tree, "paragraph")
 		if got := inlineShape(paragraph); got != "text x, hardbreak, html <i>, text a, html </i>" {
 			t.Fatalf("%q reads as a paragraph of %s, want the text x, a hard break and <i>a</i>", markdown, got)
 		}
@@ -310,22 +379,16 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 		grid.Containers = append(grid.Containers, hardBreakGridContainer{Name: container.name, Tree: tree.toJSON()})
 	}
 	grid.HTML = html.toJSON()
-	grid.Endings = make([]hardBreakGridAfter, hardBreakGridEndings)
-	var endingsSeen [hardBreakGridEndings]bool
-	skipped, indented, editorOtherwise := 0, 0, 0
+	for ending := range hardBreakGridEndings {
+		grid.Endings = append(grid.Endings, hardBreakGridEndingOf(hardBreakGridValue{ending: ending}, bases[0], html, hardBreak))
+	}
+	indented, editorOtherwise := 0, 0
 	for _, value := range hardBreakGridValues() {
 		after := value.nodes(html, hardBreak)
-		indentedTop := hardBreakGridContainers[0].before + "    " + value.written("", false) + "\n"
+		indentedTop := hardBreakGridContainers[0].before + value.written("", "    ", false) + "\n"
 		if read, err := Parse(indentedTop); err != nil || !read.Equal(value.readBack(bases[0], html, hardBreak, false)) {
-			skipped++
-			t.Logf("skipped %s: %q does not read as the text x, a hard break, the html node and what follows it (%v)", value, indentedTop, err)
+			t.Errorf("%s: %q does not read as the text x, a hard break, the html node and what follows it (%v)", value, indentedTop, err)
 			continue
-		}
-		ending := hardBreakGridEndingOf(value, bases[0], html, hardBreak)
-		if !endingsSeen[value.ending] {
-			grid.Endings[value.ending], endingsSeen[value.ending] = ending, true
-		} else if !bytes.Equal(encodeHardBreakGridItem(t, ending), encodeHardBreakGridItem(t, grid.Endings[value.ending])) {
-			t.Errorf("%s: its ending reads back otherwise than the ending of the grid's other values, which the golden holds once", value)
 		}
 		entry := hardBreakGridEntry{HTML: value.html, Ending: value.ending}
 		var editor []string
@@ -335,7 +398,7 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 			if err := tree.Validate(); err != nil {
 				t.Fatalf("%s: the tree: %v", name, err)
 			}
-			want, unindented, refused := hardBreakGridWriting(container.before, value.written(container.prefix, false))
+			want, unindented, refused := hardBreakGridWriting(container.before, container.prefix, value, false)
 			if refused {
 				indented++
 			}
@@ -349,7 +412,7 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 			}
 			hardBreakGridReadsBack(t, name+", as Go writes it,", written, value.readBack(bases[index], html, hardBreak, false))
 			entry.Markdown = append(entry.Markdown, written)
-			editorWrites, _, _ := hardBreakGridWriting(container.before, value.written(container.prefix, true))
+			editorWrites, _, _ := hardBreakGridWriting(container.before, container.prefix, value, true)
 			hardBreakGridReadsBack(t, name+", as the browser editor writes it,", editorWrites, value.readBack(bases[index], html, hardBreak, true))
 			editor = append(editor, editorWrites)
 			if editorWrites != want {
@@ -361,16 +424,8 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 		}
 		grid.Values = append(grid.Values, entry)
 	}
-	for ending, seen := range endingsSeen {
-		if !seen {
-			t.Errorf("no value of the grid has the ending %d (%q)", ending, hardBreakGridEnding(ending))
-		}
-	}
-	t.Logf("%d rows (%d values in %d containers), %d of them indented by Go and %d written otherwise by the browser editor; %d values skipped",
-		len(grid.Values)*len(grid.Containers), len(grid.Values), len(grid.Containers), indented, editorOtherwise, skipped)
-	if skipped > 4 {
-		t.Errorf("%d values of the grid are skipped, want at most 4: the grid no longer holds the values it names", skipped)
-	}
+	t.Logf("%d rows (%d values in %d containers), %d of them indented by Go and %d written otherwise by the browser editor",
+		len(grid.Values)*len(grid.Containers), len(grid.Values), len(grid.Containers), indented, editorOtherwise)
 	encoded := encodeHardBreakGrid(t, grid)
 	if *updateGoldens {
 		if err := os.WriteFile(hardBreakGridPath, encoded, 0o644); err != nil {
@@ -387,13 +442,15 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 	}
 }
 
-// hardBreakGridWriting is the markdown a writer must write for a row: before, then rest, the HTML
-// and what follows it, four spaces in exactly where Parse refuses it with no indent for a block of
-// HTML (ErrBlockHTML); and the markdown with no indent, and whether Parse refuses that.
-func hardBreakGridWriting(before, rest string) (want, unindented string, refused bool) {
-	unindented = before + rest + "\n"
+// hardBreakGridWriting is the markdown a writer must write for a row: before, then the value's HTML
+// and what follows it as the writer writes them behind prefix (hardBreakGridValue.written), four
+// spaces before each line the HTML opens exactly where Parse refuses the writing with no indent
+// for a block of HTML (ErrBlockHTML); and the markdown with no indent, and whether Parse refuses
+// that.
+func hardBreakGridWriting(before, prefix string, value hardBreakGridValue, editor bool) (want, unindented string, refused bool) {
+	unindented = before + value.written(prefix, "", editor) + "\n"
 	if _, err := Parse(unindented); errors.Is(err, ErrBlockHTML) {
-		return before + "    " + rest + "\n", unindented, true
+		return before + value.written(prefix, "    ", editor) + "\n", unindented, true
 	}
 	return unindented, unindented, false
 }
@@ -416,10 +473,12 @@ func hardBreakGridReadsBack(t *testing.T, name, markdown string, tree *Node) {
 
 // hardBreakGridEndingOf is the golden's record of value's ending: its name and the paragraph's nodes
 // after the value's HTML in its tree in base, and in the trees both readers must read Go's writing
-// and the browser editor's back as (readBack), where those are otherwise.
+// and the browser editor's back as (readBack), where those are otherwise. It reads none of the
+// nodes before them, so one ending's record is the same for every value but for the HTML an ending
+// holds again, which is that value's.
 func hardBreakGridEndingOf(value hardBreakGridValue, base, html, hardBreak *Node) hardBreakGridAfter {
 	afterHTML := func(tree *Node) []*jsonNode {
-		nodes := hardBreakGridParagraph(tree).Children[3:]
+		nodes := firstNodeOfType(tree, "paragraph").Children[3:]
 		out := make([]*jsonNode, 0, len(nodes))
 		for _, node := range nodes {
 			out = append(out, node.toJSON())
@@ -439,18 +498,6 @@ func hardBreakGridEndingOf(value hardBreakGridValue, base, html, hardBreak *Node
 	return ending
 }
 
-// hardBreakGridParagraph is the first paragraph of tree.
-func hardBreakGridParagraph(tree *Node) *Node {
-	var paragraph *Node
-	Walk(tree, func(node *Node) bool {
-		if node.Type == "paragraph" && paragraph == nil {
-			paragraph = node
-		}
-		return paragraph == nil
-	})
-	return paragraph
-}
-
 // inlineShape is paragraph's inline nodes, each as its type and its text or HTML value.
 func inlineShape(paragraph *Node) string {
 	if paragraph == nil {
@@ -468,7 +515,7 @@ func inlineShape(paragraph *Node) string {
 // following them: the browser editor's half of the test builds a row's tree from the golden so.
 func hardBreakGridTree(base *Node, after []*Node) *Node {
 	tree := cloneNode(base)
-	paragraph := hardBreakGridParagraph(tree)
+	paragraph := firstNodeOfType(tree, "paragraph")
 	for _, node := range after {
 		paragraph.Children = append(paragraph.Children, cloneNode(node))
 	}
