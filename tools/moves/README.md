@@ -75,7 +75,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
   With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
   Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
-  In a `.yaml` or `.yml` target whose top-level keys name module directories, a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; the lines above the first key and every other section are left alone.
+  In a `.yaml` or `.yml` target whose top-level keys name module directories (the root module's key is `.`), a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; the lines above the first key and every other section are left alone.
   In this legs file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
 
   ```yaml

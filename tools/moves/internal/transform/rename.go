@@ -398,7 +398,7 @@ func moduleRoot(byPath map[string]gitx.Entry, p string) (string, bool) {
 
 // symbolScope is the text a scoped symbols key may rewrite: text relative to module, the module
 // directory of every source of the map. dirs holds the directory of every go.mod the tree tracks,
-// at any depth, but the repository root's, longest first.
+// at any depth, the repository root's "." included, longest first.
 type symbolScope struct {
 	module string
 	dirs   []string
@@ -451,8 +451,8 @@ func newSymbolScope(m manifest.Manifest, entries []gitx.Entry, byPath map[string
 	}
 	s := &symbolScope{module: modules[0]}
 	for _, e := range entries {
-		if dir := path.Dir(e.Path); path.Base(e.Path) == "go.mod" && dir != "." {
-			s.dirs = append(s.dirs, dir)
+		if path.Base(e.Path) == "go.mod" {
+			s.dirs = append(s.dirs, path.Dir(e.Path))
 		}
 	}
 	slices.SortFunc(s.dirs, func(a, b string) int { return len(b) - len(a) })
@@ -491,10 +491,10 @@ func (s *symbolScope) at(name string, content []byte) func(i int) bool {
 }
 
 // sections is the byte ranges of a YAML file that a top-level key naming the move's module opens,
-// and whether any top-level key names a module directory. A top-level line is one whose first
-// byte is no space, tab, '#' or line end; its key is the text before its first ':', trimmed of
-// spaces and of one pair of matching quotes. Every top-level line ends the section before it, and
-// one with no key, such as "---" or "- x", opens none.
+// and whether any top-level key names a module directory, the root module's being ".". A
+// top-level line is one whose first byte is no space, tab, '#' or line end; its key is the text
+// before its first ':', trimmed of spaces and of one pair of matching quotes. Every top-level
+// line ends the section before it, and one with no key, such as "---" or "- x", opens none.
 func (s *symbolScope) sections(content []byte) (sections [][2]int, keyed bool) {
 	open, start := -1, 0
 	for line := range bytes.Lines(content) {
@@ -527,13 +527,17 @@ func (s *symbolScope) sections(content []byte) (sections [][2]int, keyed bool) {
 }
 
 // prefix is the longest module directory D that before ends with as D + "/", where D starts
-// before or follows a byte that continues no name, or "" where there is none.
+// before or follows a byte that continues no name, or "" where there is none. The root's "." is
+// never D: a "./" before a key is no other module's text.
 func (s *symbolScope) prefix(before []byte) string {
 	n := len(before)
 	if n == 0 || before[n-1] != '/' {
 		return ""
 	}
 	for _, d := range s.dirs {
+		if d == "." {
+			continue
+		}
 		if start := n - 1 - len(d); start >= 0 && string(before[start:n-1]) == d && (start == 0 || !nameByte(before[start-1])) {
 			return d
 		}

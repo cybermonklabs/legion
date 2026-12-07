@@ -60,9 +60,10 @@ type Manifest struct {
 	// key in every one of its NonGoTargets wherever it starts and ends at a path boundary, as it
 	// rewrites a source path. With "symbols_scope": "module" it rewrites a key only in text
 	// relative to the module of the sources: in a .yaml or .yml file whose top-level keys name
-	// module directories, only in the section under the sources' module directory; and in any
-	// file, nowhere the longest module directory that the text before the key ends with, as
-	// "<dir>/", is another module's (packages/daemon/internal/redact, for a move in packages/envoy).
+	// module directories ("." for the root module), only in the section under the sources' module
+	// directory; and in any file, nowhere the longest module directory that the text before the
+	// key ends with, as "<dir>/", is another module's (packages/daemon/internal/redact, for a move
+	// in packages/envoy).
 	Symbols map[string]string `json:"symbols,omitempty"`
 	// SymbolsScope is unset or "module" (ScopeModule), and set only beside Symbols. A build that
 	// predates the field refuses a map holding it as an unknown field.
