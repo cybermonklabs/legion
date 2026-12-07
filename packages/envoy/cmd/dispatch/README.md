@@ -8070,6 +8070,17 @@ Each item below names a path with its method and identity, then its purpose.
   For each document whose latest version holds every stored edit, the reopen moves the open approval request that names it to that version and carries an approval to that version, as that version's own write does on an open issue, so a request that the reopen restores names the version that a settlement wrote while the issue was closed.
   A document with stored edits that its latest version does not hold, the reopen's own block writes among them, is left to the settlement that saves them, and that settlement's version moves the request and carries the approval.
 
+- `/api/v1/issues/{key}/status-writes` and `/api/v2/issues/{key}/status-writes` (POST; cookie, trusted header, or bearer)
+
+  Write an issue's status as the `PATCH` above writes it, marked with a UUID of the caller's own that the write stores on its own issue event, so the caller tells its own write's event from any other: the Legion daemon's marked status write.
+  The body is `{status, expected_sequence, write_id, actor}`, and the route reads `actor` as the `PATCH` reads it.
+  `status`, `expected_sequence` and `write_id` are required, and `write_id` is a UUID of 36 characters, of version 1 to 8 and the RFC 9562 variant: a body without one of them, or with another `write_id`, is `400 STATUS_WRITE_INPUT` and writes nothing.
+  The write is fenced: `409 ISSUE_CHANGED` when the issue's last event is no longer `expected_sequence`.
+  The `issue.updated`, or the `issue.closed` of a close, that the write appends carries `write_id` as it was sent, and no other event does.
+  A reopen's restored asks' `ask.opened` events come before the status event and carry none, so the marked event is not always the one right after `expected_sequence`.
+  The answer and every other refusal are the `PATCH`'s own for a status write, and so is the project check of a credential that names one project.
+  One row serves both versions, so `GET /api/v1` and `GET /api/v2` both list it; the daemon calls the `/api/v2` path, where a build without the route answers its router's `404 NO_ROUTE`.
+
 - `/api/v1/issues/{key}/status-change` (POST; cookie, trusted header, or bearer)
 
   Write the status of an issue, and with an option what happens to the open issues under it or to the issues above it, so that each parent's status stays in line with its children's.

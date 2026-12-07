@@ -448,6 +448,11 @@ var (
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
 	StatusCascadeNeedsBrowser  = Condition{"closing descendants requires a signed-in browser"}
+	// StatusWriteInputInvalid is a marked status write's body (POST
+	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
+	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
+	// three.
+	StatusWriteInputInvalid = Condition{"marked status write without status, expected sequence or a uuid write id"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
 	RankInvalid           = Condition{"rank invalid"}

@@ -26,6 +26,7 @@ It reads `write_suggestions`, not `related_checks`.
 
 `model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
 `model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.
+`model.IssueEventPayload` carries `write_id` only on the issue event of a marked status write (`POST /api/v2/issues/{key}/status-writes`): the UUID its caller sent, omitted on every other event.
 
 `model.MessageDelivery.WithdrawnAt` records when a stop removed a message from that attempt's session queue.
 The database column `message_deliveries.withdrawn_at` is nullable. SQL `NULL` means no withdrawal.

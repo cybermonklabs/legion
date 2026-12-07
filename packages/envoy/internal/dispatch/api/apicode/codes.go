@@ -352,6 +352,7 @@ var (
 	ParentContended       = both("PARENT_CONTENDED", http.StatusConflict)
 	ParentStatusConflict  = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
 	StatusChangeInput     = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	StatusWriteInput      = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)

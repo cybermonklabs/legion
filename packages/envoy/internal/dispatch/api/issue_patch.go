@@ -82,19 +82,23 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 // form of PATCH /api/v2/issues/{key} goes to changeIssueStatusFrom. Only /api/v2 takes
 // design_gates alongside the other issue fields.
 func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input updateIssueInput, gates []issueDesignGate) {
-	writer, err := s.requestWriter(r, input.Actor)
+	s.answerIssueWrite(w, r, issueWriteCall{fields: input, gates: gates})
+}
+
+// answerIssueWrite serves one write of the issue the request's path names through writeIssue: it
+// resolves who writes from the request and the actor the call's fields name, writes, and answers
+// the issue with its advice, or the write's refusal. The plain PATCH of both versions and the
+// marked status write (POST /api/v2/issues/{key}/status-writes) answer through it, so the two
+// answer alike.
+func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call issueWriteCall) {
+	writer, err := s.requestWriter(r, call.fields.Actor)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	written, err := s.writeIssue(r.Context(), issueWriteCall{
-		writer:      writer,
-		key:         r.PathValue("key"),
-		fields:      input,
-		gates:       gates,
-		outliving:   outlivingTheClient(r),
-		adviceRoute: routeName(r.Context()),
-	})
+	call.writer, call.key = writer, r.PathValue("key")
+	call.outliving, call.adviceRoute = outlivingTheClient(r), routeName(r.Context())
+	written, err := s.writeIssue(r.Context(), call)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -125,6 +129,11 @@ type issueWriteCall struct {
 	// step is what the write of one step of a status change (status_change.go) or of R25's fix
 	// (parent_status_fix.go) carries beside the PATCH's fields, or nil for a PATCH.
 	step *issueWriteCallStep
+	// writeID is the UUID of a marked status write (POST /api/v2/issues/{key}/status-writes),
+	// which writeIssue stores on the write's own issue event (model.IssueEventPayload.WriteID) and
+	// on no other event it appends: not on the asks' events of a close or a reopen, nor on the
+	// parent's, nor on those of the issues under it. Empty for every other write.
+	writeID string
 }
 
 // issueWriteCallStep is what the write of one step of a status change (POST
@@ -931,6 +940,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		return issueWriteResult{}, err
 	}
 	payload.P0Role = p0Role
+	// The marked status write's UUID goes on this payload alone, which only the write's own issue
+	// event below carries: every other event the write appends builds a payload of its own.
+	payload.WriteID = call.writeID
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
 	// person they reach after it: the assignee on each side, and the project's default, read

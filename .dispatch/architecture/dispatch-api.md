@@ -246,6 +246,7 @@ An issue create reads the binding under the project owner lock, which also order
 An issue patch reads it without a row lock and locks it again at the start of the write phase if it used the controller exception.
 If the binding no longer matches, the write returns the same `403 OAUTH_SCOPE_REQUIRED` as a caller without the exception.
 The primary issue event (`issue.created`, `issue.updated`, or `issue.closed`) includes `p0_role: "controller"` only when the write used that authority.
+A marked status write, `POST /issues/{key}/status-writes` at both versions from one route row (`route_api_v2_issues_{key}_status-writes+post.go`), is the status write of `PATCH /api/v2/issues/{key}` fenced at a required `expected_sequence`, with a required caller's UUID, `write_id`, that the write stores on its own `issue.updated` or `issue.closed` alone (`issueWriteCall.writeID`): the Legion daemon sends a next change's own `todo` through it, so its consumer tells that event from any other write's.
 The controller registration is separate from the issue's role holders.
 Only a broker credential for the project's own Legion daemon with `legion-status` can publish its controller.
 The `PUT /api/v1/projects/{key}/controller` body carries `session` and a non-negative integer `revision`.
