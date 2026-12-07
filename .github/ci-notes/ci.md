@@ -1338,7 +1338,7 @@ After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
 ## The browser suite's targets in this router
 
 Every browser row of the Dispatch suite runs in a Bazel target of `packages/dispatch/BUILD.bazel`; full runs request them all, while ordinary pull requests hold back the full suite unless `lane:dispatch_browser` enables it, and keep `e2e_embedder` through the fast `dispatch-browser-pr/embedder` set.
-The x86-64 shard entries hold the full lane's six shard legs (configuration `x86-64-browser-full`), and the `browser` job's four entries hold the alone, multiprocess, embedder and visual legs (configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`).
+The x86-64 shard entries hold the full lane's shard legs (configuration `x86-64-browser-full`, as many as `packages/dispatch/BUILD.bazel#_SHARDS` says), and the `browser` job's four entries hold the alone, multiprocess, embedder and visual legs (configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`).
 No step of those jobs builds, places or starts anything for a leg: each target holds the Go binaries and the dashboard it serves, places them in the checkout, starts its stacks' Postgres and a shard leg's file store from pinned images, and writes its reports under its test outputs, which the job's kept test logs carry (.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
 The `browser-report` job merges what the targets that ran wrote (#the-browser-report-job).
 

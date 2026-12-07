@@ -223,8 +223,6 @@ filegroup(
 filegroup(
     name = "reads_dispatch_harness",
     srcs = [
-        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
-        ".github/workflows/dispatch-browser.yaml",
         # e2e/__tests__/unit-repeat-budgets.test.ts and unit-repeat.test.ts read its budgets and steps.
         ".github/workflows/dispatch-unit-repeat.yaml",
         # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this

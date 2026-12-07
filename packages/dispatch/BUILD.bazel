@@ -373,8 +373,8 @@ filegroup(
     srcs = ["//packages/envoy/scripts:dispatch_head_build"],
 )
 
-# The browser suite's legs, as targets: the full lane's six shard legs, its four alone legs, and
-# the multiprocess, embedder and visual legs, which ci.yaml's shard and browser jobs and
+# The browser suite's legs, as targets: the full lane's shard legs (_SHARDS below), its four alone
+# legs, and the multiprocess, embedder and visual legs, which ci.yaml's shard and browser jobs and
 # dispatch-browser-nightly.yaml run. Each runs .github/scripts/dispatch-browser-target.sh from
 # this directory of the checkout, outside the sandbox: it places the binaries (:e2e_binaries), the
 # dashboard (:e2e_dashboard) and the contracts' dist, and runs the leg on the runner or, for a leg
@@ -421,11 +421,19 @@ _E2E_PLACE = [
     "--",
 ]
 
-# The shard legs of the full lane: six, each running .github/scripts/dispatch-browser-shard-suite.sh
-# <shard> full <connections> <legs> in the browser image with four Playwright workers, whose own
-# --shard=<shard>/<legs> splits the lane's rows, so a spec added later lands in some leg with no
-# edit here. The full lane holds every row of the pull-request lane and of the references lane,
-# which have no targets (the plan of dispatch://INFRA-7803, departure 6).
+# The shard legs of the full lane: _SHARDS of them, each running
+# .github/scripts/dispatch-browser-shard-suite.sh <shard> full <connections> <legs> in the browser
+# image with four Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a
+# spec added later lands in some leg with no edit here. The full lane holds every row of the
+# pull-request lane and of the references lane, which have no targets (the plan of
+# dispatch://INFRA-7803, departure 6).
+#
+# _SHARDS is the one place the leg count is written: it names the targets and is each one's
+# <legs>. .github/ci/configurations.json's x86-64-browser-full lists the targets, which
+# .github/scripts/ci-bazel-jobs.test.sh holds to these, and the nightly's shard job runs one leg
+# for each shard target it lists; e2e/__tests__/shard-split.test.ts reads this line itself
+# (e2e/__tests__/shard-legs.ts), so it stays `_SHARDS = <n>`, alone on its line
+# (.github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen).
 _SHARDS = 6
 
 [
