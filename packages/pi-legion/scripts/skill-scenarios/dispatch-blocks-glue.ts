@@ -68,7 +68,9 @@ const DOCS_NAMES = [
  *  refuseCICheckText holds a write to the rule of a check block's own attributes: in a docs package
  *  that declares none of DOCS_NAMES that rule sits inside refuseCICheckBlocks, which reads the
  *  database (dispatch-blocks.ts DispatchParser checksCheckBlocks). */
-export const DOCS_GLUE_SOURCES: Readonly<Record<ParserDocsGlue, { source: string; declares: boolean }>> = {
+export const DOCS_GLUE_SOURCES: Readonly<
+  Record<ParserDocsGlue, { source: string; declares: boolean }>
+> = {
   "SeedRendering and ReplacementRendering": {
     source: "dispatch-blocks-docs-with-renderings.go",
     declares: true,
@@ -104,7 +106,8 @@ export function roleNameGlue(
 }
 
 /** Where the version-blocks glue's form goes in an envoy module, beside dispatch-blocks-docs.go. */
-export const VERSION_BLOCKS_GLUE_PLACED = "internal/dispatch/docs/skill_scenarios_version_blocks.go";
+export const VERSION_BLOCKS_GLUE_PLACED =
+  "internal/dispatch/docs/skill_scenarios_version_blocks.go";
 
 /** Each form of the version-blocks glue, the program's read of a version's text as GET
  *  /api/v1/artifacts/{id}/versions/{number}?blocks=true reads it (SkillScenariosVersionBlocks,
@@ -314,4 +317,3 @@ export function declarationsOf(module: string, api: readonly string[]): ParserDe
     fileVersionTokens: /^\s*Token\s+\*string\s+`json:"token,omitempty"`/m.test(version),
   };
 }
-

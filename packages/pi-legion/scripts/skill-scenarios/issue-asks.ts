@@ -57,7 +57,7 @@ export function issueAsksRead(
     [...query.keys()].some((name) => name !== "state")
   )
     return UNCAPTURED;
-  const rows = [
+  const rows: Json[] = [
     ...captured.filter(isJson),
     ...written.asks.map((ask) => ({ ...ask, last_reply: null })),
   ];

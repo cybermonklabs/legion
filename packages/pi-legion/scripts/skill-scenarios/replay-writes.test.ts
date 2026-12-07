@@ -498,14 +498,20 @@ test("an issue asks read keeps the capture and the run's own approval asks, or a
     expect(requested.status).toBe(201);
     const own = z.looseObject({ ask: z.looseObject({ id: z.string() }) }).parse(requested.body).ask;
     expect(await read()).toEqual({ status: 200, body: [oldAsk, { ...own, last_reply: null }] });
-    expect(await read("?state=open")).toEqual({ status: 200, body: [{ ...own, last_reply: null }] });
+    expect(await read("?state=open")).toEqual({
+      status: 200,
+      body: [{ ...own, last_reply: null }],
+    });
     expect(await read("?state=answered")).toEqual({ status: 200, body: [oldAsk] });
     expect(await read(`?as_of=${encodeURIComponent(at)}`)).toEqual({
       status: 200,
       body: [oldAsk, { ...own, last_reply: null }],
     });
     for (const query of ["?thread=1", "?state=open&order=activity", "?state=closed"]) {
-      expect(await read(query)).toMatchObject({ status: 404, body: { code: "REBUILD_NOT_CAPTURED" } });
+      expect(await read(query)).toMatchObject({
+        status: 404,
+        body: { code: "REBUILD_NOT_CAPTURED" },
+      });
     }
     const reply = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
       ask_id: own.id,
@@ -526,9 +532,7 @@ test("an issue asks read keeps the capture and the run's own approval asks, or a
   expect(lines[0]).not.toHaveProperty("from");
   expect(lines.slice(1, 5).every((line) => line.from === "writes" && line.captured)).toBe(true);
   expect(
-    lines.slice(5).every(
-      (line) => line.status === 404 && !line.captured && line.from === undefined
-    )
+    lines.slice(5).every((line) => line.status === 404 && !line.captured && line.from === undefined)
   ).toBe(true);
 
   const absent = replay(capture, { at });

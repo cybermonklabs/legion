@@ -37,13 +37,7 @@ import {
 import { artifactSlug } from "./dispatch-model";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { type CapturedRead, DispatchReadLine, DocumentText } from "./owner-cases-contracts";
-import {
-  type CaseParser,
-  type Environment,
-  keptParsers,
-  rebuild,
-  runStagedCase,
-} from "./rebuild";
+import { type CaseParser, type Environment, keptParsers, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
 import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";

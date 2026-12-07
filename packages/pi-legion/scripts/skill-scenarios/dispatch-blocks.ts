@@ -60,12 +60,12 @@ import {
   PROGRAM_ENVIRONMENT,
 } from "./dispatch-blocks-environment";
 import {
-  apiPackage,
   ASK_GLUE_PLACED,
+  apiPackage,
   askGlue,
-  declarationsOf,
   DOCS_GLUE_PLACED,
   DOCS_GLUE_SOURCES,
+  declarationsOf,
   docsGlueForm,
   GLUE_PLACED,
   GLUE_SOURCES,
