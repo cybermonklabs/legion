@@ -321,8 +321,7 @@ export function shapesFromCensus(census: unknown): Readonly<Record<ShapeName, Sh
   const ci = resolved(
     {
       ...hundredth,
-      // The subject issue at the counts `SHAPES.ci` of `question-map-load.e2e.ts` held at
-      // 6fe28d84, and the three asks the question blocks of its spec open.
+      // The subject issue's counts, and the three asks the question blocks of its spec open.
       subject_issue: { comments: 24, candidates: 12, asks: 4, block_asks: 3, spec_bytes: 4_096 },
       // The copies' waiting asks wait on the reader.
       reader_waiting_asks: Math.max(hundredth.reader_waiting_asks, copiesWaiting(hundredth.copies)),
