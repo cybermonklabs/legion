@@ -74,6 +74,8 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.step_args_hash, c.step_started_at, c.step_ended_at,
 	c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
 	c.start_phase, c.start_generation, c.session_agent,
+	c.process_ended_at, c.process_ended_generation, c.process_turn_start, c.process_turn_closed_at,
+	c.process_turn_end_before, c.start_owed_since, c.process_ended_incarnation, c.start_owed_generation,
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
 	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
@@ -483,6 +485,15 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // (record.Store.HolderClaims, record.HolderClaimFacts). A claim the upgrade found starting holds
 // none until its next move into a start.
 //
+// The record of the end of the process the claim records (process_ended_at and
+// process_ended_generation, with the turn that end's decision closed: process_turn_start,
+// process_turn_closed_at and process_turn_end_before) and the moment the launch the claim is owed
+// was raised (start_owed_since) are the machine's own, written as it holds them, unlike the two
+// stamps above: their moments are the supervisor's verdict and its raise, which no state change
+// the store sees dates (supervise.Claim.ProcessEnded, StartOwedSince). Their one reader beside the
+// claim's own read is the slots reading, which reads the end only beside the launch it is of
+// (record.Store.HolderClaims).
+//
 // It refuses in Go, before its statement, a row no column of the table can hold, each refusal of
 // the type supervise's rule reads as refused (supervise.RowRefusedError): a uint64 past the bigint
 // column that holds it (supervise.RuleBigintFit), an int past its integer column (claimInt4Columns,
@@ -511,6 +522,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		{"generation of its reviewer's launch head", c.ReviewLaunchGeneration},
 		{"serving retro run", uint64(c.ServingRetroRun)},
 		{"start's run", c.Start.Generation},
+		{"generation of the process whose end it records", c.ProcessEnded.Generation},
+		{"generation of the start it is owed", c.StartOwedGeneration},
 	} {
 		if fit.value > math.MaxInt64 {
 			return refusedRow(supervise.RuleBigintFit, "put claim %s: its %s %d does not fit a bigint", c.Token, fit.what, fit.value)
@@ -599,13 +612,16 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run,
 		review_launch_head, review_launch_generation,
 		start_phase, start_generation, session_agent,
-		retired_at_write_mark, stopped_at, starting_since)
+		retired_at_write_mark, stopped_at, starting_since,
+		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
+		start_owed_since, process_ended_incarnation, start_owed_generation)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
-		case when $11 = any($75::text[]) then now() end)
+		case when $11 = any($75::text[]) then now() end,
+		$76, $77, $78, $79, $80, $81, $82, $83)
 		on conflict (token) do update set project = excluded.project, tree = excluded.tree,
 		issue = excluded.issue, role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
 		session = excluded.session, session_file = excluded.session_file,
@@ -680,6 +696,17 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		start_phase = excluded.start_phase,
 		start_generation = excluded.start_generation,
 		session_agent = excluded.session_agent,
+		-- The record of the end of the process the claim records and the start the claim is owed
+		-- (supervise.Claim.ProcessEnded, StartOwedSince): the claim's own, as its machine holds
+		-- them, which NormalizeClaim has held to the process and the state this write records.
+		process_ended_at = excluded.process_ended_at,
+		process_ended_generation = excluded.process_ended_generation,
+		process_turn_start = excluded.process_turn_start,
+		process_turn_closed_at = excluded.process_turn_closed_at,
+		process_turn_end_before = excluded.process_turn_end_before,
+		start_owed_since = excluded.start_owed_since,
+		process_ended_incarnation = excluded.process_ended_incarnation,
+		start_owed_generation = excluded.start_owed_generation,
 		-- The four activity columns (activity_at, activity_background, activity_kinds,
 		-- activity_next_reminder_at) and the eight step columns (step_at, turn_started_at,
 		-- step_tool, step_call_id, step_args_bytes, step_args_hash, step_started_at,
@@ -725,6 +752,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		causeDigest(c.LastDeathCause, c.LastDeathAt), causeDigest(c.LastStartFailure, c.LastStartFailureAt), sessionRun,
 		c.ReviewLaunchHead, int64(c.ReviewLaunchGeneration),
 		string(c.Start.Phase), int64(c.Start.Generation), string(c.SessionAgent), unreadyStates(),
+		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
+		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
+		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration),
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1272,6 +1302,11 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		startPhase                  string
 		startGeneration             int64
 		sessionAgent                string
+		processEnded, endedTurn     *time.Time
+		endedGeneration             int64
+		startOwedGeneration         int64
+		endedTurnClosed, turnBefore *time.Time
+		startOwed                   *time.Time
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
@@ -1293,6 +1328,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.Step.ArgsHash, &stepStarted, &stepEnded,
 		&reportedAt, &c.ActivityBackground, &kinds, &reminderAt,
 		&startPhase, &startGeneration, &sessionAgent,
+		&processEnded, &endedGeneration, &endedTurn, &endedTurnClosed, &turnBefore, &startOwed,
+		&c.ProcessEnded.Incarnation, &startOwedGeneration,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
@@ -1371,6 +1408,14 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	c.ActivityAt, c.ActivityNextReminderAt = orZero(reportedAt), orZero(reminderAt)
 	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration)}
 	c.SessionAgent = plan.AgentID(sessionAgent)
+	// The record of the process's end and the start the claim is owed (supervise.Claim.ProcessEnded,
+	// StartOwedSince), each time nullable (the migration's header): read as the claim wrote them, and
+	// the record of an end read only beside the launch it is of (supervise.NormalizeClaim, at the
+	// boot's restore and at every write).
+	c.ProcessEnded = supervise.EndedProcess{At: orZero(processEnded), Generation: uint64(endedGeneration),
+		Incarnation: c.ProcessEnded.Incarnation,
+		TurnStart:   orZero(endedTurn), TurnClosedAt: orZero(endedTurnClosed), TurnEndBefore: orZero(turnBefore)}
+	c.StartOwedSince, c.StartOwedGeneration = orZero(startOwed), uint64(startOwedGeneration)
 	if kinds != "" {
 		c.ActivityKinds = strings.Split(kinds, ",")
 	}

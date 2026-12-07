@@ -204,14 +204,12 @@ func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 // stored working whose turn a compaction closed is in no turn (supervise's compactStart): it is
 // working since the task it owes, and idle since that turn's end where it owes none.
 //
-// The last four rows are claims whose last turn is closed, holding no task on its way. A claim
-// stored working whose turn a death or an end of its pod from outside it closed, its relaunch
-// parked on the wake pacing (supervise's waitOnMachine), owes that relaunch: it is working since
-// that turn's end, the moment the relaunch was raised (record.HolderClaim.DeathCharged). A claim
-// that died while idle with no task owes no work, and is idle since its last turn's end. An idle
-// claim holding a task a turn confirmed, whose result is still to come, holds a task that turn
-// took: it is idle since that turn's end, not working since the task was queued
-// (record.HolderClaim.Pending).
+// The lifecycle rows drive the actual supervisor over the row's own store. An open turn counts
+// only while its process lives. Once that process ends, a start actually queued for the claim
+// dates its work, even after an idle death with no task, and keeps that queue time through the
+// pacing and the start's unready states. A refused take-back or launch raises no fictitious start;
+// a false death's running report restores only its own turn. The helpers use the event APIs of
+// the earlier reader too, so each regression can fail there on served state or time.
 func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -393,47 +391,109 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			})
 			return "idle", end
 		}},
-		// A death of the implementer's process in its turn an hour ago (supervise's died): its charge
-		// closed that turn at that moment (chargeDeath) and marked the death decided
-		// (supervise.Claim.DeathCharged), and the relaunch it raised then waits on the wake pacing,
-		// which leaves a claim that still records its process as it stands, working (waitOnMachine).
 		{name: "a claim whose process died in its turn, holding no task, its relaunch parked", seed: func(r *onItsWayRig) (string, time.Time) {
-			died := r.before(time.Hour)
-			r.claim(claim.RoleImplementer, supervise.StateWorking, time.Time{}, func(c *supervise.Claim) {
-				c.LastTurnStart, c.LastTurnEnd = r.before(2*time.Hour), died
-				c.DeathCharged = true
-				c.LastDeathCause, c.LastDeathAt = string(runtime.Gone)+": the roles container of the pod exited", died
-			})
-			return "working", died
+			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+			h.observe(runtime.Gone, nil)
+			h.parked()
+			return "working", h.clock.Now()
 		}},
-		// An end of the holder's pod from outside it in the implementer's turn an hour ago
-		// (supervise's endedFromOutside): it closed that turn at that moment, marked the end decided
-		// (supervise.Claim.DeathCharged), and left the record of what it ended typed as an end from
-		// outside the pod (markFromOutside over the record recordDisplaced made of the turn it cut
-		// off), and the relaunch it raised waits on the wake pacing, which leaves the claim as it
-		// stands (waitOnMachine).
 		{name: "a claim whose pod was ended from outside in its turn, holding no task, its relaunch parked", seed: func(r *onItsWayRig) (string, time.Time) {
-			ended := r.before(time.Hour)
-			r.claim(claim.RoleImplementer, supervise.StateWorking, time.Time{}, func(c *supervise.Claim) {
-				c.LastTurnStart, c.LastTurnEnd = r.before(2*time.Hour), ended
-				c.DeathCharged = true
-				c.EndedWork = supervise.EndedWork{At: ended, Cause: "its pod was ended from outside it", FromOutside: true,
-					Generation: c.Generation, Turn: true}
-			})
-			return "working", ended
+			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+			h.observe(runtime.Gone, outsideObservation)
+			h.parked()
+			return "working", h.clock.Now()
 		}},
-		// A death of the implementer's process while it was idle holding no task (supervise's died):
-		// with no turn open and nothing pending its charge closes no turn (chargeDeath), and the
-		// relaunch it raised, parked on the wake pacing (waitOnMachine), brings no work, so the holder
-		// is idle since its last turn's end.
-		{name: "a claim whose process died while idle, holding no task, its relaunch parked, is idle", seed: func(r *onItsWayRig) (string, time.Time) {
-			end := r.before(time.Hour)
-			r.claim(claim.RoleImplementer, supervise.StateIdle, time.Time{}, func(c *supervise.Claim) {
-				c.LastTurnStart, c.LastTurnEnd = r.before(2*time.Hour), end
-				c.DeathCharged = true
-			})
+		// The architect corrected the old expected-idle contract: an actual queued restart is
+		// work on its way even when the process died idle holding no task.
+		{name: "a claim whose process died while idle, holding no task, keeps its restart raise through launching and unready", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
+			raised := h.clock.Now()
+			// This idle process reports no background work. Its ready therefore owes no
+			// separate relaunch-notification task, whose actual queue time would date new work.
+			initial := h.m.Claim()
+			if known, err := r.st.PutClaimActivity(r.ctx, initial.Token, initial.Generation, claim.SessionActivity{At: raised}); err != nil || !known {
+				r.t.Fatalf("record the idle process's empty activity report: known %v, %v", known, err)
+			}
+			h.observe(runtime.Gone, nil)
+			h.parked()
+			r.wantSlot("paced after idle death", "working", raised)
+			h.runWake()
+			c := h.m.Claim()
+			if c.State != supervise.StateLaunching || c.Locator == nil || !h.clock.Now().After(raised) {
+				r.t.Fatalf("the paced restart left %+v at %s, want launching after %s", c, h.clock.Now(), raised)
+			}
+			r.wantSlot("launching after the pacing", "working", raised)
+			h.observe(runtime.Alive, nil)
+			r.wantSlot("the replacement process reports running before ready", "working", raised)
+			h.handle(supervise.StreamHello{Claim: c.Token, Generation: c.Generation})
+			r.wantSlot("shim connected", "working", raised)
+			h.handle(supervise.RequestRegister{Claim: c.Token, Generation: c.Generation,
+				Session: c.Session, SessionFile: c.SessionFile, PluginContract: 24})
+			r.wantSlot("registered", "working", raised)
+			h.handle(supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: c.Session})
+			if p := h.m.Claim().Pending; p != nil {
+				r.t.Fatalf("the ready of an idle process with no background work owes an unexpected task: %+v", p)
+			}
+			return "idle", c.LastTurnEnd
+		}},
+		{name: "a claim displaced in its turn, holding no task, reads since its relaunch", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+			h.observe(runtime.Gone, displacedObservation)
+			h.parked()
+			return "working", h.clock.Now()
+		}},
+		{name: "another runtime's process taken over in its turn reads since its relaunch", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+			h.observe(runtime.NotRecordedProcess, displacedObservation)
+			h.parked()
+			return "working", h.clock.Now()
+		}},
+		{name: "an idle displaced process with no task owes its queued restart", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
+			h.observe(runtime.Gone, displacedObservation)
+			h.parked()
+			return "working", h.clock.Now()
+		}},
+		{name: "an idle pod ended from outside with no task owes its queued restart", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
+			h.observe(runtime.Gone, outsideObservation)
+			h.parked()
+			return "working", h.clock.Now()
+		}},
+		{name: "gone under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.Gone)},
+		{name: "not recorded under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.NotRecordedProcess)},
+		{name: "gone under a live stall backstop keeps the original replacement raise", seed: goneUnderReplacement("stall", runtime.Gone)},
+		{name: "gone under an idle plugin replacement keeps the original replacement raise", seed: goneUnderReplacement("plugin", runtime.Gone)},
+		{name: "gone under a stale registration replacement keeps the original replacement raise", seed: goneUnderReplacement("registration", runtime.Gone)},
+		{name: "gone under a reviewer replacement keeps the original replacement raise", seed: goneUnderReplacement("reviewer", runtime.Gone)},
+		{name: "a dead turn with its take-back refused has no queued restart", seed: takeBackRefusedBeforeStart},
+		{name: "a dead turn with its lifecycle-refused relaunch has no queued restart", seed: deathWithRefusedLaunch(supervise.StateWorking, false)},
+		{name: "an already idle process with its lifecycle-refused relaunch keeps its last turn end", seed: deathWithRefusedLaunch(supervise.StateIdle, false)},
+		{name: "a dead turn with its task taken back and its relaunch refused still owes that task", seed: deathWithRefusedLaunch(supervise.StateWorking, true)},
+		{name: "a restart spent by lifecycle refusal leaves no fictitious start", seed: restartRefusedAtTurn},
+		{name: "a false death's running report restores its own still-open turn", seed: falseDeathRestoresTurn},
+		{name: "an independent replacement survives a false gone report and a later death", seed: independentReplacementSurvivesRunning},
+		{name: "an uncharged displaced restart and repeated reports keep the first queue time", seed: displacedRestartKeepsTime},
+		{name: "a paced replacement's runtime failure and retry keep the first queue time", seed: failedStartKeepsTime("runtime")},
+		{name: "a paced replacement waiting for its pod round keeps the first queue time", seed: failedStartKeepsTime("pod")},
+		{name: "a paced replacement waiting for its session store keeps the first queue time", seed: failedStartKeepsTime("session")},
+		{name: "a live idle process waiting for replacement stays idle", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateIdle, nil)
+			end := h.m.Claim().LastTurnEnd
+			h.observe(runtime.StaleAddress, nil)
+			h.parked()
 			return "idle", end
 		}},
+		{name: "a live turn waiting for a repoint remains its own turn", seed: func(r *onItsWayRig) (string, time.Time) {
+			h := r.machine(claim.RoleImplementer, supervise.StateWorking, nil)
+			start := h.m.Claim().LastTurnStart
+			h.observe(runtime.StaleAddress, nil)
+			h.parked()
+			return "working", start
+		}},
+		{name: "a live turn's queued replacement keeps its original raise across restart before death", seed: liveReplacementRestartKeepsTime(supervise.StateWorking)},
+		{name: "a live idle process's queued replacement keeps its original raise across restart before death", seed: liveReplacementRestartKeepsTime(supervise.StateIdle)},
+		{name: "a canceled live replacement does not date a later death after restart", seed: canceledLiveReplacementDoesNotDateLaterWork},
 		// A turn of the implementer that confirmed the task its phase's entry was given and ended an
 		// hour ago before that prompt's result came: the claim is idle holding the task that turn
 		// confirmed and took, whose row stays until that turn's result (pending_task_deliveries).

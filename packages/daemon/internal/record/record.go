@@ -3710,10 +3710,11 @@ type Store interface {
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
 	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
-	// moment its start under way began where it has not reached its agent's ready, whether the
-	// end of the process it records is decided with its relaunch owed, the oldest start of its
-	// role the outbox holds and the wake of a released pod coming back for it, and each role of
-	// such an issue the outbox holds a start of that no claim of the project is on.
+	// moment its start under way began where it has not reached its agent's ready, when a report
+	// first found gone the process it records and when the launch it is owed was raised, the
+	// oldest start of its role the outbox holds and the wake of a released pod coming back for
+	// it, and each role of such an issue the outbox holds a start of that no claim of the project
+	// is on.
 	// It is what the admission pass reads for the slots reading of the tick notice, and what the
 	// daemon's state source reads for its projection, so the two read a holder's roles through
 	// one statement. The slots are the ones the caller's transaction holds. project is the claim

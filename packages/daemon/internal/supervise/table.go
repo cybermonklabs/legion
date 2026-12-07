@@ -2632,6 +2632,7 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 // start line written at the record could not yet say. It dates the turn again at this, its own
 // moment (Claim.LastTurnStart), as startTurn dates every other start.
 func (m *Machine) busyTurnBegun(delivery string) {
+	m.clearTurnUndo()
 	m.claim.LastTurnStart = m.deps.Clock.Now()
 	if delivery != "" {
 		m.turnsDelivery = delivery
@@ -2727,6 +2728,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // starts under a compaction writes one too (turnStartedWhileBusy), so a reader counting starts
 // against ends finds the pair.
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
+	m.clearTurnUndo()
 	m.endTurn()
 	m.turnsEnded.Add(1)
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
@@ -3385,6 +3387,12 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	// The start failure's time goes with it (Claim.LastStartFailureAt).
 	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	// The start this agent's ready ends is no start on its way any more (Claim.StartOwedSince),
+	// unless a launch is still owed over it: a relaunch the pacing parked over this very process
+	// before it was ready, or a retry waiting (launchMet), which brings a start of its own.
+	if !m.launchMet() {
+		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
+	}
 	m.disarm(TimerRegistration)
 	if m.held != nil {
 		return m.suspendHeld(ctx)

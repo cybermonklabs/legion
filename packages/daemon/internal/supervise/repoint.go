@@ -96,8 +96,15 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 func (m *Machine) displaced(ctx context.Context, observation runtime.Observation) error {
 	m.recordDisplaced(ctx, observation, endDisplaced, false)
 	m.markDisplaced()
+	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
+		return err
+	}
+	// The uncharged judgement must survive a restart even when the launch queues no task or its
+	// lifecycle check refuses it. As for an outside end, write after the take-back and before the
+	// replacement; a failed write follows the existing owed/refused rule.
+	written := m.persist(ctx)
 	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
-	return err
+	return errors.Join(written, err)
 }
 
 // recordDisplaced is displaced's first step: the line that says the process was displaced, and
@@ -229,7 +236,7 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 	if !decided {
 		m.claim.DeathCharged = true
 		if m.turnOpen() {
-			m.claim.LastTurnEnd = m.deps.Clock.Now()
+			m.closeEndedTurn()
 		}
 		m.markFromOutside()
 		written = m.persist(ctx)
