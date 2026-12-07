@@ -426,27 +426,28 @@ test("pending picture: each reader sees the words Uploading shot.png… in the e
   browser,
 }) => {
   const words = `${pendingName}…`;
+  // Found by its mark rather than by its name, so that the name is read below, not assumed.
+  const mark = "[data-dispatch-pending-picture]";
   const readsWords = async (picture: Locator) => {
     await expect(picture).toHaveText(words, { useInnerText: true });
     await expect(picture).toHaveAccessibleName(pendingName);
   };
   const { document, uploads } = await openPendingSpec(page);
   await withPeer(browser, async (peer) => {
+    const live = documentEditor(peer).locator(mark);
+    const past = peer.getByTestId("version-view").locator(mark);
     await openSpec(peer, document.owner.issue, "catXhat");
     await pastePending(page);
     await expect.poll(uploads.posts).toBe(1);
-    await expect(pendingPicture(peer)).toBeVisible(withinFive);
-    await readsWords(pendingPicture(peer));
+    await expect(live).toBeVisible(withinFive);
+    await readsWords(live);
     await savedPending(page, document);
     const numbered = await latestVersion(document.id);
-    const past = peer
-      .getByTestId("version-view")
-      .getByRole("img", { name: pendingName, exact: true });
     await pickVersion(peer, numbered);
     await readsWords(past);
     await openSpec(peer, document.owner.issue, "catXha");
     // The words are in the current editor until the release, so their absence below can fail.
-    await readsWords(pendingPicture(peer));
+    await readsWords(live);
 
     uploads.release(1);
     const pic = await uploaded(page, document, shot);

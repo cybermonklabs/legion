@@ -41,7 +41,8 @@ import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
  * (`useRenderedMarkdown`). One that names something other than an artifact is a reference like
  * any other and becomes a link `collectReferenceAnchors` titles. A picture on another website, or
  * an address that is no reference, is serialized as Proof serializes it.
- * A pending picture instead draws its caption in a placeholder with no image source to load.
+ * A pending picture instead draws `pendingPictureSpec`'s placeholder, the words
+ * "Uploading <caption>…", with no image source to load.
  */
 function pictureSerializer(schema: Schema): DOMSerializer {
   const base = DOMSerializer.fromSchema(schema);

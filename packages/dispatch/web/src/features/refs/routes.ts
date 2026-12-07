@@ -647,10 +647,11 @@ export function pendingPictureSpec(attrs: {
   if (!isPendingPictureAddress(String(attrs.src ?? ""))) return;
   const alt = String(attrs.alt ?? "");
   const caption = alt.trim() === "" ? "picture" : alt;
+  const name = `Uploading ${caption}`;
   return [
     "span",
-    { "data-dispatch-pending-picture": "", role: "img", "aria-label": `Uploading ${caption}` },
-    `Uploading ${caption}…`,
+    { "data-dispatch-pending-picture": "", role: "img", "aria-label": name },
+    `${name}…`,
   ];
 }
 
