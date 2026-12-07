@@ -479,12 +479,12 @@ func storeKinds() []StoreKind {
 		Driver: "assumed at 50 for each assumed run, 500 a day, since a run's going_events rows go with its" +
 			" going_requests row an hour after it was asked: one frame value each",
 	}, {
-		// Counted off api's invokeLens and writeReasoningNodes: graphstore.Write's visibility, state
-		// and project, the issue's; the part_of, the has_kind and, where the body names them, the
-		// verdict value and the triggered_by; the artifact_id value of a lens placed on a document or
-		// on a block of one (graphstore.AttributeArtifactID); and, where graphstore.AuthorOf names a
-		// writer of its made_by, graphstore.AuthorFacts' authored_by and the author's aliases, stated
-		// once a write.
+		// Counted off api's invokeLens and writeReasoningNodes: graphstore.QueueWrite's visibility,
+		// state and project, the issue's; the part_of, the has_kind and, where the body names them,
+		// the verdict value and the triggered_by; the artifact_id value of a lens placed on a document
+		// or on a block of one (graphstore.AttributeArtifactID); and, where graphstore.AuthorOf names
+		// a writer of its made_by, graphstore.AuthorFacts' authored_by and the author's aliases,
+		// stated once a write, in the write that follows (graphstore.PlanAuthored).
 		Name: "lens", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 2 * sizingWindowDays,
 		Driver: "assumed at 2 a day, a pre-mortem and one other, since production writes no lens before" +
 			" this release: its node, its visibility, state and project, its part_of the node it analyses," +

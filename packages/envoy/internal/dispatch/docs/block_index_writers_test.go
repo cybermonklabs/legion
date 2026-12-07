@@ -625,7 +625,8 @@ var indexPasses = map[string]string{
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
 	"api/broadcasts.go#writeBroadcast":           "each copy the broadcast stores and the event it appended for it",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
-	// constraint - written with their tuples and their author in one store write (graphstore.Write)
+	// constraint - written with their tuples, and then their authors, in one batch of the store's
+	// writers (graphstore.QueueWrite, then graphstore.PlanAuthored's QueueNodes and QueueCaused)
 	// from the request alone: they have no projection row, so there is no side of one to read. It
 	// reads each parent's row again under the issue's row only to refuse a parent gone since the
 	// route found it (refuseGoneParents), which decides no fact it writes.

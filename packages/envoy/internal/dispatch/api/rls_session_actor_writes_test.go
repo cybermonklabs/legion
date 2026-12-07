@@ -280,9 +280,13 @@ type sessionActorWrite struct {
 	// answers the request, whose actor is session unless the request names another.
 	setup func(t *testing.T, sweep *actorSweep, session string) actorRequest
 	// refused is the status the route answers such a session with every project public where that
-	// is no 2xx, and why its answer is that status; zero and empty for a route that writes.
+	// is no 2xx, and why its answer is that status; zero and empty for a route that writes. A route
+	// that needs a scope refuses the shared token before it reads anything (gateRouteScopes); a
+	// route that needs none refuses it only by a rule of its own, whose code is code, which its
+	// answer must carry.
 	refused int
 	why     string
+	code    string
 	// stored, where it is set, reads what the write stored once it answered the status it must,
 	// where that status does not show it - a membership row a removal takes out, an attempt that
 	// settled sent, the node of the session it reached - and fails t for what is not so.
@@ -504,6 +508,24 @@ func (s *actorSweep) aliceAsk(t *testing.T, issue tourIssue) string {
 	return idOf(t, "alice's ask", created)
 }
 
+// aliceLens is alice's lens of kind on issue's spec, answering its address.
+func (s *actorSweep) aliceLens(t *testing.T, issue tourIssue, kind string) string {
+	t.Helper()
+	created := dispatchRequest(t, s.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses",
+		map[string]any{"on": "dispatch://" + issue.Key + "/spec", "kind": kind}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("alice's %s lens on %s: %d %s", kind, issue.Key, created.Code, created.Body.String())
+	}
+	return decodeBody[lensInvoked](t, created).Address
+}
+
+// sweepPremortem is the pre-mortem document the sweep's session converts: a verdict, risk 0 with
+// its early warning and its prevention, and the two closing sections (parsePremortem).
+const sweepPremortem = "# Pre-mortem\n\n## Verdict (confidence: high)\n\nThe sweep holds.\n\n" +
+	"## Risk 0, the sweep outgrows its bound\n\n- **Early warning:** The check runs long.\n- **Prevention:** Each route is written once.\n\n" +
+	"## What a world-class implementation looks like\n\nEach write answers as it does with every project public.\n\n" +
+	"## The smallest first slice that proves the model\n\nOne route, written twice.\n"
+
 // tie records that session worked in each of projects (session_projects), as the later slice's
 // backfill records the sessions that wrote there.
 func (s *actorSweep) tie(t *testing.T, session string, projects ...string) {
@@ -685,10 +707,12 @@ func carriesActor(request reflect.Type) bool {
 // may make, as that session: the session a delivery reached, a project's Legion daemon), on a
 // public project of its own phase, with what it names made first: once while every project is
 // public, then once SHUT is private. Its first answer is a 2xx, but where the table names the
-// route's refusal and why, and its second answer is its first. Each route is logged with its two
-// answers. Every write the sweep makes as a session carries actor.origin.session_title, as the
-// dispatch client sends it (titledActor), so the triggers that write at the commit run too
-// (events_session_title). The tie the later slice's backfill leaves is filled
+// route's refusal and why - a refusal of the shared token's scopes, or, on a route that needs no
+// scope, a refusal of the route's own rule, whose code the answer carries - and its second answer
+// is its first. Each route is logged with its two answers. Every write the sweep makes as a
+// session carries actor.origin.session_title, as the dispatch client sends it (titledActor), so
+// the triggers that write at the commit run too (events_session_title). The tie the later slice's
+// backfill leaves is filled
 // (session_projects_filled), as the rows of TestDispatchRLSReadsWritesAndSearch fill it, and a
 // session a write names other than its actor - tourRecipient, which the writes deliver to and which
 // answers them, and a session group's member - has worked in both public projects
@@ -733,7 +757,7 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 		switch {
 		case !named:
 			unwritten = append(unwritten, name)
-		case write.refused != 0 && len(routes[name].OAuthScopes) == 0:
+		case write.refused != 0 && len(routes[name].OAuthScopes) == 0 && write.code == "":
 			unexplained = append(unexplained, fmt.Sprintf("%s: %d, %s", name, write.refused, write.why))
 		}
 	}
@@ -756,7 +780,7 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 			len(unrouted), strings.Join(unrouted, "\n\t"))
 	}
 	if len(unexplained) > 0 {
-		t.Errorf("sessionActorWrites names a refusal of the shared token's scopes for routes that need no scope:\n\t%s",
+		t.Errorf("sessionActorWrites names a refusal of the shared token's scopes for routes that need no scope, and no code of the route's own rule that refuses it:\n\t%s",
 			strings.Join(unexplained, "\n\t"))
 	}
 	if t.Failed() {
@@ -794,6 +818,10 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 				answers[index][phase] = response.Code
 				if want := sweepWant(row.write.refused, response.Code); response.Code != want {
 					t.Errorf("answered %d %s, want %d; refused:\n\t%s", response.Code, cutBody(response.Body.String()), want, refused.since(before))
+					return
+				}
+				if code := refusalCode(response.Body.Bytes()); row.write.code != "" && code != row.write.code {
+					t.Errorf("answered %d %s, want the refusal %s (%s)", response.Code, cutBody(response.Body.String()), row.write.code, row.write.why)
 					return
 				}
 				if row.write.stored != nil {
@@ -1169,6 +1197,69 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	v2(http.MethodPatch, "/me/marks/{kind}/{id}", scoped(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 		return actorRequest{path: map[string]string{"kind": "issue", "id": sweep.issue(t).Key}, body: map[string]any{"pinned": true}}
 	}))
+
+	// The reasoning nodes under an issue: a lens on its spec, a constraint, a risk under alice's
+	// pre-mortem, a finding of alice's lens, a triggered_by from alice's lens to the lens she
+	// invoked before it, her lens marked overtaken, the settle of her proposal, and the conversion
+	// of a pre-mortem document of one risk into a lens and that risk. The shared token proves no
+	// author (graphstore.ProvesAuthor), so each node the session writes is its project's, and its
+	// authored_by names the session.
+	v1(http.MethodPost, "/issues/{key}/lenses", onIssue(func(_ *testing.T, _ *actorSweep, issue tourIssue, _ string) map[string]any {
+		return map[string]any{"on": "dispatch://" + issue.Key + "/spec", "kind": "trade-off"}
+	}))
+	v1(http.MethodPost, "/issues/{key}/constraints", onIssue(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
+		return map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}
+	}))
+	v1(http.MethodPost, "/issues/{key}/risks", onIssue(func(t *testing.T, sweep *actorSweep, issue tourIssue, _ string) map[string]any {
+		return map[string]any{
+			"lens": sweep.aliceLens(t, issue, graphstore.LensKindPreMortem), "heading": "The sweep outgrows its bound.",
+			"early_warning": "The check runs long.", "prevention": "Each route is written once.",
+		}
+	}))
+	// onLens is a write on a trade-off lens alice invoked on the issue's spec, which {id} names by
+	// its address; body is the write's body, made once the lens is.
+	onLens := func(body func(t *testing.T, sweep *actorSweep, issue tourIssue, lens string) map[string]any) sessionActorWrite {
+		return sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+			issue := sweep.issue(t)
+			lens := sweep.aliceLens(t, issue, "trade-off")
+			return actorRequest{path: map[string]string{"key": issue.Key, "id": lens}, body: body(t, sweep, issue, lens)}
+		}}
+	}
+	v1(http.MethodPost, "/issues/{key}/nodes/{id}/findings", onLens(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
+		return map[string]any{"text": "A finding the sweep's session adds."}
+	}))
+	v1(http.MethodPost, "/issues/{key}/nodes/{id}/state", onLens(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
+		return map[string]any{"state": graphstore.StateOvertaken}
+	}))
+	// A triggered_by points at a lens invoked before the one it goes out of, so the lens it names
+	// is alice's first.
+	v1(http.MethodPost, "/issues/{key}/nodes/{id}/pointers", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+		issue := sweep.issue(t)
+		trigger := sweep.aliceLens(t, issue, "trade-off")
+		return actorRequest{
+			path: map[string]string{"key": issue.Key, "id": sweep.aliceLens(t, issue, "trade-off")},
+			body: map[string]any{"kind": graphstore.TupleTriggeredBy, "action": pointerAppend, "to": trigger},
+		}
+	}})
+	// A person settles any proposal, and any other caller only one whose author its credential
+	// proves. The shared token proves none, so the route refuses its settle of alice's proposal by
+	// that rule of its own, and a person's settles it.
+	settle := onLens(func(t *testing.T, sweep *actorSweep, issue tourIssue, lens string) map[string]any {
+		if proposed := writeStateAs(t, sweep.handler, issue.Key, lens, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
+			t.Fatalf("alice proposes %s: %d %s", lens, proposed.Code, proposed.Body.String())
+		}
+		return nil
+	})
+	settle.refused, settle.code = http.StatusForbidden, "SETTLE_NOT_PERMITTED"
+	settle.why = "a caller that is no person settles only a proposal whose author its credential proves, and the shared token proves none (graphstore.ProvesAuthor): maySettle refuses it 403 SETTLE_NOT_PERMITTED"
+	v1(http.MethodPost, "/issues/{key}/nodes/{id}/settle", settle)
+	v1(http.MethodPost, "/issues/{key}/artifacts/{slug}/premortem-convert", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+		issue := sweep.issue(t)
+		document := sweep.issueDocument(t, issue.Key, "premortem.md", sweepPremortem)
+		return actorRequest{path: map[string]string{"key": issue.Key, "slug": sweep.slugOf(t, document.ID)}, body: map[string]any{
+			"prevented_by": []map[string]any{{"risk": 0, "checks": []string{}, "reason": "No check of the sweep covers it."}},
+		}}
+	}})
 
 	// The records the issue's Legion daemon writes: its role holders, one session per role and
 	// by session, a run's plan, and a run's end, rating, experiment and commits once its start is

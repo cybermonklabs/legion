@@ -71,11 +71,17 @@ var storeWriteCallSites = map[string]string{
 	"api/comment_delivery.go#answerCommentDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#completeMessageDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The nodes and tuples of the reasoning kinds a request writes - a lens, its findings, a
-	// risk and a constraint - with the author's node where the credential proves one: the issue's
-	// owner lock, with the owner lock of each check's document where a risk names a prevented_by
-	// (api's lockReasoningOwners), then one Write of every node in ascending (kind, id) and every
-	// tuple at the sentinel, appending no event. Its order is the order
-	// TestEveryStoreWriteTakesOneLockOrder proves of Write.
+	// risk and a constraint - and who wrote each: the issue's owner lock, with the owner lock of
+	// each check's document where a risk names a prevented_by (api's lockReasoningOwners), then
+	// one batch of two writes at the sentinel, appending no event. The first is the request's own
+	// nodes in ascending (kind, id) and their tuples (QueueWrite); the second is the authors'
+	// nodes, each node's authored_by and the authors' aliases, held for the request's actor
+	// (PlanAuthored, QueueNodes and QueueCaused) and written as the owner where that actor is a
+	// session. Every node of the first write is new, at an id the request draws, so no other
+	// transaction holds its row while the second waits on an author's. The first write's order is
+	// the order TestEveryStoreWriteTakesOneLockOrder proves of Write, and the second's is the order
+	// api's TestEveryApiStoreWriterTakesTheStoreLockOrder holds an ask's create to (openAsk), whose
+	// asker's node and facts PlanAuthored holds the same way.
 	"api/reasoning_write.go#writeReasoningNodes": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// One pointer tuple a request appends, retracts or retargets out of a node of an issue
 	// (has_kind, triggered_by, constrained_by, prevented_by): the issue's owner lock, with the
