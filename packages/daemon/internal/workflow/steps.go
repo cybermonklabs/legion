@@ -225,8 +225,8 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // (standingStep). A start of the retro also marks the run's retro started at that moment
 // (record.Store.MarkRetroStarted), in the same transaction, so every later close of the run finds
 // the retro it had (retroAtClose), a retro after a close included. agent is never empty: the store
-// refuses a run with no claim, and a merge GitHub made, which no agent runs, starts no run
-// (startNamedStep).
+// refuses a run with no claim, and a merge GitHub made, which no agent runs, starts no run and
+// writes its record whole (recordMadeMerge).
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token, entry record.RunEntry) error {
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
@@ -373,14 +373,14 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // (startAgent, so accepting's is the issue's own architect, record.OwnerClaim), and the
 // moment its phase worker's entry was raised. Accepting's architect raises no entry, and so the
 // moment is unknown there. A merge whose merger's entry this visit to merging did not raise is one
-// GitHub had already made when the issue reached merging, which started no merger: an entry never
-// raised, or one raised before the retro's completion that brought the issue there, the one move
-// into merging (the table's retro row), which is an earlier visit's. Its moment is unknown too, and
-// its run names the merger's own claim, the role that works the merge, since every run names a
-// claim (store migration 20261207052831_step_runs, which names the same claim on each such run it
-// finds open). The worker is the role of the step at s's task's place (Walk.endingRole), so at
-// step, where every role of the deployment runs, it is never another task's role, and the rows of
-// both roles are read once.
+// no merger of this visit started: an entry never raised, or one raised before the retro's
+// completion that brought the issue there, the one move into merging (the table's retro row),
+// which is an earlier visit's. Its moment is unknown too. Where GitHub had already made that merge
+// it answers "" (startAgent), for a merge that runs no step and starts no run (startNamedStep), so
+// the boot opens none there (OpenUncountedRuns); otherwise its run names the merger's own claim,
+// the role that works the merge, since every run names a claim. The worker is the role of the step
+// at s's task's place (Walk.endingRole), so at step, where every role of the deployment runs, it is
+// never another task's role, and the rows of both roles are read once.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase) (claim.Token, time.Time, error) {
 	issue, w := s.issue, s.walk
 	worker := w.endingRole(at)
@@ -393,23 +393,24 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at p
 		return "", time.Time{}, err
 	}
 	row := phaseRowIn(rows, issue, w, worker)
-	agent, err := stepClaim(issue, issue.Key, worker)
 	if at == phase.Merging {
 		// The retro's completion is recorded on the row of the role that works the retro, its row
 		// at the retro.
 		retro := phaseRowIn(rows, issue, w, phase.RoleFor(phase.Retro))
 		if row.EntryRaisedAt.IsZero() || row.EntryRaisedAt.Before(retro.CompletedAt) {
+			agent, err := e.startAgent(ctx, tx, s, at)
 			return agent, time.Time{}, err
 		}
 	}
+	agent, err := stepClaim(issue, issue.Key, worker)
 	return agent, row.EntryRaisedAt.UTC(), err
 }
 
 // startAgent is the agent a start of the step s's copy stands in at names: for accepting, the
 // owner of the acceptance, the issue's own architect (record.OwnerClaim), nobody ("") for a merge
-// GitHub has already made, where no merger starts and no run is started (startNamedStep), and the
-// claim of the role of the step at s's task's place otherwise (Walk.endingRole), never another
-// task's at the same phase.
+// GitHub has already made, where no merger starts and no run is started (startNamedStep, which
+// writes its record whole: recordMadeMerge), and the claim of the role of the step at s's task's
+// place otherwise (Walk.endingRole), never another task's at the same phase.
 //
 // The owner is the issue's own architect whether its claim holds its role or not: the acceptance
 // is that architect's step, the owner-step that tells it goes to that architect alone and waits
@@ -512,15 +513,27 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 // phase worker's entry names: a move into accepting, whose role is the architect, for which start
 // starts no worker, and admission's promotion of a member whose worker it does not start
 // (StartStepRecord). Such a start raised no entry, so its run keeps none (record.RunEntry). A move
-// into a merge GitHub has already made starts no run: nobody runs it, its close ends the issue's
-// work (transition), and the pull request's merged state is its record. The architect of an
-// accepting step holds the issue in the holder form, so the start of that step writes the record
-// of its agent by the fresh agent's rule, as a phase worker's entry does (baselineTold): the
-// architect's news of the issue is weighed on that record and raises it alone.
+// into a merge GitHub has already made starts no run, since nobody runs it: its close ends the
+// issue's work (transition), and the record of the merge is written whole here, after the end of
+// each run of the issue that is over (settleStart), as a start's is, so the end of the run the move
+// left reaches Dispatch before the merge's start (recordMadeMerge). The architect of an accepting
+// step holds the issue in the holder form, so the start of that step writes the record of its agent
+// by the fresh agent's rule, as a phase worker's entry does (baselineTold): the architect's news of
+// the issue is weighed on that record and raises it alone.
 func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
 	agent, err := e.startAgent(ctx, tx, s, step.at)
-	if err != nil || agent == "" {
+	if err != nil {
 		return err
+	}
+	if agent == "" {
+		if err := e.settleStart(ctx, tx, s.issue.Key, step.place); err != nil {
+			return err
+		}
+		latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
+		if err != nil {
+			return err
+		}
+		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran)
 	}
 	if step.at == phase.Accepting {
 		place := record.TaskPlace{Kind: step.place.Kind, Position: step.place.Place}
@@ -529,6 +542,55 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		}
 	}
 	return e.startStep(ctx, tx, s.issue, step, agent, record.RunEntry{})
+}
+
+// recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
+// started (startAgent's ""), whole: its start and its end at once, role merger, no agent, passed,
+// the end with the start's id and moment, as an end of a run carries them (endRun). No agent runs
+// that merge, so the store keeps no run of it (record.Store.StartRun refuses a run with no claim)
+// and nothing ends it later; Dispatch's record is what a person reads as the step. Its count is the
+// one the place's next start would take: one past latest, the place's latest run
+// (record.Store.LatestRun), where ran, else 1. The move into merging writes it (startNamedStep),
+// and so does the boot for such a merge the release before left in merging (recordUpgradedMerge).
+func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, latest record.Run, ran bool) error {
+	starts := int64(1)
+	if ran {
+		starts = latest.Ref.Starts() + 1
+	}
+	drawn, err := e.variantOf(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	start := stepWrite(issue, drawn, step.place, step.role, step.typ, "", starts)
+	start.StartedAt = new(e.now().Truncate(time.Microsecond))
+	end := start
+	end.EndedAt, end.Result = new(e.now()), new(string(ResultPassed))
+	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, issue.Key, end)
+}
+
+// recordUpgradedMerge writes, at the boot, the record of step, the merge of issue that GitHub made
+// before any merger started (upgradedStart's ""), where the release before left issue in merging:
+// a pull request merged into no other issue's branch (mergeClosesAtMove) at a place with no run of
+// issue's generation. This release moves such an issue out of merging in the transaction that
+// moves it into merging (startMove, closeMerged) or that records the merge (merged), so none of its
+// own stands there at a boot. The record is written whole (recordMadeMerge), no run is opened, and
+// the next fact moves the issue on (sweepMerged). A merge into another issue's branch, where the
+// issue stays in merging and this release's move wrote the record already, writes nothing.
+func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing) error {
+	merging := issue
+	merging.Phase = phase.Merging
+	pr, err := phaseFinishedBy(ctx, e.store, tx, merging)
+	if err != nil || !mergeClosesAtMove(pr, phase.Merging) {
+		return err
+	}
+	latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
+	if err != nil || ran && latest.Ref.Generation() == issue.Generation {
+		return err
+	}
+	return e.recordMadeMerge(ctx, tx, issue, step, latest, ran)
 }
 
 // stepClaim is the claim token of role on key, in issue's project.

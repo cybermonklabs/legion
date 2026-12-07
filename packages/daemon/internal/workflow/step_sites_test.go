@@ -150,6 +150,18 @@ func stepWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StepRec
 func isStart(w record.StepRecord) bool { return w.StartedAt != nil && w.EndedAt == nil }
 func isEnd(w record.StepRecord) bool   { return w.EndedAt != nil && w.Result != nil }
 
+// mergeRuns is how many runs of a merge step_starts holds for issue: none for a merge GitHub made
+// before any merger started, which runs no step and has its record written whole
+// (recordMadeMerge).
+func mergeRuns(t *testing.T, pool *pgxpool.Pool, issue string) int {
+	t.Helper()
+	var runs int
+	if err := pool.QueryRow(t.Context(), `select count(*) from step_starts where issue = $1 and kind = 'merge'`, issue).Scan(&runs); err != nil {
+		t.Fatalf("count the merge runs of %s: %v", issue, err)
+	}
+	return runs
+}
+
 // writesAt is the writes of one place among writes, those of kind at step, in their order.
 func writesAt(writes []record.StepRecord, kind string, step int) []record.StepRecord {
 	var at []record.StepRecord
@@ -570,8 +582,9 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 
 // Two starts of a step raise no phase entry: accepting, whose role is the architect that owns the
 // issue (here the tree's: the root is its own architect's), and merging on a pull request GitHub
-// already merged, where no merger starts. Each still writes its start, and the merge's close ends
-// it passed, under the agent its start named, none.
+// already merged, where no merger starts. Each still writes its start. The merge runs no step, so
+// the store holds no run of it, and its record is written whole at the move: its start and its end,
+// passed, under no agent.
 func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 	t.Parallel()
 	t.Run("accepting", func(t *testing.T) {
@@ -611,6 +624,9 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 		}
 		if got := issueAt(t, pool, "LEGION-208"); got != phase.Verifying {
 			t.Fatalf("LEGION-208 stands at %s, want verifying: its close waits for its checks", got)
+		}
+		if runs := mergeRuns(t, pool, "LEGION-208"); runs != 0 {
+			t.Fatalf("step_starts holds %d runs of LEGION-208's merge, want none: no merger ran it", runs)
 		}
 	})
 }
@@ -746,15 +762,16 @@ func TestAnIssueRunningAtTheUpgradeEndsWithOneRecord(t *testing.T) {
 }
 
 // A merge that ran under the release before ends with the claim and the moment its start would
-// have named, and its merger's entry names the moment only when this visit to merging raised it. A
-// merge GitHub had made when the retro's completion brought the issue to merging started no merger,
-// so the entry its merger still holds is an earlier visit's, raised before that completion: that
-// merge ends under the merger's own claim, the role that works a merge, since every run names a
-// claim, and with no start. One whose merger this visit started ends under that merger, at its
-// entry, which the move into merging raised (enter) after that completion, or at its very moment
-// where the clock gave the two one reading. The release before left each root waiting in merging
-// on a child, and the boot's sweep takes the merge (sweepMerged): the root waits in verifying, and
-// the move ends the merge.
+// have named, and its merger's entry names the moment only when this visit to merging raised it.
+// One whose merger this visit started ends under that merger, at its entry, which the move into
+// merging raised (enter) after the retro's completion that brought the issue to merging, or at its
+// very moment where the clock gave the two one reading. A merge GitHub had made when that
+// completion brought the issue to merging started no merger, so the entry its merger still holds
+// is an earlier visit's, raised before that completion: that merge runs no step, so the boot opens
+// no run of it and writes its record whole, as the move into merging does (recordMadeMerge): its
+// start and its end at the count 1, passed, under no agent. The release before left each root
+// waiting in merging on a child, and the boot's sweep takes the merge (sweepMerged): the root
+// waits in verifying, and the move ends the merge's run where it has one.
 func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 	t.Parallel()
 	retroCompleted := stepClock.Add(-2 * time.Hour)
@@ -781,16 +798,32 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 				t.Fatalf("LEGION-208 stands at %s after the boot took its merge, want verifying", got)
 			}
 			writes := stepWrites(t, pool, "LEGION-208")
+			if !tc.merger {
+				id := StepID("LEGION-208", 1, placeOf("merge", 0), 1)
+				if len(writes) != 2 || writes[0].ID != id || writes[1].ID != id {
+					t.Fatalf("step rows = %+v, want the merge's start and end at the count 1", writes)
+				}
+				start, end := writes[0], writes[1]
+				if !isStart(start) || start.Kind != "merge" || start.Role != "merger" || start.Agent != "" {
+					t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
+				}
+				assertEnd(t, end, "merge", 0, 1, "passed", nil)
+				if end.Agent != "" || end.Role != "merger" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
+					t.Fatalf("the merge's end = %+v, want no agent and the start's moment %v: the merger's entry %s is an earlier visit's",
+						end, start.StartedAt, tc.entry)
+				}
+				if runs := mergeRuns(t, pool, "LEGION-208"); runs != 0 {
+					t.Fatalf("step_starts holds %d runs of LEGION-208's merge, want none: no merger ran it", runs)
+				}
+				return
+			}
 			if len(writes) != 1 || writes[0].ID != StepID("LEGION-208", 1, placeOf("merge", 0), 0) {
 				t.Fatalf("step rows = %+v, want the merge's one end at the count 0", writes)
 			}
 			end := writes[0]
 			assertEnd(t, end, "merge", 0, 1, "passed", nil)
-			if tc.merger && (end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleMerger) || end.StartedAt == nil || !end.StartedAt.Equal(tc.entry)) {
+			if end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleMerger) || end.StartedAt == nil || !end.StartedAt.Equal(tc.entry) {
 				t.Fatalf("the merge's end = %+v, want the merger of this visit, started at its entry %s", end, tc.entry)
-			}
-			if !tc.merger && (end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleMerger) || end.StartedAt != nil) {
-				t.Fatalf("the merge's end = %+v, want the merger's claim and no start: the merger's entry %s is an earlier visit's", end, tc.entry)
 			}
 		})
 	}

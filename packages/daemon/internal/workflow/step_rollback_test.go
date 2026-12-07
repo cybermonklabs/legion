@@ -50,23 +50,8 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 			rollBackTo := databaseNow(t, pool)
 			// The earlier release runs the tester again, from its own transitions: the tester's
 			// second entry, raised at secondRun, and for the run still open at the rollback, its
-			// fail and the implementer's round that brought the work back to testing first, the
-			// fail counting the pass every release's move back counts (recordPass).
+			// fail and the implementer's round that brought the work back to testing first.
 			secondRun := stepClock.Add(time.Hour)
-			if tc.open {
-				engine := stepEngine(nil)
-				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
-					if err != nil {
-						return err
-					}
-					s, err := firstScope(ctx, tx, engine, *issue)
-					if err != nil {
-						return err
-					}
-					return engine.recordPass(ctx, tx, s, phase.Testing, phase.Implementing, nil, false)
-				})
-			}
 			execSQL(t, pool, `update issues set phase = 'testing' where key = 'LEGION-208'`)
 			execSQL(t, pool, `update phases set entry = entry + 1, entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, secondRun)
 			rollForwardStepRecords(t, pool)
@@ -87,6 +72,24 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 				ended[0].Agent != treeRoleToken(t, "LEGION-208", abandonedRole) || ended[0].StartedAt == nil || !ended[0].StartedAt.Equal(stepClock) {
 				t.Fatalf("the roll forward's end = %+v, want the record %s, its %s and its start at %s, stopped at the rollback, between %s and %s",
 					ended[0], abandoned, abandonedRole, stepClock, rollBackFrom, rollBackTo)
+			}
+			// The fail the earlier release took counts the pass every release's move back counts
+			// (recordPass). This release's code reads the table the roll forward writes, so it counts
+			// that pass here, after the roll forward, as a fact of the newer image after its boot;
+			// the roll forward judged the tester's run by the entry the earlier release raised.
+			if tc.open {
+				engine := stepEngine(nil)
+				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
+					if err != nil {
+						return err
+					}
+					s, err := firstScope(ctx, tx, engine, *issue)
+					if err != nil {
+						return err
+					}
+					return engine.recordPass(ctx, tx, s, phase.Testing, phase.Implementing, nil, false)
+				})
 			}
 
 			before = len(stepWrites(t, pool, "LEGION-208"))
