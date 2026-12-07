@@ -58,7 +58,7 @@ The build also compiles the canonical source-invariant test once.
 That test scans each control's actual retained source, not the unmodified checkout.
 Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends; `writer` and `backfill` share a second one that also builds their integration base.
 Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
-Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does.
+Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does, and keep each symbolic link as a link.
 
 `writer` drives the independent catalog in `internal/cipher/store/audit_writer_test.go`.
 It covers all 18 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
@@ -181,11 +181,20 @@ The invalid-front-matter seed adds an unknown key to the front matter of a note 
 Each seed records `seed-fault-observed` from the scratch notes on disk and from the checker's and the helper's own output.
 
 `maintenance` proves preserved migration history, bigint/timestamp order, interruption and INVALID-index repair.
-It holds a concurrent build beyond 300 seconds while the pinned previous broker serves within its existing startup bound.
+A serving boot leaves a pending concurrent-index file unexecuted and unrecorded, and a failed or interrupted build stays unrecorded.
+It holds a real concurrent build beyond 300 seconds while the pinned previous broker serves within its existing startup bound.
+That broker starts once the builder's `pg_stat_progress_create_index` row shows the scan phase; one 300-second bound covers its health 200 and an authenticated route, with the route's login and enrollment.
+Each of those requests runs under that bound, and a failed request is a recorded status or failure kind, so the scenario still reaches its final index, version, process and SQLSTATE checks.
+`old-boot-lock-observations` samples `pg_locks` and `pg_stat_activity` every 20 ms from the builder's start to its version record.
+While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and a `55P03` other than a retried version-table step that later succeeds.
+A gap above 100 ms, a failed sample query or no sample of the concurrent statement makes both race properties UNKNOWN, even beside such a failure, so that run never catches a control.
 It also checks work-pool capacity and authentication, idle context-aware runner retries, exclusion and uncertain-unlock backend disposal.
+After a password-authenticated role's token changes, the first token is refused with 28P01 on the work pool's route, and each of two held new work backends mints and signs in with the changed one.
 The disposal target holds the real command's result writer before deferred `Store.Close`.
 Outer cleanup therefore cannot hide a backend incorrectly returned to a pool.
-Without the pinned previous broker, `old-boot-during-index` is UNKNOWN.
+Runner A of the two-command proof is the same kind of target, compiled from the probe source.
+Its writer holds it after it reports every migration applied, which it does only after PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without the runner class before the connection closes.
+Without the pinned previous broker, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN.
 
 `locks` drives both releases' actual flows for all eight legacy advisory classes and proves `TryHold` is nonblocking.
 The storetest-template case runs each release's real bootstrap on `postgres` under a fresh login.
@@ -222,6 +231,8 @@ A fatal setup error, panic, skip, unrelated failure or missing observation canno
 A refusal by the product's own parser, or a substitute error a property forbids, is that property's own PASS or FAIL; only the harness's failure to read its own evidence is UNKNOWN.
 The retained evidence contains normalized producer rows, safe identities, counts, statuses and non-Output test2json events.
 It contains no raw process logs, requests or credentials.
+The one Output line kept is the work-pool redial test's structured observation, and only its allowlisted fields: backend process ids, the SQLSTATE that refused the first token, and each new backend's fresh mints and sign-in method.
+A passing redial row without that line is UNKNOWN.
 
 Exit codes: 0 means all required observations passed and causal controls were caught.
 1 means failure, 2 means usage, and 3 means unjudged work.

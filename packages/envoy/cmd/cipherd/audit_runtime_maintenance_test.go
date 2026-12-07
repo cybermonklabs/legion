@@ -10,12 +10,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -82,42 +85,80 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	}
 	in := childInputs(t)
 	e := openAuditEvidence(t, in)
-	selected := runtimeProperties(t, "migration-history", "old-boot-during-index", "invalid-index-retry", "work-pool-capacity-auth", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal")
+	selected := runtimeProperties(t, "migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal")
 	module := filepath.Join(in.source, "packages/envoy")
 	if selected["migration-history"] {
-		status, observed := runtimeTargetTests(t, module, "./internal/cipher/store", []string{"TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory", "TestMigrateAppliesLateTimestampFilesOnceInPendingOrder"}, nil)
-		if status == auditUnknown {
-			e.unknown("migration-history", "named-target-tests", "both named target tests pass", fieldsOf(observed))
-		} else {
-			e.judge("migration-history", "named-target-tests", status == auditPass, "57 original identities, bigint widening and late timestamp order preserved", observed)
-		}
+		judgeTargetTests(t, e, "migration-history", "named-target-tests", module, []string{"TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory", "TestMigrateAppliesLateTimestampFilesOnceInPendingOrder"}, nil, nil, "57 original identities, bigint widening and late timestamp order preserved")
 	}
-	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["invalid-index-retry"] {
+	if selected["serving-boot-skips-concurrent"] {
+		// Serving boot is Store.Migrate, which runs migrate: the function this real-PostgreSQL test drives.
+		judgeTargetTests(t, e, "serving-boot-skips-concurrent", "named-target-tests", module, []string{"TestMigrateLeavesNonTransactionalAndLaterFilesPending"}, map[string][]string{
+			"TestMigrateLeavesNonTransactionalAndLaterFilesPending": {"want only the transactional prefix", "want only the first"},
+		}, nil, "boot applies the transactional prefix and neither builds nor records the pending concurrent index or a later file")
+	}
+	if selected["failed-concurrent-unrecorded"] {
+		judgeTargetTests(t, e, "failed-concurrent-unrecorded", "named-target-tests", module, []string{"TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt"}, map[string][]string{
+			"TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt": {"failed build recorded"},
+		}, nil, "a concurrent build that fails records no version")
+	}
+	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] {
 		binary := maintenanceBrokerFrom(t, module, false)
 		recordRuntimeTarget(t, e, binary, module)
-		if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] {
-			t.Run("two-real-commands", func(t *testing.T) { runTwoMigrationCommands(t, binary, e) })
-		}
-		if selected["invalid-index-retry"] {
+		if selected["serving-boot-skips-concurrent"] {
+			var boot servingBoot
 			completed := false
-			t.Run("actual-interrupt-and-repair", func(t *testing.T) { runInterruptedBuildRepair(t, binary); completed = true })
+			t.Run("actual-serving-boot", func(t *testing.T) { _, _, _, boot = bootServingPrefix(t, binary); completed = true })
 			if completed {
-				e.record("invalid-index-retry", "actual-interrupt-and-repair", auditPass, "interrupted build is INVALID and unrecorded; the next real command repairs and records it", map[string]any{"completed": true})
+				e.judge("serving-boot-skips-concurrent", "actual-serving-boot", boot.skipped(), "the real serving boot serves with the source version recorded, and neither builds nor records the pending concurrent index", boot)
 			} else {
-				e.unknown("invalid-index-retry", "actual-interrupt-and-repair", "complete actual process proof", "target scenario ended before its observations completed")
+				e.unknown("serving-boot-skips-concurrent", "actual-serving-boot", "complete actual serving boot", "target scenario ended before its observations completed")
+			}
+		}
+		if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] {
+			target := maintenanceTargetFrom(t, module)
+			recordRuntimeTarget(t, e, target, module)
+			t.Run("two-real-commands", func(t *testing.T) { runTwoMigrationCommands(t, binary, target, e) })
+		}
+		if selected["invalid-index-retry"] || selected["failed-concurrent-unrecorded"] {
+			var got interruptedBuild
+			completed := false
+			t.Run("actual-interrupt-and-repair", func(t *testing.T) { got = runInterruptedBuildRepair(t, binary); completed = true })
+			for _, property := range []auditProperty{"failed-concurrent-unrecorded", "invalid-index-retry"} {
+				switch {
+				case !selected[string(property)]:
+				case !completed:
+					e.unknown(property, "actual-interrupt-and-repair", "complete actual process proof", "target scenario ended before its observations completed")
+				case property == "failed-concurrent-unrecorded" && !got.failedBuild():
+					e.unknown(property, "actual-interrupt-and-repair", "an interrupted build that exits 1 and leaves its INVALID index", fieldsOf(map[string]any{"build": got}))
+				case property == "failed-concurrent-unrecorded":
+					e.judge(property, "actual-interrupt-and-repair", got.RecordsAfterFailure == 0, "the interrupted build's version stays unapplied before the repair", got)
+				default:
+					e.judge(property, "actual-interrupt-and-repair", got.failedBuild() && got.RecordsAfterFailure == 0 && got.RepairExit == 0 && got.RecordsAfterRepair == 1 && got.ValidAfterRepair, "interrupted build is INVALID and unrecorded; the next real command repairs and records it", got)
+				}
 			}
 		}
 	}
-	if selected["old-boot-during-index"] {
+	if selected["old-boot-during-index"] || selected["old-boot-lock-observations"] {
+		long := []auditProperty{"old-boot-during-index", "old-boot-lock-observations"}
 		// The old serving process is the binary production runs during the roll: the broker the
 		// build extracted from the pinned production image, never a rebuild or the merge base.
 		if in.previous == "" {
-			e.unknown("old-boot-during-index", "long-concurrent-build", "the pinned production image's broker serves during the build", "the build extracted no previous serving broker; its previous/manifest.json says why")
+			for _, property := range long {
+				if selected[string(property)] {
+					e.unknown(property, "long-concurrent-build", "the pinned production image's broker serves during the build", "the build extracted no previous serving broker; its previous/manifest.json says why")
+				}
+			}
 		} else {
 			binary := maintenanceBrokerFrom(t, module, true)
 			recordRuntimeTarget(t, e, binary, module)
 			old := previousBrokerIdentity(t, in.previous)
-			t.Run("long-concurrent-build", func(t *testing.T) { runLongConcurrentBuild(t, binary, in.previous, old, e) })
+			completed := false
+			t.Run("long-concurrent-build", func(t *testing.T) { runLongConcurrentBuild(t, binary, in.previous, old, e, selected); completed = true })
+			for _, property := range long {
+				if selected[string(property)] && !completed {
+					e.unknown(property, "long-concurrent-build", "complete actual race observation", "target scenario ended before its observations completed")
+				}
+			}
 		}
 	}
 	if selected["migration-runner-backend-disposal"] {
@@ -128,7 +169,96 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	if selected["work-pool-capacity-auth"] {
 		runtimeWorkPool(t, e, in, module)
 	}
+	if selected["work-pool-token-redial"] {
+		// The kept four-connection, five-mint stage runs first, so only a replacement's refused
+		// sign-in is the redial's causal failure: a mint-count failure reads UNKNOWN. A pass keeps
+		// the test's structured observation and is UNKNOWN without it.
+		const redial = "TestWorkPoolSignsEachNewConnectionWithItsOwnToken"
+		judgeTargetTests(t, e, "work-pool-token-redial", "compiled-target-password-change", module, []string{redial}, map[string][]string{redial: {"sign-in refused after the token change"}}, map[string]func(string) (any, error){redial: readRedialObservation}, "after four work connections and five mints, the changed role password refuses the first token with 28P01 on the work pool's route; after a forced redial each of two held new work backends mints its own token and signs in by password with the changed one")
+	}
 	e.record("", "scenario-complete", auditPass, "every requested scenario finished", "complete")
+}
+
+// judgeTargetTests judges property in caseName by named real-PostgreSQL tests compiled from the
+// tested source; causes names each test's causal failure texts, and observations the reader of
+// each passing test's structured observation (runtimeTargetTests).
+func judgeTargetTests(t *testing.T, e *auditEvidence, property auditProperty, caseName, module string, names []string, causes map[string][]string, observations map[string]func(string) (any, error), expected string) {
+	t.Helper()
+	status, observed := runtimeTargetTests(t, module, "./internal/cipher/store", names, causes, observations)
+	if status == auditUnknown {
+		e.unknown(property, caseName, expected, fieldsOf(observed))
+		return
+	}
+	e.judge(property, caseName, status == auditPass, expected, observed)
+}
+
+// workPoolRedialObservation starts the one line TestWorkPoolSignsEachNewConnectionWithItsOwnToken
+// logs once its redial has passed (internal/cipher/store/workpool_test.go).
+const workPoolRedialObservation = "work-pool redial observation: "
+
+// redialObservation is that line's JSON, read with no field beyond these: backend process ids,
+// the SQLSTATE that refused the first token, and each replacement's fresh mints and sign-in
+// method. It holds no token, password, role or authority.
+type redialObservation struct {
+	FirstBackends   []uint32            `json:"first_backends"`
+	OldTokenRefusal string              `json:"old_token_refusal"`
+	Replacements    []redialReplacement `json:"replacements"`
+}
+
+type redialReplacement struct {
+	Backend            uint32 `json:"backend"`
+	StartedAfterChange bool   `json:"started_after_change"`
+	FreshMints         int    `json:"fresh_mints"`
+	SignIn             string `json:"sign_in"`
+}
+
+// readRedialObservation reads output's one redial observation and answers it when it shows what
+// work-pool-token-redial requires: four distinct first backends, the first token refused with
+// 28P01, and two distinct new backends, each started after the change with one fresh mint and a
+// password sign-in. Its errors quote no value of the output.
+func readRedialObservation(output string) (any, error) {
+	var lines []string
+	for line := range strings.Lines(output) {
+		if _, observation, ok := strings.Cut(line, workPoolRedialObservation); ok {
+			lines = append(lines, observation)
+		}
+	}
+	if len(lines) != 1 {
+		return nil, fmt.Errorf("%d redial observation lines, want 1", len(lines))
+	}
+	decoder := json.NewDecoder(strings.NewReader(lines[0]))
+	decoder.DisallowUnknownFields()
+	var got redialObservation
+	if err := decoder.Decode(&got); err != nil || decoder.More() {
+		return nil, errors.New("the redial observation is not its allowlisted JSON")
+	}
+	first := map[uint32]bool{}
+	for _, backend := range got.FirstBackends {
+		first[backend] = true
+	}
+	switch {
+	case len(got.FirstBackends) != 4 || len(first) != 4:
+		return nil, fmt.Errorf("%d first backends, %d distinct, want 4 distinct", len(got.FirstBackends), len(first))
+	case got.OldTokenRefusal != "28P01":
+		return nil, errors.New("the first token's refusal is not SQLSTATE 28P01")
+	case len(got.Replacements) != 2:
+		return nil, fmt.Errorf("%d replacements, want 2", len(got.Replacements))
+	}
+	replaced := map[uint32]bool{}
+	for i, replacement := range got.Replacements {
+		switch {
+		case replacement.Backend == 0 || first[replacement.Backend] || replaced[replacement.Backend]:
+			return nil, fmt.Errorf("replacement %d is not a new backend", i+1)
+		case !replacement.StartedAfterChange:
+			return nil, fmt.Errorf("replacement %d started before the password change", i+1)
+		case replacement.FreshMints != 1:
+			return nil, fmt.Errorf("replacement %d made %d fresh mints, want 1", i+1, replacement.FreshMints)
+		case replacement.SignIn != "scram-sha-256" && replacement.SignIn != "md5" && replacement.SignIn != "password":
+			return nil, fmt.Errorf("replacement %d did not sign in by password", i+1)
+		}
+		replaced[replacement.Backend] = true
+	}
+	return got, nil
 }
 
 var runtimeTestTargets sync.Map
@@ -141,7 +271,10 @@ type runtimeTestBuild struct {
 // The target is compiled from the tested source, including each mutant's code.
 // A nonzero process exit alone is never a causal failure: each named test must
 // have a terminal event, and a failing control must emit its assertion's reason.
-func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes map[string][]string) (auditStatus, map[string]any) {
+// observations reads, for each test it names that passes, that test's structured observation from
+// its output, which the result keeps; a passing test whose observation is missing or refused is
+// UNKNOWN. No other output is kept.
+func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes map[string][]string, observations map[string]func(string) (any, error)) (auditStatus, map[string]any) {
 	t.Helper()
 	key := module + ":" + pkg
 	entry, _ := runtimeTestTargets.LoadOrStore(key, &runtimeTestBuild{})
@@ -215,7 +348,22 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 	if cmd.ProcessState.ExitCode() != 0 && status == auditPass {
 		return auditUnknown, map[string]any{"reason": "target process failed outside the named assertions"}
 	}
-	return status, map[string]any{"tests": verdicts, "target_sha256": build.digest, "source_module": module}
+	result := map[string]any{"tests": verdicts, "target_sha256": build.digest, "source_module": module}
+	kept := map[string]any{}
+	for name, read := range observations {
+		if verdicts[name] != "pass" {
+			continue
+		}
+		observed, err := read(outputs[name])
+		if err != nil {
+			return auditUnknown, map[string]any{"test": name, "terminal": "pass", "reason": "structured observation: " + err.Error()}
+		}
+		kept[name] = observed
+	}
+	if len(kept) > 0 {
+		result["observations"] = kept
+	}
+	return status, result
 }
 
 func runtimeWorkPool(t *testing.T, e *auditEvidence, in auditInputs, module string) {
@@ -227,7 +375,7 @@ func runtimeWorkPool(t *testing.T, e *auditEvidence, in auditInputs, module stri
 		names[2]: {"work connection with its minted password"},
 		names[3]: {"grant-log sign-in failure"},
 	}
-	status, observed := runtimeTargetTests(t, module, "./internal/cipher/store", names, causes)
+	status, observed := runtimeTargetTests(t, module, "./internal/cipher/store", names, causes, nil)
 	if status == auditUnknown {
 		e.unknown("work-pool-capacity-auth", "compiled-target-auth-and-capacity", "actual connection authentication, four work connections, closure and no request fallback", fieldsOf(observed))
 		return
@@ -337,4 +485,54 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 		}
 	}
 	return result
+}
+
+// A passing redial row keeps the store test's one allowlisted observation only when it shows
+// four first backends, the first token refused with 28P01, and two new backends that each made one
+// fresh mint and signed in by password after the change; anything else, an added field included,
+// is no observation.
+func TestTheRedialObservationMustShowEachNewBackendsOwnMintAndPasswordSignIn(t *testing.T) {
+	t.Parallel()
+	valid := redialObservation{
+		FirstBackends:   []uint32{11, 12, 13, 14},
+		OldTokenRefusal: "28P01",
+		Replacements: []redialReplacement{
+			{Backend: 21, StartedAfterChange: true, FreshMints: 1, SignIn: "scram-sha-256"},
+			{Backend: 22, StartedAfterChange: true, FreshMints: 1, SignIn: "scram-sha-256"},
+		},
+	}
+	logged := func(change func(*redialObservation)) string {
+		got := valid
+		got.FirstBackends = append([]uint32(nil), valid.FirstBackends...)
+		got.Replacements = append([]redialReplacement(nil), valid.Replacements...)
+		if change != nil {
+			change(&got)
+		}
+		line, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "=== RUN   TestWorkPoolSignsEachNewConnectionWithItsOwnToken\n    workpool_test.go:227: " + workPoolRedialObservation + string(line) + "\n--- PASS: TestWorkPoolSignsEachNewConnectionWithItsOwnToken (0.40s)\n"
+	}
+	got, err := readRedialObservation(logged(nil))
+	if err != nil || !reflect.DeepEqual(got, valid) {
+		t.Fatalf("valid observation = %+v, %v; want %+v", got, err, valid)
+	}
+	for name, output := range map[string]string{
+		"no observation":       "--- PASS: TestWorkPoolSignsEachNewConnectionWithItsOwnToken (0.40s)\n",
+		"two observations":     logged(nil) + logged(nil),
+		"an added field":       strings.Replace(logged(nil), `"old_token_refusal"`, `"password":"x","old_token_refusal"`, 1),
+		"three first backends": logged(func(o *redialObservation) { o.FirstBackends = o.FirstBackends[:3] }),
+		"no 28P01":             logged(func(o *redialObservation) { o.OldTokenRefusal = "08006" }),
+		"one replacement":      logged(func(o *redialObservation) { o.Replacements = o.Replacements[:1] }),
+		"a reused backend":     logged(func(o *redialObservation) { o.Replacements[0].Backend = 12 }),
+		"one backend twice":    logged(func(o *redialObservation) { o.Replacements[1].Backend = 21 }),
+		"an earlier backend":   logged(func(o *redialObservation) { o.Replacements[1].StartedAfterChange = false }),
+		"no fresh mint":        logged(func(o *redialObservation) { o.Replacements[0].FreshMints = 0 }),
+		"a trusted sign-in":    logged(func(o *redialObservation) { o.Replacements[1].SignIn = "trust" }),
+	} {
+		if got, err := readRedialObservation(output); err == nil {
+			t.Errorf("observation with %s = %+v, want it refused", name, got)
+		}
+	}
 }

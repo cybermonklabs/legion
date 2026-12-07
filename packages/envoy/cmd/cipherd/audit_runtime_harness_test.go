@@ -13,6 +13,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -272,8 +273,9 @@ func fieldsOf(m map[string]any) string {
 	return string(encoded)
 }
 
-// Match audit-check.sh's source copy: omit only Lean's generated .lake tree.
-// Every Go, module and migration input remains from the selected target source.
+// Match audit-check.sh's source copy: omit only Lean's generated .lake tree, and copy each
+// symbolic link as a link, as its tar does. Every Go, module and migration input remains from the
+// selected target source.
 func copyRuntimeModule(t *testing.T, module, target string) {
 	t.Helper()
 	if err := os.CopyFS(target, runtimeModuleFS{os.DirFS(module)}); err != nil {
@@ -281,6 +283,10 @@ func copyRuntimeModule(t *testing.T, module, target string) {
 	}
 }
 
+// runtimeModuleFS is the module's os.DirFS without Lean's .lake tree. It passes ReadLink and Lstat
+// through (fs.ReadLinkFS), which the embedded fs.FS alone hides: without them os.CopyFS refuses
+// the module's tracked link (internal/dispatch/architecture/notes/testdata/mixed/link.md) as
+// "readlink: invalid argument", and every probe build fails before it compiles.
 type runtimeModuleFS struct{ fs.FS }
 
 func (source runtimeModuleFS) ReadDir(name string) ([]fs.DirEntry, error) {
@@ -289,4 +295,44 @@ func (source runtimeModuleFS) ReadDir(name string) ([]fs.DirEntry, error) {
 		entries = slices.DeleteFunc(entries, func(entry fs.DirEntry) bool { return entry.Name() == ".lake" })
 	}
 	return entries, err
+}
+
+func (source runtimeModuleFS) ReadLink(name string) (string, error) {
+	return fs.ReadLink(source.FS, name)
+}
+
+func (source runtimeModuleFS) Lstat(name string) (fs.FileInfo, error) {
+	return fs.Lstat(source.FS, name)
+}
+
+// copyRuntimeModule copies a module that holds a symbolic link, as packages/envoy holds one, with
+// the link kept as a link, and leaves out Lean's .lake tree and nothing else.
+func TestTheRuntimeModuleCopyKeepsALinkAndOmitsLeansBuildTree(t *testing.T) {
+	t.Parallel()
+	module, target := t.TempDir(), t.TempDir()
+	for path, data := range map[string]string{
+		"notes/target.md": "note",
+		"internal/cipher/proxyrules/lean/Rules.lean":      "rules",
+		"internal/cipher/proxyrules/lean/.lake/build/out": "built",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(module, path)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(module, path), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("target.md", filepath.Join(module, "notes", "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	copyRuntimeModule(t, module, target)
+	if link, err := os.Readlink(filepath.Join(target, "notes", "link.md")); err != nil || link != "target.md" {
+		t.Errorf("copied link = %q, %v; want a link to target.md", link, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "internal/cipher/proxyrules/lean/Rules.lean")); err != nil || string(data) != "rules" {
+		t.Errorf("copied Rules.lean = %q, %v; want its bytes", data, err)
+	}
+	if _, err := os.Lstat(filepath.Join(target, "internal/cipher/proxyrules/lean/.lake")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("copied .lake: %v; want it left out", err)
+	}
 }

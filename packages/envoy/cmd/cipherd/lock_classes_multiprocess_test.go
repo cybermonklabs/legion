@@ -28,6 +28,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -68,7 +69,7 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 	requireLockServer(t)
 	module := filepath.Join(in.source, "packages/envoy")
 	if selected["advisory-try-hold-bounded"] {
-		status, observed := runtimeTargetTests(t, module, "./internal/cipher/store/advisory", []string{"TestTryHoldNeverWaitsAndReleasesWhatItTook"}, map[string][]string{"TestTryHoldNeverWaitsAndReleasesWhatItTook": {"contended TryHold =", "contended TryHold took"}})
+		status, observed := runtimeTargetTests(t, module, "./internal/cipher/store/advisory", []string{"TestTryHoldNeverWaitsAndReleasesWhatItTook"}, map[string][]string{"TestTryHoldNeverWaitsAndReleasesWhatItTook": {"contended TryHold =", "contended TryHold took"}}, nil)
 		if status == auditUnknown {
 			e.unknown("advisory-try-hold-bounded", "real-postgres-target", "nonblocking contention returns nil,false,nil", fieldsOf(observed))
 		} else {
@@ -273,7 +274,11 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 			t.Fatal(err)
 		}
 		extra = []string{"BROKER_PROJECT_ACCESS_URL=" + stand.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE=" + token}
-		content := `{"secrets":[{"name":"` + testSecretsPrefix + `ada-deploy-key","tags":{"owner":"` + ada + `","tier":"human","project":"MISSING"},"value":"` + approvalSecretValue + `"}]}`
+		// policy.TagProject, which the loader reads: a secret it tags reaches the request machine's
+		// project check, whose answer that Dispatch holds no such project the broker keeps under the
+		// project-standing lock (store.KeepProjectStanding). Any other tag leaves the secret
+		// untagged, so the request asks Dispatch nothing and takes no lock.
+		content := `{"secrets":[{"name":"` + testSecretsPrefix + `ada-deploy-key","tags":{"owner":"` + ada + `","tier":"human","` + policy.TagProject + `":"MISSING"},"value":"` + approvalSecretValue + `"}]}`
 		if err := os.WriteFile(f.secrets, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -356,7 +361,11 @@ func excludeProductionLock(t *testing.T, builds releasePair, build releaseBuild,
 			}
 		})
 	case "project-standing":
-		withOtherReleaseLock(t, builds, build, site, dsn, advisory.ProjectStandingMissing(), []any{"project-standing:missing"}, func() { pods.ask(pod, approvalSecretName) })
+		withOtherReleaseLock(t, builds, build, site, dsn, advisory.ProjectStandingMissing(), []any{"project-standing:missing"}, func() {
+			if reply := pods.ask(pod, approvalSecretName); reply.State != "denied" {
+				t.Fatalf("request for a secret of a project Dispatch answers missing = %+v, want denied", reply)
+			}
+		})
 	default:
 		t.Fatalf("missing executable production flow for %s", site.name)
 	}
