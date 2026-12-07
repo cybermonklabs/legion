@@ -320,7 +320,7 @@ export function useAskAnswerForm({
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   // A card far off the screen in a long list (`ReferenceReadsHeld`) reads who is signed in as the
-  // cache holds it, without following the read (dispatch://INFRA-7630).
+  // cache holds it, without following the read.
   const viewer = useQuery({
     ...whoAmIQuery(),
     subscribed: !useContext(ReferenceReadsHeld),

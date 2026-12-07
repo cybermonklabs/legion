@@ -4,8 +4,8 @@ import { createContext } from "react";
  * Whether the drawn references under it hold their reads: false, the default, on every surface
  * but the cards of a long list that the reader is far from. A list of a thousand cards draws a
  * reference for every one its cards name, and each reference reads its target as it mounts: the
- * Conversation of LINUX-1301 fired about 2,160 reads on open, all for cards the reader had not
- * scrolled to, and their fetches and answers held the page (dispatch://INFRA-7630).
+ * Conversation of the largest issue fired about 2,160 reads on open, all for cards the reader had
+ * not scrolled to, and their fetches and answers held the page.
  *
  * While it is true, every read a drawn reference makes on mount (`reference-target.ts`'s
  * `useReferenceQuery`, `useWholeRouteRead`, `useReferenceHref`), the reads a body's link pass

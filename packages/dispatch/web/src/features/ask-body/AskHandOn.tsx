@@ -122,7 +122,7 @@ function HandOnControl({
 }): ReactNode {
   const [wanted, setWanted] = useState(false);
   // A card far off the screen in a long list (`ReferenceReadsHeld`) follows the people list no
-  // more than it reads it, until it comes near (dispatch://INFRA-7630).
+  // more than it reads it, until it comes near.
   const people = useQuery({
     ...usersQuery(),
     enabled: wanted,

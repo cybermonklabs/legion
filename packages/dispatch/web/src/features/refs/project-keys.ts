@@ -25,7 +25,7 @@ function projectKeys(projects: readonly Project[]): ReadonlySet<string> {
  *  never read for this. Every body observes the one list, so under a hold (`ReferenceReadsHeld`)
  *  the observer stays unsubscribed and reads the list the cache holds as it renders: a thousand
  *  bodies each subscribing to it cost the page a scan of every observer the list already had,
- *  each time one more subscribed (dispatch://INFRA-7630). */
+ *  each time one more subscribed. */
 export function useProjectKeys(): ReadonlySet<string> | undefined {
   return useQuery({
     ...projectsQuery(),

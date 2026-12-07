@@ -1,8 +1,8 @@
 /**
- * The Conversation's read of the issue's comments (dispatch://INFRA-7630): every page of the paged
- * comments route (`GET /api/v1/issues/{key}/comments?order=activity`, `{threads, before,
- * remaining}`), walked by the tab from the newest activity down, so the tab draws the newest
- * threads while the older pages are still out rather than waiting for one read of every comment.
+ * The Conversation's read of the issue's comments: every page of the paged comments route
+ * (`GET /api/v1/issues/{key}/comments?order=activity`, `{threads, before, remaining}`), walked by
+ * the tab from the newest activity down, so the tab draws the newest threads while the older
+ * pages are still out rather than waiting for one read of every comment.
  * The route answers no comment on an ask: those are the ask's, and come with the asks read
  * (`thread.replies`).
  */
@@ -103,9 +103,9 @@ const flatListsById = new WeakMap<readonly CommentWithTrees[], Map<string, Comme
  * `["comments", key]` exact), which the issue's default tab draws before the reader opens the
  * Conversation, and the route shapes a page's comments as it shapes the list's (`CommentWithTrees`
  * in both), so without this the page holds every comment and its display trees a second time
- * beside the list's: on the largest issue, thousands of them (dispatch://INFRA-7630). A comment
- * that differs from the list's keeps the page's values (`replaceEqualDeep`, which shares only
- * the parts the two hold alike), and with no list in the cache the page is kept as read.
+ * beside the list's: on the largest issue, thousands of them. A comment that differs from the
+ * list's keeps the page's values (`replaceEqualDeep`, which shares only the parts the two hold
+ * alike), and with no list in the cache the page is kept as read.
  */
 function shareWithFlatList(page: CommentThreadPage, flat: unknown): CommentThreadPage {
   if (!Array.isArray(flat) || flat.length === 0 || page.threads === null) return page;

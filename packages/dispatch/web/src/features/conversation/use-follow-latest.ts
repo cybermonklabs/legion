@@ -166,8 +166,7 @@ export function useFollowLatest({
   // hint or a reply chip, or a resize that docks it elsewhere) or when another card becomes the
   // newest, which a change of the list's children says. Only a resize reads the band again: it is
   // the composer's, which no change of the list moves, and reading it forces a layout of the
-  // whole page, which a list drawn a few cards at a time would pay at every step
-  // (dispatch://INFRA-7630).
+  // whole page, which a list drawn a few cards at a time would pay at every step.
   useEffect(() => {
     // Nothing is watched while the caller is not live: a hidden tab draws no pill.
     if (turnList === null || !enabled) {

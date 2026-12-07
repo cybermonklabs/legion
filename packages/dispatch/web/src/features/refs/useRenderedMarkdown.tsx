@@ -634,8 +634,8 @@ export function useRenderedMarkdown(
   // each portal's container a listener for every event it delegates, about 150, and each
   // reference draws a tree with observers of its own: on the largest issue's Conversation, every
   // reference of a thousand bodies, which the page kept and its collector traced while the reader
-  // had scrolled to none of them (dispatch://INFRA-7630). A held reference's element holds its
-  // words instead (below), so the body reads as its text.
+  // had scrolled to none of them. A held reference's element holds its words instead (below), so
+  // the body reads as its text.
   const held = useContext(ReferenceReadsHeld);
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);

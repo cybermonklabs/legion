@@ -297,7 +297,7 @@ export function MarginSheet({
   // the editor's selection bar: by the sheet's own expanded state alone, in Details and the
   // column as in the compact sheet, as the rule read the sheet's `data-expanded` before. An
   // attribute rather than a `:has()` search for the sheet: under one, every element the page
-  // added had the browser search the whole document for it again (dispatch://INFRA-7630).
+  // added had the browser search the whole document for it again.
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
     expandedSheets += 1;

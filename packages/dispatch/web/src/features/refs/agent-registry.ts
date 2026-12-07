@@ -263,7 +263,7 @@ export interface AgentRegistry {
  * unsubscribed and keeps the poller off: it reads the list the cache holds as it renders, and
  * follows the list again once the hold ends. Every byline's `AgentName` and every
  * `useAgentText` of a card reads it, so on the largest issue's Conversation each answer of the
- * list drew every name of a thousand cards again, in one task (dispatch://INFRA-7630).
+ * list drew every name of a thousand cards again, in one task.
  */
 export function useAgentRegistry(enabled: boolean): AgentRegistry {
   const held = useContext(ReferenceReadsHeld);

@@ -83,8 +83,8 @@ export function useMarkThreadRead({
   const queryClient = useQueryClient();
   // A thread far off the screen in a long list (`ReferenceReadsHeld`) reads the sign-in check and
   // the owner's unread set the cache holds as it renders, without following them: every thread of
-  // the largest issue's Conversation observed both, and each answer of the set drew them all again
-  // (dispatch://INFRA-7630). Its newest reply is off the screen, so it marks nothing meanwhile.
+  // the largest issue's Conversation observed both, and each answer of the set drew them all
+  // again. Its newest reply is off the screen, so it marks nothing meanwhile.
   const subscribed = !useContext(ReferenceReadsHeld);
   // The routes need the `person` scope, which a signed-in browser holds; any other principal
   // never asks, so never cycles on a 403.

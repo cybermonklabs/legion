@@ -14,8 +14,7 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
  * Which cards of the Conversation's list have come near the screen, so a card far from it holds
  * the reads of the references it draws (`ReferenceReadsHeld`). The largest issue's list draws a
  * thousand cards in a few seconds, and every reference of every card read its target as it was
- * drawn, though the reader had scrolled to none of them: about 2,160 reads on open
- * (dispatch://INFRA-7630).
+ * drawn, though the reader had scrolled to none of them: about 2,160 reads on open.
  *
  * One `IntersectionObserver` watches each top-level card of the list (`li[data-turn]`) as it is
  * drawn, which the list's own change of children says (a `MutationObserver` of the list, as

@@ -1422,7 +1422,7 @@ html:has([data-issue-page])
    had the browser search the whole document for the sheet again, below 80rem. The largest
    issue's Conversation at 390 px spent 4.6 s in style recalculations of about 10,000 elements
    each, after 2,691 such searches of the body, where with the attribute it spent 0.7 s of about
-   380 elements each (dispatch://INFRA-7630). */
+   380 elements each. */
 @media (width < 80rem) {
   html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */

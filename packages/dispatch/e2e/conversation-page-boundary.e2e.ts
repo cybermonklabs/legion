@@ -7,7 +7,7 @@ import { asUser } from "./users";
 
 /*
  * The Conversation reads an issue's comment threads a page of 100 at a time, the newest activity
- * first (dispatch://INFRA-7630). On an issue of exactly 100 threads the first page holds them all.
+ * first. On an issue of exactly 100 threads the first page holds them all.
  * A root that another person writes then moves the oldest thread to a second page: the refresh of
  * the first page answers the 100 newest, and the oldest is read again only with the next page.
  * The reader who has that oldest thread open, typing a reply, keeps the reply's field, its focus

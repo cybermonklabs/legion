@@ -14,11 +14,11 @@ import { useAgents } from "./useAgents";
  * so a change of either draws those parts again and none of the cards (`sameConversation`
  * compares no `unread`). The tab hands them in a store rather than as the value of a context
  * provided around the list: a change of such a value makes React walk every drawn card's fibers
- * for the components that read it, which on the largest issue (dispatch://INFRA-7630) was 36 ms
- * of one task, the one that drew the agent list and a page of comments as they landed. The store
- * is one object for the tab's life, the context that hands it down (`TabValuesContext`) never
- * changes, and a change of one value tells the readers of that value alone, each of which draws
- * again only where what it reads changed (`useSyncExternalStore`).
+ * for the components that read it, which on the largest issue was 36 ms of one task, the one
+ * that drew the agent list and a page of comments as they landed. The store is one object for the
+ * tab's life, the context that hands it down (`TabValuesContext`) never changes, and a change of
+ * one value tells the readers of that value alone, each of which draws again only where what it
+ * reads changed (`useSyncExternalStore`).
  */
 export interface TabValues {
   /** The roster delivery capabilities are judged against (`capabilitiesForTarget`): `undefined`

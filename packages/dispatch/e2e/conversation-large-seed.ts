@@ -1,7 +1,7 @@
 /*
  * The issue `conversation-large.e2e.ts` reads: one issue whose Conversation is as large as the
- * largest issue in production, LINUX-1301, whose Conversation tab crashed the page. On
- * 2026-12-07 LINUX-1301 held 2,830 comments - 909 comment threads (a root with no `reply_to` and
+ * largest issue in production, the reported issue whose Conversation tab crashed the page. On
+ * 2026-12-07 that issue held 2,830 comments - 909 comment threads (a root with no `reply_to` and
  * no `ask_id`), 1,631 replies and 290 comments on asks (`ask_id` set) - and 85 asks, 12 message
  * threads and 58 handoffs; its comment bodies run to a median of 817 characters and a 90th
  * percentile of 2,153, markdown with lists, inline code, links and `dispatch://` references. It
@@ -27,7 +27,7 @@
  *
  * Each body (`commentBody`) is generated markdown of 800 to 1,200 characters - two short
  * paragraphs, a three-item list, inline code and a link - so a card costs the page what one of
- * LINUX-1301's costs, and each names the comment written before it in the issue by its
+ * the reported issue's costs, and each names the comment written before it in the issue by its
  * `dispatch://<key>/comment/<id>` reference, whose target the issue really holds: the ids are
  * generated here, before the insert, for that.
  *
@@ -98,14 +98,14 @@ const SESSIONS: readonly Actor[] = [
   },
 ];
 
-/** The comment threads: LINUX-1301's 909, with the margin the file's head gives. */
+/** The comment threads: the reported issue's 909, with the margin the file's head gives. */
 const THREADS = 1_125;
 
-/** The replies, each in one of the threads: LINUX-1301's 1,631, with the same margin. */
+/** The replies, each in one of the threads: the reported issue's 1,631, with the same margin. */
 const REPLIES = 2_025;
 
-/** The comments on asks, each on one of the asks and in no thread: LINUX-1301's 290, with the
- *  same margin. */
+/** The comments on asks, each on one of the asks and in no thread: the reported issue's 290,
+ *  with the same margin. */
 const ASK_COMMENTS = 350;
 
 /** Every comment the SQL writes. */
@@ -115,13 +115,13 @@ const COMMENTS = THREADS + REPLIES + ASK_COMMENTS;
  *  has one, one three and one five, so the 1,125 threads hold 2,025 replies. */
 const REPLIES_BY_THREAD = [0, 3, 0, 1, 5] as const;
 
-/** LINUX-1301's asks, each asked by a session and open. */
+/** The reported issue's asks, each asked by a session and open. */
 const ASKS = 85;
 
-/** LINUX-1301's message threads, a root each with no reply. */
+/** The reported issue's message threads, a root each with no reply. */
 const MESSAGES = 12;
 
-/** LINUX-1301's 58 handoffs, by phase: each entry's versions run from 1 up. */
+/** The reported issue's 58 handoffs, by phase: each entry's versions run from 1 up. */
 const HANDOFFS: readonly { readonly phase: string; readonly versions: number }[] = [
   { phase: "plan", versions: 6 },
   { phase: "implement", versions: 26 },
