@@ -7,38 +7,24 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// sessionLookupTable is the table a session cookie's caller is looked up in: the cookie names a
-// login and the generation it was issued at, and the identity reads that login's current
-// generation there (identity.CookieIdentity, through store.PgSessionStore's
-// CurrentSessionGeneration: `select generation from user_sessions where login = $1`). Nothing
-// else a read of asks sends reads it, so each statement that names it is one lookup of the caller.
-const sessionLookupTable = "user_sessions"
-
-// sessionLookups counts the statements that read sessionLookupTable.
-func sessionLookups(statements []string) int {
-	lookups := 0
-	for _, statement := range statements {
-		if strings.Contains(statement, sessionLookupTable) {
-			lookups++
-		}
-	}
-	return lookups
-}
-
-// Each list of asks, GET /api/v2/asks, GET /api/v2/issues/{key}/asks and GET
-// /api/v2/artifacts/{id}/asks, looks its caller up once a request: the route resolves the caller at
-// its gate and reads the rows as that caller (completeAsksV2), rather than resolve it a second time
-// for the rows. The caller signs in with a session cookie, as a person at the dashboard does, and
-// its identity reads the session on the pool the counter traces (shotSignIn), so each lookup is one
-// of the request's own statements; the round-trip tests of the issue read resolve their caller on
-// the untraced pool instead (tracedIssueReadOptions). The document is named by its whole id, which
+// Each read of asks - the three lists, GET /api/v2/asks, GET /api/v2/issues/{key}/asks and GET
+// /api/v2/artifacts/{id}/asks, and the read of one ask, GET /api/v2/asks/{id} - looks its caller up
+// once a request: the route resolves the caller at its gate and reads the rows as that caller
+// (completeAsksV2), rather than resolve it a second time for the rows. The caller signs in with a
+// session cookie, as a person at the dashboard does, and its identity reads the session on the
+// pool the counter traces (shotSignIn), so each lookup is one of the request's own statements;
+// the round-trip tests of the issue read resolve their caller on the untraced pool instead
+// (tracedIssueReadOptions). A lookup is the statement that holds actorReadText, the read of the
+// session's generation (store.PgSessionStore.CurrentSessionGeneration, `select generation from
+// user_sessions where login = $1`). The document and the ask are named by their whole ids, which
 // the prefix layer resolves no caller for (resolveIDPrefixes). Each read's whole count is logged
 // beside its lookups.
-func TestEachAskListLooksItsCallerUpOnceARequest(t *testing.T) {
+func TestEachAskReadLooksItsCallerUpOnceARequest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
@@ -47,29 +33,36 @@ func TestEachAskListLooksItsCallerUpOnceARequest(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: traced, identity: cookies})
 	asPerson := asShotPerson(t, handler, cookie)
 	issue := createInteractionIssue(t, asPerson, "ASKLOOK", "The asked issue", "A spec.\n")
-	if opened := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	opened := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way first?", "actor": sessionActor(),
-	}); opened.Code != http.StatusCreated {
+	})
+	if opened.Code != http.StatusCreated {
 		t.Fatalf("open the issue's ask: status=%d body=%s", opened.Code, opened.Body.String())
 	}
+	ask := decodeBody[model.Ask](t, opened).ID
 	// GET /api/v2/artifacts/{id}/asks lists a project document's asks alone: an issue's document
 	// is refused 400 ARTIFACT_LINKED.
 	document := createProjectDocument(t, asPerson, "ASKLOOK", "Runbook", "# Runbook\n")
-	if opened := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+	onDocument := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Which step first?", "actor": sessionActor(),
-	}); opened.Code != http.StatusCreated {
-		t.Fatalf("open the document's ask: status=%d body=%s", opened.Code, opened.Body.String())
+	})
+	if onDocument.Code != http.StatusCreated {
+		t.Fatalf("open the document's ask: status=%d body=%s", onDocument.Code, onDocument.Body.String())
 	}
 
+	// A list answers its total and no id, and the read of one ask its id and no total, so each
+	// read's answer is held to both.
 	for _, read := range []struct {
 		route, target string
-		// asks is how many asks the read lists, and which they are.
-		asks  int
+		// total is how many asks the read lists, id the ask it reads, and which says what they are.
+		total int
+		id    string
 		which string
 	}{
-		{route: "GET /api/v2/asks", target: "/api/v2/asks", asks: 2, which: "both open asks, the issue's and the document's"},
-		{route: "GET /api/v2/issues/{key}/asks", target: "/api/v2/issues/" + issue.Key + "/asks", asks: 1, which: "the ask opened on " + issue.Key},
-		{route: "GET /api/v2/artifacts/{id}/asks", target: "/api/v2/artifacts/" + document.ID + "/asks", asks: 1, which: "the ask opened on the document"},
+		{route: "GET /api/v2/asks", target: "/api/v2/asks", total: 2, which: "both open asks, the issue's and the document's"},
+		{route: "GET /api/v2/issues/{key}/asks", target: "/api/v2/issues/" + issue.Key + "/asks", total: 1, which: "the ask opened on " + issue.Key},
+		{route: "GET /api/v2/artifacts/{id}/asks", target: "/api/v2/artifacts/" + document.ID + "/asks", total: 1, which: "the ask opened on the document"},
+		{route: "GET /api/v2/asks/{id}", target: "/api/v2/asks/" + ask, id: ask, which: "the ask opened on " + issue.Key},
 	} {
 		t.Run(read.route, func(t *testing.T) {
 			counter.takeBatched()
@@ -85,10 +78,13 @@ func TestEachAskListLooksItsCallerUpOnceARequest(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s: status=%d body=%s", read.route, response.Code, response.Body.String())
 			}
-			if total := decodeBody[struct {
-				Total int `json:"total"`
-			}](t, response).Total; total != read.asks {
-				t.Fatalf("%s listed %d asks, want %d, %s: %s", read.route, total, read.asks, read.which, response.Body.String())
+			answer := decodeBody[struct {
+				Total int    `json:"total"`
+				ID    string `json:"id"`
+			}](t, response)
+			if answer.Total != read.total || answer.ID != read.id {
+				t.Fatalf("%s answered total %d and id %q, want %d and %q, %s: %s",
+					read.route, answer.Total, answer.ID, read.total, read.id, read.which, response.Body.String())
 			}
 			// A batch is one round trip of the statements it holds (roundTrips), so the
 			// statements are the round trips but each batch, and every statement a batch held.
@@ -98,7 +94,7 @@ func TestEachAskListLooksItsCallerUpOnceARequest(t *testing.T) {
 					statements++
 				}
 			}
-			lookups := sessionLookups(trips) + sessionLookups(batched)
+			lookups := countStatements(trips, actorReadText) + countStatements(batched, actorReadText)
 			t.Logf("%s sent %d statements in %d round trips, %d of them a lookup of its caller's session",
 				read.route, statements, len(trips), lookups)
 			if lookups != 1 {

@@ -1,11 +1,12 @@
 kind: Changed
 body: |-
-  `GET /api/v2/asks`, `GET /api/v2/issues/{key}/asks` and `GET /api/v2/artifacts/{id}/asks` read
-  the asks as the caller they admitted, rather than look that caller up a second time. A request
-  whose caller no earlier step already resolved, such as a person signed in with a cookie whose
-  request names no short id and asks for neither `include=mark` nor `waiting_on=me`, sends one
-  statement fewer to the database: the second read of that person's session. What any of the three
-  routes answers, and every refusal, an unknown or missing credential's included, does not change.
+  `GET /api/v2/asks`, `GET /api/v2/issues/{key}/asks` and `GET /api/v2/artifacts/{id}/asks`, and
+  the read of one ask, `GET /api/v2/asks/{id}`, read the asks as the caller they admitted, rather
+  than look that caller up a second time. A person signed in with a cookie, on a request whose
+  caller no earlier step resolved (one that names no short id and asks for neither `include=mark`
+  nor `waiting_on=me`), sends one statement fewer to the database: the second read of their
+  session. What any of the routes answers, and every refusal, an unknown or missing credential's
+  included, does not change.
 time: 2026-12-07T02:12:28Z
 custom:
     Issue: INFRA-6972
