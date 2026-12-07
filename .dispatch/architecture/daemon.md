@@ -1,6 +1,7 @@
 ---
 title: Go coordinator
 parent: legion
+depends_on: [pi-envoy]
 paths: [packages/daemon, scripts/e2e]
 ---
 The Go coordinator is Legion's deterministic half: admission, workflow, the issue record, process supervision across tmux and Agent Sandbox, and credentials. It is the Legion daemon. `packages/daemon` holds it and the `legion` CLI, and the repository holds no TypeScript daemon (commit `ed00df8b25`, "Legion runs on the Go daemon alone", deleted it). `scripts/e2e` holds the scripts of the live proofs. Some of them are the gate of a stage of the Go coordinator: `stage1-skeleton.sh` boots the daemon on a real Postgres. Others prove one capability end to end. A live proof that runs a Go test passes only on what the test itself leaves, never on its driver's exit status alone, since a skipped test and a `-run` that matches no test exit 0: a proof that reads its driver's output passes only on the `--- PASS` line of each test it runs, which `go_tests_passed` (`scripts/e2e/lib/go-tests-passed.sh`) reads as the exact `--- PASS: <name> (` line of a top-level test and `hook-prompt-two-builds.sh` reads for each subtest, and the kind proofs whose test writes a result file read that file. A proof that runs Dispatch on `LEGION_TEST_PG_DSN`, such as `handoff-records.sh`, starts no Postgres: the run creates Dispatch's database on the loopback server that the DSN names, and that server must offer `pgvector`. Some proofs take Dispatch's database from another variable that names a loopback server, such as `DATABASE_URL` in `dispatch-two-builds.sh`.

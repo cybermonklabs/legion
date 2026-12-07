@@ -158,13 +158,20 @@ const repoRoot = join(dirname(script), "..", "..");
 const promptsDir = scriptValue("prompts_dir");
 // Part one's driver files, which the control copies from the checkout into the base tree.
 const partOneDriverFiles = ["driver_file", "steps_file", "seed_file"].map(scriptValue);
-// The Go of each seam the control copies into the base tree where the base defines none
-// (control_compat), at the path the script copies it from.
+// The Go of each seam the control copies into the base tree where the base defines none, or of
+// each function it points the copied files' calls at where the base lacks a seam of another
+// package (control_compat), at the path the script copies it from.
 const controlSeamFiles = [
-  "approved-version-news-control-transact.go.txt",
-  "approved-version-news-control-task.go.txt",
-  "approved-version-news-control-contract.go.txt",
-].map((name) => join("scripts", "e2e", "lib", name));
+  "transact",
+  "task",
+  "contract",
+  "verifying",
+  "promoted",
+  "fact",
+  "architect",
+  "serve",
+  "repository",
+].map((seam) => join("scripts", "e2e", "lib", `approved-version-news-control-${seam}.go.txt`));
 // The script under the checkout, and the change it names (news_change), #3995's commit, which no
 // scratch history holds.
 const scriptPath = relative(repoRoot, script);
@@ -283,10 +290,11 @@ const mergedForward: History = (scratch, c0) => {
 
 /**
  * Lays out a scratch checkout in DIR/checkout and builds its history. Its first commit holds the
- * script and the libraries it sources, part one's three driver files and the Go of the control's
- * seams, each at the path it has here, a placeholder of packages/envoy, which the control's base
- * must hold, and the two prompt files part two's base arm takes, each holding basePrompt. HISTORY
- * builds the rest on that commit, each commit of it a change of the tree.
+ * script and the libraries it sources, part one's three driver files and the Go of each of the
+ * control's seams (controlSeamFiles), each at the path it has here, a placeholder of
+ * packages/envoy, which the control's base must hold, and the two prompt files part two's base arm
+ * takes, each holding basePrompt. HISTORY builds the rest on that commit, each commit of it a
+ * change of the tree.
  */
 function scratchCheckout(dir: string, history: History) {
   const checkout = join(dir, "checkout");
