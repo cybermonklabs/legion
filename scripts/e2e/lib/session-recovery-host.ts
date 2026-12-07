@@ -229,11 +229,15 @@ export function hostProof(setup: HostSetup): HostProof {
       ? readdirSync(join(home, "sessions"))
           .filter((file) => file.endsWith(".jsonl"))
           .map((file) => join(home, "sessions", file))
-      : readdirSync(join(home, "config/projects")).flatMap((directory) =>
-          readdirSync(join(home, "config/projects", directory))
-            .filter((file) => file.endsWith(".jsonl"))
-            .map((file) => join(home, "config/projects", directory, file))
-        );
+      : // Claude Code keeps one directory of transcripts per project; the plugin's private
+        // row-identity index of a session is a file beside them (`.<session>.envoy-stream.jsonl`).
+        readdirSync(join(home, "config/projects"), { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .flatMap(({ name: directory }) =>
+            readdirSync(join(home, "config/projects", directory))
+              .filter((file) => file.endsWith(".jsonl"))
+              .map((file) => join(home, "config/projects", directory, file))
+          );
   const rpc = (frame: object) => {
     const descriptor = openSync(input, "w");
     try {
