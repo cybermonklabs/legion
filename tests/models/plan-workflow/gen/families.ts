@@ -2841,7 +2841,8 @@ export const SHARD_HOLDS = [
  */
 export const SHARD_KEEPS: Readonly<Record<ShardText, readonly string[]>> = {
   approved: ["attestedMerge", "oneRetroPerMerge"],
-  variant3: ["attestedMerge", "oneRetroPerMerge", "noSilentStuck"],
+  // Throwaway measurement of INFRA-6542: every violate property, so that a run can name each alone.
+  variant3: ["attestedMerge", "onlyAllowedStarts", "oneRetroPerMerge", "completion", "noSilentStuck"],
 };
 
 /** Shard `shard` of `count` of `plans`: the plans i of `plans` with i mod count == shard, in order. */
