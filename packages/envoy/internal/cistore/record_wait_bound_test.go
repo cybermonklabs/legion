@@ -151,7 +151,7 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 			z.ask(logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
 			return loggedError(logs, "checks verify request not written")
 		})
-		if kept := z.verifying[h.key()]; kept.requested != 0 || kept.asks != 0 || kept.askedAt != now {
+		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
 			t.Fatalf("the verify request not written leaves the wait %+v, want it kept with no request written, asked at %d", kept, now)
 		}
 	})
