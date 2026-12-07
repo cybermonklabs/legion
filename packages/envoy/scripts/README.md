@@ -152,6 +152,24 @@ none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names
 
 A full run takes about ten minutes.
 
+## dev-broker.sh
+
+Starts the broker's local stack, which its header describes and
+`docs/site/src/content/docs/broker/guides/run-locally.md` walks through. Without
+`DEV_BROKER_POSTGRES_URL` it takes Postgres from `dev-postgres.sh`, the `dispatch-pg` container,
+and before it creates its own database there it waits until the server answers over TCP
+(`pg_isready -h 127.0.0.1`), as `dev-postgres.sh` probes it. On the container's first start, the
+image's entrypoint runs a server on the Unix socket alone to create the `dispatch` database, then
+stops it and starts the real one, so a probe over the socket can answer from the first, while the
+TCP port the broker connects to (`127.0.0.1:55432`) is still closed.
+
+`dev-broker.test.sh` proves the driver's own decisions behind a fake `docker`, `psql`, `go` and
+`curl`, with no real Postgres, no network and no Go build; CI runs it as
+`//packages/envoy/scripts:dev_broker_test`. Its case "a fresh dispatch-pg: the create waits for
+TCP, not the setup server's socket" has no `dispatch-pg` for `dev-postgres.sh` to reuse, and a
+fake whose probe over the socket answers at once and whose probe over TCP answers only on its
+fourth call: the run's `create database` must come after that answer.
+
 ## dev-airlock.sh
 
 Brings up the whole local surface the airlock's checks run on, with no container
