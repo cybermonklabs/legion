@@ -8,6 +8,7 @@
 # Times: throwaway run 45782644966 on ubuntu-24.04-arm at main 3ebc542c (after #5634), the lane's go test -json -race: jobs 139781577470 and 139781577002, each test's longer of the two.
 # Modelled leg time, serial tests' sum plus parallel tests' sum over 8: group 1 357 s, group 2 357 s, group 3 357 s.
 # Added after that run: TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce in group 2, at its time in an issue pod without -race (its line), which models group 2 at 364 s. It is in group 2 because leg 2 alone installs the PostgreSQL client it runs (`.github/scripts/ci_job_reads.py#RACE_API_RESTORE_LEG`).
+# Added after that run, with no time of their own: the eleven check states tests whose before_merge check names the check run of one leg (`envoy-go-race-api (leg <n>)`), each in that leg's group. A rebalance (go_legs_groups.py) keeps each in its group, or the check that names its leg reads a run that does not hold it.
 1:
   - TestABearerMayReadTheSocket  # 0.3 s
   - TestABearersRequestIsNamedByItsSessionAndCarriesNoToken  # 0.2 s
@@ -28,6 +29,7 @@
   - TestACascadeThatWritesALegionIssueIsRefusedWhole  # 1.2 s
   - TestAChangeAfterAReadsPositionRecomputesTheViewAgain  # 1.4 s
   - TestAChangeLogResetDuringAReadKeepsTheViewDirty  # 1.1 s
+  - TestAChangeOfStatePublishesOneCheckStateChangedEvent
   - TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries  # 0.0 s
   - TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned  # 4.0 s
   - TestACheckWithNeitherCICheckNorRunStoresAsToday  # 0.8 s
@@ -121,6 +123,7 @@
   - TestAMachineLoginsOwnTokenIsRefusedAndNeverFilledInFromTheBody  # 0.8 s
   - TestAMalformedKeyIsRefusedBeforeAnythingRuns  # 0.2 s
   - TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder  # 2.1 s
+  - TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass
   - TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused  # 1.0 s
   - TestAMentionQueuedForAStoppedSessionReachesItsPerson  # 1.5 s
   - TestAMentionQueuedPastALeaseHoldsItsCopyAndSettlesItWhenTheSendLands  # 2.9 s
@@ -244,6 +247,7 @@
   - TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued  # 0.7 s
   - TestATargetedMessageWhoseAttemptNamesAnotherSessionIsNotQueued  # 1.1 s
   - TestATargetedMessageWithNoPublisherFails  # 1.0 s
+  - TestATestHandoffComesAfterTheStatesItsResultsCaused
   - TestATestHookStopsWaitingForAProcessWhoseLockIsGone  # 0.7 s
   - TestAThreadReadWaitsForAWritersReadPhase  # 0.7 s
   - TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork  # 0.3 s
@@ -924,6 +928,7 @@
   - TestTheRoleHoldersTableChecksTheLegionRoles  # 0.2 s
   - TestTheRuleJudgesOnlyThePairsAWriteChanges  # 0.3 s
   - TestTheScopedMeaningStatementReadsTheProjectIndex  # 2.2 s
+  - TestTheSerialCountsEachStateEventOfTheIssue
   - TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath  # 2.3 s
   - TestTheStatusChangeRouteTakesThePatchFence  # 4.4 s
   - TestTheSuggestionSweepTrailsTheSafeHorizon  # 0.9 s
@@ -1191,6 +1196,7 @@
   - TestASinceAboveTheHeadStartsAtTheRelaysPublishedCursor  # 0.6 s
   - TestASingleSessionSendWithoutAKeyIsSent  # 0.5 s
   - TestASlowStreamWaitsAndNeverClosesTheSocket  # 10.8 s
+  - TestAStateEventIsPublishedForEachCheckAtEachOpenHead
   - TestAStatusChangesCommentIsANodeOfTheStore  # 0.3 s
   - TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt  # 0.8 s
   - TestAStepMomentAtTheUTCYearBoundsIsReadable  # 0.8 s
@@ -1858,6 +1864,7 @@
   - TestTheReviewSequenceTriggerTakesNoEventOfATransactionStartedAtTheSameMoment  # 0.7 s
   - TestTheReviewSequenceTriggerTouchesOnlyItsOwnTransactionsReview  # 0.7 s
   - TestTheSearchTriggerShapeReadsTheRowsItAllows  # 0.0 s
+  - TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason
   - TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey  # 1.0 s
   - TestTheSweepLeavesAQueuedAttemptAlone  # 0.5 s
   - TestTheSweepSendsTheAttemptAFailedRetryOvertookOnceItsClaimLapses  # 0.8 s
@@ -1981,6 +1988,7 @@
   - TestAFirstIndexingMarksNothingOutOfDate  # 1.8 s
   - TestAFirstRequestCarriesNoEarlierApproval  # 0.9 s
   - TestAFollowUpUnderADeletedAnswerIsRefused  # 0.8 s
+  - TestAFormerHeadOfAnOpenPullRequestKeepsItsStates
   - TestAFrameOverTheReadLimitClosesTheSocket  # 2.2 s
   - TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon  # 1.4 s
   - TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber  # 1.2 s
@@ -2150,6 +2158,7 @@
   - TestASessionBearerCreatesAProject  # 0.3 s
   - TestASessionFollowsAndUnfollowsOnlyItself  # 1.0 s
   - TestASessionTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain  # 1.7 s
+  - TestASettledCIRunPublishesTheStateOfItsCheck
   - TestASettlementAfterACloseChangesNoAsk  # 1.8 s
   - TestASnoozeIsInTheFutureByTheDatabasesClock  # 1.0 s
   - TestASocketOpenReadsTheIssueAndTheCallerOnce  # 0.6 s
@@ -2453,6 +2462,7 @@
   - TestDuplicateGateBarsAreOrderedFractions  # 0.0 s
   - TestEachAgentsConversationKeepsItsFilesApartFromAnothers  # 0.4 s
   - TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember  # 0.0 s
+  - TestEachKindOfChangePublishesTheNewState
   - TestEachLetterOfTheLegionLabelFoldsOnlyBetweenItsASCIICases  # 0.0 s
   - TestEachProjectsDaemonAnswersItsOwnLegionBoardAndMetrics  # 0.7 s
   - TestEachSocketsAgeFallsInItsWindow  # 0.0 s
@@ -2643,6 +2653,7 @@
   - TestNoSchemaRequiresOneNameTwice  # 3.4 s
   - TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot  # 0.5 s
   - TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot  # 0.4 s
+  - TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState
   - TestOneMergeSendsOnlyTheCountsItMoved  # 0.0 s
   - TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest  # 1.6 s
   - TestOnlyAVerdictIsStored  # 1.9 s
@@ -2907,6 +2918,7 @@
   - TestTwoBuildsNeverShareAListValidator  # 1.0 s
   - TestTwoPutsOfOneStepAtOneTimeKeepBoth  # 1.2 s
   - TestTwoSessionsThatChangeRolesInOnePublication  # 0.9 s
+  - TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes
   - TestTwoWritersCommittingAtOnceEachKeepTheirBump  # 0.5 s
   - TestTwoWritersOfOneOwnerSerializeWithoutATransactionID  # 1.1 s
   - TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding  # 0.2 s

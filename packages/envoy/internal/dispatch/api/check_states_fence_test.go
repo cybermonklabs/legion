@@ -213,7 +213,7 @@ func newestStateEvent(t *testing.T, database *store.Store, issue string) checkSt
 }
 
 // TestATestHandoffComesAfterTheStatesItsResultsCaused: a test handoff waits for the settle of each
-// mark its issue held due when it began. Three independent cases, each on a rig of its own, so a
+// mark its issue held due when it began. Four independent cases, each on a rig of its own, so a
 // failure in one never skips another: (1) with the settler's loop running, the tester records a
 // pass of k1 at H1 and writes its test handoff while the settle of that pass is held after reading
 // its marks; the handoff waits for it, the state event comes before handoff.recorded in the
@@ -221,7 +221,10 @@ func newestStateEvent(t *testing.T, database *store.Store, issue string) checkSt
 // settler stopped and a wait of 1 s, a test handoff after a recorded result answers 503
 // CHECK_STATES_UNSETTLED and records and appends nothing; (3) with the settler stopped and the
 // result's mark due, a plan handoff answers 201 at once without check_states_serial, and the mark
-// stays. It fails at main, where a test handoff waits for nothing and stores no serial.
+// stays; (4) an issue no pull request names, settled, holds no state event, and its test handoff
+// is recorded with check_states_serial 0, which its answer and its read both hold as a member
+// rather than leave out. It fails at main, where a test handoff waits for nothing and stores no
+// serial.
 func TestATestHandoffComesAfterTheStatesItsResultsCaused(t *testing.T) {
 	t.Parallel()
 	t.Run("a running settler publishes the states first, and the handoff carries their serial", func(t *testing.T) {
@@ -306,6 +309,38 @@ func TestATestHandoffComesAfterTheStatesItsResultsCaused(t *testing.T) {
 		}
 		if left := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(left, due) {
 			t.Fatalf("the marks of %s are %v after the plan handoff, want the due marks %v still held", rig.issue, left, due)
+		}
+	})
+	t.Run("an issue with no state event yet: the handoff is recorded with serial 0, present in its answer and its read", func(t *testing.T) {
+		t.Parallel()
+		// No pull request names the issue, so the settle of the marks its filing and its
+		// Verification document left publishes nothing: its checks stand at no head.
+		rig := newFenceRig(t, checkStatesTwoChecks)
+		if events := settleOwed(t, rig.checkStatesRig); len(events) != 0 {
+			t.Fatalf("the settle of an issue no pull request names published %v, want nothing", eventLines(events))
+		}
+		if left := marksHeld(t, rig.database, rig.issue); len(left) != 0 {
+			t.Fatalf("the settle left the marks %v of %s, want none, so the handoff has nothing to wait for", markIDs(left), rig.issue)
+		}
+
+		handoff := wantCreated(t, "a test handoff of an issue with no state event", postHandoff(t, rig.handoffs, rig.issue, "test", `{"tested":"nothing"}`))
+		id := handoffIDOf(t, handoff)
+		// The log only grows, so no state event in it once handoff.recorded is there is none when
+		// the handoff was written.
+		recorded := recordedSeq(t, rig.database, rig.issue, id)
+		if events := checkStateEventsAfter(t, rig.database, 0); len(events) != 0 {
+			t.Fatalf("the log holds the state events %v beside handoff.recorded at seq %d, want none", eventLines(events), recorded)
+		}
+		for _, answer := range []struct {
+			where   string
+			members map[string]json.RawMessage
+		}{
+			{"the write's answer", handoff},
+			{"GET /api/v1/handoffs/" + id, handoffMembers(t, rig.handoffs, "/api/v1/handoffs/"+id)},
+		} {
+			if serial, held := serialMember(t, answer.members); !held || serial != 0 {
+				t.Fatalf("%s answers check_states_serial %d (held %v), want 0, held as a member: %v", answer.where, serial, held, answer.members)
+			}
 		}
 	})
 }
