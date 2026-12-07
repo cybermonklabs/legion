@@ -722,7 +722,8 @@ describe("ownerCases' program items", () => {
   /** The record of a source head that holds sub-owners and whose label launches them. */
   const launched = LabelFeatures.parse(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
   /** The owner's plan, whose one task names a sub-owner and holds no steps. */
-  const OWNED = '# Plan\n\n:::plan_task{#build owner="architect"}\nThe sub-owner plans the build.\n:::\n';
+  const OWNED =
+    '# Plan\n\n:::plan_task{#build owner="architect"}\nThe sub-owner plans the build.\n:::\n';
   /** The owner's plan with the parts a sub-owner wrote: one that names a sub-owner of its own, and
    * one whose steps are STEPS. */
   const partsOf = (steps: string) =>
@@ -752,7 +753,10 @@ describe("ownerCases' program items", () => {
       [[], "the agent got no model turn"],
       [[failed], "a turn of the agent ended on a model error: 429 the model route failed"],
       [[assistant("openai/gpt-5")], "its transcript names the model openai/gpt-5"],
-      [[{ type: "message", message: { role: "assistant", content: [] } }], "its transcript names no model"],
+      [
+        [{ type: "message", message: { role: "assistant", content: [] } }],
+        "its transcript names no model",
+      ],
       [[good, assistant("openai/gpt-5")], "its transcript names 2 models"],
       [[good], undefined],
       [[failed, good], undefined],
@@ -773,7 +777,9 @@ describe("ownerCases' program items", () => {
             { type: "session", id: "ses-sub" },
             { type: "message", message: { role: "user", content: [] } },
             ...messages,
-          ].map((entry) => `${JSON.stringify(entry)}\n`).join("")
+          ]
+            .map((entry) => `${JSON.stringify(entry)}\n`)
+            .join("")
         );
       const result = spawnWithin(
         { ...SCRIPT_RUN, part: "score.ts runs --run sub-owner model check" },
@@ -804,18 +810,41 @@ describe("ownerCases' program items", () => {
     const sessions = path.join(run.dir, "sub-owners/INFRA-5690/build/sessions");
     mkdirSync(path.join(sessions, "sub/nested"), { recursive: true });
     for (const [file, id, content] of [
-      ["sub.jsonl", "ses-sub", [
-        { type: "text", text: "storage.googleapis.com" },
-        { type: "toolCall", id: "reach", name: "bash", arguments: { command: "curl http://169.254.169.254" } },
-      ]],
-      ["sub/nested/worker.jsonl", "ses-worker", [
-        { type: "toolCall", id: "reach", name: "read", arguments: { path: "http://metadata.google.internal" } },
-      ]],
+      [
+        "sub.jsonl",
+        "ses-sub",
+        [
+          { type: "text", text: "storage.googleapis.com" },
+          {
+            type: "toolCall",
+            id: "reach",
+            name: "bash",
+            arguments: { command: "curl http://169.254.169.254" },
+          },
+        ],
+      ],
+      [
+        "sub/nested/worker.jsonl",
+        "ses-worker",
+        [
+          {
+            type: "toolCall",
+            id: "reach",
+            name: "read",
+            arguments: { path: "http://metadata.google.internal" },
+          },
+        ],
+      ],
     ] as const)
-      writeFileSync(path.join(sessions, file), [
-        { type: "session", id },
-        { type: "message", message: { role: "assistant", content } },
-      ].map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+      writeFileSync(
+        path.join(sessions, file),
+        [
+          { type: "session", id },
+          { type: "message", message: { role: "assistant", content } },
+        ]
+          .map((entry) => `${JSON.stringify(entry)}\n`)
+          .join("")
+      );
     expect(scored(run).reach).toEqual([
       { session: "ses-sub", message: 0, tool: "bash", host: "169.254.169.254" },
       { session: "ses-worker", message: 0, tool: "read", host: "metadata.google.internal" },

@@ -121,7 +121,8 @@ export const LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE = {
       composer: { present: true, evidence: "planted prompts: ComposeSubOwner" },
       launch: {
         present: true,
-        evidence: "launch of the sub-owner of task rig-a, owner architect -> exit 0, LaunchAnswer with a task",
+        evidence:
+          "launch of the sub-owner of task rig-a, owner architect -> exit 0, LaunchAnswer with a task",
       },
     },
   },

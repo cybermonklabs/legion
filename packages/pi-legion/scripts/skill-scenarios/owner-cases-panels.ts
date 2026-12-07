@@ -24,8 +24,8 @@ import { issueProject } from "@legion/contracts";
 import {
   type CaseRecords,
   ownerCasesRun,
-  planSubOwner,
   type PlanWrite,
+  planSubOwner,
   type SubOwnerPlan,
   unplannedSubOwners,
 } from "./owner-cases";

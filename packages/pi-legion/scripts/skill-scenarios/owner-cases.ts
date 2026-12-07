@@ -651,9 +651,7 @@ export interface SubOwnerPlan {
  * plan holds its task: of the documents its own session wrote, chosen as the owner's are
  * (newestPlans), as the run left it; undefined where it wrote none. A sub-owner writes its parts
  * into the issue's plan document, so its plan is most often the owner's document with its parts. */
-export function subOwnerPlans(
-  evidence: OwnerCasesEvidence
-): SubOwnerPlan[] {
+export function subOwnerPlans(evidence: OwnerCasesEvidence): SubOwnerPlan[] {
   return sessionStates(evidence).subOwners.map(({ subOwner, states }) => ({
     subOwner,
     plan: finalPlan(evidence, newestDocument(states, subOwner.issue)),

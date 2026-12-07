@@ -192,7 +192,12 @@ function planted({
           answer:
             subOwners !== false && role in subOwners
               ? TAKEN
-              : refused([{ task: "rig-a", reason: `task rig-a names the role ${role} as its owner, which this label gives no sub-owner.` }]),
+              : refused([
+                  {
+                    task: "rig-a",
+                    reason: `task rig-a names the role ${role} as its owner, which this label gives no sub-owner.`,
+                  },
+                ]),
         })),
       ],
       prompt: on
@@ -334,7 +339,8 @@ test("subOwners.launch reads the label's own launch of a sub-owner's claim, and 
   const launched = readLabelFeatures(composes.label, composes.env).features.subOwners;
   expect(launched.launch).toEqual({
     present: true,
-    evidence: "launch of the sub-owner of task rig-a, owner architect -> exit 0, LaunchAnswer with a task",
+    evidence:
+      "launch of the sub-owner of task rig-a, owner architect -> exit 0, LaunchAnswer with a task",
   });
   // The architect's, then each step role's whose plan the plan-check takes: the tester's alone.
   expect(subOwnerLaunches(composes.entryDir)).toEqual(["architect", "tester"]);
@@ -358,8 +364,16 @@ test("subOwners.launch reads the label's own launch of a sub-owner's claim, and 
   // A launch that fails otherwise than by refusing the claim's fields is the rig's error: the
   // architect's, and a tester's whose plan the plan-check takes.
   for (const [subOwners, takesTester, error] of [
-    [{ tester: "Test the parts." }, false, "the launch of the sub-owner of task rig-a, owner architect exited"],
-    [{ architect: "Write the parts." }, true, "the launch of the sub-owner of task rig-a, owner tester exited"],
+    [
+      { tester: "Test the parts." },
+      false,
+      "the launch of the sub-owner of task rig-a, owner architect exited",
+    ],
+    [
+      { architect: "Write the parts." },
+      true,
+      "the launch of the sub-owner of task rig-a, owner tester exited",
+    ],
   ] as const) {
     const broken = planted({ on: true, subOwners: { ...subOwners } });
     if (takesTester) plantAnswerOf(broken.entryDir, subOwnerPlan("tester"), TAKEN);

@@ -93,7 +93,9 @@ export function transcriptFiles(dir: string): string[] {
               : []
         )
       : [];
-  return runSessionDirs(dir).flatMap((session) => walk(path.join(session, "sessions"))).sort();
+  return runSessionDirs(dir)
+    .flatMap((session) => walk(path.join(session, "sessions")))
+    .sort();
 }
 
 /** A host of REACH_HOSTS as a tool argument names it: the whole name, in any case. A name inside a

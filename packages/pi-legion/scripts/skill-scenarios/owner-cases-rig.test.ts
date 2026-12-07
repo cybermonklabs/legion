@@ -436,9 +436,7 @@ describe("attestation-tree.sh", () => {
       labelTree: commit,
       features: {
         ...LABEL_FEATURES_FIXTURE.features,
-        ...(launched
-          ? { subOwners: LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features.subOwners }
-          : {}),
+        ...(launched ? { subOwners: LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features.subOwners } : {}),
         attestation: {
           present: sentences.length > 0,
           sentences,
@@ -1113,20 +1111,23 @@ describe("owner_cases_session", () => {
   test.each([
     ["task", "NO_LAUNCH_TASK", "agent, env, published, systemPromptFile"],
     ["agent", "NO_LAUNCH_AGENT", "env, published, systemPromptFile, task"],
-  ])("a sub-owner launch answer with no %s is a rig error before the RPC session starts", (field, variable, fields) => {
-    const file = path.join(fresh("sub-owner"), "sub-owner.json");
-    writeFileSync(file, JSON.stringify({ issue: "INFRA-6680", task: "build", plan: {} }));
-    const { result, R } = session("n", "", {
-      PLANTED_DAEMON: "1",
-      [variable]: "1",
-      SKILL_SCENARIOS_REPLAY_SUB_OWNER: file,
-    });
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain(
-      `the sub-owner's launch answer ${R}/texts/launch-answer.json names no ${field} (its fields: ${fields})`
-    );
-    expect(existsSync(path.join(R, "rpc-args"))).toBe(false);
-  });
+  ])(
+    "a sub-owner launch answer with no %s is a rig error before the RPC session starts",
+    (field, variable, fields) => {
+      const file = path.join(fresh("sub-owner"), "sub-owner.json");
+      writeFileSync(file, JSON.stringify({ issue: "INFRA-6680", task: "build", plan: {} }));
+      const { result, R } = session("n", "", {
+        PLANTED_DAEMON: "1",
+        [variable]: "1",
+        SKILL_SCENARIOS_REPLAY_SUB_OWNER: file,
+      });
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `the sub-owner's launch answer ${R}/texts/launch-answer.json names no ${field} (its fields: ${fields})`
+      );
+      expect(existsSync(path.join(R, "rpc-args"))).toBe(false);
+    }
+  );
 
   // Catches: a case of B3 whose roles the owner's launch does not take in one of its arms, or
   // takes in a shape the label's launch could not read as `roles`; or a run of another case that
@@ -1259,7 +1260,17 @@ test("the real daemon stand-in serves a sub-owner's claim of its task under the 
   const agentFile = path.join(dir, "agent");
   await withStandin(
     dir,
-    [PROJECT, "RIG-1", "sub-owner", ...REPO, "planning", "--task", "build", "--agent-file", agentFile],
+    [
+      PROJECT,
+      "RIG-1",
+      "sub-owner",
+      ...REPO,
+      "planning",
+      "--task",
+      "build",
+      "--agent-file",
+      agentFile,
+    ],
     async (standin) => {
       writeFileSync(agentFile, "sub-owner-named-by-the-label\n");
       expect(await register(standin)).toMatchObject({
@@ -1309,7 +1320,8 @@ test("the daemon stand-in refuses a sub-owner's claim without an agent file, and
         const response = await post(standin, "/legion/v1/claims/register", {
           bootToken: standin.bootToken,
         });
-        expect({ status: response.status, error: (await response.json()).error }).toMatchObject({
+        const { error } = (await response.json()) as { error?: unknown };
+        expect({ status: response.status, error }).toMatchObject({
           status: 500,
           error: expect.stringContaining(`the sub-owner's agent file ${agentFile} ${said}`),
         });
@@ -2791,8 +2803,7 @@ echo exit=0 >>"$R/out.txt"
     const fixture = realpathSync(fresh("session"));
     mkdirSync(path.join(fixture, "home"));
     writeFileSync(path.join(fixture, "session.sh"), session);
-    for (const [file, text] of Object.entries(files))
-      writeFileSync(path.join(fixture, file), text);
+    for (const [file, text] of Object.entries(files)) writeFileSync(path.join(fixture, file), text);
     writeFileSync(path.join(fixture, "spec.md"), `# ${PLANNED}\n\nStop the stale reads.\n`);
     writeFileSync(path.join(fixture, "plan.md"), PLAN);
     writeFileSync(path.join(fixture, "questions.txt"), `${QUESTION}\n`);
@@ -3017,8 +3028,16 @@ exit "$status"
   /** A task block of a plan: its id, its attributes and its text. */
   const taskBlock = (id: string, attributes: string, text: string) =>
     `:::plan_task{#${id} ${attributes}}\n${text}\n:::\n`;
-  const BUILD = taskBlock("build", 'owner="architect"', "The sub-owner of the build plans its parts.");
-  const BUILD_API = taskBlock("build-api", 'owner="architect"', "The sub-owner of the API plans its parts.");
+  const BUILD = taskBlock(
+    "build",
+    'owner="architect"',
+    "The sub-owner of the build plans its parts."
+  );
+  const BUILD_API = taskBlock(
+    "build-api",
+    'owner="architect"',
+    "The sub-owner of the API plans its parts."
+  );
   const BUILD_UI = taskBlock(
     "build-ui",
     'steps="implementer reviewer"',

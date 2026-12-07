@@ -273,8 +273,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         };
       }
       const refusal = got.log.split("\n").find((line) => /unknown field "(task|plan)"/.test(line));
-      if (refusal === undefined)
-        throw new Error(`the ${asked} exited ${got.status}: ${got.log}`);
+      if (refusal === undefined) throw new Error(`the ${asked} exited ${got.status}: ${got.log}`);
       return { prompt: undefined, evidence: `${asked} -> exit ${got.status}: ${refusal.trim()}` };
     };
     /** Each sentence of TEXTS that names attestation, once. */

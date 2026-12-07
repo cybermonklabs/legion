@@ -26,7 +26,8 @@ export const Features = z.strictObject({
     })
     .refine((subOwners) => (subOwners.launch.present === null) === !subOwners.plan.present, {
       path: ["launch"],
-      message: "a sub-owner's launch is probed where the plan-check takes a task's owner, and only there",
+      message:
+        "a sub-owner's launch is probed where the plan-check takes a task's owner, and only there",
     }),
   roles: z.strictObject({ ...Feature.shape, launchable: z.boolean() }),
   // stepRoles: the step roles the head's daemon declares (its plan package's builtinRoles), the

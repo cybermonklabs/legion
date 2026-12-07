@@ -405,9 +405,7 @@ async function subOwnerSessions(
     const out = path.join(runDir, dir, "out.txt");
     const ended = /^exit=(0|bound)$/.exec(exitOf(path.join(runDir, dir)) ?? "")?.[1];
     if (ended === undefined)
-      throw new Refusal(
-        `${what} ended with no exit=0 or exit=bound in ${out}`
-      );
+      throw new Refusal(`${what} ended with no exit=0 or exit=bound in ${out}`);
     const { issue, task, role } = next;
     started.push(SubOwnerStart.parse({ issue, task, role, session, dir, writesFrom, exit: ended }));
     await takePlans(path.join(runDir, dir, "daemon.log"), kase.plans, taken, registerPlan);

@@ -82,8 +82,8 @@ import {
 import { ownerTextReads } from "./owner-text-reads";
 import {
   answerAfter,
-  boundClause,
   BOUND_CLAUSE,
+  boundClause,
   byNumber,
   cellVerdict,
   endedAtBound,

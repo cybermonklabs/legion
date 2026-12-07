@@ -187,7 +187,9 @@ export const SubOwners = z
         path: ["started"],
         message: "a task's sub-owner started twice",
       });
-    if (started.some((start, at) => at > 0 && start.writesFrom < (started[at - 1]?.writesFrom ?? 0)))
+    if (
+      started.some((start, at) => at > 0 && start.writesFrom < (started[at - 1]?.writesFrom ?? 0))
+    )
       context.addIssue({
         code: "custom",
         path: ["started"],
