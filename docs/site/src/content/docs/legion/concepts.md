@@ -737,19 +737,19 @@ Legion uses GitHub's own review mechanisms rather than labels:
   A request for changes at a head that only conflicts with its base, with no such request open,
   counts as any other. The cap's message names both numbers, the rounds counted and the conflict
   rounds left out.
+
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  or any other of the 28 moves back a task's line can make, such as `testing-reviewing` on a
+  or any other of the 41 moves back a task's line can make, such as `testing-reviewing` on a
   task whose reviewer step comes before its tester step —
   beside the round count.
-  The move back from `step`, the phase a role the deployment defines runs as
-  (`step-implementing`), is one no task of this release makes:
-  `register_plan` and `default_steps` take Legion's roles alone.
+  A task whose plan names a role of the deployment or of the plan moves back into and out of `step`, the phase such a role runs as (`step-implementing`).
   A move made while the daemon's request to merge the base forward onto
   the current head is open and not withdrawn raises no pair; a move at a head that only conflicts
   with its base raises its pair as any other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an
   issue that has had no move back.
+
 - **Hooks** put a deployment's own words in front of the workers on a move back. A hook is an
   entry of `hooks:` in [legion.yaml](/legion/legion/running-legion/#legionyaml): the moves it
   selects, how many of them fire it, the roles it writes to, and the words. A move back the hook

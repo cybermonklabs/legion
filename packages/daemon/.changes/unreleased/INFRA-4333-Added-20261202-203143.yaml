@@ -6,8 +6,7 @@ body: |-
   head, and its completion at the head the merge replaced is refused `HANDOFF_HEAD_MERGED_FORWARD`.
   It is asked only from the implementer's place on the task's line on, so a step before the
   implementer asks none. A hold or landed message to a role the deployment no longer defines ends
-  undelivered and wakes no claim. No task's plan can name a role of the deployment in this
-  release: `register_plan` and `default_steps` take Legion's roles alone.
+  undelivered and wakes no claim.
 time: 2026-12-02T20:31:43Z
 custom:
     Issue: INFRA-4333

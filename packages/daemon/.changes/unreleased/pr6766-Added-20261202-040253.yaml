@@ -8,8 +8,7 @@ body: |-
   takes the pod, the pod start gate, the catch-up and the CI wake each name the role of that step
   as the open phase's worker, and the notice of the finished phase names it too. A plan
   `register_plan` takes can name such a role, and the completion route takes that role's verdict,
-  pass or fail, with the commit it read, as it takes the tester's. A task with two such steps is
-  refused until a later release walks it.
+  pass or fail, with the commit it read, as it takes the tester's.
 time: 2026-12-02T04:02:53Z
 custom:
     Issue: pr6766

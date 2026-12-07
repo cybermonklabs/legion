@@ -898,35 +898,34 @@ What each part is for:
   launch with no restart; a role already running keeps what it launched with. An edit that leaves
   the file missing, unreadable or blank stops no launch: launches carry the text last read, and
   the daemon logs a warning naming the file.
+
 - **`hooks`** (optional) is the list of prompts the daemon puts in front of the workers of an
-  issue whose work keeps going back. Each entry carries `name`, its own and named once in the
+  issue whose work keeps going back.
+  Each entry carries `name`, its own and named once in the
   file; `on`, the event, and `work_back`, a move to an earlier phase, is the one event the daemon
   has; `every`, a positive whole number of those moves; `roles`, the roles the words are written
   to, one or more of `implementer`, `tester`, `reviewer`, `planner` and `merger` (`architect` is
   refused: the daemon's own wake to an architect is a notice); and the words, as `prompt` in the
-  key or as `prompt_file`, a path, never both and never neither. On `work_back` a hook may also
-  name `moves`, the moves it counts, each written `<from>-<to>` with two different workflow phases
-  (`testing-implementing`, `reviewing-implementing`, `merging-implementing`, or any other of the
-  28 moves back a task's line can make, such as `testing-reviewing` on a task whose reviewer step
-  comes before its tester step), or the word `any`, which is also what a hook that leaves the
-  key out takes. A pair that no line makes as a move back is refused, since the hook would never
-  fire: a move from `planning`, `implementing`, `testing`, `reviewing` or `accepting` into `retro`
-  or `merging`, or from `retro` into `merging`, since the merge ends every line, with the retro
-  just before it on a run from before the retro moved beside the merge (`merging-retro` is a move
-  back and is taken), and a move from `implementing` to `testing`,
-  `reviewing` or `accepting`, whose steps come after the implementer's.
-  So is a move into or out of `step`, the phase a role the deployment defines runs as
-  (`step-implementing`), which no task of this release makes:
-  `register_plan` and `default_steps` take Legion's roles alone.
+  key or as `prompt_file`, a path, never both and never neither.
+  On `work_back` a hook may also name `moves`, the moves it counts, each written `<from>-<to>` with two different workflow phases, or `step-step`.
+  These are the 41 moves back a task's line can make, such as `testing-implementing`, `reviewing-implementing`, `merging-implementing`, or `testing-reviewing` on a task whose reviewer step comes before its tester step.
+  The word `any`, which is also what a hook that leaves the key out takes, selects every move back.
+  A pair that no line makes as a move back is refused, since the hook would never fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the retro just before it on a run from before the retro moved beside the merge (`merging-retro` is a move back and is taken), and a move from `implementing` to `testing`, `reviewing` or `accepting`, whose steps come after the implementer's.
+  A task whose plan names a role of the deployment or of the plan moves back into and out of `step`, the phase such a role runs as (`step-implementing`).
+  A move back between two such steps is `step-step`.
   A hook fires
   when the move is one it counts and the counts of the moves it
   counts, added up, are then a whole multiple of its `every`
-  ([what it writes](/legion/legion/concepts/#review-signalling)). Each refusal at load names the
-  hook by its place in the list and the key at fault, as `hooks[0].every`. The daemon reads every
+  ([what it writes](/legion/legion/concepts/#review-signalling)).
+  Each refusal at load names the hook by its place in the list and the key at fault, as `hooks[0].every`.
+  The daemon reads every
   `prompt_file` at boot, so an edited file reaches the workers at the next start of the daemon and
-  the daemon does not come up while one of them is missing, unreadable or blank. A file that names
+  the daemon does not come up while one of them is missing, unreadable or blank.
+  A file that names
   no `hooks:` key runs one shipped hook: `work-back`, over any move, every 5 of them, to the
-  implementer, the tester and the reviewer. `hooks: []` runs none.
+  implementer, the tester and the reviewer.
+  `hooks: []` runs none.
+
 - **`provider_keys`** (optional) maps a variable Oh My Pi reads to a key of the providers Secret
   ([below](#secrets-and-files)); each pod gets those keys alone, in Oh My Pi's environment.
 - **`runtime.kubernetes.pod.env`** (and **`runtime.tmux.pane_env`** under the tmux runtime) holds

@@ -17,6 +17,8 @@ body: |-
   with the verdict pass or fail and the commit it read: `handoff_complete` refuses such a
   completion without a verdict (`STEP_VERDICT_REQUIRED`) or without a commit (`MISSING_FIELD`),
   and refuses a verdict from any role but the tester and such a role (`VERDICT_ROLE_FORBIDDEN`).
+  A hook's `moves` now takes the moves back into and out of `step` that such a task makes,
+  `step-step` included, and still refuses `step-retro` and `step-merging`.
 
   The new top-level `legion.yaml` key `models` lists the models a role of a plan may name; the
   model of each role of `roles` is listed after them. `legion config check` prints the listed
