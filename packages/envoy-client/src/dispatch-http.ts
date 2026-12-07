@@ -908,13 +908,18 @@ function requestSignal(signal: AbortSignal | undefined, deadlineMs: number): Abo
  * `pausesMs` is the wait before each retry in turn, so the write makes at most one attempt more than
  * it has entries, and no retry starts once `withinMs` has passed since the first attempt began. An
  * answer's `Retry-After` longer than the scheduled pause is waited instead. An attempt that goes
- * `silenceMs` without progress before its answer begins - no read of its body in that time - is
- * cut off and asked again like one that failed in transport, so a write Dispatch is slow to finish
- * is asked again under its key (and answered `409 KEY_IN_FLIGHT`, then replayed) rather than
- * waited on for the call's whole deadline. A body of `STREAMED_BODY_MIN` or more is read a chunk at
- * a time as the connection's buffers take it, and they hold megabytes, so an upload on a slow line
- * can be cut off while it is still going out: when its next read, or the rest of its bytes and the
- * answer after its last read, take longer than `silenceMs` (README, "Dispatch"). Once an attempt of
+ * `silenceMs` without progress before its answer begins is cut off and asked again like one that
+ * failed in transport, so a write Dispatch is slow to finish is asked again under its key (and
+ * answered `409 KEY_IN_FLIGHT`, then replayed) rather than waited on for the call's whole
+ * deadline. Progress is a read of its body and, for an upload (a body of `STREAMED_BODY_MIN` or
+ * more, read a chunk at a time as the connection's buffers take it), Dispatch reporting that it has
+ * read more of it (`#askReceived`): the buffers hold megabytes ahead of a slow line, so the reads
+ * stop long before Dispatch has the body, and an increase in the count Dispatch reports restarts
+ * the bound, dated at the moment of the ask before it. The count is kept per Dispatch process, so
+ * against one that cannot report (an earlier build, or a replica other than the one reading the
+ * body) the reads alone count, and an upload on a slow line can be cut off while it is still going
+ * out: when its next read, or the rest of its bytes and the answer after its last read, take longer
+ * than `silenceMs` (README, "Dispatch"). Once an attempt of
  * a body under `STREAMED_BODY_MIN` was cut off for silence or answered `409 KEY_IN_FLIGHT`, Dispatch
  * may still be running the write, and its keyed layer finishes that run whatever the client does,
  * so the write keeps asking until it gets the run's stored answer:
@@ -1012,8 +1017,9 @@ interface SentRequest {
 
 /**
  * The size from which an attempt's body goes out as a stream read a chunk at a time
- * (`STREAMED_BODY_CHUNK`), so each read of a chunk counts as the attempt's progress.
- * A smaller body leaves in one write to the connection, so there is no progress of it to see.
+ * (`STREAMED_BODY_CHUNK`), so each read of a chunk counts as the attempt's progress, and from which
+ * the attempt asks Dispatch how much of the body it has read (`#askReceived`). A smaller body
+ * leaves in one write to the connection, so there is no progress of it to see.
  */
 const STREAMED_BODY_MIN = 1 << 20;
 const STREAMED_BODY_CHUNK = 64 << 10;
@@ -1021,8 +1027,9 @@ const STREAMED_BODY_CHUNK = 64 << 10;
 /**
  * What one attempt sends for `body`: its bytes as they are when they are smaller than
  * `STREAMED_BODY_MIN`, or else a stream of them that calls `progress` each time fetch reads a chunk
- * (fetch reads a stream body only as the connection's buffers take it), with the `Content-Length`
- * they add up to, so the request on the wire is the one the bytes make.
+ * (fetch reads a stream body only as the connection's buffers take it, which they do megabytes
+ * ahead of the line), with the `Content-Length` they add up to, so the request on the wire is the
+ * one the bytes make.
  */
 function attemptBody(
   body: EncodedBody,
@@ -4432,6 +4439,7 @@ export class DispatchClient {
           body,
           silenceMs,
           limit,
+          credential,
           via?.init
         );
       } catch (error) {
@@ -4599,12 +4607,17 @@ export class DispatchClient {
 
   /**
    * One attempt of a write, under `limit` (the call's signal and the client's) and a silence bound
-   * of its own: once `silenceMs` pass before its answer begins with no read of its body in that
-   * time, it is cut off and fails as `WriteAttemptSilent`. The bound ends with the answer's
-   * headers; its body is read under `limit` alone. `transport` is Cipher's proxy and its
-   * authority, for a write sent through it (`ProxyTransport`). A CONNECT the proxy refused reaches
-   * the write as `AirlockTunnelRefusedError` (`#fetch`, `tunnelRefusal`), as it does for a write
-   * whose proxy the environment names.
+   * of its own: once `silenceMs` pass before its answer begins with no progress in that time, it is
+   * cut off and fails as `WriteAttemptSilent`. Progress is a read of its body and, for an upload (a
+   * streamed body under a key), Dispatch reporting that it has read more of the body
+   * (`#askReceived`): fetch reads into the connection's buffers, which hold megabytes ahead of a
+   * slow line, so its reads stop long before Dispatch has the body, and only Dispatch can say the
+   * bytes still arrive. The bound ends with the answer's headers; its body is read under `limit`
+   * alone. `credential` is what the attempt presented, which an ask presents too, and `transport`
+   * is Cipher's proxy and its authority, for a write sent through it (`ProxyTransport`), which an
+   * ask goes over too. A CONNECT the proxy refused reaches the write as
+   * `AirlockTunnelRefusedError` (`#fetch`, `tunnelRefusal`), as it does for a write whose proxy the
+   * environment names.
    */
   async #attempt(
     url: string,
@@ -4613,6 +4626,7 @@ export class DispatchClient {
     body: EncodedBody | undefined,
     silenceMs: number,
     limit: AbortSignal,
+    credential: RequestCredential,
     transport?: ProxyTransport["init"]
   ): Promise<Response> {
     const cut = new AbortController();
@@ -4620,19 +4634,28 @@ export class DispatchClient {
     const armSilence = this.writeRetry.armSilence ?? armTimer;
     let disarm = armSilence(silenceMs, silent);
     let answered = false;
-    // A stream body read after the answer came (an early refusal) starts no timer of its own.
-    const progress = (): void => {
-      if (answered) return;
+    // The latest moment the attempt is known to have moved, on the write clock (`#now`): its cut
+    // falls `silenceMs` after it, so a move dated earlier than now (`at`, an increase Dispatch
+    // reported) arms what is left of the bound, and one of now (a read of the body) arms the whole
+    // bound. A stream body read after the answer came (an early refusal) moves nothing.
+    let movedAt = this.#now();
+    const moved = (at?: number): void => {
+      const now = this.#now();
+      const when = at ?? now;
+      if (answered || when < movedAt) return;
+      movedAt = when;
       disarm();
-      disarm = armSilence(silenceMs, silent);
+      disarm = armSilence(Math.max(0, when + silenceMs - now), silent);
     };
+    const signal = AbortSignal.any([limit, cut.signal]);
+    const sent = body === undefined ? { headers } : attemptBody(body, headers, moved);
+    const key = headers[IDEMPOTENCY_KEY_HEADER];
+    const stopAsking =
+      sent.body instanceof ReadableStream && key !== undefined
+        ? this.#askReceived(key, silenceMs, signal, credential, transport, () => movedAt, moved)
+        : () => {};
     try {
-      return await this.#fetch(url, {
-        method,
-        signal: AbortSignal.any([limit, cut.signal]),
-        ...transport,
-        ...(body === undefined ? { headers } : attemptBody(body, headers, progress)),
-      });
+      return await this.#fetch(url, { method, signal, ...transport, ...sent });
     } catch (error) {
       if (cut.signal.aborted && !limit.aborted) throw cut.signal.reason;
       // The proxy checks the grant as the tunnel opens, so its usual refusal - a grant not live, a
@@ -4642,6 +4665,93 @@ export class DispatchClient {
     } finally {
       answered = true;
       disarm();
+      stopAsking();
+    }
+  }
+
+  /**
+   * While an upload attempt under `key` waits for its answer, asks Dispatch how much of the key's
+   * body it has read (`GET /api/v1/request-keys/{key}/received`) each time the attempt has not
+   * moved for a quarter of `silenceMs`, one ask at a time, each given that quarter to answer. The
+   * first answer is the baseline. Each answer larger than the one before is progress, dated at the
+   * moment the ask before it went out: Dispatch read the new bytes after it answered that ask, so
+   * an upload whose bytes stop reaching Dispatch is still cut off within `silenceMs` of the last
+   * byte Dispatch read. An ask refused (a Dispatch without the route, or a replica that is not
+   * reading the body, answers 404), failed or unanswered tells nothing, and the attempt's bound
+   * runs on as it would without it. Each ask presents `credential` and goes over `transport`, the
+   * attempt's own, so it asks as the login whose key the body carries, through Cipher's proxy
+   * where the attempt went through it. The quarters are a timer of the process's own, as the
+   * attempt's cut is by default, and never `writeRetry.pause`: that is the wait between attempts,
+   * which moves the write clock, and these run beside the attempt. Returns the stop, which the
+   * attempt calls once it ends.
+   */
+  #askReceived(
+    key: string,
+    silenceMs: number,
+    attempt: AbortSignal,
+    credential: RequestCredential,
+    transport: ProxyTransport["init"] | undefined,
+    movedAt: () => number,
+    moved: (at: number) => void
+  ): () => void {
+    const stop = new AbortController();
+    const asking = AbortSignal.any([attempt, stop.signal]);
+    const everyMs = silenceMs / 4;
+    const url = this.#url(["api", "v1", "request-keys", key, "received"]);
+    void (async () => {
+      let earlier: { readonly received: number; readonly at: number } | undefined;
+      for (;;) {
+        try {
+          await pauseFor(everyMs, asking);
+        } catch {
+          return;
+        }
+        // Moving on its own: the bound is the connection's to restart.
+        if (this.#now() - movedAt() < everyMs) continue;
+        const at = this.#now();
+        const received = await this.#received(
+          url,
+          credential,
+          transport,
+          AbortSignal.any([asking, AbortSignal.timeout(everyMs)])
+        );
+        if (asking.aborted) return;
+        if (received === undefined) continue;
+        if (earlier !== undefined && received > earlier.received) moved(earlier.at);
+        earlier = { received, at };
+      }
+    })();
+    return () => stop.abort();
+  }
+
+  /** How many bytes of an upload's body Dispatch says it has read (`#askReceived`), asked as
+   *  `credential` over `transport`, or undefined where it says nothing a number can be read from. */
+  async #received(
+    url: string,
+    credential: RequestCredential,
+    transport: ProxyTransport["init"] | undefined,
+    signal: AbortSignal
+  ): Promise<number | undefined> {
+    try {
+      const presented = await credential.headers("GET", url, undefined, signal);
+      this.#sent.note(presented);
+      const response = await this.#fetch(url, {
+        headers: requestHeaders({ Accept: "application/json" }, presented, this.#userAgent),
+        signal,
+        ...transport,
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      const answer: unknown = await response.json();
+      const received =
+        typeof answer === "object" && answer !== null && "received" in answer
+          ? answer.received
+          : undefined;
+      return typeof received === "number" && Number.isSafeInteger(received) ? received : undefined;
+    } catch {
+      return undefined;
     }
   }
 

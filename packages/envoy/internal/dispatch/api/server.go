@@ -617,6 +617,9 @@ type server struct {
 	// own, rendered once at mount (register).
 	routeIndex   []routeIndexEntry
 	routeIndexV2 []routeIndexV2Entry
+	// receiving counts the bodies of keyed requests as they arrive, for
+	// GET /api/v2/request-keys/{key}/received (request_key_received.go).
+	receiving receivingBodies
 	// searchLogKey is the key a search's request line hashes its request under
 	// (searchRequestKey): 32 bytes from crypto/rand that register makes once, kept here and never
 	// logged or written, so no setting names it and no deploy can pin it, and a reader of the log
