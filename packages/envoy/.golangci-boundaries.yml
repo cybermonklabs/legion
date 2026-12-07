@@ -1049,7 +1049,14 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/classcorpus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/sqlfunctions$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/txsample$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
@@ -1207,7 +1214,14 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/outbox$
             - github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - github.com/sjawhar/envoy/internal/dispatch/store$
+            - github.com/sjawhar/envoy/internal/dispatch/store/cmd/classcorpus$
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
+            - github.com/sjawhar/envoy/internal/dispatch/store/cmd/sqlfunctions$
+            - github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist$
+            - github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass$
+            - github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse$
+            - github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord$
+            - github.com/sjawhar/envoy/internal/dispatch/store/internal/txsample$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - github.com/sjawhar/envoy/internal/dispatch/asof$
@@ -1378,7 +1392,14 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/classcorpus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/sqlfunctions$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/txsample$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
