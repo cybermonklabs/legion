@@ -188,6 +188,13 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_heads":      {RowSecurityIssue, "the issue it names (issue_key), else the repository rule (dispatch_repo_visible)"},
 	"search_coverage_issues":  {RowSecurityIssue, "the issue its key names, under the row security of issues"},
 	"issue_sessions":          {RowSecurityIssue, reasonThroughIssue},
+	"issue_role_session_holders": {RowSecurityIssue, "the issue it names (issue_key), under the row security of issues, as issue_role_holders: " +
+		"the role-holder routes read and write it in the request's transaction (api's readIssueRoleHolderSet, putIssueRoleHoldersFrom), " +
+		"the collaborators, results and spec writer's reads join it beside the issue they read, and role_holders_mirror writes it as its invoker " +
+		"from a write of issue_role_holders, which passes the same rule (20261206113005)"},
+	"search_text_versions_spec": {RowSecurityIssue, "the issue its id names, under the row security of issues: the keyword fill's mark of an issue version " +
+		"of search_text_versions (kind 'issue'), written on the system pool (textversions' sweepNarrowQuery) and read by a request only beside " +
+		"the version row it marks (store.TextVersionSearch) (20261206113005)"},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -355,6 +362,10 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 		"a read of a pull request owed the merge window, which names no issue; a request writes it as the owner wherever the rule could refuse or hide the write " +
 		"(an issue write's read owed for a changed link, a results read's head write's unpark and its reads owed for an overtaken attribution or a refused read of GitHub), " +
 		"and the policy guards every read of the request role"},
+	"pull_request_deploys": {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible), as the deploy it names: it holds the repository " +
+		"in lower case (delivery's attributePullRequest), which dispatch_repo_visible lower-cases too, so its rule is every deploy of that repository's; " +
+		"the delivery reads join it beside a pull request they read under row security (pullRequestShipJoin, earlierPullRequests), and only the " +
+		"reconcile's attribution writes it (20261206113005)"},
 
 	// SR: search records.
 	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +
@@ -403,6 +414,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"embedder_active":                 {RowSecurityNone, reasonMachinery},
 	"delivery_settings":               {RowSecurityNone, reasonMachinery},
 	"delivery_reconcile_progress":     {RowSecurityNone, reasonMachinery},
+	"applied_deliveries":              {RowSecurityNone, "machinery: a GitHub delivery's id and the name of an effect it applied (delivery's appliedOnce), no content of a project"},
 	"delivery_changes_pending":        {RowSecurityNone, "machinery: the change log's outbox queue of pending change kinds written by triggers (delivery_change_log_pending) and drained into delivery_changes on the system pool (delivery_changes_drain), holding no content a request reads"},
 	"issue_facts_computed":            {RowSecurityNone, "machinery: per-project whole-read bookkeeping (timestamp, row count and build) of the Legion facts consumer, read and written only on the system pool and holding no content of a project"},
 	"issue_facts_cursor":              {RowSecurityNone, "machinery: the Legion facts consumer's feed cursors (events, legion_observations, delivery_changes) with no project column; CursorAge reads min(updated_at) under the request role"},

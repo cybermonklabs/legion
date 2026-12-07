@@ -427,7 +427,7 @@ func groupDStatement(statement string, arguments ...any) *indexExplain {
 }
 
 func groupDAtCut(statement string, arguments ...any) *indexExplain {
-	return groupDStatement(boundAtCut(statement, groupACut), arguments...)
+	return groupDStatement(inventoryAtCut(statement, groupACut), arguments...)
 }
 
 // groupDOwnWords is the EXPLAIN of a read of F3 over groupDFixture: statement bound to arguments,
@@ -444,6 +444,30 @@ func groupDAskList() *indexExplain {
 	read.where(askStateCondition("open", true))
 	read.where(askAuthorSessionCondition(read.argument(groupDSession)))
 	return groupDStatement(askListCountStatement(read), read.arguments...)
+}
+
+// The candidate reads of an issue at groupACut (api's issueCandidateChildren and
+// issueBlocksStatementAtCut, through asof.IssuesNamingParent and asof.IssuesNamingBlocker):
+// groupDFixture's rows and an issue.updated of each fixture issue but the first that names the
+// issue of the number before it as its parent and in its blocked_by, so groupDIssueNamed, the issue
+// of groupCRead's number, is named by one event among groupCRows.
+var (
+	groupDIssueNamed         = fmt.Sprintf("%s-%d", groupCProject, groupCRead)
+	groupDIssueNamingFixture = append(slices.Clone(groupDFixture[:len(groupDFixture)-1]),
+		fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+			select '%[1]s-' || n, 60003, 'issue.updated', '{"kind":"user","id":"alice"}',
+			       jsonb_build_object('parent', '%[1]s-' || (n - 1), 'blocked_by', jsonb_build_array('%[1]s-' || (n - 1))), false
+			from generate_series(2, %[2]d) n`, groupCProject, groupCRows),
+		groupDFixture[len(groupDFixture)-1])
+)
+
+// groupDCandidatesAtCut is the EXPLAIN of statement, an issue's read at a cut (its key $1, the cut
+// $2, issueCutParameter), as the store sends it at groupACut for groupDIssueNamed, over
+// groupDIssueNamingFixture, whose candidate function candidates the read binds to the same two.
+func groupDCandidatesAtCut(statement, candidates string) *indexExplain {
+	return &indexExplain{fixture: groupDIssueNamingFixture, viewer: groupCViewer,
+		statement: inventoryAtCut(statement, groupACut), arguments: []any{groupDIssueNamed, groupACut},
+		candidates: candidates, candidateArguments: []any{groupDIssueNamed, groupACut}}
 }
 
 // The reads of the asof shadows at groupACut, each of the fixture's rows of one table: the
@@ -735,6 +759,20 @@ var indexDisposition = map[string]indexUse{
 		{at: "asof/shadows_asks.go askFollowersShadow, through dispatch_ask_follows_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDFollowersRead, groupCAsk), "dispatch_ask_follows_at", groupCAsk, groupACut)},
 	}},
+	// main's candidate reads of an issue at a cut (20261205233000, 20261205233001): each reads
+	// the keys of the issues whose whole-issue events name the issue through an owner-run function
+	// that applies events' policy to each (F3, 20261206113010), and the statement reads each
+	// candidate by its key under row security.
+	"events_issue_parent": {group: "D", readers: []indexReader{
+		{at: "api/issue_queries.go issueCandidateChildren (issueChildrenStatementAtCut), through asof.IssuesNamingParent and dispatch_issues_naming_parent", form: indexFormOwnerCandidates,
+			explain: groupDCandidatesAtCut(issueChildrenStatementAtCut, "dispatch_issues_naming_parent")},
+		{at: "api/issue_queries.go issueCandidateChildren (issueProgressLateralAtCut, in issueRowStatementAtCut), through asof.IssuesNamingParent and dispatch_issues_naming_parent", form: indexFormOwnerCandidates,
+			explain: groupDCandidatesAtCut(issueRowStatementAtCut, "dispatch_issues_naming_parent")},
+	}},
+	"events_issue_blocked_by": {group: "D", readers: []indexReader{
+		{at: "api/issue_queries.go var issueBlocksStatementAtCut, through asof.IssuesNamingBlocker and dispatch_issues_naming_blocker", form: indexFormOwnerCandidates,
+			explain: groupDCandidatesAtCut(issueBlocksStatementAtCut, "dispatch_issues_naming_blocker")},
+	}},
 	"events_artifact_renamed": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_documents.go artifactsShadow, through dispatch_artifact_renamed_after", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDDocumentsRead, groupCTextEnd), "dispatch_artifact_renamed_after", groupCArtifact, groupASince)},
@@ -891,6 +929,13 @@ var indexDisposition = map[string]indexUse{
 				return err
 			}), "dispatch_pull_request_heads_merged_from", groupGRepo, groupGBranch)},
 	}},
+	// main's first deploy of a shipped pull request's repository (20261203080541), found by
+	// dispatch_repository_first_deploy (F2, 20261206113005) given the repository of the deploy the
+	// read joined under row security.
+	"deploys_repository_deployed": {group: "G", readers: []indexReader{
+		{at: "delivery/deploy_attribution.go const pullRequestShipColumns (ListPullRequestsInWindow and each read of a shipped pull request)", form: indexFormOwnerLookup,
+			explain: withLookup(groupGShippedRecorded, "dispatch_repository_first_deploy", groupGRepo)},
+	}},
 
 	// H: the rest, and every index the catalog holds that D6's table does not name.
 	// An owner's windows, found by dispatch_owner_windows (F2) given the document the read or the
@@ -996,6 +1041,24 @@ func groupGWindowRecorded(holding string) *indexExplain {
 		}}
 }
 
+// groupGShippedRecorded is the EXPLAIN of the delivery timeline's read of the pull requests merged
+// in a window, each with the deploy that shipped it (delivery.ListPullRequestsInWindow), over
+// groupGFixture with a deploy of each fixture repository that shipped its stored pull request,
+// under groupCViewer.
+var groupGShippedRecorded = &indexExplain{viewer: groupCViewer, holding: "dispatch_repository_first_deploy",
+	fixture: append(slices.Clone(groupGFixture),
+		fmt.Sprintf(`insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by)
+			select 'org/repo-' || n, 'app', substr(md5(n::text) || md5(n::text), 1, 40), now() - interval '1 hour', 'route', '', '{"kind":"user","id":"alice"}'
+			from generate_series(1, %d) n`, groupCRows),
+		`insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+			select d.repo, split_part(d.repo, '-', 2)::integer, d.commit_sha, d.id from deploys d`,
+		`update delivery_pull_requests set merged_at = now() - interval '2 hours'`,
+		`analyze deploys, pull_request_deploys, delivery_pull_requests`),
+	record: func(ctx context.Context, q refs.Queryer) error {
+		_, err := delivery.ListPullRequestsInWindow(ctx, q, time.Now().Add(-3*time.Hour), time.Now())
+		return err
+	}}
+
 // groupHWindows is explain over groupDFixture with a window of each fixture document of kind
 // refs.DocumentWindowKind, under groupCViewer.
 func groupHWindows(explain *indexExplain) *indexExplain {
@@ -1082,7 +1145,7 @@ var (
 	// groupAWord over every project, as runKeywordSearch binds them.
 	groupASearchArguments = searchQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit})
 	// groupASearchAtACut is search's keyword statement at groupACut as the store sends it.
-	groupASearchAtACut = boundAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, searchKinds(0)), groupACut)
+	groupASearchAtACut = inventoryAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, searchKinds(0)), groupACut)
 	// groupALaterVersionAtACut is groupASearchAtACut over groupALaterVersionRows, with the later
 	// version of each version its words match read through dispatch_text_version_later_at
 	// (store.TextVersions.Holds).
@@ -1127,7 +1190,7 @@ const sessionAnswersDestinationArm = `select e.type, e.payload->>'id' as id, e.p
 // sends it at groupACut: the events of the cut's candidate function, bounded by the cut too, read
 // by id under row security in the events shadow. That package's
 // TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow explains the read's whole text.
-var sessionAnswersDestinationArmAtCut = boundAtCut(`select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
+var sessionAnswersDestinationArmAtCut = inventoryAtCut(`select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
 		from events e
 		where e.id in (select found.id from dispatch_person_words_to_at_cut($2::text, $1::timestamptz, $3::timestamptz) found)
 		  and e.published_at <= $3::timestamptz`, groupACut)
@@ -1160,9 +1223,11 @@ func groupAExplain(fixture []string, statement string, arguments []any, candidat
 		candidates: candidates, candidateArguments: []any{groupAQuery, project}}
 }
 
-// boundAtCut is statement as the store sends it at cut: with the shadow of each table it names
-// (asof.Bind).
-func boundAtCut(statement string, cut time.Time) string {
+// inventoryAtCut is statement as the store sends it at cut: with the shadow of each table it names
+// (asof.Bind). It panics rather than fails a test, since the inventory's package-level EXPLAINs
+// bind their statements before any test runs; boundAtCut (issue_as_of_candidates_test.go) is the
+// form a test calls.
+func inventoryAtCut(statement string, cut time.Time) string {
 	bound, err := asof.Bind(statement, asof.CutAt(cut))
 	if err != nil {
 		panic(fmt.Sprintf("bind a statement of the index inventory at %s: %v", cut, err))
@@ -1434,7 +1499,7 @@ var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISear
 // groupISearchAtACutStatement is search's meaning statement at groupACut as the store sends it,
 // for a search that ranks each post kind first (ranksFirst) or for one that reads them whole.
 func groupISearchAtACutStatement(ranksFirst bool) string {
-	return boundAtCut(searchAsOfMeaningQuery(store.TextVersions{Cut: groupACut}, ranksFirst, searchKinds(0)), groupACut)
+	return inventoryAtCut(searchAsOfMeaningQuery(store.TextVersions{Cut: groupACut}, ranksFirst, searchKinds(0)), groupACut)
 }
 
 // groupISearchAtACutFixture is REFX with groupCRows issues, documents, asks, comments and

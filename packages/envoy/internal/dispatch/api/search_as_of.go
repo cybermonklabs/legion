@@ -26,8 +26,15 @@ import (
 //
 //   - The keyword arms of issues, comments, messages and asks read the keyword table at the cut
 //     (store.TextVersions, the CTE text_versions) in place of the items' search columns. Each arm
-//     matches and ranks the version of the item that held at the cut. A comment or a message
-//     that has a present deleted_at gives no hit (decision 14).
+//     matches and ranks the version of the item that held at the cut: it matches through the
+//     table's GIN index on the vector each row stores (match_search) with the query's words alone,
+//     and keeps and ranks the versions whose whole vector (search) the query matches
+//     (searchAsOfVersions), since an issue version that the keyword fill's background pass
+//     narrowed stores its spec's lexemes without positions. The relation puts a whole vector
+//     together once for each version at the cut that text_matched reads - each version of the
+//     search's kinds that the index matched, or each version of those kinds where the query has no
+//     part the index can answer - and the test of the whole query and the rank read that one value.
+//     A comment or a message that has a present deleted_at gives no hit (decision 14).
 //   - The keyword arms of comments, asks and messages read each post's issue at the cut once for
 //     all its matched posts, and a post's own columns from its present row; a column a write
 //     changes they read from the shadow only where a filter or the page needs it
@@ -62,19 +69,27 @@ import (
 //     the arm of the issues the query names by key, the meaning arms and the snippets read it.
 //   - text_matched, its versions that the query matches, which the keyword arms read. It is
 //     MATERIALIZED: it reads the table's GIN index once, by the words alone, unless the query's
-//     querytree is T. As one relation joined by each arm, the planner took the table's versions
-//     at the cut as the outer side, for an estimate of a few dozen rows (it cannot read how many
-//     versions a later version ends), joined each version to its item's shadow, and tested the
-//     match last: on a copy of production's event log, every comment of a cut, and more than two
-//     minutes for a search at the newest cut. The words' match is dispatch_text_version_matches,
-//     the owner-run candidate function of migration 20261129015910 (plan D6's form F3): row
-//     security takes the GIN index from the request role, whose `@@` is not leakproof, so the
-//     function reads it as its owner, keeps the versions begun by the cut of the projects the
-//     viewer sees, and answers their primary keys. text_matched takes those keys once for the
-//     statement, in a materialized CTE of their own, as the present keyword arms take theirs
-//     (matchedOnceWith), and reads each version by its key under row security, keeping the
-//     version that held at the cut (store.TextVersions.Holds, whose test for a later version is an
-//     owner lookup keyed by the row it read). It carries each match's rank
+//     querytree is T. The index holds each row's stored vector, which for an issue version that
+//     the keyword fill's background pass narrowed holds its spec's lexemes without positions; the
+//     words alone are lexemes, & and | (below), which such a vector answers as its whole vector
+//     does, since the two hold the same lexemes. As one relation joined by each arm, the planner
+//     took the table's versions at the cut as the outer side, for an estimate of a few dozen rows
+//     (it cannot read how many versions a later version ends), joined each version to its item's
+//     shadow, and tested the match last: on a copy of production's event log, every comment of a
+//     cut, and more than two minutes for a search at the newest cut. The words' match is
+//     dispatch_text_version_matches, the owner-run candidate function of migration
+//     20261129015910 (plan D6's form F3): row security takes the GIN index from the request role,
+//     whose `@@` is not leakproof, so the function reads it as its owner, keeps the versions begun
+//     by the cut of the projects the viewer sees, and answers their primary keys. text_matched
+//     takes those keys once for the statement, in a materialized CTE of their own, as the present
+//     keyword arms take theirs (matchedOnceWith), and reads each version by its key under row
+//     security, keeping the version that held at the cut (store.TextVersions.Holds, whose test for
+//     a later version is an owner lookup keyed by the row it read). It tests the whole query, and
+//     ranks each match, on the version's whole vector, which it puts together for a narrowed row
+//     from the row and its spec version's vector as the relation does (store.TextVersionSearch),
+//     once for each version at the cut that a select of it reads: each version of the search's
+//     kinds that the candidate function matched and that held at the cut in the first, and each
+//     version of those kinds in the second (below). It carries each match's rank
 //     (searchKeywordRank) in place of its vector, so its rows are small, and not the relation's
 //     deleted_at, which the relation reads from the post's present row by its primary key:
 //     text_standing reads the index of the deleted posts when ranksFirst, and text_posts reads
@@ -96,8 +111,9 @@ import (
 // vector read. The first select's innermost subquery joins the versions the candidate function
 // gives for the words (searchAsOfWordsMatched), of the kinds the search asks for, to their rows
 // under row security; the subquery over it keeps of those the versions that held at the cut
-// (store.TextVersions.Holds), whose owner lookup of a later version runs once for each joined row;
-// and the select over that tests the whole query on those versions alone and ranks them. OFFSET 0
+// (store.TextVersions.Holds), whose owner lookup of a later version runs once for each joined row,
+// and puts together the whole vector of each version it keeps (store.TextVersionSearch); and the
+// select over that tests the whole query on those versions alone and ranks them. OFFSET 0
 // keeps each a subquery of its own, so no test of a select over it is pushed into it: the lookup,
 // pushed into the read of the keyword table, would run for each version the read passes, so the
 // planner would read the table by key for each match in place of joining it once, and the match,
@@ -117,11 +133,17 @@ import (
 //
 // A query whose querytree is T - every part of it negated (-word), or an | with a negated
 // operand - has no part the index can answer, and T cast to tsquery is the lexeme T. The second
-// select reads such a query: it tests the whole query and ranks in one select over text_versions,
-// each version at the cut the viewer reads under row security, as no index serves it either way.
-// Each select is gated by the query's querytree (searchAsOfQueryTree), a scalar subquery of q that
-// PostgreSQL computes once and tests as a one-time filter, so the select that does not apply reads
-// nothing and casts nothing.
+// select reads such a query: its subquery reads the versions at the cut of the kinds the search
+// asks for, each version the viewer reads under row security with its whole vector, as no index
+// serves it either way, and the select over it tests the whole query on that vector and ranks
+// each match on it. The subquery ends in OFFSET 0, as the first select's do, so the planner does
+// not flatten the relation into the select: the relation puts each version's whole vector
+// together once, in the subquery, and the test and the rank both read that one value. Flattened,
+// the select would copy the relation's search expression into the test and the rank, and so read
+// twice, for each issue version at the cut that the query matches, its mark and, for a narrowed
+// one, its spec version's vector. Each select is gated by the query's querytree
+// (searchAsOfQueryTree), a scalar subquery of q that PostgreSQL computes once and tests as a
+// one-time filter, so the select that does not apply reads nothing and casts nothing.
 func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
 	columns, posts := "v.kind, v.id, ", searchAsOfPosts
 	if ranksFirst {
@@ -135,8 +157,8 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
-		"    from (select " + columns + "v.search\n" +
-		"            from (select v.kind, v.id, v.event_seq, v.started_at, v.project_key, v.search\n" +
+		"    from (select " + columns + store.TextVersionSearch("v") + " as search\n" +
+		"            from (select v.kind, v.id, v.event_seq, v.started_at, v.project_key, v.spec_artifact_id, v.spec_version, v.search\n" +
 		"                    from q cross join " + searchAsOfWordsMatched(searchAsOfLiteral(versions)) + "\n" +
 		"                    join public.search_text_versions v on v.kind = found.kind and v.id = found.id and v.event_seq = found.event_seq\n" +
 		"                   where " + searchAsOfQueryTree + " <> 'T'" + onlyKinds + "\n" +
@@ -146,8 +168,10 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +
 		"  " + matched + "\n" +
-		"    from text_versions v, q\n" +
-		"   where " + searchAsOfQueryTree + " = 'T' and v.search @@ q.tsq" + onlyKinds + "\n" +
+		"    from (select " + columns + "v.search from text_versions v, q\n" +
+		"           where " + searchAsOfQueryTree + " = 'T'" + onlyKinds + "\n" +
+		"          offset 0) v, q\n" +
+		"   where v.search @@ q.tsq\n" +
 		"),\n" + posts + searchAsOfIssues
 }
 

@@ -108,6 +108,8 @@ var readRowDrives = map[string]rowDrive{
 		fromMemory: "none of the credential pairs is a verified service account. TestAccessAnswerForServiceIdentities drives the authorized read"},
 	"GET /api/v1/access/person": {target: "/api/v1/access/person?person=$person", status: http.StatusForbidden,
 		fromMemory: "none of the credential pairs is a verified service account. TestAccessAnswerForServiceIdentities drives the authorized read"},
+	"GET /api/v2/legion/admission-blocks": {target: "/api/v2/legion/admission-blocks",
+		statement: statementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {target: "/api/v1/projects/$project/artifacts",
 		statement: statementOf(`\bfrom\s+artifacts\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
 	"GET /api/v1/projects/{key}/controller": {

@@ -210,6 +210,15 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_document_version_event":                      definer("decisionread's event of a visible document version, found through the JSON expression index as owner; checks the document policy and returns an event id alone"),
 	"dispatch_decision_actor_relations":                    definer("only the newest standing decided_by/authored_by actor kind/id of a source passing its project/party policy and canonical author reservation under the authenticated request viewer; reads no target-node detail"),
 	"dispatch_graph_author":                                invoker,
+	// Main's mirror of issue_role_holders by session (20261203183106) writes the session set's row
+	// of the row its invoker wrote, under issue_role_session_holders' policy, which is that row's
+	// rule (20261206113005).
+	"role_holders_mirror": invoker,
+	// The owner lookups of main's reads through deploys_repository_deployed, events_issue_parent
+	// and events_issue_blocked_by (20261206113005, 20261206113010).
+	"dispatch_repository_first_deploy": definer("delivery's pullRequestShipColumns: the first deploy of the repository of a deploy its caller read under row security, through deploys_repository_deployed by lower(repo), which the request role cannot read by; every deploy of that repository passes the read deploy's rule, and it writes nothing and answers one time"),
+	"dispatch_issues_naming_parent":    definer("an issue's children at a cut (asof.IssuesNamingParent): reads events_issue_parent by ->> and the cut, which the request role cannot read by, applies events' own policy to each event, and answers issue keys alone, which the statement reads under row security"),
+	"dispatch_issues_naming_blocker":   definer("the issues an issue blocks at a cut (asof.IssuesNamingBlocker): reads events_issue_blocked_by by -> containment and the cut, which the request role cannot read by, applies events' own policy to each event, and answers issue keys alone, which the statement reads under row security"),
 	// Plan D5's owner-run functions: each is called by a policy, or is a trigger function that
 	// reads or writes rows of another scope.
 	"session_clause_visible":                definer("SessionClause, which policies call, asks it: it reads a session's pairs, its listener record and the private projects, which the caller reads under row security, and no policy may recurse"),
@@ -797,6 +806,11 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_pull_request_heads_in_repo": readsOnly("primary keys of open heads of a repository, each passing its head's issue-or-repository rule"),
 	"dispatch_document_version_event":     readsOnly("the id of the event of a visible document version, with its document's policy checked"),
 	"dispatch_decision_actor_relations":   readsOnly("opaque actor relation ids of a visible source node, never a session's title or other detail"),
+	// The lookups of main's reads through deploys_repository_deployed, events_issue_parent and
+	// events_issue_blocked_by (20261206113005, 20261206113010).
+	"dispatch_repository_first_deploy": readsOnly("the first deployed_at of a repository's deploys"),
+	"dispatch_issues_naming_parent":    readsOnly("the keys of the issues whose whole-issue events at or before a cut name a parent, each event passing events' policy"),
+	"dispatch_issues_naming_blocker":   readsOnly("the keys of the issues whose whole-issue events at or before a cut name a target in blocked_by, each event passing events' policy"),
 
 	// The api readers' lookups (plan D6 groups D and E).
 	"dispatch_issue_backlog_move":     readsOnly("the time and actor of an issue's newest move into a parked status, from its events"),
