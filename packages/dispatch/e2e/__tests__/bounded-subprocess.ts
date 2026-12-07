@@ -26,7 +26,8 @@
  * fake Dispatches and of the stand-in edges that `fakeHost` of `outside-path-reach-fixtures.ts`
  * starts, one for each fake a row of the four `outside-path-reach*` test files or of the three
  * `outside-edge-refusals*` ones asks for, the processes `local-instance-support.test.ts` starts
- * through its `Supervisor`, the stand-in Dispatches `prepareStandIn` of
+ * through its `Supervisor`, the starters the rows of `harness-reaper.test.ts` kill or let end,
+ * with what each starts, the stand-in Dispatches `prepareStandIn` of
  * `outside-agent-tailnet-stand-ins.ts` starts, and the squatters `squat` of
  * `outside-agent-acceptance.test.ts` leaves running until its row ends. Three subprocesses a row
  * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
