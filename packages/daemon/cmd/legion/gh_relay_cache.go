@@ -300,7 +300,6 @@ func (r *ghCacheRead) load() *ghCacheEntry {
 		return nil
 	}
 	if err != nil {
-		// info is the refused file's where the open opened one: remove that file alone.
 		return bad(errGhCachePrivate)
 	}
 	defer file.Close()
