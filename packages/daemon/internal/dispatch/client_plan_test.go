@@ -179,7 +179,7 @@ func TestPlanDocumentAnswersAnOlderBuildsRefusal(t *testing.T) {
 // whose blocks are that version's own. Each block keeps its id, its type and its attributes by
 // name, and its text is the body its byte range holds in the markdown of the same answer, without
 // the block's opening line or its closing fence. A version Dispatch answers as a stored file, an
-// attachment, is an error whatever its bytes spell, never a plan with no blocks.
+// attachment, is ErrStoredFile whatever its bytes spell, never a plan with no blocks.
 func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	const markdown = "Intro.\n\n:::plan_task{#a steps=\"implementer reviewer\"}\nDo the change.\n\nThen check it.\n:::\n\n:::plan_task{#b}\nAnother task.\n:::\n"
 	first := strings.Index(markdown, ":::plan_task{#a")
@@ -253,9 +253,9 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 9); !Missing(err) {
 		t.Fatalf("a version Dispatch does not have = %v, want its 404", err)
 	}
-	if document, err := client.PlanDocument(context.Background(), "plan-1", 10); err == nil || errors.Is(err, ErrNoBlocks) || Missing(err) ||
+	if document, err := client.PlanDocument(context.Background(), "plan-1", 10); !errors.Is(err, ErrStoredFile) || errors.Is(err, ErrNoBlocks) || Missing(err) ||
 		!strings.Contains(err.Error(), "Content-Disposition: attachment") {
-		t.Fatalf("a file saved as JSON = %+v, %v; want the error naming its attachment, never a plan", document, err)
+		t.Fatalf("a file saved as JSON = %+v, %v; want ErrStoredFile naming its attachment, never a plan", document, err)
 	}
 	// No version below 1 exists, so none is asked for.
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 0); err == nil {

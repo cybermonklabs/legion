@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { isText } from "../../api/artifact-version";
+import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -133,14 +133,9 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   });
   const beforeBlob = versions.find((version) => version.number === beforeVersion);
   const afterBlob = versions.find((version) => version.number === afterVersion);
-  // A side whose read failed, or answered a stored file's bytes rather than text - a version a
-  // document keeps from the file it was before a Markdown upload made it one - leaves nothing to
-  // diff, and that read is done: the compare is loading only while a read is out.
-  const unreadable =
-    beforeContent.isError ||
-    afterContent.isError ||
-    (beforeContent.isSuccess && !isText(beforeContent.data)) ||
-    (afterContent.isSuccess && !isText(afterContent.data));
+  // Loading only while a read is out: a side that failed, or answered a stored file's bytes rather
+  // than text, leaves nothing to diff (`comparedTexts`).
+  const compared = comparedTexts(beforeContent, afterContent);
 
   return (
     <div className="space-y-4">
@@ -217,16 +212,13 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 />
               </div>
               {artifact.kind === "doc" ? (
-                unreadable ? (
+                compared === "failed" ? (
                   <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
-                ) : isText(beforeContent.data) && isText(afterContent.data) ? (
-                  // The exact characters a change swaps: the reading list's `change-view-diff`.
-                  <ChangeView
-                    after={afterContent.data.markdown}
-                    before={beforeContent.data.markdown}
-                  />
-                ) : (
+                ) : compared === "loading" ? (
                   <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
+                ) : (
+                  // The exact characters a change swaps: the reading list's `change-view-diff`.
+                  <ChangeView after={compared.after} before={compared.before} />
                 )
               ) : beforeBlob !== undefined && afterBlob !== undefined ? (
                 <BlobVersionComparison after={afterBlob} before={beforeBlob} />

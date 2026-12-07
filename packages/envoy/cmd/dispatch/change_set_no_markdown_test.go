@@ -1,30 +1,10 @@
 //go:build basebuild
 
 // The change set of a document whose versions store no Markdown, read over HTTP from two builds that
-// serve one database: the baseline and this head, each the build of a commit the run names
-// (named_builds_test.go). It is a build Job's run once the head is a commit, from a clean checkout of
-// that commit: the Job builds the baseline from the baseline's own source, stamped with it, and names
-// both commits. The change that added this test compares with its fork point with main:
-//
-//	cd packages/envoy
-//	export BASELINE_SHA=049e1bb12952715b7c73b43205527ff503c3ebbb HEAD_SHA=$(git rev-parse HEAD)
-//	source=$(mktemp -d) && git -C ../.. archive "$BASELINE_SHA" | tar -x -C "$source"
-//	(cd "$source/packages/envoy" && go build -ldflags "-X main.buildCommit=$BASELINE_SHA" -o "$TMPDIR/base-dispatch" ./cmd/dispatch)
-//	log="$TMPDIR/TestTheChangeSetRefusesAVersionThatStoresNoMarkdown.log"
-//	(
-//		set -o pipefail
-//		DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" EVIDENCE_DIR="$TMPDIR/evidence" go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^TestTheChangeSetRefusesAVersionThatStoresNoMarkdown$' -count=1 -v 2>&1 | tee "$log" &&
-//			grep -q '^--- PASS: TestTheChangeSetRefusesAVersionThatStoresNoMarkdown ' "$log" &&
-//			! grep -q -- '--- SKIP' "$log"
-//	)
-//
-// The run passes only where all three hold: go test exits 0, which pipefail keeps through the tee,
-// so a test that passes before a TestMain teardown that fails still fails the run; the log holds
-// this test's own --- PASS: line; and it holds no --- SKIP. The option is the subshell's alone.
-//
-// HEAD_SHA is the commit the checkout's files are, which the run holds them to: in a jj checkout
-// whose working-copy commit is empty, git rev-parse HEAD names that commit's parent, the commit the
-// files are. A later run names its own two commits; its baseline may hold the change already.
+// serve one database: the baseline and this head, each the build of a commit the run names. The
+// run, its inputs and its pass rule are named_builds_test.go's, with
+// TestTheChangeSetRefusesAVersionThatStoresNoMarkdown as the test: BASELINE_SHA names the baseline
+// it compares with, and HEAD_SHA the commit the checkout's files are.
 
 package main
 
@@ -41,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -104,14 +83,15 @@ func refusalOf(answer httpAnswer) answerRefusal {
 // The change set of a version that stores no Markdown is refused, on the head, and nothing a reader
 // already had changes. The run serves one database of its own from the baseline and then the head,
 // with no file store, each proved to be its commit's build (namedBuildRun.start). The head writes
-// the documents through its own API but for the one state no build of today can write, which SQL
-// seeds as api's tests do (seedNoMarkdownPlanFile): plan.md stored on an issue as a file, with no
-// role. The Markdown upload under plan.md then makes that file the issue's plan document at version
-// 2, keeping the file as version 1, and a guarded upload writes version 3. A second issue's plan.md
-// is stored the same way, its version 1 then holding no bytes and no hash, and an upload of an empty
-// Markdown file makes it the plan at a version 2 recorded as "". A third document is made with no
-// content, recorded as "", and then written. The run calls no route but the uploads and the reads,
-// so both issues stay as those writes leave them, and the two builds read the same rows.
+// the documents through its own API but for plan.md stored on an issue as a file with no role, a
+// row the upload route refuses to write under a role's name, which SQL seeds as api's tests do
+// (apitest.SeedRoleDocumentAsFile). The Markdown upload under plan.md then makes that file the
+// issue's plan document at version 2, keeping the file as version 1, and a guarded upload writes
+// version 3. A second issue's plan.md is stored the same way, its version 1 then holding no bytes
+// and no hash, and an upload of an empty Markdown file makes it the plan at a version 2 recorded as
+// "". A third document is made with no content, recorded as "", and then written. The run calls no
+// route but the uploads and the reads, so both issues stay as those writes leave them, and the two
+// builds read the same rows.
 //
 // Every read goes to both builds, on both APIs, and each build's answer is kept as evidence. The
 // baseline's answer to a read whose answer this change sets is evidence alone: the head is held to
@@ -209,7 +189,7 @@ func TestTheChangeSetRefusesAVersionThatStoresNoMarkdown(t *testing.T) {
 			Blocks: []changeSetBlock{},
 		}, builds.get(t, baselineBuild, read.path), builds.get(t, headBuild, read.path))
 	}
-	// The compatibility control: the file the plan was is still served as that file.
+	// The compatibility control: GET of the plan's version 1 serves the file the plan was.
 	for _, path := range []string{
 		versionPath("/api/v1", documents.plan, 1), versionPath("/api/v1", documents.plan, 1) + "?blocks=true", versionPath("/api/v2", documents.plan, 1),
 	} {
@@ -307,12 +287,12 @@ func seedNoMarkdownDocuments(t *testing.T, ctx context.Context, head *dispatchPr
 	lostIssue, _ := createCensusIssue(t, head, "NOMD", "A plan whose first version stores nothing", "# A plan whose file is lost\n\nIts bytes are gone.\n")
 	var documents noMarkdownDocuments
 
-	documents.plan = seedNoMarkdownPlanFile(t, ctx, conn, planIssue, noMarkdownPlanBytes)
+	documents.plan = apitest.SeedRoleDocumentAsFile(t, conn, planIssue, "plan.md", "file", noMarkdownPlanType, noMarkdownPlanBytes)
 	requireConvertedPlan(t, documents.plan, head.send(t, http.MethodPost, "/api/v1/issues/"+planIssue+"/artifacts",
 		encodeJSON(t, map[string]string{"name": "plan.md", "content": noMarkdownPlanSecond, "summary": "The plan as Markdown"}), asUser(dispatchTestLogin)))
 	requireUploadedVersion(t, "plan.md's guarded upload", uploadDocument(t, head, planIssue, "plan.md", noMarkdownPlanThird), 3)
 
-	documents.lost = seedNoMarkdownPlanFile(t, ctx, conn, lostIssue, []byte("The plan's lost bytes.\n"))
+	documents.lost = apitest.SeedRoleDocumentAsFile(t, conn, lostIssue, "plan.md", "file", noMarkdownPlanType, []byte("The plan's lost bytes.\n"))
 	if _, err := conn.Exec(ctx, `update artifact_versions set content = null, sha256 = null where artifact_id = $1 and number = 1`, documents.lost); err != nil {
 		t.Fatalf("seed: clear the bytes and the hash of %s's version 1: %v", lostIssue, err)
 	}
@@ -340,31 +320,8 @@ func seedNoMarkdownDocuments(t *testing.T, ctx context.Context, head *dispatchPr
 	return documents
 }
 
-// seedNoMarkdownPlanFile stores plan.md on issueKey by SQL as the file an upload under a role's
-// name left before such an upload was refused, which no build of today writes: an artifact of kind
-// file with no role, whose version 1 holds content in its row under noMarkdownPlanType, with its
-// hash beside it. The statements are api's seedRoleDocumentAsFile's (role_document_kind_test.go),
-// as the test's person. It answers the artifact's id.
-func seedNoMarkdownPlanFile(t *testing.T, ctx context.Context, conn *pgx.Conn, issueKey string, content []byte) string {
-	t.Helper()
-	var id string
-	if err := conn.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		select key, project_key, $2, $3, 'file', '{"kind":"user","id":"alice"}' from issues where key = $1
-		returning id::text`, issueKey, model.ArtifactSlug("plan.md"), "plan.md").Scan(&id); err != nil {
-		t.Fatalf("seed: store plan.md on %s as a file: %v", issueKey, err)
-	}
-	if _, err := conn.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
-		values ($1, 1, $2, $3, $4, $5, '[{"kind":"user","id":"alice"}]')`,
-		id, content, noMarkdownPlanType, len(content), files.SHA256(content)); err != nil {
-		t.Fatalf("seed: store version 1 of %s's plan.md: %v", issueKey, err)
-	}
-	return id
-}
-
 // requireConvertedPlan fails the seeding unless answer is a Markdown upload's under plan.md that made
-// plan, a file seedNoMarkdownPlanFile stored, the issue's plan document at version 2.
+// plan, a file apitest.SeedRoleDocumentAsFile stored, the issue's plan document at version 2.
 func requireConvertedPlan(t *testing.T, plan string, answer httpAnswer) {
 	t.Helper()
 	var uploaded struct {

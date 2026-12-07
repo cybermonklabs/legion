@@ -1036,9 +1036,9 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 
 // One version of a document is read for the markdown Dispatch stored for it, "" included. A version
 // the document does not have is Dispatch's 404 (Missing); a version of an image, which Dispatch
-// answers with its bytes, a file saved as JSON that Dispatch answers as an attachment, whose bytes
-// spell a document version holding "", and an answer carrying no markdown are errors, never an
-// empty document.
+// answers with its bytes, and an answer carrying no markdown are errors, never an empty document,
+// and a file saved as JSON that Dispatch answers as an attachment, whose bytes spell a document
+// version holding "", is ErrStoredFile.
 func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	const markdown = ":::requirement{#r1}\nThe requirement.\n:::\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1083,8 +1083,8 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	if got, err := client.DocumentVersion(context.Background(), "artifact-8", 1); err == nil {
 		t.Fatalf("an answer with no markdown = %q, want an error", got)
 	}
-	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 1); err == nil || !strings.Contains(err.Error(), "Content-Disposition: attachment") {
-		t.Fatalf("a file saved as JSON = %q, %v; want the error naming its attachment, never a document", got, err)
+	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 1); !errors.Is(err, ErrStoredFile) || !strings.Contains(err.Error(), "Content-Disposition: attachment") {
+		t.Fatalf("a file saved as JSON = %q, %v; want ErrStoredFile naming its attachment, never a document", got, err)
 	}
 	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 2); err != nil || got != "" {
 		t.Fatalf("a version that holds \"\" = %q, %v; want \"\"", got, err)

@@ -197,7 +197,6 @@ func (s *server) twoVersionsMarkdown(ctx context.Context, artifactID string, fro
 		if version.file {
 			return "", "", errorf(apicode.NotDocument, "version %d of the document stores a file, not Markdown, so no change set compares it", number)
 		}
-		// The row records no hash, for which bytelessVersionRefusal always answers a refusal.
 		return "", "", s.bytelessVersionRefusal(artifactID, number, nil)
 	}
 	return *stored[from].markdown, *stored[to].markdown, nil

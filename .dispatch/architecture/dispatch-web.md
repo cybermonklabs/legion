@@ -54,9 +54,7 @@ The page keeps such bytes as a blob, a file saved as JSON included: its fields c
 A version recorded as "" is text, and draws an empty read-only editor.
 The From/To compare (`features/artifacts/ArtifactDetails.tsx`) and the diff behind an approval request's **Show diff** (`features/ask-body/EarlierApproval.tsx`) say "Loading versions to compare…" only while a read is out.
 Once a side's read failed or answered no text, each says "Could not load versions to compare.", and only two texts reach the change view.
-The rows "stored file versions are not document text, and empty Markdown remains text" and "an approval diff stops loading when a completed version contains no text" in `e2e/artifacts.e2e.ts` exercise these states on a real server.
-The first row also checks the `dispatch` command's reads of the same versions.
-Chromium 156 can hide a body read with `Response.blob()` from DevTools, so `servedBytes` reads exact bytes at the same address with the page's session.
+Both views take that state from one function, `comparedTexts` (`api/artifact-version.ts`).
 
 A file chosen with **Attach file** in `AgentThread` enters `useDraftUploadWithCounter` in `ArtifactUpload.tsx`, the same path as paste and drop.
 The upload names the displayed session as the artifact owner.

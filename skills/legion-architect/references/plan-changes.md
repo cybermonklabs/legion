@@ -11,6 +11,9 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 
 - After `VERSION_NOT_IN_DISPATCH`, upload that version to Dispatch first.
 
+- After `PLAN_VERSION_STORED_FILE`, the version you gave is a stored file's bytes, not Markdown, and Legion reads no plan from it.
+  Give a version of `plan.md` written as Markdown, and upload one first where the document holds none.
+
 - A later version that changes only the text or the `size` of a running task is taken, and the task goes on at its step.
   Any other change of a running task needs `stop_task` first.
 

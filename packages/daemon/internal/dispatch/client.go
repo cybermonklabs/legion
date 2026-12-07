@@ -965,8 +965,8 @@ func (c *HTTPClient) Reviews(ctx context.Context, artifactID string) ([]Review, 
 // Dispatch's 404 (Missing). It reads a document's version alone (Artifact.Document). Dispatch
 // answers a version of an image or a file with its bytes, and so a version a document keeps from
 // the file it was before a Markdown upload made it one; those bytes are no answer this reads, so
-// such a read is an error and never an empty document, a file saved as JSON included: requestKeyed
-// reads the answer's Content-Disposition, never its fields.
+// such a read is ErrStoredFile and never an empty document, a file saved as JSON included:
+// requestKeyed reads the answer's Content-Disposition, never its fields.
 func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, version int) (string, error) {
 	var response struct {
 		Markdown *string `json:"markdown"`
@@ -987,8 +987,8 @@ func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, ver
 // its opening line and its closing fence. A Dispatch that answers no blocks key predates that read
 // and gives ErrNoBlocks. An answer for another version, or a block whose range is not a fenced
 // block of its markdown, is an error naming it; a refusal of Dispatch's passes through (Missing).
-// A version Dispatch answers with a file's bytes is an error and never a plan with no blocks, as
-// DocumentVersion reads one.
+// A version Dispatch answers with a file's bytes is ErrStoredFile and never a plan with no blocks,
+// as DocumentVersion reads one.
 func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
 	if version < 1 {
 		return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
@@ -1122,8 +1122,8 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 // says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), and a 2xx
 // that names no key back is no answer of Dispatch's keyed layer: it is answered as such an *Error,
 // not decoded. A 2xx it decodes (into is not nil) whose Content-Disposition names an attachment is
-// a stored file's bytes, never Dispatch's JSON, and is refused unread (callKeyed): a file saved as
-// JSON can spell any answer, a document version that holds "" among them.
+// a stored file's bytes, never Dispatch's JSON, and is refused unread as ErrStoredFile (callKeyed):
+// a file saved as JSON can spell any answer, a document version that holds "" among them.
 func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) error {
 	payload, err := c.callKeyed(ctx, method, path, key, body, into != nil)
 	if err != nil {
@@ -1150,8 +1150,8 @@ func (c *HTTPClient) call(ctx context.Context, method, path string, body any) ([
 // says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), beside its
 // body as call answers it, and a 2xx that names no key back is answered as an *Error with no body.
 // decoded says the caller decodes a 2xx's body as Dispatch's JSON (requestKeyed): such a 2xx whose
-// Content-Disposition names an attachment is refused before its body is read. call reads every 2xx
-// as it came.
+// Content-Disposition names an attachment is refused as ErrStoredFile before its body is read. call
+// reads every 2xx as it came.
 func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any, decoded bool) ([]byte, error) {
 	bounded, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -1194,7 +1194,7 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 	// saved as JSON from Dispatch's answer. A keyed 2xx that names no key back keeps its own answer
 	// below, as it is decoded by nobody.
 	if decoded && response.StatusCode/100 == 2 && (key == "" || echoed) && attachment(response.Header) {
-		return nil, fmt.Errorf("read Dispatch %s %s: its %s answer is a stored file's bytes (Content-Disposition: attachment), not Dispatch's JSON", method, path, response.Status)
+		return nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)
 	}
 	payload, err := io.ReadAll(response.Body)
 	if err != nil {
@@ -1210,6 +1210,14 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 	}
 	return payload, nil
 }
+
+// ErrStoredFile is a read of Dispatch's JSON that Dispatch answered with a stored file's bytes: a
+// 2xx whose Content-Disposition names an attachment (callKeyed). Dispatch serves every version of a
+// file or an image that way, whatever its type, and so each version a document keeps from the file
+// it was before a Markdown upload under its name made it one. DocumentVersion and PlanDocument
+// answer it for such a version, never an empty document or a plan with no blocks. Reading the
+// version again answers it again: only a version written as Markdown holds a document's text.
+var ErrStoredFile = errors.New("the answer is a stored file's bytes (Content-Disposition: attachment), not Dispatch's JSON")
 
 // attachment reports whether header's Content-Disposition names the disposition type attachment,
 // with or without parameters and in any letter case (RFC 6266), as envoy-client's isAttachment

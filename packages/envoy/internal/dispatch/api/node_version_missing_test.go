@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -26,9 +27,10 @@ import (
 // text: a version that stores a file is 400 NOT_DOCUMENT naming it, decided from the row with no
 // read of the file store, and a row that stores no Markdown, no bytes and no hash answers what GET
 // …/versions/{number} answers it. Neither is compared as the empty text; a version recorded as ""
-// is. GET …/versions/{number} answers each of these rows as it did before the change set read
-// their type. The upload now refuses a file under a role's name, so each test seeds the file the
-// older upload left by SQL (seedRoleDocumentAsFile) and converts it through the Markdown upload.
+// is. GET …/versions/{number} serves each of these rows as it serves any file's version: its bytes,
+// or the refusal of a file whose bytes cannot be had. The upload route refuses a file under a
+// role's name, so each test seeds that row by SQL (apitest.SeedRoleDocumentAsFile) and converts it
+// through the Markdown upload.
 
 // planFileType is the type the plan stored as a file is seeded under.
 const planFileType = "text/plain; charset=utf-8"
@@ -172,7 +174,8 @@ func requireVersionMarkdown(t *testing.T, handler http.Handler, artifactID strin
 }
 
 // requireConvertedPlan holds an upload's answer to that of a Markdown upload under plan.md that
-// made plan, the file seedRoleDocumentAsFile stored there, the issue's plan document at version 2.
+// made plan, the file apitest.SeedRoleDocumentAsFile stored there, the issue's plan document at
+// version 2.
 func requireConvertedPlan(t *testing.T, converted *httptest.ResponseRecorder, plan string) {
 	t.Helper()
 	answer := decodeBody[uploadedArtifact](t, converted)
@@ -184,7 +187,8 @@ func requireConvertedPlan(t *testing.T, converted *httptest.ResponseRecorder, pl
 }
 
 // convertThePlan stores markdown under plan.md on issueKey through /api/v1's JSON upload, which
-// makes plan, the file seedRoleDocumentAsFile stored there, the issue's plan document at version 2.
+// makes plan, the file apitest.SeedRoleDocumentAsFile stored there, the issue's plan document at
+// version 2.
 func convertThePlan(t *testing.T, handler http.Handler, issueKey, plan, markdown string) {
 	t.Helper()
 	requireConvertedPlan(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{
@@ -198,7 +202,7 @@ func convertThePlan(t *testing.T, handler http.Handler, issueKey, plan, markdown
 // it under that hash. It answers the artifact's id.
 func seedPlanNamingItsObject(t *testing.T, database *store.Store, memory *filestest.Memory, issueKey string, content []byte) string {
 	t.Helper()
-	plan := seedRoleDocumentAsFile(t, database, issueKey, "plan.md", "file", planFileType, content)
+	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, issueKey, "plan.md", "file", planFileType, content)
 	seedExec(t, database, "plan.md's version 1 by its hash alone", `
 		update artifact_versions set content = null where artifact_id = $1 and number = 1`, plan)
 	if memory != nil {
@@ -210,18 +214,18 @@ func seedPlanNamingItsObject(t *testing.T, database *store.Store, memory *filest
 }
 
 // TestVersionChangesRefuseByteEndpointsAfterConversion holds the change set of a plan stored as
-// a file that a Markdown upload made the issue's plan (row c): its version 1 holds the file's
-// bytes in its row and no Markdown, so 1 to 2 is 400 NOT_DOCUMENT naming version 1, never a
-// change set against an empty first version, and 2 to 3, two Markdown versions, is the change set
-// it always was. A number the document has no version of is still 404 NOT_FOUND, though the other
-// number is that file (row i), and a file artifact is still 400 NOT_DOCUMENT for the artifact
-// (row j). GET …/versions/{number} answers each version as it did.
+// a file that a Markdown upload made the issue's plan: its version 1 holds the file's bytes in its
+// row and no Markdown, so 1 to 2 is 400 NOT_DOCUMENT naming version 1, never a change set against
+// an empty first version, and 2 to 3, two Markdown versions, is their change set. A number the
+// document has no version of is 404 NOT_FOUND, though the other number is that file, and a file
+// artifact is 400 NOT_DOCUMENT for the artifact. GET …/versions/{number} answers the file's version
+// with its bytes and each Markdown version with its text.
 func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createInteractionIssue(t, handler, "ROLE", "A plan stored as a file", roleDocumentSpec)
 	planText := []byte("The plan, typed in an editor and saved as plan.txt.\n")
-	plan := seedRoleDocumentAsFile(t, database, issue.Key, "plan.md", "file", planFileType, planText)
+	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", planFileType, planText)
 	second := "# Plan\n\n## Goal\n\nShip the service.\n"
 	convertThePlan(t, handler, issue.Key, plan, second)
 	if _, err := (&server{deps: deps}).documentMarkdownAt(t.Context(), plan, 1); err == nil || !strings.Contains(err.Error(), "version 1") {
@@ -243,7 +247,7 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	requireVersionMarkdown(t, handler, plan, 2, second)
 	requireVersionMarkdown(t, handler, plan, 3, third)
 
-	// A content-only row is still a byte version, and the later endpoint is checked too.
+	// A row that holds bytes and no hash is a byte version too, as the later version of a change set.
 	seedExec(t, database, "a content-only version 4", `
 		insert into artifact_versions (artifact_id, number, content, mime, size, authors)
 		select artifact_id, 4, content, mime, size, authors
@@ -252,11 +256,11 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	requireChangesRefused(t, handler, plan, 1, 4, apicode.NotDocument, "version 1", "stores a file")
 	requireVersionBytes(t, handler, plan, 4, planFileType, planText)
 
-	// Row i: 9 is no version of the document, and that is the answer whatever version 1 stores.
+	// 9 is no version of the document, and that is the answer whatever version 1 stores.
 	requireChangesRefused(t, handler, plan, 1, 9, apicode.NotFound, "the document has no version 9")
 	requireVersionRefused(t, handler, plan, 9, apicode.NotFound, apicode.VersionNotFound)
 
-	// Row j: a file is no document, whatever its versions hold.
+	// A file is no document, whatever its versions hold.
 	report := []byte("a report's bytes")
 	uploaded := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "report.bin"},
 		"report.bin", "application/octet-stream", report, "alice")
@@ -270,12 +274,12 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 
 // TestObjectBackedVersionIsNotEmptyMarkdown holds the change set of a plan stored as a file whose
 // version 1 names its object by hash alone, which a Markdown upload then made the issue's plan, to
-// 400 NOT_DOCUMENT naming version 1 in each state of the object (rows d to g): in the store,
-// missing from it, in a store this server is not configured to read, and in a store that fails.
-// The row says the version is a file, so the change set reads no store: the failing store, which
-// fails every read, still answers the refusal. GET …/versions/1 answers each state as it did: the
-// object's bytes, 500 FILE_MISSING, the 503 of a store not configured (FILE_STORE_UNAVAILABLE on
-// /api/v1, FILE_STORE_UNCONFIGURED on /api/v2), and 502 FILE_STORE_UNAVAILABLE.
+// 400 NOT_DOCUMENT naming version 1 in each state of the object: in the store, missing from it, in
+// a store this server is not configured to read, and in a store that fails. The row says the
+// version is a file, so the change set reads no store: with the failing store, which fails every
+// read, it answers the refusal too. GET …/versions/1 answers what each state serves: the object's
+// bytes, 500 FILE_MISSING, the 503 of a store not configured (FILE_STORE_UNAVAILABLE on /api/v1,
+// FILE_STORE_UNCONFIGURED on /api/v2), and 502 FILE_STORE_UNAVAILABLE.
 func TestObjectBackedVersionIsNotEmptyMarkdown(t *testing.T) {
 	t.Parallel()
 	planText := []byte("The plan, its bytes in the file store.\n")
@@ -288,15 +292,15 @@ func TestObjectBackedVersionIsNotEmptyMarkdown(t *testing.T) {
 		// read is what GET …/versions/1 answers on both APIs, and the zero Code the object's bytes.
 		read apicode.Code
 	}{
-		{name: "d: the object is in the store", store: true},
+		{name: "the object is in the store", store: true},
 		{
-			name: "e: the object is missing from the store", store: true,
+			name: "the object is missing from the store", store: true,
 			after: func(memory *filestest.Memory) { memory.Delete(files.SHA256(planText)) },
 			read:  apicode.FileMissing,
 		},
-		{name: "f: no file store is configured", read: apicode.FileStoreUnconfigured},
+		{name: "no file store is configured", read: apicode.FileStoreUnconfigured},
 		{
-			name: "g: the file store fails", store: true,
+			name: "the file store fails", store: true,
 			after: func(memory *filestest.Memory) { memory.SetFailure(errors.New("the bucket does not answer")) },
 			read:  apicode.FileStoreUnavailable,
 		},
@@ -330,13 +334,13 @@ func TestObjectBackedVersionIsNotEmptyMarkdown(t *testing.T) {
 }
 
 // TestMissingVersionIsNotEmptyPlan holds the change set of the issue's plan whose version 1
-// stores no Markdown, no bytes and no hash (row h), and whose version 2, the Markdown upload that
-// made the file the plan, is recorded as "": GET …/versions/1 serves that row as a file whose bytes
-// cannot be had, and the change set answers what it answers, on each API: 500 FILE_MISSING with a
-// file store, and with none the 503 of a store not configured (FILE_STORE_UNAVAILABLE on /api/v1,
+// stores no Markdown, no bytes and no hash, and whose version 2, the Markdown upload that made the
+// file the plan, is recorded as "": GET …/versions/1 serves that row as a file whose bytes cannot
+// be had, and the change set answers what it answers, on each API: 500 FILE_MISSING with a file
+// store, and with none the 503 of a store not configured (FILE_STORE_UNAVAILABLE on /api/v1,
 // FILE_STORE_UNCONFIGURED on /api/v2). It is never NOT_DOCUMENT, which would name a type the row
 // does not hold, and never a 200 unchanged, which would compare a text no version holds. A number
-// the document has no version of is still 404 NOT_FOUND first.
+// the document has no version of is 404 NOT_FOUND first.
 func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -356,7 +360,7 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 			}
 			handler, database, _ := newTestServer(t, options)
 			issue := createInteractionIssue(t, handler, "ROLE", "A plan whose first version stores nothing", roleDocumentSpec)
-			plan := seedRoleDocumentAsFile(t, database, issue.Key, "plan.md", "file", planFileType, []byte("The plan's lost bytes.\n"))
+			plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", planFileType, []byte("The plan's lost bytes.\n"))
 			seedExec(t, database, "plan.md's version 1 with no bytes and no hash", `
 				update artifact_versions set content = null, sha256 = null where artifact_id = $1 and number = 1`, plan)
 			requireConvertedPlan(t, multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "plan.md"},
@@ -403,7 +407,7 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 }
 
 // TestRecordedEmptyMarkdownRemainsValid holds the change set of a document whose versions are
-// recorded as "" (row b): a document made with no content, which a person then wrote, answers the
+// recorded as "": a document made with no content, which a person then wrote, answers the
 // change set naming what the later version added, and two versions recorded as "" answer
 // unchanged. The empty text a version recorded is a text like any other; only a version that
 // records no Markdown is no text.

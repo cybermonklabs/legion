@@ -6,12 +6,29 @@
 //
 // A run names each commit by its full id in an environment variable: HEAD_SHA for the head,
 // BASELINE_SHA for the baseline (testbaseline.Variable), and ROLLBACK_SHA for a rollback, which
-// only a test that asks for one reads. The baseline and a rollback are binaries the run builds
-// before the test, each from its commit's own source and stamped with it, at $TMPDIR/base-dispatch
-// and $TMPDIR/rollback-dispatch (releaseBinary), as, from packages/envoy:
+// only a test that asks for one reads. Whoever starts the run gives each commit as that input.
+// The baseline and a rollback are binaries the run builds before the test, each from its commit's
+// own source and stamped with it, at $TMPDIR/base-dispatch and $TMPDIR/rollback-dispatch
+// (releaseBinary). A test of this run is a build Job's run once the head is a commit, from a clean
+// checkout of that commit: the Job builds the baseline from the baseline's own source and names
+// both commits. From packages/envoy, with the test's name for <Test>:
 //
+//	export BASELINE_SHA=<the baseline's full commit id> HEAD_SHA=$(git rev-parse HEAD)
 //	source=$(mktemp -d) && git -C ../.. archive "$BASELINE_SHA" | tar -x -C "$source"
 //	(cd "$source/packages/envoy" && go build -ldflags "-X main.buildCommit=$BASELINE_SHA" -o "$TMPDIR/base-dispatch" ./cmd/dispatch)
+//	log="$TMPDIR/<Test>.log"
+//	(
+//		set -o pipefail
+//		DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" EVIDENCE_DIR="$TMPDIR/evidence" go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^<Test>$' -count=1 -v 2>&1 | tee "$log" &&
+//			grep -q '^--- PASS: <Test> ' "$log" &&
+//			! grep -q -- '--- SKIP' "$log"
+//	)
+//
+// The run passes only where all three hold: go test exits 0, which pipefail keeps through the tee,
+// so a test that passes before a TestMain teardown that fails still fails the run; the log holds
+// the test's own --- PASS: line; and it holds no --- SKIP. The option is the subshell's alone.
+// HEAD_SHA is the commit the checkout's files are: in a jj checkout whose working-copy commit is
+// empty, git rev-parse HEAD names that commit's parent, the commit the files are.
 //
 // The head is this checkout's own build, cmdtest.BuildStamped with HEAD_SHA, so the run holds the
 // checkout's files to HEAD_SHA's tree before that build and after it (sourceCheckout.requireTree).

@@ -449,20 +449,19 @@ test("the version history compares two versions of a document with the change vi
   await expect(changed.locator("ins")).toHaveText(["seven"]);
 });
 
-/** A plan saved as JSON before Dispatch kept a role's name for a document: a file whose fields
- *  spell a document version holding "", which only its answer's `Content-Disposition` tells from
- *  one. */
+/** A plan saved as a JSON file: its fields spell a document version holding "", which only its
+ *  answer's `Content-Disposition` tells from one. */
 const planSavedAsJson = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
 
 /** `pmdoc`'s Markdown corpus: a markdown shape is a file there and never a string in a spec
  *  (docs/testing/a-dispatch-browser-row.md). */
 const corpus = new URL("../../envoy/internal/dispatch/pmdoc/testdata/corpus/", import.meta.url);
 
-/** Stores `name` on `issueKey` by SQL as the file an upload under a role's name left before such
- *  an upload was refused, a state no build of today writes: an artifact of kind file with no role,
- *  whose version 1 holds `bytes` in its row under `contentType`, with their SHA-256 beside them
- *  where `hashed` says so. The statements are `seedRoleDocumentAsFile`'s
- *  (packages/envoy/internal/dispatch/api/role_document_kind_test.go). Answers the artifact's id. */
+/** Stores `name` on `issueKey` by SQL as a file with no role, a row the upload route refuses to
+ *  write under a role's name: an artifact of kind file whose version 1 holds `bytes` in its row
+ *  under `contentType`, with their SHA-256 beside them where `hashed` says so. The statements are
+ *  `apitest.SeedRoleDocumentAsFile`'s (packages/envoy/internal/dispatch/api/apitest/role_file.go).
+ *  Answers the artifact's id. */
 async function seedRoleFile(
   issueKey: string,
   name: "plan.md" | "verification.md",
@@ -527,14 +526,15 @@ function printed(run: CliRun): string {
 // versions, and Dispatch serves each as the file's bytes under `Content-Disposition: attachment`,
 // whatever their type (`serveFileVersion`); a document version's own JSON carries no such header.
 // The page and the `dispatch` command tell the two apart by that header and never by the body: a
-// plan saved as JSON spells a document version holding "", which the page once drew as an empty
-// document. Each plan below is seeded as the file such an upload left, the one state no build of
-// today writes, and made its issue's plan by the real upload. What each version's page shows is
-// read beside the answer the page's own read got and the bytes Dispatch serves at its address
-// (`servedBytes`), and so is the page's compare of the JSON file's version with the Markdown after
-// it. The JSON file is read first, so a build that reads it as text fails on its own message. A
-// build whose page waits on the text of a version that holds none fails on the page's loading
-// message, and a build whose compare waits so fails on the compare's, before any later check.
+// plan saved as JSON spells a document version holding "", which a page that reads the body draws
+// as an empty document. The upload route refuses a file under a role's name, so each plan below is
+// seeded by SQL as such a file and made its issue's plan by the real upload. What each version's
+// page shows is read beside the answer the page's own read got and the bytes Dispatch serves at
+// its address (`servedBytes`), and so is the page's compare of the JSON file's version with the
+// Markdown after it. The JSON file is read first, so a build that reads it as text fails on its own
+// message. A build whose page waits on the text of a version that holds none fails on the page's
+// loading message, and a build whose compare waits so fails on the compare's, before any later
+// check.
 // SLOW(>=2s): three plans seeded and converted, four page loads of a version, the compare on one
 // of them, and three runs of the real `dispatch` command.
 test("stored file versions are not document text, and empty Markdown remains text", async ({
@@ -695,11 +695,12 @@ test("stored file versions are not document text, and empty Markdown remains tex
 // An approval request on a document that a person approved at a version it keeps from a stored
 // file. The diff behind the request's Show diff reads both versions, and the approved one answers
 // the file's bytes, no text, so once that answer came the card says it could not load them rather
-// than loading on. The Verification document is seeded as the JSON file an upload under its name
-// left and made a document by the real upload. The approval is seeded by SQL, a state no build of
-// today writes: a review records only a document's latest version (`recordReview`, the server's
-// `api/reviews.go`), and the file was no document while it was the latest. The request's card is
-// read in the Inbox drawer, the Inbox that draws a request as a card at every width.
+// than loading on. The upload route refuses a file under a role's name, so the Verification
+// document is seeded by SQL as a JSON file and made a document by the real upload. The approval is
+// seeded by SQL too, since no route writes it: a review records only a document's latest version
+// (`recordReview`, the server's `api/reviews.go`), and the file was no document while it was the
+// latest. The request's card is read in the Inbox drawer, the Inbox that draws a request as a card
+// at every width.
 // SLOW(>=2s): a Verification document seeded and converted, its approval request, the Agents page
 // loaded with the Inbox drawer over it, and the two version reads behind Show diff.
 test("an approval diff stops loading when a completed version contains no text", async ({
