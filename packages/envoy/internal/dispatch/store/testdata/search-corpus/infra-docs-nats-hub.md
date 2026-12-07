@@ -163,7 +163,7 @@ It refuses:
   user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
   broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
   ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
-- `daemon: true` with `daemonProject: <KEY>`: the dedicated user of one Legion daemon, granted `DaemonPermissions(<KEY>)` (see
+- `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
   [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
   consumer its earlier releases made,
@@ -251,7 +251,7 @@ A `listener` opens a second door, port 9020, with or without a session user, and
 more ([The hub's listener](#the-hubs-listener)).
 
 A user is refused when it names more than one of `machineId`, `listenerMachineId`,
-`dispatchMachineId`, `daemon: true` (with its `daemonProject`) and `permissions`, or none, or when its `nkey` is empty, named
+`dispatchMachineId`, `daemon: true` and `permissions`, or none, or when its `nkey` is empty, named
 by its index alone, as `users[1]: nkey is required`, since these come before the authorization has
 checked the names. `githubWebhook: true` beside any kind but `listenerMachineId` is refused,
 naming it, as
