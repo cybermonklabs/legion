@@ -1622,6 +1622,7 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
+        "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/internal/dispatch/legion:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/legion/legiontest:legiontest.go",  # keep
         "//packages/envoy/internal/dispatch/legion/metrics:grow.go",  # keep
