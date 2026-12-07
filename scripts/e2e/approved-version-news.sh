@@ -470,10 +470,6 @@ news_base() {
 #     counts a claim's reader as the head's serve does;
 #   - api.HandoffCompleteRequest's PlanRating and PlanReason: no file; the retro's
 #     completion carries no rating, as every completion did before the plan was rated.
-# One more is a refusal of the base's Dispatch rather than a seam it lacks: an older Dispatch
-# refuses an issue on a repository that no mapping gives the issue's project (REPO_NOT_MAPPED),
-# so where TREE's Dispatch still does, approved-version-news-control-repository.go.txt maps each
-# boot's repository to its project just before the boot's fixture creates the trees.
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
@@ -511,10 +507,6 @@ control_compat() {
     control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
       'PlanRating: &rating, PlanReason: &reason\}' '}' \
       '^([[:space:]]*)rating, reason := ' '\1_, _ = '
-  if grep -q -F 'REPO_NOT_MAPPED' "$tree"/packages/envoy/internal/dispatch/api/issue_repo.go 2>/dev/null; then
-    control_adapt "$tree" repository "the base's Dispatch refuses an issue on a repository that no mapping gives its project" \
-      '^([[:space:]]*)fixture\(\)$' '\1versionNewsMapRepository(r); fixture()'
-  fi
 }
 
 # control_adapt TREE SEAM WHY FROM TO [FROM TO ...] adapts the part-one files the control copied
