@@ -51,9 +51,11 @@ type Manifest struct {
 	// NonGoTargets as it rewrites a source path, for references written relative to a module,
 	// such as a package path in a CI legs file.
 	Symbols map[string]string `json:"symbols,omitempty"`
-	// Splitter is a file_split's command, run from the map's registry directory, and Settle the
+	// Splitter is a file_split's command, run from the map's registry directory, Joiner the
+	// command, run the same way, that joins a split back into the shared file, and Settle the
 	// rules it declares for overlaps that only touch comments or add identical entries.
 	Splitter []string `json:"splitter,omitempty"`
+	Joiner   []string `json:"joiner,omitempty"`
 	Settle   []string `json:"settle,omitempty"`
 	// SourcePackage, DestPackage, Types, Funcs, Consts and Aliases describe a go_decl_extract.
 	SourcePackage string   `json:"source_package,omitempty"`
