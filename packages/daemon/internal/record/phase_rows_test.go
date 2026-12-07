@@ -142,7 +142,7 @@ func TestARowOfNoStepMovesToTheStepWhereNoRowOfTheStepStands(t *testing.T) {
 		return got
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Entry: 4}))
 		must(t, records.MovePhaseToStep(ctx, tx, issue.Key, claim.RoleImplementer, "t", 1))
 		if got, want := read(tx), []row{{"t", 1, 4}}; !reflect.DeepEqual(got, want) {
@@ -184,7 +184,7 @@ func TestAnIssueHandedOffIsReadFromItsImplementersRowNow(t *testing.T) {
 		return handedOff
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-legion-legion-297-implementer",
 			StepTask: "a", StepPlace: 1, Entry: 1, EntryRaisedAt: at(1), HandoffCommit: "step-1-head"}))
 		now := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-legion-legion-297-implementer",
@@ -233,7 +233,7 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for i, tc := range cases {
 			issue := issueFixture(tc.key)
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "handoff"}))
 			var pr *PullRequest
 			if tc.pr != nil {
@@ -324,9 +324,9 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, one := range []Issue{issue, waiting} {
-			must(t, records.PutIssue(ctx, tx, one))
 			v, tasks, steps := plan(one.Key)
 			putPlan(t, tx, v, tasks, steps)
+			seedAt(t, tx, one, one.Phase)
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer"),
 				StepTask: "b", StepPlace: 1, Entry: 1, HandoffCommit: "b-head"}))
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer-2"),

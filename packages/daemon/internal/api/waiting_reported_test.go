@@ -79,13 +79,14 @@ func waitingStore(t *testing.T) (*store.Store, record.Store, []record.DesignStep
 	return testpg.CloneStore(t, "legion_api_test"), record.NewStore(), config.DesignGateRootIssues.Steps()
 }
 
-// seedWaitIssue records one issue of this file's fixture, and its tree lifecycle when it is a
-// root the daemon has started: a lifecycle open under the workflow is what says the tree runs.
+// seedWaitIssue records one issue of this file's fixture standing at its Phase (seedAtIn), and its
+// tree lifecycle when it is a root the daemon has started: a lifecycle open under the workflow is
+// what says the tree runs.
 func seedWaitIssue(t *testing.T, st *store.Store, records record.Store, issue record.Issue, lifecycle bool) {
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := api.SeedAtIn(ctx, tx, issue, issue.Phase); err != nil {
 			return err
 		}
 		if !lifecycle {

@@ -56,13 +56,13 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 			{Issue: childKey, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: childKey, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		}
-		for _, put := range []error{
-			records.PutIssue(ctx, tx, root),
-			records.PutIssue(ctx, tx, child),
-			records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
-		} {
-			if put != nil {
-				return put
+		// The child's plan first, so its seed finds its task where the plan puts it.
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		for _, seeded := range []record.Issue{root, child} {
+			if _, err := seedIssueAt(ctx, tx, records, seeded, seeded.Phase); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -141,7 +141,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	until := start.Add(time.Hour)
 	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
 		return records.PutHandover(ctx, tx, record.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
@@ -156,7 +156,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		if carried, err = records.Issue(ctx, tx, childKey); err != nil || carried == nil {
 			return err
 		}
-		stopped, err = workflow.StoppedStepRole(ctx, records, tx, *carried)
+		stopped, err = workflow.StoppedStepRole(ctx, records, tx, *carried, "")
 		return err
 	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || stopped != claim.RoleImplementer {
 		t.Fatalf("the handed-over child = %+v (its stopped step's role %q), %v; want its own tree at generation 2, held for its stopped task", carried, stopped, err)

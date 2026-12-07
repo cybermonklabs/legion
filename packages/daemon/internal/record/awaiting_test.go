@@ -41,10 +41,9 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		}
 
 		waiting := *stored
-		waiting.Phase = phase.AwaitingPerson
 		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q",
 			Since: EventMark{Seq: 11, At: at}}
-		must(t, records.PutIssue(ctx, tx, waiting))
+		waiting = seedAt(t, tx, waiting, phase.AwaitingPerson)
 		read, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if read.Awaiting == nil || read.Awaiting.Ask != "ask-q" || read.Awaiting.AnsweredBy != AnsweredByAsk ||
@@ -112,8 +111,8 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 
 		// Leaving the phase takes the wait with it.
 		admitted := *cleared
-		admitted.Phase, admitted.Awaiting = phase.Admitted, nil
-		must(t, records.PutIssue(ctx, tx, admitted))
+		admitted.Awaiting = nil
+		seedAt(t, tx, admitted, phase.Admitted)
 		gone, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if gone.Awaiting != nil || gone.AwaitingPerson() {
@@ -138,11 +137,10 @@ func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *te
 		stored, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		waiting := *stored
-		waiting.Phase = phase.AwaitingPerson
 		reviewed := AnsweredDocument{Version: 3, Artifact: "artifact-1", Step: DesignStepCriteria}
 		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByChanges, AnsweredDetail: `version 3: "say more"`,
 			AnsweredDocument: &reviewed, Since: EventMark{Seq: 11, At: at}}
-		must(t, records.PutIssue(ctx, tx, waiting))
+		waiting = seedAt(t, tx, waiting, phase.AwaitingPerson)
 		read, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if read.Awaiting == nil || read.Awaiting.AnsweredDocument == nil || *read.Awaiting.AnsweredDocument != reviewed {

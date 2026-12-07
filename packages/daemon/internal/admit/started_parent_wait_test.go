@@ -435,7 +435,7 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 			waited := spWaiting(t, pool, spParent, tc.held, heldTask, reason, nil)
 			seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 			seedMirrorChild(t, pool, spChild, "done", spParent)
-			role := phase.RoleFor(tc.to)
+			role := record.TodaysRole(tc.to)
 			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: role, Claim: "worker", Entry: 2, EntryTask: "before the wait",
 				EntryRaisedAt: waited.Add(-time.Hour), HandoffCommit: "before", Summary: "before", Pass: 3, Rounds: 1})
 

@@ -86,6 +86,15 @@ func (r *pauseRig) claim(role claim.Role, state supervise.ClaimState) supervise.
 	return c
 }
 
+// standAt moves LEGION-208 to at, as the workflow's moves leave it there (putOutboxIssue, seedAt):
+// its task at the place of at, with the runs of its places before and the open run there.
+func (r *pauseRig) standAt(at phase.Phase) {
+	r.t.Helper()
+	issue := podIssueRecord()
+	issue.Phase = at
+	putOutboxIssue(r.t, r.pool, record.NewStore(), issue)
+}
+
 // pauseLegion pauses LEGION through the store's own transaction with the pause service's stop
 // rows, as the service's Pause does, sets the service's flag from it as the outbox's sweep does
 // (pause.Service.Refresh), and answers the pause.
@@ -1234,9 +1243,7 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 					role, at = c.role, c.at
 				}
 				r := newPauseRig(t, role)
-				if _, err := r.pool.Exec(r.ctx, `update issues set phase = $2 where key = $1`, pauseIssue, string(at)); err != nil {
-					t.Fatalf("move %s into %s: %v", pauseIssue, at, err)
-				}
+				r.standAt(at)
 				worker := r.claim(role, supervise.StateSuspended)
 				worker.ServedEntry = c.served
 				switch {

@@ -113,7 +113,7 @@ func pwMidPhase(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, st
 	t.Helper()
 	spSeedParent(t, pool, key, at, true, nil)
 	pwPullRequest(t, pool, key, record.PullRequestOpen)
-	role := phase.RoleFor(at)
+	role := record.TodaysRole(at)
 	token := putWorkerClaim(t, pool, key, key, role, 1, state, by)
 	markGivenEntry(t, pool, token, 3)
 	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token, Entry: 3, EntryTask: pwTask(key, at),
@@ -1625,7 +1625,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			admission := pwAdmission(t, 2)
 			spSeedParent(t, pool, spParent, held.from, true, nil)
 			pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-			role := phase.RoleFor(held.from)
+			role := record.TodaysRole(held.from)
 			pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: role,
 				Reason: "the launch budget ran out"})
 			if got := issue(t, pool, spParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != held.from {
@@ -1888,8 +1888,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 				t.Fatalf("the promoted root = phase %s, held start %+v, handed over from %q; want %s in a tree of its own, nothing held",
 					got.Phase, got.ChildrenWait, got.HandedOverFrom, carries)
 			}
-			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != phase.RoleFor(carries) || starts[0].task == "" {
-				t.Fatalf("worker starts = %+v, want the %s's start of the phase the root carries", starts, phase.RoleFor(carries))
+			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != record.TodaysRole(carries) || starts[0].task == "" {
+				t.Fatalf("worker starts = %+v, want the %s's start of the phase the root carries", starts, record.TodaysRole(carries))
 			}
 		})
 		if carries == phase.Implementing {
@@ -1913,7 +1913,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 				t.Fatalf("the promoted root's wait names %v, handed over from %q; want %s alone and a tree of its own",
 					got.ChildrenWait.Children, got.HandedOverFrom, spChild)
 			}
-			noWorkerLaunch(t, pool, spParent, phase.RoleFor(carries))
+			noWorkerLaunch(t, pool, spParent, record.TodaysRole(carries))
 		})
 	}
 

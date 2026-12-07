@@ -467,10 +467,10 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, planner, "plan", "", 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	})
 
-	// The workflow holds the issue on the fact that its tester's claim failed, and phase.RoleFor
-	// names no role for held. The claim asked with is that tester's: the harness applies the fact
-	// and does not fail the claim, so the answer is read through the record's hold alone (a
-	// failed claim is answered nothing before the record is read,
+	// The workflow holds the issue on the fact that its tester's claim failed, and held is a phase
+	// no role works (record.TodaysRole names none). The claim asked with is that tester's: the
+	// harness applies the fact and does not fail the claim, so the answer is read through the
+	// record's hold alone (a failed claim is answered nothing before the record is read,
 	// TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim).
 	t.Run("a phase no role works", func(t *testing.T) {
 		h, engine, _ := newEntryHarness(t)
@@ -514,8 +514,8 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 
 	// A person moves the child out of the workflow in Dispatch, to each status besides done that
 	// takes an issue out of it (record.OutOfWorkflowStatuses, read here so a status added to that
-	// list gets its row): the workflow puts the child's phase in done (workflow's leave), where
-	// phase.RoleFor names no role, so the tester owes nothing and its completion is refused.
+	// list gets its row): the workflow puts the child's phase in done (workflow's leave), a phase
+	// no role works, so the tester owes nothing and its completion is refused.
 	for _, status := range record.OutOfWorkflowStatuses {
 		if status == record.DoneStatus {
 			continue
@@ -753,7 +753,7 @@ func mergeForwardAsked(t *testing.T, h *harness, engine *workflow.Engine, in pha
 	if !queuedMergeForward(t, h, asker, record.MergeForwardAsk) {
 		t.Fatalf("the %s was not asked to merge main forward", asker)
 	}
-	worker := phase.RoleFor(in)
+	worker := record.TodaysRole(in)
 	if held, want := queuedMergeForward(t, h, worker, record.MergeForwardHold),
 		in != phase.Implementing && worker != asker && record.MergeForwardReaches(record.MergeForwardHold, worker); held != want {
 		t.Fatalf("the %s of %s was held = %t, want %t", worker, in, held, want)
@@ -853,7 +853,7 @@ func TestClaimOwedAtAStepIsNothingWhileAMergeForwardHoldsTheStepsRole(t *testing
 // p's own role, so that role works the issue there, as on a run with plan rows of one task.
 func issueReadAt(key string, p phase.Phase, generation uint64) *record.Issue {
 	issue := record.Issue{Key: key, Phase: p, Generation: generation}
-	issue.Running = record.RunningOf(issue, false, nil)
+	issue.Running = record.RunningOf(record.PhaseCopy{Phase: p}, false, nil)
 	return &issue
 }
 

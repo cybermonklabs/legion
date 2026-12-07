@@ -53,7 +53,7 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range issues {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		for _, row := range rows {
 			must(t, records.PutPhase(ctx, tx, row))

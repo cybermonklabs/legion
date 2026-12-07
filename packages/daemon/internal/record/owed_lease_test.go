@@ -47,7 +47,7 @@ func TestALapsedLeaseLeavesTheStartOwedAndItsRowTakenOutByTheNextStart(t *testin
 	records := NewStore()
 	const issue = "LEGION-208"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(issue)))
+		seedAt(t, tx, issueFixture(issue), phase.Implementing)
 		must(t, records.Enqueue(ctx, tx, owedStartRow(t, issue, "Implement the change.")))
 		if _, err := tx.Exec(ctx, `update outbox set lease_token = 'lane', lease_until = now() - interval '1 hour'
 			where issue = $1 and kind = 'supervise'`, issue); err != nil {
@@ -87,7 +87,7 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 	records := NewStore()
 	const issue = "LEGION-208"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(issue)))
+		seedAt(t, tx, issueFixture(issue), phase.Implementing)
 		must(t, records.Enqueue(ctx, tx, owedStartRow(t, issue, "Implement the change.")))
 	})
 
@@ -162,7 +162,7 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 	younger := owedStartRow(t, issue, "Implement what the red asked for.")
 	younger.CreatedAt = older.CreatedAt.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(issue)))
+		seedAt(t, tx, issueFixture(issue), phase.Implementing)
 		must(t, records.Enqueue(ctx, tx, older))
 		must(t, records.Enqueue(ctx, tx, younger))
 
@@ -223,7 +223,7 @@ func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issueFixture(tc.issue)))
+				seedAt(t, tx, issueFixture(tc.issue), phase.Implementing)
 				must(t, records.Enqueue(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change.", tc.owedGeneration, tc.owed)))
 				must(t, records.EnqueueStart(ctx, tx, owedStartRowAt(t, tc.issue, "Implement the change again.", generation, tc.start)))
 

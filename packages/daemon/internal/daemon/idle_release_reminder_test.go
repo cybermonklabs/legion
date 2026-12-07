@@ -195,9 +195,7 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newPauseRig(t)
-			if _, err := r.pool.Exec(r.ctx, `update issues set phase = 'merging' where key = $1`, pauseIssue); err != nil {
-				t.Fatalf("move %s into merging: %v", pauseIssue, err)
-			}
+			r.standAt(phase.Merging)
 			merger := r.claim(claim.RoleMerger, supervise.StateIdle)
 			merger.ServedEntry, merger.GivenEntry = 1, 1
 			r.putClaim(merger)
@@ -232,7 +230,7 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 	r.t.Helper()
 	const contract = 47
 	r.st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, r.pauses.records, tx, record.IssueStanding(issue, standing), claims)
+		return record.FillIdleClaims(ctx, r.pauses.records, tx, issue, standing, claims)
 	})
 	if _, err := r.pool.Exec(r.ctx, `update claims set plugin_contract = $2, activity_at = now() - interval '20 minutes',
 		activity_next_reminder_at = now() - interval '1 minute', updated_at = now() - interval '30 minutes'

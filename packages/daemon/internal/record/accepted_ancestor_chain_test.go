@@ -45,10 +45,14 @@ func TestTheLineHoldsAnIssueUnderAnAcceptedAncestorAboveADoneParent(t *testing.T
 		heldAtAdmit = "LEGION-903"
 	)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, chainIssue(root, root, "", phase.Admitted, "in_progress")))
-		must(t, records.PutIssue(ctx, tx, chainIssue(merging, root, root, phase.Merging, "needs_review")))
-		must(t, records.PutIssue(ctx, tx, chainIssue(doneParent, root, merging, phase.Done, "done")))
-		must(t, records.PutIssue(ctx, tx, chainIssue(heldAtAdmit, root, doneParent, phase.Admitted, "todo")))
+		for _, issue := range []Issue{
+			chainIssue(root, root, "", phase.Admitted, "in_progress"),
+			chainIssue(merging, root, root, phase.Merging, "needs_review"),
+			chainIssue(doneParent, root, merging, phase.Done, "done"),
+			chainIssue(heldAtAdmit, root, doneParent, phase.Admitted, "todo"),
+		} {
+			seedAt(t, tx, issue, issue.Phase)
+		}
 		approved := 1
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
 		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -128,7 +132,7 @@ func TestAStartOverALapsedOwedRowTakesItFromItsLane(t *testing.T) {
 	records := NewStore()
 	const issue = "LEGION-910"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(issue)))
+		seedAt(t, tx, issueFixture(issue), phase.Implementing)
 		must(t, records.Enqueue(ctx, tx, owedStartRow(t, issue, "Implement the change.")))
 		if _, err := tx.Exec(ctx, `update outbox set lease_token = 'lane', lease_until = now() - interval '1 hour'
 			where issue = $1 and kind = 'supervise'`, issue); err != nil {

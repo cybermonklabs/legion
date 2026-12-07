@@ -33,7 +33,7 @@ func TestLiveIssuesReadsTheRecordsOfTheProjectThatAreNotFinished(t *testing.T) {
 			issue("LEGION-6", "LEGION", phase.Admitted, "todo"),
 			issue("OTHER-1", "OTHER", phase.Implementing, "in_progress"),
 		} {
-			must(t, records.PutIssue(t.Context(), tx, recorded))
+			seedAt(t, tx, recorded, recorded.Phase)
 		}
 		must(t, records.PutSlot(t.Context(), tx, Slot{Issue: "LEGION-4", Index: 0, AdmittedAt: time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC)}))
 

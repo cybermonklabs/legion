@@ -38,7 +38,7 @@ type engineStub struct {
 func (e engineStub) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	if e.recordChild != nil {
 		if dispatch, ok := fact.(intake.DispatchIssue); ok && dispatch.Key == e.recordChild.Key {
-			if err := e.store.PutIssue(ctx, tx, *e.recordChild); err != nil {
+			if err := seedPut(ctx, tx, e.store, *e.recordChild); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -52,7 +52,7 @@ func (e engineStub) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 			return intake.Result{}, nil
 		}
 		stored.Phase = phase.Done
-		if err := e.store.PutIssue(ctx, tx, *stored); err != nil {
+		if err := seedPut(ctx, tx, e.store, *stored); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -365,7 +365,7 @@ func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key
 	if err != nil || issue == nil {
 		t.Fatalf("read the record of %s: %+v, %v", key, issue, err)
 	}
-	s, err := engine.PromotedScope(ctx, tx, *issue, workflow.RoleFor(issue.Phase))
+	s, err := engine.PromotedScope(ctx, tx, *issue, issue.RunWorkerAt(nil, "", issue.Phase))
 	if err != nil {
 		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
 	}
@@ -376,13 +376,11 @@ func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key
 	return task
 }
 
+// putIssue seeds issue standing at its Phase (seedAt): a seed again of an issue the test seeded
+// before moves it there.
 func putIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutIssue(context.Background(), tx, issue); err != nil {
-			t.Fatalf("put issue: %v", err)
-		}
-	})
+	seedAt(t, pool, issue, issue.Phase)
 }
 
 // seedSlotted records key as a running root of its own tree: its record, its admission slot and
@@ -414,7 +412,7 @@ func seedSlottedInPhase(t *testing.T, pool *pgxpool.Pool, project, key, rank str
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutIssue(context.Background(), tx, issue); err != nil {
+		if _, err := seedIssueAt(context.Background(), tx, records, issue, issue.Phase); err != nil {
 			t.Fatalf("put active issue: %v", err)
 		}
 		slots, err := records.Slots(context.Background(), tx)

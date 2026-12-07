@@ -232,17 +232,13 @@ func seedIssueAt(t *testing.T, h *harness, key string, at phase.Phase) {
 	seedIssueOn(t, h, key, at, "acme/widgets")
 }
 
-// seedIssueOn records key as a root at the given phase on repo, the repository its record names.
+// seedIssueOn records key as a root at the given phase on repo, the repository its record names
+// (seedAt).
 func seedIssueOn(t *testing.T, h *harness, key string, at phase.Phase, repo string) {
 	t.Helper()
-	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Phase: at, Generation: 1, Status: "in_progress",
-		})
-	})
-	if err != nil {
-		t.Fatalf("seed %s at %s: %v", key, at, err)
-	}
+	seedAt(t, h.store.Pool(), record.Issue{
+		Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Generation: 1, Status: "in_progress",
+	}, at)
 }
 
 // seedPullRequest records acme/widgets#42 as key's open pull request at head.

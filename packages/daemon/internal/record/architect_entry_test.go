@@ -30,7 +30,7 @@ func TestARootArchitectEntryIsHeldOnItsPhasesRowAsAPhaseWorkersIs(t *testing.T) 
 	const testerTask = "Continue LEGION-288. Phase: testing."
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: architectToken,
 			Entry: 3, EntryTask: architectTask, EntryRaisedAt: raised}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: testerToken,
@@ -145,7 +145,7 @@ func TestTheArchitectEntryWaitRoundTrips(t *testing.T) {
 	row := PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: "architect", Entry: 3,
 		EntryTask: resumed, EntryAwaiting: &wait, EntryRaisedAt: raised}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPhase(ctx, tx, row))
 	})
 	got := architectRow(issue.Key)

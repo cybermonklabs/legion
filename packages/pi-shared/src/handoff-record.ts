@@ -129,7 +129,7 @@ export interface HandoffReportInput {
   readonly completionPhase?: LegionIssue["completionPhase"];
   /** The role of the deployment that works the issue's step, from its record (`stepRole`): the
    * role that works `step`, read only where the daemon names no `completionPhase`. */
-  readonly stepRole?: string;
+  readonly stepRole?: LegionIssue["stepRole"];
   /** The session's claim role: one of Legion's six, or a role of the deployment. */
   readonly role: LegionStepRole;
   /** The issue's pull request as the daemon's record of the issue holds it (`read_record`'s

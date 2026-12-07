@@ -1860,9 +1860,11 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 			t.Errorf("an ask of the head made in %s holds the %s, want no hold: the hold does not reach it", named.at, named.role)
 		}
 	}
-	// Admitted is the phase phase.RoleFor answers the architect for, and no merge forward stands
-	// there (classify.MergeForwardStands). An ask the record names at admitted holds no role, the architect
-	// included, since the hold reaches the planner, the tester, the reviewer and the merger alone.
+	// Admitted is the phase the issue's architect works, which no place of today's line runs as
+	// (TodaysRole names no role there), and no merge forward stands there
+	// (classify.MergeForwardStands). An ask the record names at admitted holds no role, the
+	// architect included, since the hold reaches the planner, the tester, the reviewer and the
+	// merger alone.
 	for _, role := range roles {
 		if MergeForwardHolds(asked(head, phase.Admitted), Issue{}, nil, phase.Admitted, role) {
 			t.Errorf("an ask of the head made in admitted holds the %s, want no hold: the hold reaches no role that works admitted", role)

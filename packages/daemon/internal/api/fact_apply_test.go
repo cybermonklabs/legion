@@ -76,13 +76,28 @@ func (r *awaitRig) made() []streamWait {
 }
 
 // runs records agent's start of the step at place on issue as the daemon's start writes it
-// (workflow's startStep: a run inserted at the place's next count, with the claim and the moment),
-// so the record names agent the claim of that step's open run.
+// (workflow's startStep: the open run of its own place ended first, as the start's settle ends it,
+// then a run inserted at the place's next count, with the claim and the moment), so the record
+// names agent the claim of that step's open run, whichever claim the issue's seed opened it under
+// (seedAt).
 func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agent claim.Token) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(context.Background(), r.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().StartRun(context.Background(), tx, issue, place, record.RunStart{Claim: agent, Generation: 1, StartedAt: at,
+		records := record.NewStore()
+		open, err := records.OpenRuns(ctx, tx, []string{issue})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if run.Ref.Place() != place {
+				continue
+			}
+			if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+				return err
+			}
+		}
+		_, err = records.StartRun(ctx, tx, issue, place, record.RunStart{Claim: agent, Generation: 1, StartedAt: at,
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), StartedAt: &at}
 			}})

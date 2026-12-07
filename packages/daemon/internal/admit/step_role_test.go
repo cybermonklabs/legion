@@ -52,7 +52,7 @@ func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation u
 
 // The admission's repairs over phase workers select the workers of an issue's steps that take work
 // with the issue (phaseWorkersOf, workflow.OpenStepsOf), so at step it is the role of the running step, which
-// no phase of Legion's names (phase.RoleFor answers none for step): the tick's silent list
+// no phase of Legion's names (record.TodaysRole answers none for step): the tick's silent list
 // (silentWorkers) names a silent checker of an issue at step, and the entry repair
 // (owedEntryRoles) sends the checker of a slotted issue at step the work of the entry its phases
 // row names.

@@ -25,7 +25,6 @@ import (
 // directly, since register_plan refuses a plan of several tasks.
 func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	t.Helper()
-	seedIssueAt(t, h, key, phase.Testing)
 	ctx, records := context.Background(), record.NewStore()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
@@ -61,6 +60,8 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
+	// The issue is seeded over the plan's rows, which say where it stands (seedAt).
+	seedIssueAt(t, h, key, phase.Testing)
 	token, err := claim.NewToken(testProject, key, claim.RoleTester)
 	if err != nil {
 		t.Fatal(err)

@@ -183,10 +183,7 @@ func (r *inFlightRig) wentOn(issue *inFlightIssue) error {
 			}
 		}
 	}
-	first := phase.RoleFor(stood)
-	if stood == phase.Accepting {
-		first = claim.RoleArchitect
-	}
+	first := record.TodaysRole(stood)
 	var resumed *fake.Call
 	for i := range launches {
 		if launches[i].Spec.Role == first {
@@ -393,10 +390,7 @@ func (r *inFlightRig) seedInFlight(issue *inFlightIssue, seeded phase.Phase, sta
 				key, string(r.tokenOf(key, claim.RoleImplementer)), stepRecordsHead, counts, "implement-record-"+key)
 		}
 	}
-	working := phase.RoleFor(seeded)
-	if seeded == phase.Accepting {
-		working = claim.RoleArchitect
-	}
+	working := record.TodaysRole(seeded)
 	if working != claim.RoleArchitect {
 		handoff, last := "", ""
 		if seeded == phase.Retro {

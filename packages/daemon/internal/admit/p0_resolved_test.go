@@ -424,7 +424,7 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 				t.Fatalf("read %s: %v", key, err)
 			}
 			stored.Resolved = resolved
-			if err := record.NewStore().PutIssue(context.Background(), tx, *stored); err != nil {
+			if err := seedPut(context.Background(), tx, record.NewStore(), *stored); err != nil {
 				t.Fatalf("write %s: %v", key, err)
 			}
 		}

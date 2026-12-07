@@ -49,8 +49,8 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	records := NewStore()
 	root := runIssue(runRoot)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
-		must(t, records.PutIssue(ctx, tx, runIssue(runMember)))
+		seedAt(t, tx, root, root.Phase)
+		seedAt(t, tx, runIssue(runMember), phase.Implementing)
 	})
 	if _, err := st.OpenTreeLifecycle(ctx, "acme", runRoot, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", runRoot, err)
@@ -110,8 +110,8 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 	records := NewStore()
 	member := runIssue(runMember)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, runIssue(runRoot)))
-		must(t, records.PutIssue(ctx, tx, member))
+		seedAt(t, tx, runIssue(runRoot), phase.Implementing)
+		seedAt(t, tx, member, member.Phase)
 	})
 
 	member.Tree, member.Generation, member.HandedOverFrom = runMember, 3, runRoot
@@ -153,8 +153,8 @@ func TestAnIssueKeepsTheGenerationItsReadmissionOpened(t *testing.T) {
 	root, member := runIssue(runRoot), runIssue(runMember)
 	root.Generation, root.ReadmittedGeneration, root.ReadmittedSeq = 2, 2, 17
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
-		must(t, records.PutIssue(ctx, tx, member))
+		seedAt(t, tx, root, root.Phase)
+		seedAt(t, tx, member, member.Phase)
 	})
 
 	got := read(runRoot)

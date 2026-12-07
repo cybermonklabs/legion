@@ -227,7 +227,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
 			for i := range candidates {
-				if err := records.PutIssue(context.Background(), tx, record.Issue{Key: key(i), Repo: "acme/widgets", DefaultBranch: "main",
+				if err := seedPut(context.Background(), tx, records, record.Issue{Key: key(i), Repo: "acme/widgets", DefaultBranch: "main",
 					GitHubRepo: "acme/widgets", Project: acmeProject, Title: key(i), Tree: key(i), Phase: phase.Admitted, Generation: 1,
 					Status: "todo", Rank: fmt.Sprintf("%04d", i), HandedOver: true}); err != nil {
 					t.Fatalf("put the waiting root %s: %v", key(i), err)

@@ -86,7 +86,7 @@ func nextChangeMember(t *testing.T, pool *pgxpool.Pool, root, key string, stands
 ) claim.Token {
 	t.Helper()
 	seedTreeAndMember(t, pool, root, key, stands, changeGeneration, false)
-	role := phase.RoleFor(stands)
+	role := record.TodaysRole(stands)
 	token := putWorkerClaim(t, pool, root, key, role, changeGeneration, state, by)
 	nextChangeRecord(t, pool, key, role, token)
 	if given != 0 {
@@ -103,7 +103,7 @@ func nextChangeParent(t *testing.T, pool *pgxpool.Pool, key string, stands phase
 	spSeedParent(t, pool, key, stands, slotted, func(issue *record.Issue) {
 		issue.Generation, issue.TreeGeneration = changeGeneration, 1
 	})
-	nextChangeRecord(t, pool, key, phase.RoleFor(stands), "")
+	nextChangeRecord(t, pool, key, record.TodaysRole(stands), "")
 }
 
 // markBranchStarted records the start of key's working copy at its branch as run in generation,
@@ -199,7 +199,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 	// One slot, taken, so the pass promotes none of these issues: each owes a start and would
 	// otherwise take the slot, and its worker's start would leave the outbox.
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
-	role := phase.RoleFor(phase.Implementing)
+	role := record.TodaysRole(phase.Implementing)
 	for _, row := range rows {
 		token := nextChangeMember(t, pool, row.root, row.key, phase.Implementing, supervise.StateRetired, "", seededEntry-1)
 		if row.marked {
@@ -326,7 +326,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 	pool := migratedPool(t)
 	// The cap is the one slot the send's issue holds, so the pass promotes nothing.
 	admission := quiet(t, 1)
-	role := phase.RoleFor(phase.Implementing)
+	role := record.TodaysRole(phase.Implementing)
 	for _, row := range rows {
 		state, by := supervise.StateSuspended, supervise.SuspendedByDaemon
 		if row.retried {
@@ -399,7 +399,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T) {
 	t.Parallel()
 	const parent, child = "LEGION-970", "LEGION-971"
-	role := phase.RoleFor(phase.Implementing)
+	role := record.TodaysRole(phase.Implementing)
 	for _, row := range []struct {
 		name string
 		// wait takes the parent into awaiting_children, after the fixture wrote it and its open

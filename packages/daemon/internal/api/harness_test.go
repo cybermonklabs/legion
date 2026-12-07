@@ -446,12 +446,11 @@ func (h *harness) stored(token claim.Token) supervise.Claim {
 	return supervise.Claim{}
 }
 
-// recordIssue writes a workflow issue, as admission would have.
+// recordIssue writes a workflow issue standing at its Phase, as the workflow's moves would have
+// left it there (seedAt).
 func (h *harness) recordIssue(issue record.Issue) {
 	h.t.Helper()
-	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutIssue(h.ctx, tx, issue) }); err != nil {
-		h.t.Fatalf("record issue %s: %v", issue.Key, err)
-	}
+	seedAt(h.t, h.store.Pool(), issue, issue.Phase)
 }
 
 func (h *harness) register(bootToken, session string) *httptest.ResponseRecorder {

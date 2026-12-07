@@ -9,10 +9,10 @@ import (
 )
 
 // The hold and the landed of a merge forward go to the worker of the phase they name, the role
-// phase.RoleFor gives it, where that role works the head: the planner, the tester, the reviewer
-// and the merger. The workflow addresses them by that rule, and a row is held to the same rule
-// where it is queued, so a hold or a landed naming one phase and going to the worker of another
-// is refused, and the planner's is taken as the tester's is.
+// that works it on today's line (TodaysRole), where that role works the head: the planner, the
+// tester, the reviewer and the merger. The workflow addresses them by that rule, and a row is held
+// to the same rule where it is queued, so a hold or a landed naming one phase and going to the
+// worker of another is refused, and the planner's is taken as the tester's is.
 func TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames(t *testing.T) {
 	now := time.Date(2026, 11, 23, 22, 0, 0, 0, time.UTC)
 	message := func(role claim.Role, step MergeForwardStep, at phase.Phase) MergeForwardMessage {

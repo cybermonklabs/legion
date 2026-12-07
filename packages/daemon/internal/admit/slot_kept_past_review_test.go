@@ -338,7 +338,7 @@ func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 			standsIn(t, pool, approved, from, "the approved task reached the phase it will be sent back from")
 			tick(t, pool, admission, "pass-before-send-back")
 			assertSlots(t, pool, kept)
-			onItsSlot(t, pool, approved, phase.RoleFor(from), "the start before the send-back uses the kept slot")
+			onItsSlot(t, pool, approved, record.TodaysRole(from), "the start before the send-back uses the kept slot")
 			heldWithNoSlot(t, pool, competitor)
 			runStart(t, pool, approved)
 
@@ -367,7 +367,7 @@ func completeKeptRetro(t *testing.T, pool *pgxpool.Pool, admission *Admission, k
 // sendBackKeptWork applies the current worker's move to implementing with no admission pass.
 func sendBackKeptWork(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, from phase.Phase) {
 	t.Helper()
-	role := phase.RoleFor(from)
+	role := record.TodaysRole(from)
 	entry := spPhaseRow(t, pool, key, role).Entry
 	accepted(t, pool, "sent-back-"+key, intake.BackwardMove{Issue: key, Requester: role,
 		To: phase.Implementing, Reason: "the change needs another implementation pass", PhaseEntry: entry}, admission.engine)

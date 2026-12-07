@@ -195,17 +195,17 @@ func seedBaseMergedRecords(t *testing.T, pool *pgxpool.Pool, at phase.Phase, chi
 		return record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: number, Branch: "legion/" + key, Base: base,
 			HeadSHA: key + "-head", Failing: []string{}}
 	}
-	seedIssue(t, pool, issue(bmY, bmY, nil, at, "U"))
+	seedAt(t, pool, issue(bmY, bmY, nil, at, "U"), at)
 	seedTreeLifecycle(t, pool, bmY)
 	seedPR(t, pool, pullRequest(bmY, 12, "main"))
-	seedIssue(t, pool, issue(bmX, bmX, nil, phase.Implementing, "W"))
+	seedAt(t, pool, issue(bmX, bmX, nil, phase.Implementing, "W"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: bmX, Index: 0})
 	seedPR(t, pool, pullRequest(bmX, 34, bmBranch))
-	seedIssue(t, pool, issue(bmW, bmW, nil, phase.Implementing, "X"))
+	seedAt(t, pool, issue(bmW, bmW, nil, phase.Implementing, "X"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: bmW, Index: 1})
 	seedPR(t, pool, pullRequest(bmW, 56, "main"))
 	if child {
-		seedIssue(t, pool, issue(bmZ, bmY, new(bmY), phase.Implementing, "V"))
+		seedAt(t, pool, issue(bmZ, bmY, new(bmY), phase.Implementing, "V"), phase.Implementing)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutSlot(t.Context(), tx, record.Slot{Issue: bmZ, Index: 2})
 		})

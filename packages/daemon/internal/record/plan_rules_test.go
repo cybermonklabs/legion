@@ -74,10 +74,10 @@ func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 }
 
 // StartHeldByChildren is the one rule of whether a task's start at a phase is held by its issue's
-// wait on its open children: the issue stands in awaiting_children holding a wait (issueStandsAt),
-// the task is running where the run has plan rows (StandingOfTask), and the phase is the start the
-// issue's wait holds (ChildrenWait.Start), whatever the plan's count of tasks: no task holds a start
-// of its own.
+// wait on its open children: the issue holds a wait (WaitsOnChildren, its own record of the wait,
+// never the copy of its phase), the task is running where the run has plan rows (StandingOfTask),
+// and the phase is the start the issue's wait holds (ChildrenWait.Start), whatever the plan's
+// count of tasks: no task holds a start of its own.
 func TestStartHeldByChildren(t *testing.T) {
 	wait := &ChildrenWait{Start: phase.Reviewing, Task: "Review.", Reason: "a child is open"}
 	waiting := Issue{Key: planIssue, Phase: phase.AwaitingChildren, ChildrenWait: wait}
@@ -97,8 +97,6 @@ func TestStartHeldByChildren(t *testing.T) {
 		at     phase.Phase
 		want   bool
 	}{
-		{name: "issue not in awaiting_children even with ChildrenWait set",
-			issue: Issue{Key: planIssue, Phase: phase.Implementing, ChildrenWait: wait}, stored: several, task: "a", at: phase.Reviewing, want: false},
 		{name: "issue in awaiting_children with nil ChildrenWait",
 			issue: Issue{Key: planIssue, Phase: phase.AwaitingChildren}, stored: several, task: "a", at: phase.Reviewing, want: false},
 		{name: "plan of several tasks, a running task at ChildrenWait.Start",
@@ -142,8 +140,6 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 41)
 	alone := taskPullRequest(noPlan.Key, "", "legion/LEGION-209", 43)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutIssue(ctx, tx, noPlan))
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{
@@ -153,6 +149,8 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 		if _, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, "a"); err != nil {
 			t.Fatalf("give task a its branch: %v", err)
 		}
+		seedAt(t, tx, issue, issue.Phase)
+		seedAt(t, tx, noPlan, phase.Admitted)
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, alone))
 	})

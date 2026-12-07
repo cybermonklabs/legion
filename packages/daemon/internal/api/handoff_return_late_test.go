@@ -28,15 +28,11 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	const root = "LEGION-208"
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()})
-	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-		Project: testProject, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
-		LastDispatchSeq: 3})
-	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	roles := plan.BuiltinRoles()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		store := record.NewStore()
 		v := record.PlanVersion{Issue: root, Generation: 1, Version: 3, ArtifactID: planDoc, Source: record.PlanSourceOwner,
-			GivenBy: architect.token, GivenAt: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
+			GivenBy: rootArchitect208, GivenAt: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
 		task := record.PlanTask{Issue: root, Generation: 1, Task: "a", PlanVersion: 3, BlockText: "Build the widget.", State: record.TaskWaiting}
 		steps := []record.PlanStep{
 			{Issue: root, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: roles["implementer"].Type},
@@ -49,6 +45,12 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", root, err)
 	}
+	// The issue is seeded over the plan's rows, which say where it stands (seedAt), and its
+	// architect, the plan's giver, is live.
+	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+		Project: testProject, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
+		LastDispatchSeq: 3})
+	newLiveClaim(t, h, root, claim.RoleArchitect)
 	seedEntry(t, h, root, claim.RoleTester, 1)
 	tester := newLiveClaim(t, h, root, claim.RoleTester)
 	written := tester.writeHandoff("test", 1)

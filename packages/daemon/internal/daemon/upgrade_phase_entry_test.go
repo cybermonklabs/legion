@@ -60,7 +60,7 @@ var appliedWithTheFixture = []int{20261112215432, 20261124060500, 20261125181828
 
 // upgradeProject is the Dispatch project of the tree the upgrade is read on, and upgradeRoot its
 // root. Each shape is a member of that one tree, standing in testing, so the role every shape is
-// read on is the tester (phase.RoleFor).
+// read on is the tester (record.TodaysRole).
 const (
 	upgradeProject = "UPGRADE"
 	upgradeRoot    = "UPGRADE-800"

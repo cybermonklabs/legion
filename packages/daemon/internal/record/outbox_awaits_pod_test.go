@@ -60,7 +60,7 @@ func awaitsPodSince(t *testing.T, tx pgx.Tx, id int64) *time.Time {
 func queueWaitingChecker(t *testing.T, records *Postgres, tx pgx.Tx, at time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
-	must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
+	seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
 	id, err := records.EnqueueID(ctx, tx, podWaitStart(t, "checker", "Check the change.", at))
 	must(t, err)
 	triedOnce(t, records, tx, id, at, podWaitText, &at)
@@ -141,7 +141,7 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 	first := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	second := first.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
+		seedAt(t, tx, issueFixture(podWaitIssue), phase.Implementing)
 		ids := map[claim.Role]int64{}
 		for _, role := range []claim.Role{"critic", "checker", claim.RoleTester} {
 			id, err := records.EnqueueID(ctx, tx, podWaitStart(t, role, "Do the step.", first))

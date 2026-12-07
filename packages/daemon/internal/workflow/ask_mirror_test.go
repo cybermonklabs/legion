@@ -574,7 +574,7 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, parkedAskRoot())
+			seedAt(t, pool, parkedAskRoot(), phase.Done)
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			apply("opened", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(3)})
 			apply("restored", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Mark: at(6)})

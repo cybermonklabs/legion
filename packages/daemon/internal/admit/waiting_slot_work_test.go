@@ -38,7 +38,7 @@ func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) int {
 func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase) claim.Token {
 	t.Helper()
 	seedStarted(t, pool, key, stands, nil)
-	role := workflow.RoleFor(stands)
+	role := record.TodaysRole(stands)
 	token := putWorkerClaim(t, pool, key, key, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: role,
@@ -132,7 +132,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 					t.Fatalf("%s holds no row once its wait ended, want the one it gave back", waiter)
 				}
 				got := startsOf(t, pool, waiter)
-				role := workflow.RoleFor(stands)
+				role := record.TodaysRole(stands)
 				if len(got) != 1 || got[0].role != role || !got[0].needsSlot {
 					t.Fatalf("the starts of %s once it holds a row again = %+v, want the %s's one row, held for the issue's own slot: the row is back, so the repair reads the issue again",
 						waiter, got, role)

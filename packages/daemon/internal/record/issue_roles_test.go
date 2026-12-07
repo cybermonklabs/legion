@@ -19,7 +19,7 @@ func TestIssueRolesNameARoleAtTwoStepsOnce(t *testing.T) {
 	records := NewStore()
 	issue := issueFixture("LEGION-296")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		for _, place := range []int{2, 4} {
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: "checker", Claim: "legion-legion-legion-296-checker",
 				StepTask: "a", StepPlace: place, Entry: int64(place)}))

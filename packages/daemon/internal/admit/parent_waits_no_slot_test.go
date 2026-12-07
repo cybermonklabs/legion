@@ -363,7 +363,7 @@ func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
 	if back.Phase != to || back.ChildrenWait != nil {
 		t.Fatalf("the parent after its child is done = phase %s, held start %+v; want %s with nothing held", back.Phase, back.ChildrenWait, to)
 	}
-	role := phase.RoleFor(to)
+	role := record.TodaysRole(to)
 	starts := pwWorkerStarts(t, pool, spParent)
 	if role == claim.RoleArchitect {
 		if len(starts) != 0 {
@@ -1092,7 +1092,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			if got := issue(t, pool, spParent); got.Phase != round.at {
 				t.Fatalf("the parent before %s = phase %s, want %s", round.what, got.Phase, round.at)
 			}
-			pnAsksNoForwardMerge(t, round.what, pnWorkerStart(t, pool, spParent, phase.RoleFor(round.at)).Task)
+			pnAsksNoForwardMerge(t, round.what, pnWorkerStart(t, pool, spParent, record.TodaysRole(round.at)).Task)
 		}
 	})
 
@@ -1431,9 +1431,9 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		inTx(t, pool, func(tx pgx.Tx) {
 			records, ctx := record.NewStore(), context.Background()
 			for _, put := range []error{
-				records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-				records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
 					LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited}),
 				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),

@@ -89,8 +89,8 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 		// nothing, which is the zero the wire leaves out.
 		"LEGION-40": {PhaseEntry: 2, GivenEntry: 1},
 		"LEGION-50": {PhaseEntry: 1, GivenEntry: 0},
-		// Held names no phase worker role (phase.RoleFor), so neither number is written,
-		// however far behind the claim of its last phase stands.
+		// No role works held (record.Issue.RunWorkerAt names none), so neither number is
+		// written, however far behind the claim of its last phase stands.
 		"LEGION-60": {PhaseEntry: 0, GivenEntry: 0},
 		// At step the role is the running step's, a role the deployment defines.
 		"LEGION-70": {PhaseEntry: 2, GivenEntry: 1},
@@ -106,13 +106,13 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 	}
 }
 
-// A root carries the two numbers as a child does: phase.RoleFor answers the architect for
-// admitted, the phase a root's own architect works, so the entry its architect's row stands on
-// and the entry its claim was queued are the root's. Beside them the view carries the handshake:
-// the time the task of the last entry the claim was queued was first queued and the time a turn
-// of its worker first confirmed it (api.Issue.EntryQueuedAt and EntryConfirmedAt), read from the
-// claim's own record of it (supervise.Claim.Handshake) and not from the task it holds, so the two
-// times outlast the turn that confirmed the task.
+// A root carries the two numbers as a child does: the architect works admitted, the phase a root's
+// own architect works before any step runs (record.Issue.RunWorkerAt), so the entry its
+// architect's row stands on and the entry its claim was queued are the root's. Beside them the
+// view carries the handshake: the time the task of the last entry the claim was queued was first
+// queued and the time a turn of its worker first confirmed it (api.Issue.EntryQueuedAt and
+// EntryConfirmedAt), read from the claim's own record of it (supervise.Claim.Handshake) and not
+// from the task it holds, so the two times outlast the turn that confirmed the task.
 //
 // A root whose claim has recorded no handshake carries neither time, which is what a root of the
 // release before this one reads as: its migration gives the claim the entry and no handshake. A

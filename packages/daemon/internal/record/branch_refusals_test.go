@@ -24,7 +24,7 @@ func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
 		Reason: "read the node id of acme/widgets: GitHub named none", RefusedAt: at}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, put := range []Issue{issue, earlier, other} {
-			must(t, records.PutIssue(ctx, tx, put))
+			seedAt(t, tx, put, put.Phase)
 		}
 		if recorded, err := records.RefuseBranch(ctx, tx, first); err != nil || !recorded {
 			t.Fatalf("the first refusal of %s's generation %d = %t, %v; want it recorded", issue.Key, issue.Generation, recorded, err)
@@ -76,7 +76,7 @@ func TestABranchRefusalOfBlanksIsRefusedByTheGuard(t *testing.T) {
 		Reason: "read the node id of acme/widgets: GitHub named none", RefusedAt: at}
 	const want = "record a refused branch of LEGION-301: it names the refusal's kind and when it came"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		recorded, err := records.RefuseBranch(ctx, tx, blanks)
 		if recorded || err == nil || err.Error() != want {
 			t.Fatalf("a refusal of %s whose kind is blanks = %t, %v; want it refused by the guard with %q", issue.Key, recorded, err, want)

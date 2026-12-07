@@ -523,7 +523,7 @@ func (r *phaseEntryConvergeLive) phaseChangesWhileTheClaimHoldsItsTask() {
 
 // Check 3 of run one. The tester's turn ends, and the task of entry 1 still waits, since the
 // implementer's turn runs. Then the implementer's turn ends: the task its move back raised, queued
-// for the implementing phase the issue has left, is dropped unsent (supervise's phaseHolds), and
+// for the implementing phase the issue has left, is dropped unsent (supervise's stepStands), and
 // the tester is sent the task its claim held throughout, entry 1's. The completion it reports for
 // that work is refused 409 HANDOFF_STALE_ENTRY, which names the entry the phase is on and says
 // that entry's task is owed and arrives by itself, and records nothing. The turn ends, the task of

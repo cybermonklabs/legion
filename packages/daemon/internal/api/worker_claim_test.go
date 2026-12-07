@@ -50,11 +50,13 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 }
 
 // keyedTester records LEGION-209, a child of LEGION-208 testing, and the open run of its tester's
-// step, step 2 of task a of `implementer:a tester:a reviewer`, under key a's claim, `…-implementer`.
+// step, step 2 of task a of `implementer:a tester:a reviewer`, under key a's claim, `…-implementer`:
+// the plan's rows and the run first, and the issue seeded over them (seedAt).
 func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 	t.Helper()
 	ctx := context.Background()
 	parent := "LEGION-208"
+	runsStep(t, h, "LEGION-209", "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 2, keyed)
 	h.recordIssue(record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent,
 		Project: testProject, Title: "LEGION-209", Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -63,7 +65,6 @@ func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 	}); err != nil {
 		t.Fatalf("seed the tester's row of LEGION-209: %v", err)
 	}
-	runsStep(t, h, "LEGION-209", "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 2, keyed)
 }
 
 // While the tester's step of `implementer:a tester:a reviewer` runs, an operator's spawn of
@@ -123,9 +124,11 @@ const acmeImplementer claim.Token = "legion-acme-acme-7-implementer"
 
 // otherProjectsStep records ACME-7 and the open run of its implementer's step as ACME's daemon
 // writes them on the database the two projects share: the run of step 2 of task default, under
-// ACME's claim, which the claims table holds idle. It returns that claim as the store holds it.
+// ACME's claim, which the claims table holds idle, and the issue over its plan's rows (seedAt). It
+// returns that claim as the store holds it.
 func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	t.Helper()
+	runsStep(t, h, "ACME-7", "default", []claim.Role{claim.RolePlanner, claim.RoleImplementer}, 2, acmeImplementer)
 	h.recordIssue(record.Issue{Key: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "ACME-7",
 		Project: "ACME", Title: "ACME-7", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -134,7 +137,6 @@ func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	}); err != nil {
 		t.Fatalf("seed the implementer's row of ACME-7: %v", err)
 	}
-	runsStep(t, h, "ACME-7", "default", []claim.Role{claim.RolePlanner, claim.RoleImplementer}, 2, acmeImplementer)
 	if err := h.store.PutClaim(h.ctx, supervise.Claim{Token: acmeImplementer, Project: "acme", Tree: "ACME-7", Issue: "ACME-7",
 		Role: claim.RoleImplementer, Generation: 1, Session: "ses-acme", State: supervise.StateIdle}); err != nil {
 		t.Fatalf("put ACME's claim: %v", err)

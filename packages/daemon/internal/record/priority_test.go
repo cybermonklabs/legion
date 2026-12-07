@@ -80,7 +80,7 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 
 	urgent := issueFixture("LEGION-401")
 	urgent.Priority = P0
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, urgent)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, urgent, urgent.Phase) })
 	if got := read(urgent.Key); got != P0 {
 		t.Fatalf("%s reads back at %v, want P0", urgent.Key, got)
 	}
@@ -100,7 +100,7 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 	}
 
 	plain := issueFixture("LEGION-402")
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, plain)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, plain, plain.Phase) })
 	if got := read(plain.Key); got != NoPriority {
 		t.Fatalf("%s, written with none, reads back at %v", plain.Key, got)
 	}

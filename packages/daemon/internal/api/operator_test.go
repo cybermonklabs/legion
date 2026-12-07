@@ -568,8 +568,8 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerWithNoRecordsRelaunchesIt(t *testi
 }
 
 // heldRetrier stands in for the workflow's retry_or_escalate: a retry decision on a held issue
-// restores the phase it was held from, unless lingers says the tree lingers, where the workflow
-// does nothing. Every fact is recorded first.
+// restores the phase it was held from (seedAtIn, which releases its task there), unless lingers
+// says the tree lingers, where the workflow does nothing. Every fact is recorded first.
 type heldRetrier struct {
 	factRecorder
 	lingers bool
@@ -581,27 +581,21 @@ func (r *heldRetrier) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 	if err != nil || result.Refusal != nil || !ok || retry.Decision != intake.RetryDecision || r.lingers {
 		return result, err
 	}
-	records := record.NewStore()
-	issue, err := records.Issue(ctx, tx, retry.Issue)
+	issue, err := record.NewStore().Issue(ctx, tx, retry.Issue)
 	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
 		return result, err
 	}
-	issue.Phase, issue.Hold = issue.Hold.From, nil
-	return result, records.PutIssue(ctx, tx, *issue)
+	return result, seedAtIn(ctx, tx, *issue, issue.Hold.From)
 }
 
-// heldIssue records LEGION-209, a child of LEGION-208, held from the phase from.
+// heldIssue records LEGION-209, a child of LEGION-208, held from the phase from (seedAt).
 func heldIssue(t *testing.T, h *harness, from phase.Phase) {
 	t.Helper()
 	parent := "LEGION-208"
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, record.Issue{
-			Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject,
-			Title: "LEGION-209", Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress",
-		})
-	}); err != nil {
-		t.Fatalf("seed the held issue: %v", err)
-	}
+	seedAt(t, h.store.Pool(), record.Issue{
+		Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject,
+		Title: "LEGION-209", Parent: &parent, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress",
+	}, phase.Held)
 }
 
 // failedPhaseWorker is the harness with the operator's server applying facts to handler, a root,
@@ -684,7 +678,8 @@ func TestTheOperatorsRetryOfAHeldPhaseThatStaysHeldIsRefused(t *testing.T) {
 
 // childrenWaiter stands in for the workflow's retry_or_escalate of a parent with an open Dispatch
 // child: a retry decision on a held issue moves it to awaiting_children, holding the phase it
-// was held from (workflow's awaitChildren). Every fact is recorded first.
+// was held from (workflow's awaitChildren; seedAtIn, which runs its task at that start). Every
+// fact is recorded first.
 type childrenWaiter struct {
 	factRecorder
 }
@@ -695,16 +690,15 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	if err != nil || result.Refusal != nil || !ok || retry.Decision != intake.RetryDecision {
 		return result, err
 	}
-	records := record.NewStore()
-	issue, err := records.Issue(ctx, tx, retry.Issue)
+	issue, err := record.NewStore().Issue(ctx, tx, retry.Issue)
 	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
 		return result, err
 	}
 	waited := time.Date(2026, 11, 15, 1, 0, 0, 0, time.UTC)
 	issue.ChildrenWait = &record.ChildrenWait{Start: issue.Hold.From, Task: "Continue LEGION-209. Phase: implementing.",
 		Reason: "retry held phase, while these Dispatch children of LEGION-209 were open: LEGION-301 (todo)", Since: waited}
-	issue.Phase, issue.Hold, issue.ChildrenWaitedAt = phase.AwaitingChildren, nil, &waited
-	return result, records.PutIssue(ctx, tx, *issue)
+	issue.ChildrenWaitedAt = &waited
+	return result, seedAtIn(ctx, tx, *issue, phase.AwaitingChildren)
 }
 
 // A retry the workflow applies that moves the issue to awaiting_children started no phase: a
@@ -904,7 +898,7 @@ func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied
 // through its machine, on the session it recorded. restartWorkedPhase answers a role that is no
 // phase worker before it reads the issue (isPhaseWorker), so the architect never reaches the read
 // of the steps its role works (worksPhase), whatever phase its issue stands in — admitted here,
-// which phase.RoleFor answers the architect for.
+// the phase the architect works before any step runs.
 func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *testing.T) {
 	facts := &phaseRestarter{}
 	h := newHarness(t)

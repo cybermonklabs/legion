@@ -107,7 +107,7 @@ func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 	first, firstTasks, firstSteps := ownersPlan(planIssue, 0, 3, planOwner, planGivenAt)
 	second, secondTasks, secondSteps := ownersPlan(planIssue, 1, 5, planOwner, planGivenAt.Add(time.Hour))
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, member))
+		seedAt(t, tx, member, member.Phase)
 		putPlan(t, tx, first, firstTasks, firstSteps)
 		putPlan(t, tx, second, secondTasks, secondSteps)
 		// LEGION-300's architect, a sub-architect of the tree, gives version 3 of generation 0 again.

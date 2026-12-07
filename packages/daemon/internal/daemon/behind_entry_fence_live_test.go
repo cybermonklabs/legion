@@ -307,7 +307,7 @@ func (r *behindEntryFenceLive) behindAtTheHead() {
 // names for a completion of a phase it no longer works, in the engine's words: never
 // HANDOFF_STALE_ENTRY, and with no words telling the worker a task is owed to it, since the second
 // testing entry's task is queued for testing, which the issue has left, and is dropped rather than
-// sent (supervise's phaseHolds). Each records nothing — the tester's phases row still holds step
+// sent (supervise's stepStands). Each records nothing — the tester's phases row still holds step
 // 5's completion, and the daemon has processed no completion of the tester's beyond it — and the
 // issue stays in reviewing.
 func (r *behindEntryFenceLive) afterATakenBehindCompletion() {

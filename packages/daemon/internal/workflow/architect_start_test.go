@@ -51,12 +51,12 @@ var closings = []string{freshClosing, carriedClosing, carriedOwnClosing, carried
 // specGated is a deployment that gates the spec step alone.
 var specGated = []record.DesignStep{record.DesignStepSpec}
 
-// rootAt is the root every case of this file stands on, standing in p, as the store reads it where
-// its run has no plan rows: with the one running step of the task default at p (record.RunningOf),
-// the step of p's own role, and none at admitted or held, where no step runs.
+// rootAt is the root every case of this file stands on, standing in p, as a read of a run with no
+// plan rows gives it standing there: with the one running step of the task default at p
+// (record.RunningOf), the step of p's own role, and none at admitted or held, where no step runs.
 func rootAt(p phase.Phase) record.Issue {
 	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Generation: 2, Phase: p}
-	root.Running = record.RunningOf(root, false, nil)
+	root.Running = record.RunningOf(record.PhaseCopy{Phase: p}, false, nil)
 	return root
 }
 

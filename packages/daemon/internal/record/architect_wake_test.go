@@ -78,7 +78,7 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 	slow := stall(ArchitectSlowBeforeGate, root.Generation, at)
 	nextRun := stall(ArchitectTookNothing, root.Generation+1, at)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, root))
+		seedAt(t, tx, root, root.Phase)
 		untold, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took})
 		must(t, err)
 		if !untold {
@@ -127,9 +127,9 @@ func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
 	resumed.Parent = nil
 	at := time.Date(2026, 11, 12, 8, 30, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, raised))
-		must(t, records.PutIssue(ctx, tx, unraised))
-		must(t, records.PutIssue(ctx, tx, resumed))
+		seedAt(t, tx, raised, raised.Phase)
+		seedAt(t, tx, unraised, unraised.Phase)
+		seedAt(t, tx, resumed, resumed.Phase)
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: raised.Key, Role: claim.RoleArchitect, Claim: "architect",
 			Entry: 4, EntryTask: "Carry the tree on.", EntryRaisedAt: at}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: unraised.Key, Role: claim.RoleArchitect, Claim: "architect"}))

@@ -352,7 +352,6 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 	issue := issueFixture(planIssue)
 	t0 := planGivenAt.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
 		v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		var tasks []PlanTask
@@ -370,6 +369,7 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 					AgentKey: "r", Agent: "r"})
 		}
 		putPlan(t, tx, v, tasks, steps)
+		seedAt(t, tx, issue, phase.Implementing)
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "y", StepWaitAgent, &t0))
 	})
 
@@ -387,7 +387,7 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 			if !reflect.DeepEqual(read.Running, want) {
 				t.Fatalf("%s reads the running steps %+v, want %+v", issue.Key, read.Running, want)
 			}
-			alone, err := records.RunningSteps(ctx, tx, *read)
+			alone, err := records.RunningSteps(ctx, tx, *read, PhaseCopy{Phase: read.Phase, Hold: read.Hold})
 			must(t, err)
 			if !reflect.DeepEqual(alone, want) {
 				t.Fatalf("RunningSteps of %s = %+v, want %+v", issue.Key, alone, want)

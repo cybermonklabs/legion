@@ -29,7 +29,7 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 	waiting.ChildrenWaitedAt = &waitedAt
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, waiting))
+		seedAt(t, tx, waiting, waiting.Phase)
 		got, err := records.Issue(ctx, tx, waiting.Key)
 		must(t, err)
 		if got.Phase != phase.AwaitingChildren {
@@ -54,7 +54,7 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 	returned.Phase = phase.Implementing
 	returned.ChildrenWait = nil
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, returned))
+		seedAt(t, tx, returned, returned.Phase)
 		got, err := records.Issue(ctx, tx, returned.Key)
 		must(t, err)
 		if got.ChildrenWait != nil {
@@ -67,7 +67,7 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 
 	plain := issueFixture("LEGION-221")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, plain))
+		seedAt(t, tx, plain, plain.Phase)
 		got, err := records.Issue(ctx, tx, plain.Key)
 		must(t, err)
 		if got.ChildrenWait != nil || got.ChildrenWaitedAt != nil {

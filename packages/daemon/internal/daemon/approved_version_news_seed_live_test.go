@@ -201,7 +201,13 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 			issue.Parent = &parent
 		}
 		issues[i] = issue
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+		// A member whose architect the fixture starts stands at admitted until that start, which
+		// startRoles seeds it at its phase after; every other member stands at its phase.
+		stands := member.phase
+		if slices.Contains(member.roles, claim.RoleArchitect) {
+			stands = phase.Admitted
+		}
+		if _, err := seedIssueAt(ctx, tx, r.records, issue, stands); err != nil {
 			return nil, err
 		}
 		if member.phase != phase.Admitted {
@@ -262,7 +268,7 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 		case role == claim.RoleArchitect:
 			admitted := issue
 			admitted.Phase = phase.Admitted
-			if err := records.PutIssue(ctx, tx, admitted); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, admitted, phase.Admitted); err != nil {
 				return err
 			}
 			if claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -272,13 +278,13 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 			} else if err := engine.StartFirstPhase(ctx, tx, admitted, nil); err != nil {
 				return fmt.Errorf("start the first phase of %s, which starts its own architect: %w", issue.Key, err)
 			}
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 			if err := recordTaskAt(ctx, tx, records, issue); err != nil {
 				return err
 			}
-		case role == phase.RoleFor(issue.Phase):
+		case role == record.TodaysRole(issue.Phase):
 			s, err := engine.PromotedScope(ctx, tx, issue, role)
 			if err != nil {
 				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)
@@ -427,6 +433,9 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 		}
 		planning := member
 		planning.Phase = phase.Planning
+		if _, err := seedIssueAt(ctx, probe, r.records, planning, phase.Planning); err != nil {
+			return versionNewsTold{}, fmt.Errorf("stand %s at planning for the planner's start: %w", member.Key, err)
+		}
 		fact := engine.OpenFact(ctx)
 		s, err := engine.PromotedScope(fact, probe, planning, claim.RolePlanner)
 		if err != nil {

@@ -52,7 +52,6 @@ func heldTasksOfTwoRoles(t *testing.T, aRuns bool) (*harness, *factRecorder, cla
 	if aRuns {
 		issue.Phase, issue.Hold = phase.Implementing, nil
 	}
-	h.recordIssue(issue)
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
 	tasks := []record.PlanTask{
@@ -90,6 +89,8 @@ func heldTasksOfTwoRoles(t *testing.T, aRuns bool) (*harness, *factRecorder, cla
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
+	// The issue is seeded over the plan's rows, which say where it stands (seedAt).
+	h.recordIssue(issue)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}

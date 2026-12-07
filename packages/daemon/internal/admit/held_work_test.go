@@ -30,8 +30,10 @@ func ownersArchitect(t *testing.T, key string) claim.Token {
 	return architect
 }
 
-// planByOwner writes key's plan `implementer tester` at its generation, with task a running at
-// place, as the plan's walk leaves it there.
+// planByOwner writes key's plan `implementer tester` at its generation, in place of the plan of
+// one task its seed walked (replaceSeededPlan), with task a running at place, as the plan's walk
+// leaves it there: the seed again of key at the phase of place moves task a there, with its runs
+// (seedIssueAt).
 func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.TaskPlace) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -47,12 +49,14 @@ func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.Task
 			{Issue: key, Generation: stored.Generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: key, Generation: stored.Generation, Task: "a", Position: 2, Role: "tester", Type: "testing"},
 		}
-		for _, put := range []error{
-			records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps),
-			records.MoveTask(ctx, tx, key, stored.Generation, "a", place, record.TaskRunning),
+		at := record.PhaseAt(record.Line(steps, true), place, record.TaskRunning)
+		for _, put := range []func() error{
+			func() error { return replaceSeededPlan(ctx, tx, records, *stored) },
+			func() error { return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps) },
+			func() error { _, err := seedIssueAt(ctx, tx, records, *stored, at); return err },
 		} {
-			if put != nil {
-				t.Fatalf("seed the plan of %s: %v", key, put)
+			if err := put(); err != nil {
+				t.Fatalf("seed the plan of %s: %v", key, err)
 			}
 		}
 	})
@@ -83,8 +87,8 @@ func holdForChildren(t *testing.T, pool *pgxpool.Pool, key string) {
 		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
 		parent := key
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, *held),
-			records.PutIssue(ctx, tx, record.Issue{Key: heldBeneath, Repo: held.Repo, DefaultBranch: "main", GitHubRepo: held.GitHubRepo, Tree: held.Tree,
+			seedPut(ctx, tx, records, *held),
+			seedPut(ctx, tx, records, record.Issue{Key: heldBeneath, Repo: held.Repo, DefaultBranch: "main", GitHubRepo: held.GitHubRepo, Tree: held.Tree,
 				Project: testProject, Title: heldBeneath, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: "C", LastDispatchSeq: 3}),
 		} {
@@ -111,7 +115,7 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // The fifth path that resumes work, a re-admission's promotion (startMidPhaseMembers), read
 // against the two holds of an owner's plan (workflow's TestAStoppedTaskAndAHeldParentGetNoWork
 // reads the other four). A member held in either has no owner, since held has no role
-// (phase.RoleFor), so no phase worker of it is started and no start carries it work; a role of it
+// (record.TodaysRole), so no phase worker of it is started and no start carries it work; a role of it
 // that has run comes back with no task, as each held member's does today. Nor does its step start
 // again: the stopped task's step, task a's step 2, ended stopped when its owner stopped it, and it
 // stays so until a later version of the plan starts the task again, and a parent held for its

@@ -76,12 +76,12 @@ func assertPhasesLeftAsThey(t *testing.T, pool *pgxpool.Pool) {
 func seedBasePushTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	root := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Project: "LEGION",
-		Title: "root", Phase: basePushPhases[root], Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Project: "LEGION",
+		Title: "root", Phase: basePushPhases[root], Generation: 1, Status: "needs_review", Rank: "U"}, basePushPhases[root])
 	for _, child := range []string{"LEGION-209", "LEGION-210", "LEGION-211"} {
 		parent := root
-		seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Project: "LEGION",
-			Title: "child", Parent: &parent, Phase: basePushPhases[child], Generation: 1, Status: "testing", Rank: "V", LastDispatchSeq: 1})
+		seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Project: "LEGION",
+			Title: "child", Parent: &parent, Phase: basePushPhases[child], Generation: 1, Status: "testing", Rank: "V", LastDispatchSeq: 1}, basePushPhases[child])
 	}
 	for _, pr := range []record.PullRequest{
 		{Issue: root, Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "head-208", Failing: []string{}, State: record.PullRequestOpen},

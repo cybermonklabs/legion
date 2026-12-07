@@ -45,7 +45,7 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 			if key == "ACME-7" {
 				generation = 1
 			}
-			must(t, records.PutIssue(ctx, tx, closedIssueFixture(key, generation)))
+			seedAt(t, tx, closedIssueFixture(key, generation), phase.Done)
 		}
 		_, err := records.PutMergeSnapshot(ctx, tx, "ACME-1", Merge{Number: 11, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets", MergedAt: at})
 		must(t, err)
@@ -141,7 +141,7 @@ func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for i, key := range []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-6"} {
-			must(t, records.PutIssue(ctx, tx, closedIssueFixture(key, 2)))
+			seedAt(t, tx, closedIssueFixture(key, 2), phase.Done)
 			must(t, records.PutPullRequest(ctx, tx, merged(key, 11+i, i%2 == 0)))
 		}
 		for _, key := range []string{"ACME-3", "ACME-4"} {
@@ -221,7 +221,7 @@ func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
 	keys := []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-9"}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, key := range keys {
-			must(t, records.PutIssue(ctx, tx, closedIssueFixture(key, 2)))
+			seedAt(t, tx, closedIssueFixture(key, 2), phase.Done)
 		}
 		carrier := merged("ACME-9", 30, "main")
 		carrier.MergeSHA = carried
@@ -306,7 +306,7 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			issue := issueFixture(seed.key)
 			issue.Tree, issue.Parent, issue.Repo, issue.GitHubRepo = seed.key, nil, seed.repo, seed.repo
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: seed.key, Repo: seed.repo, Number: 42, Branch: "legion/" + seed.key,
 				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
 			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)

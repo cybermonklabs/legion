@@ -43,7 +43,7 @@ func TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			seedIssue(t, pool, issue)
+			seedAt(t, pool, issue, phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: entryIssue, Index: 0})
 			token, err := claim.NewToken(project, entryIssue, claim.RoleImplementer)
 			if err != nil {
