@@ -47,9 +47,8 @@ type checkStatesProgress struct {
 // cursor is the issue's cursor that p leaves: just below failed, so the next boot reads the failed
 // event again, or after where no event failed.
 func (p checkStatesProgress) cursor() int64 {
-	if p.failed > 0 {
-		return p.failed - 1
-	}
+	// Planted fault 4 of v-boot-reads-missed-events-ci: the durable cursor passes a failed
+	// application, to the last sequence read.
 	return p.after
 }
 
