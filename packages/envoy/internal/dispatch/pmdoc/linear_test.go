@@ -690,7 +690,7 @@ func repeatedBlocks(t *testing.T, unit string, blocks int) *Node {
 
 func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
 	t.Helper()
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) }); err != nil {
+	if err := updateDocument(doc, fragment, tree); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 }
@@ -699,9 +699,4 @@ func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree 
 // (BenchmarkUpdateReplacingEveryOtherBlock's scatteredSeed).
 func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
 	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
-}
-
-// alternatingDocument is a document of blocks blocks, headings and paragraphs in turn.
-func alternatingDocument(blocks int) (*crdt.Doc, *crdt.YXmlFragment, error) {
-	return scatteredSeed(strings.Repeat("#\n\na\n\n", blocks/2))
 }

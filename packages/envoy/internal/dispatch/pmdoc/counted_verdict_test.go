@@ -129,7 +129,6 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 	if leaf.fixedSize {
 		return countedFixedBudget(leaf, small, readings)
 	}
-	alternating := small.walks != nil || large.walks != nil
 	if small.units <= 0 || large.units <= small.units {
 		return []string{fmt.Sprintf("%s: the builder sizes must be positive and increasing, got %d and %d", leaf.name, small.units, large.units)}, readings
 	}
@@ -278,7 +277,7 @@ func countedVerdict(leaf countedLeaf, samples [2]countedSample) (failures []stri
 		checkCeiling(stage.name, stage.before, 0, stage.recorded)
 		checkCeiling(stage.name, stage.after, 1, stage.recorded)
 	}
-	if alternating {
+	if small.walks != nil || large.walks != nil {
 		if small.walks == nil || large.walks == nil {
 			failures = append(failures, leaf.name+": missing a ygo comparison")
 		} else {
@@ -828,7 +827,7 @@ func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing
 		// Update counts 1,000 statements and reaches 3 items a block, 250 statements per item
 		// allowed, and ygo's Delete and Insert count four fifths of its statements. The ratio
 		// leaves the least room for an added c·n²: (1.6 × 32,000 - 40,000) / 40², c = 7.
-		base := countedLeaf{
+		leaf := countedLeaf{
 			name: "alternating synthetic input", unit: "block",
 			reading: countedReading{past: 1000, most: 1000, pastMost: 1500, bytesPastMost: 1050, targetC: 7.001, bytesTargetC: 1.001},
 		}
@@ -878,7 +877,7 @@ func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing
 			{"wrap in ygo", func(_ *countedLeaf, s, _ *countedSample) { s.walks.busiest = countedBlockLimit }, []string{"coverage counter can wrap"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				leaf, samples := base, linear(10, 40)
+				leaf, samples := leaf, linear(10, 40)
 				for i := range samples {
 					sample := &samples[i]
 					sample.updateItems = 3 * uint64(sample.units)
