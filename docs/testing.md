@@ -7,6 +7,10 @@ Add a testing rule in a new file under [`docs/testing/`](testing/), rather than 
 Each heading below is a section this file held before its rules moved to files of their own.
 The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
 
+## Running tests with Bazel
+
+Moved to [`docs/testing/running-tests-with-bazel.md`](testing/running-tests-with-bazel.md#running-tests-with-bazel).
+
 ## The fixtures a test takes rather than copies
 
 Moved to [`docs/testing/the-fixtures-a-test-takes-rather-than-copies.md`](testing/the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies).

@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/.changes/unreleased/pr4183-Added-20261116-091606.yaml TestTheLimitsOfTheRuleAreOneTextInEachPlace reads that one fragment under ../..
-
 import (
 	"fmt"
 	"io/fs"
@@ -36,7 +34,7 @@ func TestCIFilesThatCompare(t *testing.T) {
 	} {
 		t.Run(row.fixture, func(t *testing.T) {
 			t.Parallel()
-			files := readCIFiles(t, filepath.Join("testdata", "ci-files", row.fixture))
+			files := readCIFiles(t, ciFiles(t, row.fixture))
 			if got := ciFilesThatCompare(files); !reflect.DeepEqual(got, row.want) {
 				t.Errorf("ciFilesThatCompare(%s) = %q, want %q", row.fixture, got, row.want)
 			}

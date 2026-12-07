@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "itemblocks",
+    srcs = [
+        "align.go",
+        "bounds.go",
+        "offsets.go",
+        "split.go",
+        "windows.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/itemblocks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+    ],
+)
+
+go_test(
+    name = "itemblocks_test",
+    srcs = [
+        "align_test.go",
+        "bounds_test.go",
+        "decision_refusals_test.go",
+        "decision_test.go",
+        "offsets_test.go",
+        "split_test.go",
+        "windows_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+    ],
+    embed = [":itemblocks"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
+)

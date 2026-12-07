@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "roles",
+    srcs = [
+        "buckets.go",
+        "roles.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/roles",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/roleholder",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "roles_test",
+    srcs = [
+        "buckets_handshake_test.go",
+        "buckets_test.go",
+        "forward_fence_test.go",
+        "roles_test.go",
+    ],
+    embed = [":roles"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

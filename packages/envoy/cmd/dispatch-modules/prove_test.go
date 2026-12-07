@@ -1,8 +1,5 @@
 package main
 
-//ci:reads .dispatch/architecture/** TestTheProofRowsCoverEveryPairAndEveryFixedRule plans the proof over the real module notes and copies them into its scratch trees.
-//ci:reads packages/envoy/** TestTheProofRowsCoverEveryPairAndEveryFixedRule copies every tracked file of packages/envoy into its scratch trees, and reads packages/envoy/go.mod, cmd/dispatch-modules/baseline.txt, .golangci-boundaries.yml and the package clauses of the walk's packages.
-
 import (
 	"fmt"
 	"go/build"
@@ -1069,7 +1066,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 
 	t.Run("the real notes", func(t *testing.T) {
 		t.Parallel()
-		repo, err := findRepository(realEnvoy)
+		repo, err := findRepository(realEnvoy(t))
 		if err != nil {
 			t.Fatal(err)
 		}
