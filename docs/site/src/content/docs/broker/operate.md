@@ -203,6 +203,8 @@ A malformed stored project claim is `500 STORED_CLAIM_MALFORMED`.
 A row that cannot decode, an unregistered client or a malformed CI run is `503 DATABASE_UNAVAILABLE`.
 Other positions retain their own results.
 An empty input array returns an empty results array.
+A renewer counts each position's `valid_for` from its own send of the call, as a scalar holder counts from its send, so the time the call took is spent from every answer it returns.
+It drops a token whose position answers not live, and keeps a token whose position answers an `error` only until that token's earlier answer ends.
 
 One primary statement reads ordinary and narrowed access-token state using an array parameter with ordinality.
 The existing gate then decides once per distinct canonical person, including each machine operator.

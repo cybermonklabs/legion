@@ -344,6 +344,11 @@ It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
 `TestThePreviousScalarProducerResponse` captures the previous broker's actual response for
 the later strict-reader rollout check and also needs the script's `--with-broker` output.
 `packages/envoy/scripts/README.md` gives the build, narrow test commands and missing-`jkt` negative control.
+`TestARevocationStopsEveryHolderWithinTenSeconds` revokes an access token and an airlock grant while a `ciphertoken.Verifier`, a batch renewer and the airlock admit them, each probed every 100 ms.
+It holds the verifier's and the renewer's answers, written before the token's revocation commits, on their way past the commit.
+It fails when a holder admits a revoked credential more than 10 s after the revocation was sent.
+It runs serially, since it holds a wall-clock bound.
+`TestEveryIndependentHolderHasARevocationRow` reads the routes that need `readsTokensBack` from `internal/cipher/api/routes_table.go` and fails when one has no holder in that test.
 Run compilation and compiled-process checks on CI or an authorized build machine or Job, not in a shared issue pod.
 
 Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in

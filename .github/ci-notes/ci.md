@@ -3657,12 +3657,13 @@ build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-c
 step runs in legs by area, beside a job of the other steps
 ([below](#why-envoys-go-tests-run-in-legs)).
 
-## Why envoy-go leg 5 installs Quint
+## Why envoy-go legs 2 and 5 install Quint
 
-Leg 5 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
+Leg 2 runs `internal/ciphertoken`, whose revocation tests replay traces of `revocation.qnt` from the pinned Quint and its Rust evaluator against the actual verifier, and require a late-admission witness from its mutant.
+Leg 5 runs `modelreplay`, which checks that a Go counter agrees with traces from the same tools.
 It also runs `modelreplay/fixturelock`, which checks that the fixture's Go lock agrees with traces from its Quint model.
-The install step runs only in leg 5 and does not install Java.
-If either package moves to another leg without the install step, its test fails when it cannot find Quint.
+The install step runs only in those two legs and does not install Java, since a replay runs no TLC.
+If one of those packages moves to a leg without the install step, its tests fail when they cannot find Quint, and none of them skips.
 
 ## Why envoy's Go tests run in legs
 

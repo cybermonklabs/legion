@@ -124,6 +124,15 @@ Its distinct-live-token peak counts tokens even when the retained cache is full.
 Dispatch and the listener export that peak and capacity without token labels.
 Capacity must stay at least twice the measured peak.
 
+A revocation that the broker commits stops the shared verifier, a batch renewer and the airlock's next request within 10 seconds of its commit, with no sweep or kick.
+The verifier, which Dispatch and the Envoy listener run, and a batch renewer each count an answer's validity from their own send of its introspection.
+So an answer still on its way when the revocation commits holds no longer than 8 seconds from a send before the commit, and the 1-second clock skew the design assumes fits in the rest.
+An airlock request reads its grant on the primary database, so the first request after a grant's revocation is refused.
+A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the decision that admitted it.
+`TestARevocationStopsEveryHolderWithinTenSeconds` (`packages/envoy/cmd/cipherd`) measures each holder's last admission on the compiled broker, with answers held on their way across the commit.
+`packages/envoy/internal/ciphertoken/revocation.qnt` states the bound as a Quint model, checked by bounded simulation and not by exhaustive verification.
+Its traces are replayed against the actual verifier, and a mutant that counts from the answer's arrival breaks the bound.
+
 Any trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`), whatever its
 subject. That includes a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a

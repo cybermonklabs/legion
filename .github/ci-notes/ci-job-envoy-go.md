@@ -22,6 +22,9 @@ them prints `database_skips=NONE`, and a failed test of any package of the leg f
 of the rest of the module are not counted; `hold_envoy_legs` holds every package of the broker's
 table to a leg here, so each is counted in one.
 
+The model replays in the unit legs never skip: leg 2's revocation tests of `internal/ciphertoken` and leg 5's `modelreplay` tests fail when the pinned Quint is missing.
+“Install pinned Quint for model replay” installs it in those two legs alone ([ci.md](ci.md#why-envoy-go-legs-2-and-5-install-quint)).
+
 The step's `-skip` takes out the tests other steps run, each list in
 `.github/scripts/ci_job_reads.py`, which the step's text and those steps' texts are both built
 from:

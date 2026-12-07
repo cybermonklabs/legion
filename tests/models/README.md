@@ -419,6 +419,9 @@ Run it from the repository root:
 go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
 ```
 
+The revocation model's two tests in `packages/envoy/internal/ciphertoken` need the same tools and fail the same way without them.
+[That directory's README](../../packages/envoy/internal/ciphertoken/README.md) gives their command.
+
 ### Build Jobs
 
 Run the exhaustive stage in CI or in an approved Kubernetes build namespace.
