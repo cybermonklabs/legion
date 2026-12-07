@@ -55,6 +55,18 @@ func (t Take) Embed(sql string, args ...any) Take {
 // corresponding queued query through Batch.Track.
 func (t Take) SQL() (string, []any) { return t.statement.sql, t.args }
 
+// ExecMode returns a copy of the take whose args lead with pgx.QueryExecModeExec. pgx reads that
+// leading argument as the statement's mode and sends the take's own args after it, so the statement
+// goes unnamed, in one round trip, and is cached in no statement cache of its connection. A caller
+// uses it on a connection whose statement cache a reset empties, where a cached statement would be
+// prepared again at each run. Run the copy with Try, PollTry, Scan, Exec or Query, or with its
+// Unlock's Try, which carries the same args and so sends the unlock in exec mode too. Never read it
+// with SQL, rebind it with Embed or queue it in a batch: the mode is no argument of the SQL.
+func (t Take) ExecMode() Take {
+	t.args = append([]any{pgx.QueryExecModeExec}, t.args...)
+	return t
+}
+
 // HasAdvisoryBuiltin reports whether normalized SQL mentions a PostgreSQL advisory
 // lock or unlock builtin. A statement classifier strips comments and string literals first.
 func HasAdvisoryBuiltin(sql string) bool {
