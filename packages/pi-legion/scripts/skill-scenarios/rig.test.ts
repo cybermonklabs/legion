@@ -1864,6 +1864,7 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       ".omp-pin",
       "skills/asd-ste100/SKILL.md",
       "packages/envoy/scripts/lib/pg-url.sh",
+      "packages/envoy/scripts/lib/nats-host.sh",
     ]) {
       mkdirSync(path.dirname(path.join(top, file)), { recursive: true });
       writeFileSync(path.join(top, file), readFileSync(path.join(root, file)));

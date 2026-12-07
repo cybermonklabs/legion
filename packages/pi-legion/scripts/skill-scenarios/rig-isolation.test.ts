@@ -66,7 +66,8 @@ function put(file: string, text: string, mode = 0o644) {
 
 // The checkout: this rig.sh, the world it reads (rig-world.json) and rpc.sh, which it sources
 // beside it, run-names.ts, which it reads each run's name with (run_name), the e2e helpers it
-// sources and packages/envoy's pg-url.sh, which it sources too, with the two Dispatch stand-ins.
+// sources and packages/envoy's pg-url.sh and nats-host.sh, which it sources too, with the two
+// Dispatch stand-ins.
 const co = path.join(scratch, "checkout");
 const rig = path.join(co, "packages/pi-legion/scripts/skill-scenarios/rig.sh");
 const stub = path.join(scratch, "stub");
@@ -82,15 +83,16 @@ stagings.push(() => {
   for (const file of ["run-names.ts", "scored-runs-contracts.ts"])
     symlinkSync(path.join(import.meta.dir, file), path.join(path.dirname(rig), file));
   for (const lib of [
-    "rig.sh",
-    "process-tree.sh",
-    "loopback-dsn.sh",
-    "loopback-dsn.py",
-    "port-file.sh",
-    "held-port.py",
+    "scripts/e2e/lib/rig.sh",
+    "scripts/e2e/lib/process-tree.sh",
+    "scripts/e2e/lib/loopback-dsn.sh",
+    "scripts/e2e/lib/loopback-dsn.py",
+    "scripts/e2e/lib/port-file.sh",
+    "scripts/e2e/lib/held-port.py",
+    "packages/envoy/scripts/lib/nats-host.sh",
   ]) {
-    mkdirSync(path.join(co, "scripts/e2e/lib"), { recursive: true });
-    copyFileSync(path.join(root, "scripts/e2e/lib", lib), path.join(co, "scripts/e2e/lib", lib));
+    mkdirSync(path.dirname(path.join(co, lib)), { recursive: true });
+    copyFileSync(path.join(root, lib), path.join(co, lib));
   }
   const pgUrl = "packages/envoy/scripts/lib/pg-url.sh";
   mkdirSync(path.dirname(path.join(co, pgUrl)), { recursive: true });
