@@ -24,7 +24,7 @@ The issue's owning architect gets the same notice and asks the person.
    A retry, a compaction or a fresh session of an agent does not clear it either.
 
 3. Read `issues.<KEY>.podReleaseRecords` in `read_state`.
-   Where the architect's copy of the notice ended with no delivery, no architect asks the person: open the ask yourself on the tree's root, in the form of `skill://legion-architect/references/wake-routing-steps.md#a-pod-no-reader-can-read`.
+   Where the architect's copy of the notice ended with no delivery, no architect asks the person: open the ask yourself on the tree's root, in the form of `skill://legion-architect/references/wake-routing-steps.md#a-pod-no-reader-can-read`, whose `Done` also covers the work a role of the issue writes in that pod after the answer, until the daemon releases the pod.
    Its answer comes to you: act on it as [A confirmation of a pod's release](#a-confirmation-of-a-pods-release) says.
 
 4. Name the pod, its UID and its ask in the day's report while the pod stays.
@@ -66,4 +66,5 @@ The daemon then releases, closes or replaces that pod, and deletes its disk, whi
 
 6. A start or a turn of a role of the issue after your confirmation ends its authority, since that work can write to the disk, and the pod stays.
    So an update round over live roles never replaces the pod under an earlier confirmation: its ask to each role starts a turn, and the pod goes at its idle release instead.
-   Where a turn ran after your confirmation (it names no act that used it, and `podHold` reads that hold again), confirm again once the pod is idle, from the same person's answer and for the same pod UID.
+   Where a turn ran after your confirmation (it names no act that used it, and `podHold` reads that hold again), confirm again once the pod is idle, from the same person's answer and for the same pod UID, only where that ask's `Done` also covered the work written in the pod after the answer.
+   Where it did not, ask the person again in Dispatch, and do not confirm again until they answer.

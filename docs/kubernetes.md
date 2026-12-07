@@ -12275,7 +12275,8 @@ A start or a turn of a role of the issue after the confirmation ends its authori
 The record stays, and the pod stays until a confirmation given after that start or turn.
 So a round over live roles never replaces the pod under an earlier confirmation: its ask to each role starts a turn.
 Such a pod goes at its idle release, once a confirmation given after its last turn stands.
-The controller therefore confirms once the pod is idle, and confirms again, from the same person's answer and for the same pod uid, where a turn ran after its confirmation.
+The controller therefore confirms once the pod is idle.
+Where a turn ran after its confirmation, it confirms again from the same person's answer and for the same pod uid only where that answer's ask said that `Done` also covers the work a role of the issue writes in that pod after the answer, until the daemon releases the pod; where it did not, the controller asks the person again and does not confirm again.
 A read that finds work keeps the pod whatever a confirmation says, and the act's own fences still hold: its lease, a pause, a turn after its mark and the pod's uid at the teardown.
 
 A round over a drift that breaks the pod keeps its own rule (`roundKeeps`, [The disk dies with its pod](#the-disk-dies-with-its-pod)): it replaces a pod with no reader with no confirmation, and tells the architect what it took (`workspace-taken`).

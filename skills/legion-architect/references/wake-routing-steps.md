@@ -32,7 +32,7 @@ The project's controller gets the same notice.
    Name each pod by its name and UID, and quote the read that failed from the notice's `reason`.
    Say that a deletion of the pod's disk can lose work that nobody can trace.
    Say how to keep that work first: “Carrying unpushed work out of an issue's pod” in cybermonklabs/legion's `docs/kubernetes.md`.
-   Give the options `Done`, the person's confirmation that the workspace of each pod named may go, and `Can't`, which keeps the pods.
+   Give the options `Done`, the person's confirmation that the workspace of each pod named may go, together with the work a role of the issue writes in that pod after the answer, until the daemon releases the pod, and `Can't`, which keeps the pods.
    A child's own architect opens no ask: it sends the question to the architect above it with `envoy_publish`, as `skill://legion-architect` says.
 
 3. On the person's `Done`, tell the controller with a Dispatch comment on the issue that mentions its role, so that it reads the answer and records it with the daemon.
@@ -52,7 +52,7 @@ The project's controller gets the same notice.
    Only a person's `Done` lets the pod go.
    An answer that asks to keep the pod, or to carry its work out first, lets nothing go.
    A start or a turn of a role of the issue ends a confirmation, so an update round over live roles never replaces the pod under an earlier one: the pod goes at its idle release.
-   The controller confirms once the pod is idle, and again from the same answer where a turn ran after its confirmation, so ask the person nothing more for the same pod.
+   The controller confirms once the pod is idle, and again from the same answer where a turn ran after its confirmation, since that `Done` covers the work written after it, so ask the person nothing more for the same pod.
 
 5. A new pod UID of the issue comes with a new notice, and takes a new ask.
 

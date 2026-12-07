@@ -2200,8 +2200,10 @@ and the confirmation's record then names the act that used it. A start or a turn
 issue after the confirmation ends its authority, since that work can write to the disk, and the
 pod then stays until a confirmation given after that turn. So an update round over live roles
 never replaces the pod under an earlier confirmation, since its ask to each role starts a turn:
-such a pod goes at its idle release. Confirm once the pod is idle, and confirm again, from the
-same person's answer and for the same pod uid, where a turn ran after your confirmation. A read
+such a pod goes at its idle release. Confirm once the pod is idle. Where a turn ran after your
+confirmation, confirm again from the same person's answer and for the same pod uid only where
+that person agreed that the answer also covers the work a role of the issue writes in that pod
+after it, until the daemon releases the pod; otherwise ask the person again. A read
 that finds work keeps the pod whatever a confirmation says. A round over a drift that breaks the
 pod replaces such a pod with no confirmation, as it replaces any pod whose read failed.
 
