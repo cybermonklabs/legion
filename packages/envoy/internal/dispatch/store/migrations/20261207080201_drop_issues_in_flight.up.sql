@@ -20,8 +20,8 @@
 -- ACCESS EXCLUSIVE on the index alone, once no session can use the index any more. It runs
 -- outside a transaction, as the first line of this file marks it, and each of its waits runs under
 -- the runner's IndexBuildTimeout (pgmigrate.IndexBuildLockTimeout, five minutes). IF EXISTS makes
--- it idempotent: a repeat after a failed version record drops nothing, and a retry finishes a
--- drop that failed part-way, after Postgres had marked the index INVALID. The census admits it
--- whatever issues has grown to, as a catalog-only drop index (pgmigrate's catalogOnlyDrop): it
--- reads no row of the table and rewrites none.
+-- a repeat after a failed version record drop nothing. A drop that failed part-way, after Postgres
+-- had marked the index INVALID, leaves the index standing, and the next attempt's drop of it
+-- finishes the work. The census admits it whatever issues has grown to, as a catalog-only drop
+-- index (pgmigrate's catalogOnlyDrop): it reads no row of the table and rewrites none.
 drop index concurrently if exists issues_in_flight;

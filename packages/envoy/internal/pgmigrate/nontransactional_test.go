@@ -88,7 +88,8 @@ func TestLoadRefusesTheNonTransactionalMarkerBelowTheFirstLine(t *testing.T) {
 // Load refuses, naming the file, every marked statement but the two shapes, a non-unique
 // concurrent build and a concurrent drop of one index: each drop row below is a shape that can
 // hold off the table's reads (a plain drop), fails a retry (no IF EXISTS), drops what the
-// statement does not name (CASCADE), drops more than one object, or drops no index.
+// statement does not name (CASCADE), drops more than one object, drops no index, or stands beside
+// a second statement.
 func TestLoadRefusesUnsafeNonTransactionalMigrations(t *testing.T) {
 	t.Parallel()
 	for name, sql := range map[string]string{

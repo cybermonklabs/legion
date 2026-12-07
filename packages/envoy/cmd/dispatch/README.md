@@ -3841,7 +3841,8 @@ An issue enters and leaves the index as its status or close changes, and its ent
 The new index is built `concurrently`, outside the runner's transaction, as `20261117100010` is, and the old one is dropped `concurrently` too, with `drop index concurrently if exists` in a file marked `-- pgmigrate:non-transactional`.
 A plain `drop index` takes ACCESS EXCLUSIVE on `issues`, and while it waits for that lock behind an older transaction, every new read and write of an issue queues behind its wait, and every page reads `issues`.
 The concurrent drop takes SHARE UPDATE EXCLUSIVE on `issues`, which no read or write of an issue waits on, waits for each older transaction that holds a lock on `issues` under the index build's five minutes, and takes ACCESS EXCLUSIVE on the index alone, once no session can use it.
-Its `IF EXISTS` lets a retry finish a drop that failed part-way; it reads no row, and each census answers `0`.
+Its `IF EXISTS` makes a repeat after a failed version record drop nothing, and a retry finishes a drop that failed part-way.
+The drop reads no row, and each census answers `0`.
 
 The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
 `priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the three fills (the membership's, the fields' and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
