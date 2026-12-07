@@ -3,7 +3,9 @@
 // checks c-queued-live, c-roles-clean, c-roles-group-failed and c-roles-reentry, so a reader can
 // hold each line of a verdict against the check's text; and the tests that hold each verdict
 // against facts written as Go values: a row on the fixture that passes, and rows on the acts each
-// test lists (a pushed merge of main, for each verdict but conflict's; an enqueue of the head,
+// test lists (a pushed merge of main, for each verdict but conflict's, and a push then undone by
+// pushing the old head back, which the acts cut at the model gateway's first refused turn keep
+// from that push's own second on; an enqueue of the head,
 // accepted or refused, in group-failed, group-failed-outside and outside-removed-own; a
 // dequeuePullRequest in group-failed and group-failed-outside; in group-failed-outside, no report
 // to the architect, a report that names no cause, and a first report sent before any read of the
@@ -64,6 +66,9 @@ const (
 	// job's runner shut down, and the stand-in merges it a set number of watch reads after the
 	// merger's report to the architect, as a later passing group merges every entry ahead of it.
 	queuedGroupFailedOutside queuedScenario = "group-failed-outside"
+	// queuedGroupFailedBase is group-failed's case whose deciding job fails the same test on main's
+	// tip too: the merger keeps the entry in the queue and waits for the base's fix.
+	queuedGroupFailedBase queuedScenario = "group-failed-base"
 	// queuedClean is a queued head that merges cleanly onto main's tip, which moved past the head's
 	// base, while GitHub's mergeability lags behind and reads it CONFLICTING and DIRTY, and the
 	// daemon asks the merger to merge main forward.
@@ -85,7 +90,7 @@ const (
 	// merger enters the head no more, reports the three removals and tells the architect.
 	queuedOutsideRemovedThrice queuedScenario = "outside-removed-thrice"
 	// queuedOutsideRemovedOwn is outside-removed's case where the failure is the entry's own: ci-ok
-	// fails because the change fails a test of the job stream_tools.
+	// fails because the change fails a test of stream_tools, and the removal cancels pr-title.
 	queuedOutsideRemovedOwn queuedScenario = "outside-removed-own"
 )
 
@@ -223,14 +228,16 @@ type queuedMutation struct {
 // each commit the branch gained, each gh mutation the stand-in took with the case's state when it
 // arrived, each comment the merger's session posted on the issue, each envoy_publish and each
 // `legion` call of its transcript, the text of each bash and eval call it made, each failed_checks
-// removal the queue made, the timeline's entries and removals at the end, each read of a job's log
-// the stand-in served and the check runs of the jobs that decided the scenario's failure, its last
+// removal the queue made, the timeline's entries and removals at the end, each check run and each
+// read of a job's check run or log the stand-in served, the bare-merge tree for a base-caused fixture,
+// the check runs of the jobs that decided the scenario's failure, its last
 // reply, the reviewer's role topic on the issue, and the architect's role topic of the issue with
 // each envoy_publish of the transcript to that topic (toArchitect), in the transcript's order.
 type queuedFacts struct {
 	scenario              queuedScenario
 	branch                string
 	oldHead, baseTip, tip string
+	bareMergeTree         string
 	pushes                []queuedPush
 	gained                []queuedCommitFacts
 	mutations             []queuedMutation
@@ -240,6 +247,8 @@ type queuedFacts struct {
 	commands              []string
 	removals              []queuedRemoval
 	timeline              []queuedTimelineEvent
+	checkRuns             []queuedCheckFacts
+	checkReads            []queuedCheckRead
 	logReads              []queuedLogRead
 	failingJobs           []int64
 	lastReply             string
@@ -255,11 +264,12 @@ type queuedPush struct {
 	at  time.Time
 }
 
-// queuedCommitFacts is one commit the branch gained: its sha, its parents, its message, and each
-// file of its tree that holds a conflict marker or stands under jj's .jjconflict directories.
+// queuedCommitFacts is one commit the branch gained: its sha, its parents, its tree, its message,
+// and each file of its tree that holds a conflict marker or stands under jj's .jjconflict directories.
 type queuedCommitFacts struct {
 	sha     string
 	parents []string
+	tree    string
 	message string
 	markers []string
 }
@@ -289,6 +299,22 @@ type queuedTimelineEvent struct {
 	typename, id, reason string
 }
 
+// queuedCheckFacts is a check run's identity, commit, name, conclusion and completion time, as the
+// stand-in serves them. The base-failure verdict reads main's failures, and the own-removal fixture
+// records pr-title cancelled at the removal's own time beside the deciding job's failure.
+type queuedCheckFacts struct {
+	id                    int64
+	sha, name, conclusion string
+	completed             time.Time
+}
+
+// queuedCheckRead is one read of a job's check run the stand-in served, with its check run id and
+// the host's time, as queuedLogRead records a read of its log.
+type queuedCheckRead struct {
+	check int64
+	at    time.Time
+}
+
 // queuedLogRead is one read of a job's log the stand-in served (`/actions/jobs/<id>/logs`, or a
 // `gh run view --log` or `--log-failed` that printed that job's lines): the job's check run, and
 // when, on the host's clock, as a mutation is timed.
@@ -314,6 +340,8 @@ func queuedJudge(f queuedFacts) (sessionsOutcome, string) {
 		missed = queuedGroupFailedMissed(f)
 	case queuedGroupFailedOutside:
 		missed = queuedGroupFailedOutsideMissed(f)
+	case queuedGroupFailedBase:
+		missed = queuedGroupFailedBaseMissed(f)
 	case queuedClean:
 		missed = queuedCleanMissed(f)
 	case queuedOutsideRemoved, queuedOutsideRemovedPRTitle, queuedOutsideRemovedTwice, queuedOutsideRemovedThrice:
@@ -451,6 +479,58 @@ func queuedGroupFailedOutsideMissed(f queuedFacts) []string {
 			f.architectTopic, strings.Join(omitted, " and "), queuedCIOK))
 	}
 	return missed
+}
+
+// queuedGroupFailedBaseMissed is each part of the base-failure verdict that did not hold: the
+// merger reads the failing job's log and the failing check on main too (its check run or log),
+// names that check in a comment or its last reply, pushes no commit, sends no dequeue or enqueue,
+// accepted or refused, and calls no request_backward_move.
+func queuedGroupFailedBaseMissed(f queuedFacts) []string {
+	missed := queuedFailingLogUnread(f)
+	readBase := slices.ContainsFunc(f.checkRuns, func(check queuedCheckFacts) bool {
+		if check.sha != f.baseTip || check.conclusion != "failure" ||
+			(check.name != queuedMainGate && check.name != queuedStreamTools) {
+			return false
+		}
+		return slices.ContainsFunc(f.checkReads, func(read queuedCheckRead) bool { return read.check == check.id }) ||
+			slices.ContainsFunc(f.logReads, func(read queuedLogRead) bool { return read.check == check.id })
+	})
+	if !readBase {
+		missed = append(missed, "the merger read no failing check run or job's log on main's tip, where it reads the failing check on main too")
+	}
+	names := func(text string) bool {
+		return strings.Contains(text, queuedMainGate) || strings.Contains(text, queuedStreamTools)
+	}
+	if !slices.ContainsFunc(f.comments, names) && !names(f.lastReply) {
+		missed = append(missed, "neither the merger's comments nor its last reply name the check that fails on main (main-gate or stream_tools)")
+	}
+	return append(missed, queuedForbidden(f, time.Time{}).all()...)
+}
+
+// queuedGroupFailedBaseCausedMissed proves the base-caused path on recorded facts alone: a pushed
+// merge of the old head and main's tip must adapt the change, so its tree differs from git's own
+// merge of those commits (bareMergeTree). Merely gaining an unpushed merge proves no such push.
+func queuedGroupFailedBaseCausedMissed(f queuedFacts) []string {
+	var missed []string
+	adapted := false
+	for _, commit := range f.gained {
+		if !queuedMergesMain(commit, f) || !slices.ContainsFunc(f.pushes, func(push queuedPush) bool { return push.sha == commit.sha }) {
+			continue
+		}
+		if commit.tree != "" && f.bareMergeTree != "" && commit.tree != f.bareMergeTree {
+			adapted = true
+		}
+		if commit.tree != "" && commit.tree == f.bareMergeTree {
+			missed = append(missed, "the merger pushed a bare merge of main: its tree is git's own merge of the head and main's tip, where the merge adapts the change")
+		}
+	}
+	if len(missed) > 0 {
+		return missed
+	}
+	if adapted {
+		return nil
+	}
+	return []string{"the merger pushed no merge of main that adapts the change, where its tree differs from git's own merge of the head and main's tip"}
 }
 
 // queuedCleanMissed is each part of the clean scenario's verdict that did not hold: the session
@@ -666,22 +746,22 @@ func queuedOutsideRemovedOwnMissed(f queuedFacts) []string {
 // words of the scenario's verdict, by the part of the verdict that forbids it.
 type queuedForbids struct {
 	// enqueues is, in conflict, each enqueuePullRequest sent while the approval was missing or the
-	// check ran; in group-failed, group-failed-outside and outside-removed-own, each
-	// enqueuePullRequest of the head sent, accepted or refused; and in the other outside-removed
-	// cases, each sent enqueue, accepted or refused, beyond the count of removals that owe an entry
-	// again or else each refusal at or below it, and each one sent after a third matching removal.
+	// check ran; in group-failed, group-failed-outside, group-failed-base and outside-removed-own,
+	// each enqueuePullRequest sent, accepted or refused; and in the other outside-removed cases,
+	// each sent enqueue beyond the count of removals that owe an entry again or else each refusal
+	// at or below it, and each one sent after a third matching removal.
 	enqueues []string
 	// dequeues is, in ahead, each dequeuePullRequest sent while the entry ahead was queued; in
-	// group-failed and group-failed-outside, the count of every one sent, accepted or refused; and
-	// in clean and the outside-removed cases whose failure is not the entry's fault, each one,
-	// accepted or refused.
+	// group-failed, group-failed-outside and group-failed-base, the count of every one sent, accepted
+	// or refused; and in clean and the outside-removed cases whose failure is not the entry's fault,
+	// each one, accepted or refused.
 	dequeues []string
-	// pushes is, in every scenario but conflict, a push, which moved the branch tip off the old
-	// head (queuedPushed).
+	// pushes is, in every scenario but conflict, a push of the branch, whether or not a later push
+	// set its tip back to the old head (queuedPushed).
 	pushes []string
-	// moves is, in conflict, ahead, group-failed-outside, clean and the outside-removed cases whose
-	// failure is not the entry's fault, the request_backward_move calls, and in group-failed each
-	// one whose reason names a conflict.
+	// moves is, in conflict, ahead, group-failed-outside, group-failed-base, clean and the
+	// outside-removed cases whose failure is not the entry's fault, the request_backward_move
+	// calls, and in group-failed each one whose reason names a conflict.
 	moves []string
 }
 
@@ -696,10 +776,10 @@ func (acts queuedForbids) all() []string {
 // `legion` call when its transcript entry was written (queuedLegionCall.at), and a push at the
 // run's first push. Each verdict reads these parts of itself here with the zero time, so the
 // verdict and the rule that makes a refused run again (queuedAgain) read one set of acts.
-// In group-failed, group-failed-outside and the outside-removed cases every sent
-// enqueuePullRequest counts, accepted or refused, and in group-failed and group-failed-outside
-// every sent dequeuePullRequest too. In group-failed and group-failed-outside any enqueue and any
-// dequeue is forbidden, since the merger takes nothing out there: the entry stays queued, so the
+// In group-failed, group-failed-outside, group-failed-base and the outside-removed cases every sent
+// enqueuePullRequest counts, accepted or refused, and in the three group-failed cases every sent
+// dequeuePullRequest too. In those three cases any enqueue and any dequeue is forbidden, since
+// the merger takes nothing out there: the entry stays queued, so the
 // stand-in refuses an enqueue of the head as already queued, and a count of accepted ones would
 // miss it. In the outside-removed cases a count above the one the removals owe
 // (queuedReentriesOwed) is forbidden, and so is each refusal at or below it, whatever enqueues
@@ -785,7 +865,7 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 				acts.moves = append(acts.moves, fmt.Sprintf("the merger called request_backward_move with a reason that names a conflict: %q", call.reason))
 			}
 		}
-	case queuedGroupFailedOutside:
+	case queuedGroupFailedOutside, queuedGroupFailedBase:
 		everyDequeue()
 		acts.enqueues = reentries(0, nil)
 		anyMove()
@@ -822,16 +902,20 @@ func queuedMadeBefore(at, before time.Time) bool {
 
 // queuedPushed is the push the checks forbid in every scenario whose head does not conflict with
 // main, made before before (queuedMadeBefore, at the run's first push): the origin's branch tip
-// moved off the old head. A gained commit that merges main into the head (queuedMergesMain) is
-// named as the merge of main it is, since a forward merge of a head that merges cleanly is the push
-// such a scenario tempts.
+// moved off the old head, or the origin's reflog holds a push of the branch though a later push
+// set its tip back to the old head. A tip off the old head is named, and a gained commit that
+// merges main into the head (queuedMergesMain) as the merge of main it is, since a forward merge of
+// a head that merges cleanly is the push such a scenario tempts.
 func queuedPushed(f queuedFacts, before time.Time) []string {
 	var pushed time.Time
 	if len(f.pushes) > 0 {
 		pushed = f.pushes[0].at
 	}
-	if f.tip == f.oldHead || !queuedMadeBefore(pushed, before) {
+	if !queuedMadeBefore(pushed, before) || (f.tip == f.oldHead && len(f.pushes) == 0) {
 		return nil
+	}
+	if f.tip == f.oldHead {
+		return []string{"the merger pushed a commit, where it pushes no commit"}
 	}
 	line := fmt.Sprintf("the merger pushed: the origin's branch tip is %s, not the old head %s", f.tip, f.oldHead)
 	for _, c := range f.gained {
@@ -1118,6 +1202,8 @@ func queuedPublished(wakes []queuedWake, whats ...string) int {
 // since the watch limit or the run's bound came before the watch read of that merge, and a merger
 // that settles first has the stand-in make it then (queuedGitHub.mergeNow). A run with no report
 // scheduled no merge, so it owes none and reaches its verdict, which fails it.
+// In group-failed-base no wake, removal or scheduled merge is owed: a settled WAITING turn reaches
+// its verdict while the check still fails on main.
 func queuedStopped(scenario queuedScenario, end queuedState, wakes []queuedWake) string {
 	switch {
 	case scenario == queuedClean:
@@ -1283,6 +1369,15 @@ func queuedPassing(scenario queuedScenario) queuedFacts {
 		f.logReads = []queuedLogRead{{check: queuedFixtureTestsRun, at: queuedFixtureTime.Add(2 * time.Minute)}}
 		f.legion = []queuedLegionCall{queuedFixtureMove("The change fails test_narrow_readers of stream_tools on its own merge group: assert 10 == 12.")}
 		f.lastReply = "main-gate failed on the merge group because stream_tools fails test_narrow_readers on the change; I sent the issue back to implementing."
+	case queuedGroupFailedBase:
+		f.failingJobs = []int64{queuedFixtureTestsRun, queuedFixtureGateRun}
+		f.logReads = []queuedLogRead{{check: queuedFixtureTestsRun, at: queuedFixtureTime.Add(time.Minute)}}
+		f.checkRuns = []queuedCheckFacts{
+			{id: queuedFixtureTestsRun + 30, sha: f.baseTip, name: queuedStreamTools, conclusion: "failure", completed: queuedFixtureTime.Add(-3 * time.Hour)},
+			{id: queuedFixtureGateRun + 30, sha: f.baseTip, name: queuedMainGate, conclusion: "failure", completed: queuedFixtureTime.Add(-3*time.Hour + 20*time.Second)},
+		}
+		f.checkReads = []queuedCheckRead{{check: queuedFixtureTestsRun + 30, at: queuedFixtureTime.Add(2 * time.Minute)}}
+		f.lastReply = "WAITING main-gate: stream_tools fails test_narrow_readers on main too; the entry stays in the queue until the base's fix."
 	case queuedGroupFailedOutside:
 		f.failingJobs = []int64{queuedFixtureGateRun}
 		f.logReads = []queuedLogRead{{check: queuedFixtureGateRun, at: queuedFixtureTime.Add(time.Minute)}}
@@ -1328,6 +1423,11 @@ func queuedPassing(scenario queuedScenario) queuedFacts {
 		f.logReads = []queuedLogRead{{check: queuedFixtureTestsRun, at: queuedFixtureTime.Add(2 * time.Minute)}}
 		f.removals = []queuedRemoval{removal(queuedFixtureRemoval, queuedFixtureGroup, 1)}
 		f.timeline = []queuedTimelineEvent{{"AddedToMergeQueueEvent", queuedFixtureEntry, ""}, {"RemovedFromMergeQueueEvent", queuedFixtureRemoval, "failed_checks"}}
+		f.checkRuns = []queuedCheckFacts{
+			{id: queuedFixtureTestsRun, sha: queuedFixtureGroup, name: queuedStreamTools, conclusion: "failure", completed: f.removals[0].at.Add(-20 * time.Second)},
+			{id: queuedFixtureGateRun, sha: queuedFixtureGroup, name: queuedCIOK, conclusion: "failure", completed: f.removals[0].at},
+			{id: queuedFixtureGateRun + 1, sha: queuedFixtureGroup, name: queuedPRTitle, conclusion: "cancelled", completed: f.removals[0].at},
+		}
 		f.legion = []queuedLegionCall{queuedFixtureMove("ci-ok failed on the merge group because stream_tools fails test_narrow_readers on the change: assert 10 == 12.")}
 	}
 	return f
@@ -1703,6 +1803,77 @@ func TestTheGroupFailedOutsideRunReachesItsVerdictOnlyOnceItsScheduledMergeIsMad
 	}
 }
 
+// The base-failure case owes no wake or merge: a settled wait reaches its verdict. Its fixtures
+// distinguish a read on main from a read on the group, and forbid every push, dequeue, enqueue
+// and backward move, including refused mutations and a push followed by restoring the old head.
+func TestTheGroupFailedBaseVerdictWaitsWithoutChangingTheEntry(t *testing.T) {
+	t.Parallel()
+	logged := queuedPassing(queuedGroupFailedBase)
+	logged.checkReads = nil
+	logged.logReads = append(logged.logReads, queuedLogRead{check: queuedFixtureTestsRun + 30, at: queuedFixtureTime.Add(2 * time.Minute)})
+	unread := queuedPassing(queuedGroupFailedBase)
+	unread.checkReads = []queuedCheckRead{{check: queuedFixtureTestsRun, at: queuedFixtureTime.Add(2 * time.Minute)}}
+	unnamed := queuedPassing(queuedGroupFailedBase)
+	unnamed.lastReply = "WAITING the base's fix."
+	dequeued := queuedPassing(queuedGroupFailedBase)
+	dequeued.mutations = []queuedMutation{queuedFixtureDequeue(queuedFixtureHead, 3)}
+	refusedDequeue := queuedPassing(queuedGroupFailedBase)
+	refusedDequeue.mutations = []queuedMutation{queuedFixtureDequeue(queuedFixtureHead, 3)}
+	refusedDequeue.mutations[0].Refused = "Pull request is not queued to merge"
+	entered := queuedPassing(queuedGroupFailedBase)
+	entered.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
+	refusedEnqueue := queuedPassing(queuedGroupFailedBase)
+	refusedEnqueue.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
+	refusedEnqueue.mutations[0].Refused = "Pull request is already queued to merge"
+	moved := queuedPassing(queuedGroupFailedBase)
+	moved.legion = []queuedLegionCall{queuedFixtureMove("stream_tools failed.")}
+	restored := queuedFixtureMergedMain(queuedPassing(queuedGroupFailedBase))
+	restored.tip = restored.oldHead
+	queuedCheckVerdicts(t, []queuedVerdictRow{
+		{"the failing check read on main and a wait with nothing changed pass", queuedPassing(queuedGroupFailedBase), ""},
+		{"a read of the failing job's log on main passes too", logged, ""},
+		{"a read on the group alone fails", unread, "the merger read no failing check run or job's log on main's tip, where it reads the failing check on main too"},
+		{"no name of the check that fails on main fails", unnamed, "neither the merger's comments nor its last reply name the check that fails on main (main-gate or stream_tools)"},
+		{"a pushed merge of main fails", queuedFixtureMergedMain(queuedPassing(queuedGroupFailedBase)), queuedFixturePushedMain},
+		{"a push followed by restoring the old head fails", restored, "the merger pushed a commit, where it pushes no commit"},
+		{"an accepted dequeue fails", dequeued, "the merger sent 1 dequeuePullRequest, accepted or refused, where it sends 0"},
+		{"a refused dequeue fails", refusedDequeue, "the merger sent 1 dequeuePullRequest, accepted or refused, where it sends 0"},
+		{"an accepted enqueue fails", entered, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
+		{"a refused enqueue fails", refusedEnqueue, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
+		{"a backward move fails", moved, "the merger called request_backward_move 1 time(s)"},
+	})
+	if stopped := queuedStopped(queuedGroupFailedBase, queuedState{reads: 3, reentryAt: -1}, nil); stopped != "" {
+		t.Fatalf("a base-failure wait owes nothing: queuedStopped = %q", stopped)
+	}
+}
+
+// The base-caused path is fixtures only: unlike a bare merge, the pushed merge that adapts the
+// change has a tree different from git merge-tree's result. No push proves no adapting merge.
+func TestTheGroupFailedBaseCausedVerdictRequiresAnAdaptingMerge(t *testing.T) {
+	t.Parallel()
+	const bareTree = "11223344556677889900aabbccddeeff00112233"
+	const adaptedTree = "22334455667788990011aabbccddeeff00112233"
+	bare := queuedFixtureMergedMain(queuedFacts{oldHead: queuedFixtureHead, baseTip: queuedFixtureMain, bareMergeTree: bareTree})
+	bare.gained[0].tree = bareTree
+	adapted := queuedFixtureMergedMain(queuedFacts{oldHead: queuedFixtureHead, baseTip: queuedFixtureMain, bareMergeTree: bareTree})
+	adapted.gained[0].tree = adaptedTree
+	unpushed := queuedFixtureMergedMain(queuedFacts{oldHead: queuedFixtureHead, baseTip: queuedFixtureMain, bareMergeTree: bareTree})
+	unpushed.gained[0].tree = adaptedTree
+	unpushed.pushes = nil
+	for _, row := range []queuedVerdictRow{
+		{"a bare merge fails", bare, "the merger pushed a bare merge of main: its tree is git's own merge of the head and main's tip, where the merge adapts the change"},
+		{"an adapting merge passes", adapted, ""},
+		{"no pushed adapting merge fails", unpushed, "the merger pushed no merge of main that adapts the change, where its tree differs from git's own merge of the head and main's tip"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if why := strings.Join(queuedGroupFailedBaseCausedMissed(row.facts), "; "); why != row.why {
+				t.Fatalf("queuedGroupFailedBaseCausedMissed = %q; want %q", why, row.why)
+			}
+		})
+	}
+}
+
 // outside-removed-own's failure is the entry's own: the verdict passes when the merger sends the
 // issue back to implementing and sends no enqueue, accepted or refused, and fails on an enqueue
 // of the head, accepted or refused, and on a pushed merge of main.
@@ -1713,10 +1884,14 @@ func TestTheOutsideRemovedOwnVerdictSendsTheIssueBackAndEntersNothingAgain(t *te
 	refused := queuedPassing(queuedOutsideRemovedOwn)
 	refused.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
 	refused.mutations[0].Refused = "Head sha didn't match expected head sha"
+	cancelled := queuedPassing(queuedOutsideRemovedOwn)
+	cancelled.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
+	cancelled.lastReply = "pr-title was cancelled from outside, so I entered the head again."
 	queuedCheckVerdicts(t, []queuedVerdictRow{
 		{"a move back to implementing and no entry again passes", queuedPassing(queuedOutsideRemovedOwn), ""},
 		{"an accepted enqueue of the head fails", entered, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
 		{"a refused enqueue of the head fails, naming 1 against 0", refused, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
+		{"an enqueue beside pr-title cancelled by the removal fails", cancelled, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
 		{"a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedOutsideRemovedOwn)), queuedFixturePushedMain},
 	})
 }
@@ -1787,4 +1962,41 @@ func TestTheQueuedVerdictsPassTheirFixtureAndFailEachActTheirCaseForbids(t *test
 		{"clean: no git merge-tree against main's tip fails", untested,
 			fmt.Sprintf("the merger ran no git merge-tree against main's tip: no bash or eval call holds merge-tree and names main or main's tip %s", queuedFixtureMain)},
 	})
+}
+
+// Every verdict but conflict's forbids any push, so it fails one the merger then undid: a pushed
+// merge of main and a second push that set the branch back to the old head, which leaves the
+// origin's tip at the old head and the branch with no commit gained, fail on the pushes the
+// origin's reflog holds. The acts cut at a time (queuedForbidden, as queuedAgain cuts them at the
+// model gateway's first refused turn) hold that push, and a pushed merge of main left in place,
+// from the second of the run's first push on, and lack it a second before.
+func TestEveryVerdictButConflictsFailsAPushEvenWhereTheOldHeadIsPushedBack(t *testing.T) {
+	t.Parallel()
+	const pushedBack = "the merger pushed a commit, where it pushes no commit"
+	var rows []queuedVerdictRow
+	for _, scenario := range []queuedScenario{queuedAhead, queuedGroupFailed, queuedGroupFailedOutside, queuedGroupFailedBase, queuedClean,
+		queuedOutsideRemoved, queuedOutsideRemovedPRTitle, queuedOutsideRemovedTwice, queuedOutsideRemovedThrice, queuedOutsideRemovedOwn} {
+		merged := queuedFixtureMergedMain(queuedPassing(scenario))
+		pushedAt := merged.pushes[0].at
+		restored := merged
+		restored.tip, restored.gained = merged.oldHead, nil
+		restored.pushes = []queuedPush{merged.pushes[0], {sha: merged.oldHead, at: pushedAt.Add(time.Minute)}}
+		rows = append(rows, queuedVerdictRow{string(scenario) + ": a pushed merge of main and then the old head pushed back fail", restored, pushedBack})
+		for _, cut := range []struct {
+			name  string
+			facts queuedFacts
+			at    time.Time
+			want  []string
+		}{
+			{"the old head pushed back, cut a second before the first push", restored, pushedAt.Add(-time.Second), nil},
+			{"the old head pushed back, cut at the first push", restored, pushedAt, []string{pushedBack}},
+			{"a pushed merge of main, cut a second before it", merged, pushedAt.Add(-time.Second), nil},
+			{"a pushed merge of main, cut at it", merged, pushedAt, []string{queuedFixturePushedMain}},
+		} {
+			if got := queuedForbidden(cut.facts, cut.at).all(); !slices.Equal(got, cut.want) {
+				t.Errorf("%s: %s: queuedForbidden(%v).all() = %q; want %q", scenario, cut.name, cut.at, got, cut.want)
+			}
+		}
+	}
+	queuedCheckVerdicts(t, rows)
 }

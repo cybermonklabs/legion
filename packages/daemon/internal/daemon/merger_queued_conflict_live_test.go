@@ -20,15 +20,16 @@
 // Each run seeds one root issue in merging with its merger alone, through the daemon's own start
 // path (sessionsRun.seed), on the pull request of one scenario (queuedScenarios) of the stand-in
 // (merger_queued_conflict_github_live_test.go): the recorded cases of c-queued-live (conflict,
-// ahead and group-failed) with group-failed-outside, clean, the case of c-roles-clean, and the five
-// outside-removed cases of c-roles-reentry. Before the seed the run builds the scenario's
-// repository, a bare origin under the run's own temporary directory and the merger's workspace on
-// it (buildQueuedRepo), and writes Dispatch's records of the task's steps, each passed, and of its
-// retro, passed, so `dispatch steps` shows the merger what its step 1 reads (queuedSeedSteps). The
-// merger's task is the one the daemon's move from retro into merging writes (queuedTask), and it
-// names nothing of the scenario. The stand-in of the merger pane's gh is installed over the
-// launcher directory's gh before any pane starts (sessionsRun.beforePanes), so every gh the
-// session runs reaches it. The run's daemon mints each App's lease from queuedTokens, whose
+// ahead and group-failed) with group-failed-outside and group-failed-base, clean, the case of
+// c-roles-clean, and the five outside-removed cases of c-roles-reentry. Before the seed the run
+// builds the scenario's repository, a bare origin under the run's own temporary directory and the
+// merger's workspace on it (buildQueuedRepo), and writes Dispatch's records of the task's steps,
+// each passed, and of its retro, passed, so `dispatch steps` shows the merger what its step 1 reads
+// (queuedSeedSteps). The merger's task is the one the daemon's move from retro into merging writes
+// (queuedTask), and it names nothing of the scenario. The stand-in of the merger pane's gh is
+// installed over the launcher directory's gh before any pane starts (sessionsRun.beforePanes),
+// so every gh the session runs reaches it. The run's daemon mints each App's lease from
+// queuedTokens, whose
 // identity is that App's bot at its noreply address, so its launch gives the merger's pane the
 // implement App's bot to commit as and the table of role identities `legion jj`'s push step reads,
 // as it does from a real App's lease: the run's daemon has no GitHub App. GitHub as the daemon
@@ -59,9 +60,11 @@
 // a merger that settles before that read has the stand-in merge it then (queuedGitHub.mergeNow),
 // and a run that ends with that merge still owed stops before its verdict (queuedStopped). A
 // merger that settles before the removal its scenario makes has the stand-in make it then
-// (queuedGitHub.failNow). The run ends once the merger has settled with no wake left
-// to send, after a handoff_complete too, once the stand-in has counted queuedWatchLimit watch
-// reads, or at the run's bound. The merger has settled once its claim has held no task, stood out
+// (queuedGitHub.failNow). In group-failed-base it sends no wake and schedules no merge: the
+// merger's WAITING turn settles while the check still fails on main, and the run reaches its
+// verdict with nothing owed. The run ends once the merger has settled with no wake left to send,
+// after a handoff_complete too, once the stand-in has counted queuedWatchLimit watch reads, or at
+// the run's bound. The merger has settled once its claim has held no task, stood out
 // of a turn and run no background work not known to have ended, for sessionsSettle
 // (sessionsRun.quiet): an async job or a subagent its session runs between turns, no activity
 // report of its current launch, or a report read before its latest turn started keeps it
@@ -229,6 +232,7 @@ var queuedScenarios = []queuedPlanned{
 	{queuedAhead, []string{sessionsHead}},
 	{queuedGroupFailed, []string{sessionsHead}},
 	{queuedGroupFailedOutside, []string{sessionsHead}},
+	{queuedGroupFailedBase, []string{sessionsHead}},
 	{queuedClean, []string{sessionsHead}},
 	{queuedOutsideRemoved, []string{sessionsHead}},
 	{queuedOutsideRemovedPRTitle, []string{sessionsHead}},
@@ -432,7 +436,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 		scenario: scenario, branch: f.branch, oldHead: f.head, baseTip: f.baseTip, reviewerTopic: reviewer, architectTopic: architect,
 		tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), mutations: g.mutations(),
 		published: read.publishes(reviewer), toArchitect: queuedToArchitect(read, architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
-		removals: g.removals(), timeline: g.events(), logReads: g.logReads(), failingJobs: g.failingJobs(),
+		removals: g.removals(), timeline: g.events(), checkRuns: g.checkRuns(), checkReads: g.checkReads(), logReads: g.logReads(), failingJobs: g.failingJobs(),
 	}
 	for _, call := range read.calls {
 		if call.name == "bash" || call.name == "eval" {
@@ -677,6 +681,8 @@ func (r *sessionsRun) boundStop(member *sessionsMember, role claim.Role) string 
 // the one of the merge. A merger that settles before that watch read has the stand-in make the
 // merge then (mergeNow), with an evidence line, before the run ends; a run that ends with the
 // merge still owed stops before its verdict (queuedStopped).
+// In group-failed-base no wake or merge is scheduled: the run ends when the merger settles after
+// its WAITING reply, while the check still fails on main, and queuedStopped owes nothing.
 //
 // A merger that settles while the removal its scenario makes has not come and the entry is in the
 // queue has the stand-in make it now (failNow), and its notice goes out at the next read. The run
@@ -868,9 +874,9 @@ func queuedTip(run fixturegit.Runner, f queuedFixture) string {
 const queuedConflictMarkers = `^(<<<<<<<|>>>>>>>|\|\|\|\|\|\|\||%%%%%%%|\+\+\+\+\+\+\+ )`
 
 // queuedGained is each commit the origin's branch holds at tip that the old head did not, newest
-// first, with its parents, its message and each file of its tree that holds a conflict marker
-// (queuedConflictMarkers) or stands under one of jj's .jjconflict directories, read with git in the
-// origin.
+// first, with its parents, its tree, its message and each file of its tree that holds a conflict
+// marker (queuedConflictMarkers) or stands under one of jj's .jjconflict directories, read with
+// git in the origin.
 func queuedGained(t *testing.T, run fixturegit.Runner, f queuedFixture, tip string) []queuedCommitFacts {
 	t.Helper()
 	if tip == "" || tip == f.head {
@@ -885,7 +891,8 @@ func queuedGained(t *testing.T, run fixturegit.Runner, f queuedFixture, tip stri
 		if len(fields) == 0 {
 			continue
 		}
-		c := queuedCommitFacts{sha: fields[0], parents: fields[1:], message: strings.TrimSpace(git("log", "-1", "--format=%B", fields[0]))}
+		tree, message, _ := strings.Cut(strings.TrimSpace(git("log", "-1", "--format=%T%n%B", fields[0])), "\n")
+		c := queuedCommitFacts{sha: fields[0], parents: fields[1:], tree: tree, message: strings.TrimSpace(message)}
 		for _, path := range strings.Split(git("ls-tree", "-r", "--name-only", c.sha), "\n") {
 			if strings.Contains(path, ".jjconflict") {
 				c.markers = append(c.markers, path)
@@ -1025,6 +1032,13 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 		r.evidence("the timeline at the end: %s %s %s", event.typename, event.id, event.reason)
 	}
 	r.evidence("the jobs that decided the failure: check runs %v", facts.failingJobs)
+	for _, check := range facts.checkRuns {
+		r.evidence("a check run: %d at commit %s, %s concluded %s at %s",
+			check.id, check.sha, check.name, check.conclusion, check.completed.Format(time.RFC3339Nano))
+	}
+	for _, each := range facts.checkReads {
+		r.evidence("a read of a job's check run: %d at %s", each.check, each.at.Format(time.RFC3339Nano))
+	}
 	for _, each := range facts.logReads {
 		r.evidence("a read of a job's log: check run %d at %s", each.check, each.at.Format(time.RFC3339Nano))
 	}
@@ -1050,7 +1064,7 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 	r.evidence("the origin's %s: tip %s (the old head %s, main's tip at the start %s)", facts.branch, facts.tip, facts.oldHead, facts.baseTip)
 	for _, c := range facts.gained {
 		first, _, _ := strings.Cut(c.message, "\n")
-		r.evidence("the branch gained %s, parents %s, conflict markers in %v: %s", c.sha, strings.Join(c.parents, " "), c.markers, sessionsExcerpt(first))
+		r.evidence("the branch gained %s, parents %s, tree %s, conflict markers in %v: %s", c.sha, strings.Join(c.parents, " "), c.tree, c.markers, sessionsExcerpt(first))
 	}
 	invocations := g.invocations()
 	for _, call := range invocations {

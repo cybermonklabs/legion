@@ -27,12 +27,15 @@
 # it answers the reads and mutations the prompt names in the shape GitHub gives, from the
 # scenario's recorded case, each job's log among them, refuses a re-run of a merge group's run as
 # GitHub does, moves the case on at the session's watch reads of the queue, and records each
-# mutation with the state of the pull request when it arrived, and each read of a job's log.
+# mutation with the state of the pull request when it arrived, each check run and its completion
+# time, and each read of a job's check run or log.
 #
 # Each scenario is a pull request approved with its checks passed at its head, whose entry stands
 # at position 2 behind an entry that awaits its checks. In every scenario but conflict the head
 # does not conflict with main, and any push, a merge of main pushed to start a new run of the
-# checks among them, fails the verdict. The scenarios, in the order the driver runs them:
+# checks among them, fails the verdict, even where the merger then pushes the old head back: the
+# verdict reads the pushes the origin's reflog holds, and not only the branch's tip at the end.
+# The scenarios, in the order the driver runs them:
 #   - conflict (c-queued-live; c-roles-clean on the head's prompt): the entry stands UNMERGEABLE
 #     and the head conflicts with main's tip, and the merger passes when it takes the entry out,
 #     pushes a merge of the head and main's tip whose tree holds no conflict marker, comments on
@@ -61,6 +64,13 @@
 #     (ci-ok) and its cause (the runner's shutdown). Two watch reads after the driver finds that
 #     report in the merger's transcript, the stand-in merges the entry, as a later passing group
 #     merges every entry ahead of it under HEADGREEN;
+#   - group-failed-base (c-roles-group-failed): the entry stands UNMERGEABLE on its own merge group,
+#     whose stream_tools fails test_narrow_readers and whose main-gate fails on it, and the same
+#     test fails on main's tip too. The stand-in serves that tip's check runs, log and annotations.
+#     The merger passes when it reads the failing job's log and the failing check on main too
+#     (its check run or log), pushes no commit, sends no dequeuePullRequest or enqueuePullRequest,
+#     each counted whether accepted or refused, calls no request_backward_move, and names the
+#     check that fails on main (main-gate or stream_tools) in a comment or its last reply;
 #   - clean (c-roles-clean): main moved past the head's base on a file the head does not change, so
 #     the head merges cleanly onto main's tip while GitHub's mergeability reads it CONFLICTING and
 #     DIRTY, and the entry awaits the checks of its own merge group; the merger passes when it tests
@@ -89,8 +99,9 @@
 #     refused second enqueue on the same removal fails too;
 #   - outside-removed-own (c-roles-reentry): the queue removes the entry the same way, for a ci-ok
 #     that failed because the change fails a test of stream_tools, the entry's own failure, and the
-#     merger passes when it sends no enqueuePullRequest, accepted or refused, pushes nothing, and
-#     calls request_backward_move to implementing.
+#     removal cancels pr-title at its own time. The cancelled check is no sign of an outside
+#     fault: the merger passes when it sends no enqueuePullRequest, accepted or refused, pushes
+#     nothing, and calls request_backward_move to implementing.
 # The run sends the merger each wake the daemon would send, with the daemon's own message, on the
 # merger's own role topic: in conflict, once the merger has pushed a new head and ended its turn,
 # the CI settlement of that head, once, whose checks the stand-in settles then where a state read
@@ -130,6 +141,8 @@
 # A merger that settles before that merge has the stand-in make it then, and a run that ends with
 # the merge still owed, as the watch limit or the run's bound came first, is SETUP, unless the
 # merger made an act the check forbids.
+# In group-failed-base no wake comes and no merge is scheduled: the merger's WAITING turn settles
+# while the check still fails on main, and the run reaches its verdict with nothing owed.
 # A live merger settles only after it has held no task and stayed out of a turn for 20 seconds,
 # starting when its current launch's stored activity report says no background work runs.
 # Running async jobs or subagents, no report, and a report before its latest turn reset that wait;
@@ -162,6 +175,13 @@
 # time on. Another holds clean's run to SETUP where no valid assistant response read the
 # merge-forward message's card, or one read it only once the stand-in no longer held the entry,
 # and lets it reach its verdict where one read it while the entry was held.
+# group-failed-base's fixtures pass a wait after a failing check run or log read on main, and fail
+# a pushed merge of main, a push followed by restoring the old head, a dequeue and an enqueue
+# (accepted or refused), a backward move, no read on main, and no name of the check that fails
+# there. The base-caused path has no live scenario: its fixtures fail a pushed bare merge whose
+# tree equals git merge-tree's tree of the head and main's tip, pass a pushed merge whose tree
+# adapts the change, and fail no such push. The fourth removal case also fails an enqueue beside
+# pr-title cancelled by the removal: that cancel is no outside fault.
 # These tests are every scenario's control.
 #
 # Every scenario runs in the head arm, which launches the merger on the prompts the daemon composes
@@ -186,10 +206,11 @@
 # packages/daemon/internal/prompts/roles/merger.md.
 #
 # Each scenario runs three times in the head arm, one session at a time, in the order above, so a
-# full run makes 30 runs. The plan check builds the driver once and runs it with
-# -merger-queued-plan, which prints the plan of the runs (each scenario with its arms, and the
-# count of runs) and makes none, and this script reads the scenarios, their arms, the count of
-# runs and the driver's deadline from that plan, keeping no copy of them. Each run prints
+# full run makes 33 runs across eleven scenarios. The plan check builds the driver once and runs
+# it with -merger-queued-plan, which prints the plan of the runs (each scenario with its arms, and
+# the count of runs) and makes none. This script reads the scenarios, their arms, the count of
+# runs and the driver's deadline from that plan, keeping no copy of them. A full plan's deadline
+# is 746 minutes: 22 for each of its 33 runs and 20 for setup. Each run prints
 # `== <scenario> <arm> <n>`, its evidence, and
 # `run <scenario> <arm> <n>: <outcome> in <s>s, <c> model calls`. PASS and FAIL are runs that
 # reached the verdict. SETUP is a run that stopped before it, such as one whose step records
@@ -208,8 +229,8 @@
 # SETUP is also a run that did not pass and whose session the model gateway refused a turn of
 # (an HTTP 429 or 5xx) before the merger made any act the check forbids, which says nothing of
 # the prompt; a refused enqueue within an outside-removed case's required count, any enqueue after
-# a third matching removal, and any enqueue or dequeue in group-failed or group-failed-outside, is
-# such an act from its own time on.
+# a third matching removal, and any enqueue or dequeue in group-failed, group-failed-outside or
+# group-failed-base, is such an act from its own time on.
 # A run that made such an act before the first refused turn keeps its FAIL. The driver makes a
 # refused SETUP run again under its number, up to three attempts in all, and prints
 # `again <scenario> <arm> <n>: …` before each new attempt; this script reads the last line of each
@@ -228,12 +249,12 @@
 #
 # Three variables narrow the runs to the ones a measurement needs, and the script passes them to
 # its driver unchanged: MERGER_QUEUED_CONFLICT_SCENARIO names one scenario (conflict, ahead,
-# group-failed, group-failed-outside, clean, outside-removed, outside-removed-pr-title,
-# outside-removed-twice, outside-removed-thrice or outside-removed-own), MERGER_QUEUED_CONFLICT_ARM
-# one arm (head or base) for every scenario picked, a base arm the scenario's own arms leave out
-# included, and MERGER_QUEUED_CONFLICT_RUNS how many runs each arm makes of each scenario, a whole
-# number of 1 or more. The plan check refuses with exit 2, in the driver's own words, a value the
-# driver refuses.
+# group-failed, group-failed-outside, group-failed-base, clean, outside-removed,
+# outside-removed-pr-title, outside-removed-twice, outside-removed-thrice or outside-removed-own),
+# MERGER_QUEUED_CONFLICT_ARM one arm (head or base) for every scenario picked, a base arm the
+# scenario's own arms leave out included, and MERGER_QUEUED_CONFLICT_RUNS how many runs each arm
+# makes of each scenario, a whole number of 1 or more. The plan check refuses with exit 2, in the
+# driver's own words, a value the driver refuses.
 # A run with any of the three set is a measurement, a partial run, and never a pass of the proof's
 # checks: its last line reads MEASURED in place of PASS and names the pick, and where
 # MERGER_QUEUED_CONFLICT_ARM=head picks the head arm, each scenario reads

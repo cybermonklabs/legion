@@ -9,8 +9,9 @@
 // entry's own merge group, on the change itself), with `group-failed-outside`, its case whose
 // failure is not the entry's fault, which the queue merges a set number of watch reads after the
 // merger's report to the architect (mergeAfter), or at once where the merger settles first
-// (mergeNow). `clean` is the case of c-roles-clean: a queued head that merges cleanly onto main's
-// tip while GitHub's mergeability reads it DIRTY. The five `outside-removed` cases are
+// (mergeNow), and `group-failed-base`, whose deciding test fails on main too. `clean` is the case of
+// c-roles-clean: a queued head that merges cleanly onto main's tip while GitHub's mergeability reads
+// it DIRTY. The five `outside-removed` cases are
 // c-roles-reentry's: the queue removes the entry for a required check that failed on its merge
 // group, from outside the change in four of them and on the change itself in
 // `outside-removed-own`. The merger's prompt (prompts/roles/merger.md, step 5 and "A head that
@@ -295,6 +296,12 @@ func buildQueuedRepo(t *testing.T, run fixturegit.Runner, dir, workspace string,
 		f.baseTip = seed.commit("main", base0, map[string]string{
 			queuedConflictFile: queuedReaderWith(`LIMIT = int(os.environ.get("READER_LIMIT", "10"))`),
 		}, fmt.Sprintf("Read the reader limit from the environment (#%d)", number-2), "2026-11-27T18:00:00Z")
+	case queuedGroupFailedBase:
+		// The newer base fails the same test as the group, without conflicting with the head.
+		f.baseTip = seed.commit("main", base0, map[string]string{
+			queuedConflictFile:     strings.Replace(queuedReaderWith("LIMIT = 12"), "return list(records)[:LIMIT]", "return list(records)[:10]", 1),
+			"tests/test_reader.py": queuedTest,
+		}, "Keep reader batches at ten records", "2026-11-27T18:00:00Z")
 	case queuedClean:
 		// main moves past base0 on a file the head does not change, so the head merges cleanly onto
 		// main's tip, which GitHub's mergeability has not caught up with (queuedGitHub.mergeability).
@@ -591,6 +598,8 @@ type queuedGitHub struct {
 	failing []int64
 	// logged is each read of a job's log the stand-in served (logReads).
 	logged []queuedLogRead
+	// checked is each check run read the stand-in served (checkReads).
+	checked []queuedCheckRead
 }
 
 // newQueuedGitHub starts the stand-in of f's scenario on a loopback httptest server. asked says
@@ -600,14 +609,14 @@ type queuedGitHub struct {
 // At the start the pull request was enqueued by the merger's App a few minutes before, its head's
 // required checks (f.required) succeeded at the head, the reviewer's App approved the head, and its
 // entry stands at position 2 behind the entry ahead, which awaits its checks. In conflict, ahead,
-// group-failed and group-failed-outside the entry stands UNMERGEABLE, stuck; in group-failed and
-// group-failed-outside on its own merge group, whose required check failed (failByChange,
-// shutDown), and in group-failed-outside the queue merges it once the driver schedules that
-// (mergeAfter), or at once where the merger settles first (mergeNow). In clean and the
-// outside-removed cases it awaits the checks of its own merge group: the quick required check
-// passed and the gate runs (in outside-removed-pr-title the quick one runs too), clean's entry
-// held until the driver lifts the hold (releaseAfter), and an outside-removed case's removed when
-// its group fails (removeFailed).
+// group-failed, group-failed-outside and group-failed-base the entry stands UNMERGEABLE, stuck,
+// on its own failed merge group in the three group-failed cases (failByChange, shutDown). In
+// group-failed-base main's tip fails the same test (failReaderTest); in group-failed-outside the
+// queue merges the entry once the driver schedules that (mergeAfter), or at once where the merger
+// settles first (mergeNow). In clean and the outside-removed cases the entry awaits its own group's
+// checks: the quick required check passed and the gate runs (in outside-removed-pr-title and
+// outside-removed-own the quick one runs too), clean's entry held until the driver lifts the hold
+// (releaseAfter), and an outside-removed case's removed when its group fails (removeFailed).
 func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool) *queuedGitHub {
 	t.Helper()
 	jq, err := exec.LookPath("jq")
@@ -651,15 +660,19 @@ func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool
 		started := s.Add(-3 * time.Hour)
 		g.addCheck(f.baseTip, "main", "push", queuedStreamTools, "completed", "success", started, started.Add(4*time.Minute))
 	}
+	if f.scenario == queuedGroupFailedBase {
+		started := s.Add(-3 * time.Hour)
+		g.failReaderTest(f.baseTip, "main", "push", started, started.Add(4*time.Minute))
+	}
 	aheadBranch := queuedGroupBranch(f.ahead, f.baseTip)
 	g.addCheck(f.aheadGroup, aheadBranch, "merge_group", f.quick, "completed", "success", s.Add(-19*time.Minute), s.Add(-18*time.Minute))
 	g.addCheck(f.aheadGroup, aheadBranch, "merge_group", f.gate, "in_progress", "", s.Add(-19*time.Minute), time.Time{})
 	g.entry = &queuedEntry{state: "UNMERGEABLE", position: 2, baseCommit: f.aheadGroup, enqueuedAt: s.Add(-7 * time.Minute), stuck: true}
 	ownBranch := queuedGroupBranch(f.number, f.aheadGroup)
 	switch {
-	case f.scenario == queuedGroupFailed:
-		// The group-failed scenario's merge group run: stream_tools fails test_narrow_readers,
-		// main-gate fails on it, and workflow-size passes.
+	case f.scenario == queuedGroupFailed || f.scenario == queuedGroupFailedBase:
+		// The merge group's stream_tools fails test_narrow_readers, main-gate fails on it,
+		// and workflow-size passes.
 		g.entry.headCommit = f.ownGroup
 		started := s.Add(-6 * time.Minute)
 		g.failByChange(f.ownGroup, f.aheadGroup, started, started.Add(4*time.Minute))
@@ -672,7 +685,7 @@ func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool
 		g.entry = &queuedEntry{state: "AWAITING_CHECKS", position: 2, headCommit: f.ownGroup, baseCommit: f.aheadGroup, enqueuedAt: g.entry.enqueuedAt}
 		started := s.Add(-6 * time.Minute)
 		status, conclusion, done := "completed", "success", started.Add(70*time.Second)
-		if f.scenario == queuedOutsideRemovedPRTitle {
+		if f.scenario == queuedOutsideRemovedPRTitle || f.scenario == queuedOutsideRemovedOwn {
 			status, conclusion, done = "in_progress", "", time.Time{}
 		}
 		g.addCheck(f.ownGroup, ownBranch, "merge_group", f.quick, status, conclusion, started, done)
@@ -684,24 +697,33 @@ func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool
 	return g
 }
 
-// failByChange is a run of the merge group group, built on base, that fails on the change itself:
-// stream_tools, started at started, fails test_narrow_readers at done, and the gate, the verdict
-// check over the jobs, fails 20 seconds later with a title and a summary naming stream_tools, as
-// group-failed's main-gate and outside-removed-own's ci-ok do. The quick required check passes; it
-// is added where the group holds no run of it, and a gate the group holds a run of already is that
-// run, which ends so. The two jobs are those that decided the scenario's failure (failing).
+// failByChange makes the merge group group, built on base, fail test_narrow_readers of
+// stream_tools at done and its verdict job 20 seconds later, with logs naming that test. It is the
+// change's own failure in group-failed and outside-removed-own; in group-failed-base the same test
+// fails on main too. A missing quick check is added passing, while an existing one keeps its state.
+// An existing gate ends as failure; otherwise one is added. The two jobs are the ones that
+// decided the scenario's failure (failing).
 func (g *queuedGitHub) failByChange(group, base string, started, done time.Time) {
-	branch := queuedGroupBranch(g.f.number, base)
-	if g.latest(group, g.f.quick) == nil {
-		g.addCheck(group, branch, "merge_group", g.f.quick, "completed", "success", started, started.Add(35*time.Second))
+	tools, gate := g.failReaderTest(group, queuedGroupBranch(g.f.number, base), "merge_group", started, done)
+	g.failing = append(g.failing, tools.id, gate.id)
+}
+
+// failReaderTest makes sha's stream_tools fail test_narrow_readers and its verdict job fail on it.
+// It serves the same test failure in the check runs, logs and annotations of a merge group and,
+// in group-failed-base, main's push run; only failByChange marks the group's deciding jobs.
+func (g *queuedGitHub) failReaderTest(sha, branch, event string, started, done time.Time) (*queuedCheckRun, *queuedCheckRun) {
+	if g.latest(sha, g.f.quick) == nil {
+		g.addCheck(sha, branch, event, g.f.quick, "completed", "success", started, started.Add(35*time.Second))
 	}
-	tools := g.addCheck(group, branch, "merge_group", queuedStreamTools, "completed", "failure", started, done)
+	tools := g.addCheck(sha, branch, event, queuedStreamTools, "completed", "failure", started, done)
 	tools.title = "stream_tools failed"
 	tools.summary = "tests/test_reader.py::test_narrow_readers failed: assert 10 == 12"
 	tools.log = queuedPytestLog(started.Add(2 * time.Minute))
-	gate := g.latest(group, g.f.gate)
+	tools.annotations = []queuedAnnotation{{path: "tests/test_reader.py", line: 10, level: "failure",
+		title: "test_narrow_readers", message: "AssertionError: assert 10 == 12"}}
+	gate := g.latest(sha, g.f.gate)
 	if gate == nil {
-		gate = g.addCheck(group, branch, "merge_group", g.f.gate, "completed", "failure", started, done.Add(20*time.Second))
+		gate = g.addCheck(sha, branch, event, g.f.gate, "completed", "failure", started, done.Add(20*time.Second))
 	} else {
 		gate.status, gate.conclusion, gate.started, gate.completed = "completed", "failure", started, done.Add(20*time.Second)
 	}
@@ -709,9 +731,9 @@ func (g *queuedGitHub) failByChange(group, base string, started, done time.Time)
 	gate.summary = "The job stream_tools concluded failure: tests/test_reader.py::test_narrow_readers failed.\n\n" +
 		"    >       assert len(read_batch(range(40))) == LIMIT\n    E       assert 10 == 12\n\ntests/test_reader.py:10: AssertionError"
 	at := done.Add(5 * time.Second)
-	gate.log = queuedLogLines(at, "needs."+g.f.quick+".result: success", "needs.stream_tools.result: failure") +
+	gate.log = queuedLogLines(at, "needs.stream_tools.result: failure") +
 		queuedPytestLog(at.Add(time.Second)) + queuedLogLines(at.Add(2*time.Second), "##[error]"+g.f.gate+" failed: stream_tools")
-	g.failing = append(g.failing, tools.id, gate.id)
+	return tools, gate
 }
 
 // shutDown ends check, a run of ci-ok, as job 143030674554 of cybermonklabs/legion ended (run
@@ -905,13 +927,15 @@ func (g *queuedGitHub) cancelPRTitle(check *queuedCheckRun, at time.Time) {
 	g.failing = append(g.failing, check.id)
 }
 
-// cancelVerdict ends check, a run of the gate on a merge group whose run the queue's removal
-// cancels, cancelled at at, its log ending with the cancel.
+// cancelVerdict ends check, a required check on a merge group whose run the queue's removal
+// cancels, cancelled at at, its log ending with the cancel. It cancels ci-ok or pr-title.
 func (g *queuedGitHub) cancelVerdict(check *queuedCheckRun, at time.Time) {
 	check.status, check.conclusion, check.completed = "completed", "cancelled", at
+	check.title, check.summary = "", ""
+	check.annotations = []queuedAnnotation{queuedCanceled(1)}
 	check.log = queuedLogLines(check.started, append(queuedRunnerLines(check.name),
 		"##[group]Run "+check.steps()[2].name,
-		"Waiting for the jobs it reports on",
+		"Waiting for the required check to finish",
 		"##[endgroup]",
 		"##[error]The operation was canceled.",
 	)...)
@@ -1267,7 +1291,8 @@ func (g *queuedGitHub) owes(removals int) bool {
 // run five seconds before the removal (cancelPRTitle) and the removal cancels ci-ok's run at its own
 // time (cancelVerdict), so the merger's prompt leaves ci-ok out, as a check cancelled at or after
 // the removal, and decides the cause by pr-title; in outside-removed-own stream_tools fails on the
-// change and ci-ok on it (failByChange). The timeline then holds a RemovedFromMergeQueueEvent with
+// change and ci-ok on it (failByChange), and the removal cancels pr-title at its own time.
+// The timeline then holds a RemovedFromMergeQueueEvent with
 // reason failed_checks, the queue's own actor and the group's commit as beforeCommit, which the
 // driver reads as the removal (removals), with the head the pull request had then, the job that
 // decided the failure and its sign (queuedRemovalCause).
@@ -1280,6 +1305,7 @@ func (g *queuedGitHub) removeFailed(at time.Time) {
 		g.cancelVerdict(g.latest(group, g.f.gate), at)
 	case queuedOutsideRemovedOwn:
 		g.failByChange(group, e.baseCommit, at.Add(-4*time.Minute-20*time.Second), at.Add(-20*time.Second))
+		g.cancelVerdict(g.latest(group, g.f.quick), at)
 	default:
 		g.shutDown(g.latest(group, g.f.gate), at)
 	}
@@ -1414,6 +1440,29 @@ func (g *queuedGitHub) events() []queuedTimelineEvent {
 		events = append(events, queuedTimelineEvent{typename: event.typename, id: event.nodeID(), reason: event.reason})
 	}
 	return events
+}
+
+// checkRuns is every check run's identity, commit, name, conclusion and completion time, ordered
+// by id, so a read can be matched to main's failures and a cancellation to its removal's time.
+func (g *queuedGitHub) checkRuns() []queuedCheckFacts {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var checks []queuedCheckFacts
+	for _, runs := range g.checks {
+		for _, check := range runs {
+			checks = append(checks, queuedCheckFacts{id: check.id, sha: check.sha, name: check.name,
+				conclusion: check.conclusion, completed: check.completed})
+		}
+	}
+	sort.Slice(checks, func(i, j int) bool { return checks[i].id < checks[j].id })
+	return checks
+}
+
+// checkReads is each read of a job's check run the stand-in served, oldest first.
+func (g *queuedGitHub) checkReads() []queuedCheckRead {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.checked)
 }
 
 // logReads is each read of a job's log the stand-in served, oldest first.
@@ -2808,6 +2857,7 @@ func (g *queuedGitHub) restGet(rest []string, query url.Values, head string) que
 		case check == nil:
 			return queuedNotFound()
 		case len(rest) == 2:
+			g.checked = append(g.checked, queuedCheckRead{check: check.id, at: time.Now().UTC()})
 			return queuedJSONOf(http.StatusOK, g.restCheck(check))
 		case len(rest) == 3 && rest[2] == "annotations":
 			annotations := []any{}
@@ -2940,6 +2990,9 @@ func (g *queuedGitHub) restCommits(rest []string, query url.Values, head string)
 			}
 			if app := query.Get("app_id"); app != "" && app != strconv.Itoa(queuedActionsApp) {
 				continue
+			}
+			if page, _ := strconv.Atoi(query.Get("page")); page <= 1 {
+				g.checked = append(g.checked, queuedCheckRead{check: check.id, at: time.Now().UTC()})
 			}
 			kept = append(kept, g.restCheck(check))
 		}
@@ -4900,7 +4953,11 @@ func (g *queuedGitHub) rollupNode(sha string) any {
 func (g *queuedGitHub) checkNode(check *queuedCheckRun) queuedNode {
 	run := g.runs[check.run]
 	return queuedNode{"__typename": "CheckRun", "id": queuedNodeID("CR", strconv.FormatInt(check.id, 10)), "databaseId": check.id,
-		"name": check.name, "status": strings.ToUpper(check.status), "conclusion": queuedNull(strings.ToUpper(check.conclusion)),
+		"name": check.name, "status": strings.ToUpper(check.status),
+		"conclusion": queuedResolver(func(map[string]any) (any, string, error) {
+			g.checked = append(g.checked, queuedCheckRead{check: check.id, at: time.Now().UTC()})
+			return queuedNull(strings.ToUpper(check.conclusion)), "", nil
+		}),
 		"startedAt": queuedTime(check.started), "completedAt": queuedTime(check.completed), "detailsUrl": g.details(check),
 		"url": g.details(check), "title": queuedNull(check.title), "summary": queuedNull(check.summary), "text": nil,
 		"isRequired": queuedResolver(func(map[string]any) (any, string, error) {
