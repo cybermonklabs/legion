@@ -1,0 +1,676 @@
+{
+  "api_projection": "full",
+  "baseline": null,
+  "budgets": [
+    {
+      "budget": {
+        "budget_owner_id": "cybermonklabs/legion",
+        "budget_owner_kind": "actions_repository",
+        "rate_resource": "core"
+      },
+      "modeled_callers": [],
+      "reset_window_peaks": [
+        {
+          "interval_end": "2026-12-06T10:50:00Z",
+          "interval_start": "2026-12-06T09:50:00Z",
+          "units_or_bound": 5
+        }
+      ],
+      "reset_window_peaks_without_modeled": null,
+      "rolling_peak": {
+        "interval_end": "2026-12-06T11:02:12Z",
+        "interval_start": "2026-12-06T10:02:12Z",
+        "units_or_bound": 5
+      },
+      "rolling_peak_without_modeled": null
+    }
+  ],
+  "groups": [
+    {
+      "name": "scheduling",
+      "rows": [
+        {
+          "class": "runs of cybermonklabs/legion .github/workflows/ci.yaml on merge_group (queue-created)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 2,
+          "replayed": 2,
+          "sign": "0",
+          "unit": "runs",
+          "verdict": "pass"
+        },
+        {
+          "class": "runs of cybermonklabs/legion .github/workflows/ci.yaml on merge_group (queue-created) busiest 60 minutes of run starts",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 2,
+          "replayed": 2,
+          "sign": "0",
+          "unit": "runs",
+          "verdict": "pass"
+        },
+        {
+          "class": "recorded run 81001 of cybermonklabs/legion (.github/workflows/ci.yaml on merge_group) at its proven workflow revision",
+          "difference": null,
+          "kind": "",
+          "reason": "",
+          "recorded": null,
+          "replayed": null,
+          "sign": "",
+          "unit": "",
+          "verdict": "pass"
+        },
+        {
+          "class": "recorded run 81002 of cybermonklabs/legion (.github/workflows/ci.yaml on merge_group) at its proven workflow revision",
+          "difference": null,
+          "kind": "",
+          "reason": "",
+          "recorded": null,
+          "replayed": null,
+          "sign": "",
+          "unit": "",
+          "verdict": "pass"
+        }
+      ],
+      "verdict": "pass"
+    },
+    {
+      "name": "intrinsic work",
+      "rows": [
+        {
+          "class": "intrinsic work of job instance cybermonklabs/legion#101/1/s1/g1|.github/workflows/ci.yaml|1|ci-ok of cybermonklabs/legion (source job 81201 of run 81002 attempt 1)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 60000000000,
+          "replayed": 60000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "intrinsic work of job instance cybermonklabs/legion#101/1/s1/g1|.github/workflows/ci.yaml|1|pr-title of cybermonklabs/legion (source job 81102 of run 81001 attempt 1)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 30000000000,
+          "replayed": 30000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "intrinsic work of job instance cybermonklabs/legion#102/1/s1/g1|.github/workflows/ci.yaml|1|ci-ok of cybermonklabs/legion (source job 81201 of run 81002 attempt 1)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 60000000000,
+          "replayed": 60000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "intrinsic work of job instance cybermonklabs/legion#102/1/s1/g1|.github/workflows/ci.yaml|1|pr-title of cybermonklabs/legion (source job 81202 of run 81002 attempt 1)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 30000000000,
+          "replayed": 30000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        }
+      ],
+      "verdict": "pass"
+    },
+    {
+      "name": "api",
+      "rows": [
+        {
+          "class": "translation of request 1 of trace trace-101-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337000000000,
+          "replayed": 1796551337000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of response 1 of trace trace-101-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337150000000,
+          "replayed": 1796551337150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of request 1 of trace trace-101-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337000000000,
+          "replayed": 1796551337000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of response 1 of trace trace-101-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337150000000,
+          "replayed": 1796551337150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of request 1 of trace trace-102-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517000000000,
+          "replayed": 1796551517000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of response 1 of trace trace-102-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517150000000,
+          "replayed": 1796551517150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of request 1 of trace trace-102-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517000000000,
+          "replayed": 1796551517000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of response 1 of trace trace-102-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517150000000,
+          "replayed": 1796551517150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "api actions_repository cybermonklabs/legion core trace part busiest 60 minutes",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 4,
+          "replayed": 4,
+          "sign": "0",
+          "unit": "units",
+          "verdict": "pass"
+        },
+        {
+          "class": "api actions_repository cybermonklabs/legion core trace part reset window [2026-12-06T09:50:00Z, 2026-12-06T10:50:00Z)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 4,
+          "replayed": 4,
+          "sign": "0",
+          "unit": "units",
+          "verdict": "pass"
+        },
+        {
+          "class": "api actions_repository cybermonklabs/legion core background caller stream-fixture-caller",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1,
+          "replayed": 1,
+          "sign": "0",
+          "unit": "requests",
+          "verdict": "pass"
+        },
+        {
+          "class": "api actions_repository cybermonklabs/legion core combined busiest 60 minutes",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 5,
+          "replayed": 5,
+          "sign": "0",
+          "unit": "units",
+          "verdict": "pass"
+        },
+        {
+          "class": "api actions_repository cybermonklabs/legion core combined reset window [2026-12-06T09:50:00Z, 2026-12-06T10:50:00Z)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 5,
+          "replayed": 5,
+          "sign": "0",
+          "unit": "units",
+          "verdict": "pass"
+        }
+      ],
+      "verdict": "pass"
+    }
+  ],
+  "job_report": {
+    "occupancy": [
+      {
+        "difference": 2,
+        "from": "2026-12-06T10:02:10Z",
+        "raw": 0,
+        "sign": "+",
+        "simulated": 2,
+        "to": "2026-12-06T10:02:15Z",
+        "unit": "slots"
+      },
+      {
+        "difference": 0,
+        "from": "2026-12-06T10:02:15Z",
+        "raw": 2,
+        "sign": "0",
+        "simulated": 2,
+        "to": "2026-12-06T10:02:40Z",
+        "unit": "slots"
+      },
+      {
+        "difference": -1,
+        "from": "2026-12-06T10:02:40Z",
+        "raw": 2,
+        "sign": "-",
+        "simulated": 1,
+        "to": "2026-12-06T10:02:45Z",
+        "unit": "slots"
+      },
+      {
+        "difference": 0,
+        "from": "2026-12-06T10:02:45Z",
+        "raw": 1,
+        "sign": "0",
+        "simulated": 1,
+        "to": "2026-12-06T10:03:00Z",
+        "unit": "slots"
+      },
+      {
+        "difference": 0,
+        "from": "2026-12-06T10:03:00Z",
+        "raw": 2,
+        "sign": "0",
+        "simulated": 2,
+        "to": "2026-12-06T10:03:10Z",
+        "unit": "slots"
+      },
+      {
+        "difference": -1,
+        "from": "2026-12-06T10:03:10Z",
+        "raw": 2,
+        "sign": "-",
+        "simulated": 1,
+        "to": "2026-12-06T10:03:15Z",
+        "unit": "slots"
+      },
+      {
+        "difference": 0,
+        "from": "2026-12-06T10:03:15Z",
+        "raw": 1,
+        "sign": "0",
+        "simulated": 1,
+        "to": "2026-12-06T10:04:00Z",
+        "unit": "slots"
+      },
+      {
+        "difference": 0,
+        "from": "2026-12-06T10:04:00Z",
+        "raw": 0,
+        "sign": "0",
+        "simulated": 0,
+        "to": "2026-12-06T10:05:10Z",
+        "unit": "slots"
+      },
+      {
+        "difference": 2,
+        "from": "2026-12-06T10:05:10Z",
+        "raw": 0,
+        "sign": "+",
+        "simulated": 2,
+        "to": "2026-12-06T10:05:15Z",
+        "unit": "slots"
+      },
+      {
+        "difference": 0,
+        "from": "2026-12-06T10:05:15Z",
+        "raw": 2,
+        "sign": "0",
+        "simulated": 2,
+        "to": "2026-12-06T10:05:40Z",
+        "unit": "slots"
+      },
+      {
+        "difference": -1,
+        "from": "2026-12-06T10:05:40Z",
+        "raw": 2,
+        "sign": "-",
+        "simulated": 1,
+        "to": "2026-12-06T10:05:45Z",
+        "unit": "slots"
+      },
+      {
+        "difference": 0,
+        "from": "2026-12-06T10:05:45Z",
+        "raw": 1,
+        "sign": "0",
+        "simulated": 1,
+        "to": "2026-12-06T10:06:10Z",
+        "unit": "slots"
+      },
+      {
+        "difference": -1,
+        "from": "2026-12-06T10:06:10Z",
+        "raw": 1,
+        "sign": "-",
+        "simulated": 0,
+        "to": "2026-12-06T10:06:15Z",
+        "unit": "slots"
+      }
+    ],
+    "pairs": [
+      {
+        "differences": [
+          {
+            "difference": -5,
+            "measure": "ready",
+            "raw_ns": 1796551335000000000,
+            "sign": "-",
+            "simulated_ns": 1796551330000000000,
+            "unit": "s"
+          },
+          {
+            "difference": -5,
+            "measure": "start",
+            "raw_ns": 1796551335000000000,
+            "sign": "-",
+            "simulated_ns": 1796551330000000000,
+            "unit": "s"
+          },
+          {
+            "difference": -5,
+            "measure": "effective end",
+            "raw_ns": 1796551395000000000,
+            "sign": "-",
+            "simulated_ns": 1796551390000000000,
+            "unit": "s"
+          },
+          {
+            "difference": 0,
+            "measure": "wait",
+            "raw_ns": 0,
+            "sign": "0",
+            "simulated_ns": 0,
+            "unit": "s"
+          },
+          {
+            "difference": 0,
+            "measure": "duration",
+            "raw_ns": 60000000000,
+            "sign": "0",
+            "simulated_ns": 60000000000,
+            "unit": "s"
+          }
+        ],
+        "instance": {
+          "attempt": 1,
+          "copy": "cybermonklabs/legion#101/1",
+          "event": "the copy's group 1 (cybermonklabs/legion#101/1/s1/g1)",
+          "instance": "cybermonklabs/legion#101/1/s1/g1|.github/workflows/ci.yaml|1|ci-ok",
+          "matrix": [],
+          "name": "ci-ok",
+          "repository": "cybermonklabs/legion",
+          "workflow": ".github/workflows/ci.yaml"
+        },
+        "missing": [],
+        "raw": {
+          "attempt": 1,
+          "job": 81101,
+          "name": "ci-ok",
+          "repository": "cybermonklabs/legion",
+          "run": 81001
+        }
+      },
+      {
+        "differences": [
+          {
+            "difference": -5,
+            "measure": "ready",
+            "raw_ns": 1796551335000000000,
+            "sign": "-",
+            "simulated_ns": 1796551330000000000,
+            "unit": "s"
+          },
+          {
+            "difference": -5,
+            "measure": "start",
+            "raw_ns": 1796551335000000000,
+            "sign": "-",
+            "simulated_ns": 1796551330000000000,
+            "unit": "s"
+          },
+          {
+            "difference": -5,
+            "measure": "effective end",
+            "raw_ns": 1796551365000000000,
+            "sign": "-",
+            "simulated_ns": 1796551360000000000,
+            "unit": "s"
+          },
+          {
+            "difference": 0,
+            "measure": "wait",
+            "raw_ns": 0,
+            "sign": "0",
+            "simulated_ns": 0,
+            "unit": "s"
+          },
+          {
+            "difference": 0,
+            "measure": "duration",
+            "raw_ns": 30000000000,
+            "sign": "0",
+            "simulated_ns": 30000000000,
+            "unit": "s"
+          }
+        ],
+        "instance": {
+          "attempt": 1,
+          "copy": "cybermonklabs/legion#101/1",
+          "event": "the copy's group 1 (cybermonklabs/legion#101/1/s1/g1)",
+          "instance": "cybermonklabs/legion#101/1/s1/g1|.github/workflows/ci.yaml|1|pr-title",
+          "matrix": [],
+          "name": "pr-title",
+          "repository": "cybermonklabs/legion",
+          "workflow": ".github/workflows/ci.yaml"
+        },
+        "missing": [],
+        "raw": {
+          "attempt": 1,
+          "job": 81102,
+          "name": "pr-title",
+          "repository": "cybermonklabs/legion",
+          "run": 81001
+        }
+      },
+      {
+        "differences": [
+          {
+            "difference": -5,
+            "measure": "ready",
+            "raw_ns": 1796551515000000000,
+            "sign": "-",
+            "simulated_ns": 1796551510000000000,
+            "unit": "s"
+          },
+          {
+            "difference": -5,
+            "measure": "start",
+            "raw_ns": 1796551515000000000,
+            "sign": "-",
+            "simulated_ns": 1796551510000000000,
+            "unit": "s"
+          },
+          {
+            "difference": -5,
+            "measure": "effective end",
+            "raw_ns": 1796551575000000000,
+            "sign": "-",
+            "simulated_ns": 1796551570000000000,
+            "unit": "s"
+          },
+          {
+            "difference": 0,
+            "measure": "wait",
+            "raw_ns": 0,
+            "sign": "0",
+            "simulated_ns": 0,
+            "unit": "s"
+          },
+          {
+            "difference": 0,
+            "measure": "duration",
+            "raw_ns": 60000000000,
+            "sign": "0",
+            "simulated_ns": 60000000000,
+            "unit": "s"
+          }
+        ],
+        "instance": {
+          "attempt": 1,
+          "copy": "cybermonklabs/legion#102/1",
+          "event": "the copy's group 1 (cybermonklabs/legion#102/1/s1/g1)",
+          "instance": "cybermonklabs/legion#102/1/s1/g1|.github/workflows/ci.yaml|1|ci-ok",
+          "matrix": [],
+          "name": "ci-ok",
+          "repository": "cybermonklabs/legion",
+          "workflow": ".github/workflows/ci.yaml"
+        },
+        "missing": [],
+        "raw": {
+          "attempt": 1,
+          "job": 81201,
+          "name": "ci-ok",
+          "repository": "cybermonklabs/legion",
+          "run": 81002
+        }
+      },
+      {
+        "differences": [
+          {
+            "difference": -5,
+            "measure": "ready",
+            "raw_ns": 1796551515000000000,
+            "sign": "-",
+            "simulated_ns": 1796551510000000000,
+            "unit": "s"
+          },
+          {
+            "difference": -5,
+            "measure": "start",
+            "raw_ns": 1796551515000000000,
+            "sign": "-",
+            "simulated_ns": 1796551510000000000,
+            "unit": "s"
+          },
+          {
+            "difference": -5,
+            "measure": "effective end",
+            "raw_ns": 1796551545000000000,
+            "sign": "-",
+            "simulated_ns": 1796551540000000000,
+            "unit": "s"
+          },
+          {
+            "difference": 0,
+            "measure": "wait",
+            "raw_ns": 0,
+            "sign": "0",
+            "simulated_ns": 0,
+            "unit": "s"
+          },
+          {
+            "difference": 0,
+            "measure": "duration",
+            "raw_ns": 30000000000,
+            "sign": "0",
+            "simulated_ns": 30000000000,
+            "unit": "s"
+          }
+        ],
+        "instance": {
+          "attempt": 1,
+          "copy": "cybermonklabs/legion#102/1",
+          "event": "the copy's group 1 (cybermonklabs/legion#102/1/s1/g1)",
+          "instance": "cybermonklabs/legion#102/1/s1/g1|.github/workflows/ci.yaml|1|pr-title",
+          "matrix": [],
+          "name": "pr-title",
+          "repository": "cybermonklabs/legion",
+          "workflow": ".github/workflows/ci.yaml"
+        },
+        "missing": [],
+        "raw": {
+          "attempt": 1,
+          "job": 81202,
+          "name": "pr-title",
+          "repository": "cybermonklabs/legion",
+          "run": 81002
+        }
+      }
+    ],
+    "slot_seconds": {
+      "difference": 0,
+      "sign": "0",
+      "unit": "slot-seconds"
+    },
+    "unmatched": []
+  },
+  "mode": "simulated_historical",
+  "modeled_callers": [],
+  "revisions": [
+    {
+      "content_proven": 0,
+      "controlled": [],
+      "exact": 2,
+      "mode": "simulated_historical",
+      "repository": "cybermonklabs/legion",
+      "scope": "each recorded run of cybermonklabs/legion that a run of the stream created in [2026-12-06T10:00:00Z, 2026-12-06T11:00:00Z) follows, and each run of a queue-independent class created in the span, whose count the mode holds",
+      "selection_determined": 0,
+      "unproven": 0,
+      "unproven_runs": []
+    }
+  ],
+  "run_identity": "5536b4364ec635b172379a498181ddac0b1e3e319cf691ea99f12125f00f63e5",
+  "scenario": "fitted",
+  "schema_version": 1,
+  "seed": "1",
+  "verdict": "pass"
+}

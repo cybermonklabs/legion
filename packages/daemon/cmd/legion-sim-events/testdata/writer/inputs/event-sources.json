@@ -1,0 +1,61 @@
+{
+  "producer_revision": "fixture",
+  "schema_version": 1,
+  "source_digest": "c3423d8d6c107f438357e63f54410dbefd15532c061f263d092d31a2d2d8c908",
+  "sources": [
+    {
+      "coverage_complete": true,
+      "event_name": "merge_group",
+      "evidence_ref": {
+        "digest": "sha256:9cb41c9a9b8f533d4e84c71de60c1d8b4a498fabc4e955c1c32eebbc0aa1c110",
+        "files": [
+          {
+            "artifact": "arrival-manifest",
+            "digest": "sha256:f418272dc5161c4460711f0cfb7611fac8b70eb99cabe016cc7dc88b1787af14",
+            "version": "1"
+          },
+          {
+            "artifact": "capacity-input",
+            "digest": "sha256:c3423d8d6c107f438357e63f54410dbefd15532c061f263d092d31a2d2d8c908",
+            "version": "1"
+          },
+          {
+            "artifact": "window",
+            "digest": "sha256:7160f7800cfca4f70f609aebe290dc4f8000e5d5a7dbd58ef85bd81fe7edb755",
+            "version": "3"
+          }
+        ]
+      },
+      "recorded_count": 2,
+      "rule_parameters": {
+        "arrival_manifest_digest": "f418272dc5161c4460711f0cfb7611fac8b70eb99cabe016cc7dc88b1787af14",
+        "basis": "a merge group's run is the simulated queue's, which builds each group",
+        "bound": null,
+        "candidate": null,
+        "copies": [],
+        "incomplete": [],
+        "modes": [
+          "candidate",
+          "recorded_schedule",
+          "simulated_historical"
+        ],
+        "queue_events": [],
+        "repository": "cybermonklabs/legion",
+        "simulation_end": "2026-12-06T11:00:00Z",
+        "simulation_from": "2026-12-06T10:00:00Z",
+        "triggers": [],
+        "window_digest": "7160f7800cfca4f70f609aebe290dc4f8000e5d5a7dbd58ef85bd81fe7edb755"
+      },
+      "scaling_rule": "simulated_queue",
+      "source_event_ids": [
+        "81001",
+        "81002"
+      ],
+      "source_id": "cybermonklabs/legion:.github/workflows/ci.yaml#merge_group:queue:simulated_queue",
+      "source_kind": "queue",
+      "workflow_paths": [
+        ".github/workflows/ci.yaml"
+      ]
+    }
+  ]
+}

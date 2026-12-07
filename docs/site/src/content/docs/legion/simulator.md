@@ -1134,6 +1134,52 @@ The summary at `--report` names each stream's report with its verdict and the co
 Its verdict is `fail` where any stream fails or, at target load, the reader report fails; else `incomplete` where any stream is incomplete or has no report, a target-load run with reader windows wrote no reader report, a reader resource is incomplete, or the evidence is `diagnostic`; else `pass`, which needs every emitted stream to pass.
 No stream's result is dropped or stands for another's, and no seed or scenario is chosen.
 
+### Validate a stream independently
+
+`legion-sim-events` is a separate program.
+It imports no simulator, exporter, workflow-selection or product-accounting package.
+Build it from `packages/daemon`:
+
+```sh
+GOMAXPROCS=2 go build -p=1 -o "$TMPDIR/legion-sim-events" ./cmd/legion-sim-events
+```
+
+Give it the original inputs, not files reconstructed from the event stream:
+
+```sh
+"$TMPDIR/legion-sim-events" validate \
+  --manifest arrivals.json --raw-dir raw/w1 \
+  --runner-policy runners.json --cancellation-policy cancellations.json \
+  --request-input request-input.json \
+  --traces traces.json --trace-bindings trace-bindings.json --trace-reference trace-reference.jsonl \
+  --recorded-observations observations.json \
+  --recorded-observation-bindings observation-bindings.json --recorded-reference recorded-reference.jsonl \
+  --background background.json --limits limits.json \
+  --report w1.events/<run_identity>.report.json \
+  w1.events/<run_identity>.jsonl
+```
+
+The reader checks event-contract v19, including the canonical run identity, required and explicitly nullable members, emitted sequence, causal order, arrival identities, queue/group/check lifecycle, runner slots and effective job ends.
+It reads `raw.json` and the original GitHub job pages itself, checks their file digests, and checks source jobs, intrinsic time and competing occupancy against those records.
+It reads both trace roles, their bindings, their raw reference files and the canonical sidecar itself.
+Raw API instants come from each reference's anchor and raw offset, or its genuinely null-offset timestamp, not from the exported replay offset.
+Revision checks here are structural: an exact commit and a recorded selection proof remain different representations.
+This command does not reconstruct repository candidates and provides no `verify-revisions` subcommand.
+
+Its JSON result reports independently recomputed request counts, exact rolling/reset peaks, bounded content peaks and modeled open-copy contributions.
+Content is a subset of a primary bound, never an additional primary charge.
+The stream-report comparison respects that report's upward whole-unit rounding; the independent result keeps exact fractional counts.
+Unknown content, uncovered observations and unnamed cancellation callers stay incomplete rather than becoming zero.
+An explicitly performance-only `api_projection: not_requested` still checks non-API policies and events, and emits no API budget result.
+
+Full product-accounting integration is not complete: `capacity run` does not yet write the approved `--accounting` output.
+No multi-stream accounting-file format or fractional wire codec is substituted for that missing interface.
+Full-projection validation therefore reports this missing comparison as incomplete, even when the independently computed budget passes and the available stream-report peaks agree.
+The reader exits `1` on a refusal, `2` on a usage error, `3` on incomplete evidence, and `4` on a complete failing result.
+Only a fully checked, complete passing result exits `0`.
+The real required-check manifest, other repository pools, held-out fit inputs and flake inputs remain explicit producer gates.
+Controlled fixtures prove the reader and writer behavior only; they are not a collected capacity result.
+
 ## Read a window's own measures
 
 `score` reads each measure from the record alone.

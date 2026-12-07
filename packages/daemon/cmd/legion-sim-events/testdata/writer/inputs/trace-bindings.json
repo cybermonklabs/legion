@@ -1,0 +1,150 @@
+{
+  "jobs": [
+    {
+      "clock_anchor": {
+        "mono_ns": "10000000000",
+        "offset_origin_mono_ns": "10000000000",
+        "sample_gap_ns": "1000",
+        "utc_ns": "1796551335000000000",
+        "utc_resolution_ns": "1000000",
+        "utc_source": "fixture"
+      },
+      "coverage": "complete",
+      "inventory_job_id": "81101",
+      "inventory_job_started_at": "2026-12-06T10:02:15Z",
+      "job_name": "ci-ok",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        }
+      ],
+      "run_attempt_started_at": "2026-12-06T10:02:10Z",
+      "run_attempt_started_at_source": "inventory",
+      "timing": {
+        "bases": [
+          "anchor"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "trace-101-ci-ok"
+    },
+    {
+      "clock_anchor": {
+        "mono_ns": "20000000000",
+        "offset_origin_mono_ns": "20000000000",
+        "sample_gap_ns": "1000",
+        "utc_ns": "1796551335000000000",
+        "utc_resolution_ns": "1000000",
+        "utc_source": "fixture"
+      },
+      "coverage": "complete",
+      "inventory_job_id": "81102",
+      "inventory_job_started_at": "2026-12-06T10:02:15Z",
+      "job_name": "pr-title",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        }
+      ],
+      "run_attempt_started_at": "2026-12-06T10:02:10Z",
+      "run_attempt_started_at_source": "inventory",
+      "timing": {
+        "bases": [
+          "anchor"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "trace-101-pr-title"
+    },
+    {
+      "clock_anchor": {
+        "mono_ns": "30000000000",
+        "offset_origin_mono_ns": "30000000000",
+        "sample_gap_ns": "1000",
+        "utc_ns": "1796551515000000000",
+        "utc_resolution_ns": "1000000",
+        "utc_source": "fixture"
+      },
+      "coverage": "complete",
+      "inventory_job_id": "81201",
+      "inventory_job_started_at": "2026-12-06T10:05:15Z",
+      "job_name": "ci-ok",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        }
+      ],
+      "run_attempt_started_at": "2026-12-06T10:05:10Z",
+      "run_attempt_started_at_source": "inventory",
+      "timing": {
+        "bases": [
+          "anchor"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "trace-102-ci-ok"
+    },
+    {
+      "clock_anchor": {
+        "mono_ns": "40000000000",
+        "offset_origin_mono_ns": "40000000000",
+        "sample_gap_ns": "1000",
+        "utc_ns": "1796551515000000000",
+        "utc_resolution_ns": "1000000",
+        "utc_source": "fixture"
+      },
+      "coverage": "complete",
+      "inventory_job_id": "81202",
+      "inventory_job_started_at": "2026-12-06T10:05:15Z",
+      "job_name": "pr-title",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        }
+      ],
+      "run_attempt_started_at": "2026-12-06T10:05:10Z",
+      "run_attempt_started_at_source": "inventory",
+      "timing": {
+        "bases": [
+          "anchor"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "trace-102-pr-title"
+    }
+  ],
+  "producer_revision": "fixture",
+  "reader_identity": {
+    "app": "fixture-reader",
+    "dedicated_shared_reader": false,
+    "installation_id": "900001"
+  },
+  "reader_reads": {
+    "archive_calls": 4,
+    "inventory_calls": 4,
+    "log_calls": 0,
+    "pages": 4
+  },
+  "schema_version": 1,
+  "trace_manifest_digest": "2eaed70e4d9a43cae09e58aa0c3f2fb1853ed825e53793c623a1d99244417153"
+}

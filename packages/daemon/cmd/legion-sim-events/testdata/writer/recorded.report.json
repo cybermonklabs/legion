@@ -1,0 +1,503 @@
+{
+  "api_projection": "full",
+  "baseline": null,
+  "budgets": [
+    {
+      "budget": {
+        "budget_owner_id": "cybermonklabs/legion",
+        "budget_owner_kind": "actions_repository",
+        "rate_resource": "core"
+      },
+      "modeled_callers": [],
+      "reset_window_peaks": [
+        {
+          "interval_end": "2026-12-06T10:50:00Z",
+          "interval_start": "2026-12-06T09:50:00Z",
+          "units_or_bound": 5
+        }
+      ],
+      "reset_window_peaks_without_modeled": null,
+      "rolling_peak": {
+        "interval_end": "2026-12-06T11:02:17Z",
+        "interval_start": "2026-12-06T10:02:17Z",
+        "units_or_bound": 5
+      },
+      "rolling_peak_without_modeled": null
+    }
+  ],
+  "groups": [
+    {
+      "name": "scheduling",
+      "rows": [
+        {
+          "class": "runs of cybermonklabs/legion .github/workflows/ci.yaml on merge_group",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 2,
+          "replayed": 2,
+          "sign": "0",
+          "unit": "runs",
+          "verdict": "pass"
+        },
+        {
+          "class": "runs of cybermonklabs/oh-my-pi .github/workflows/ci.yaml on push",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1,
+          "replayed": 1,
+          "sign": "0",
+          "unit": "runs",
+          "verdict": "pass"
+        },
+        {
+          "class": "run 81001 of cybermonklabs/legion (.github/workflows/ci.yaml on merge_group) against its proven workflow revision",
+          "difference": null,
+          "kind": "",
+          "reason": "",
+          "recorded": null,
+          "replayed": null,
+          "sign": "",
+          "unit": "",
+          "verdict": "pass"
+        },
+        {
+          "class": "run 81002 of cybermonklabs/legion (.github/workflows/ci.yaml on merge_group) against its proven workflow revision",
+          "difference": null,
+          "kind": "",
+          "reason": "",
+          "recorded": null,
+          "replayed": null,
+          "sign": "",
+          "unit": "",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81101 of cybermonklabs/legion run 81001 attempt 1 ready (created_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551335000000000,
+          "replayed": 1796551335000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81101 of cybermonklabs/legion run 81001 attempt 1 start (started_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551335000000000,
+          "replayed": 1796551335000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81101 of cybermonklabs/legion run 81001 attempt 1 end (completed_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551395000000000,
+          "replayed": 1796551395000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81102 of cybermonklabs/legion run 81001 attempt 1 ready (created_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551335000000000,
+          "replayed": 1796551335000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81102 of cybermonklabs/legion run 81001 attempt 1 start (started_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551335000000000,
+          "replayed": 1796551335000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81102 of cybermonklabs/legion run 81001 attempt 1 end (completed_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551365000000000,
+          "replayed": 1796551365000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81201 of cybermonklabs/legion run 81002 attempt 1 ready (created_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551515000000000,
+          "replayed": 1796551515000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81201 of cybermonklabs/legion run 81002 attempt 1 start (started_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551515000000000,
+          "replayed": 1796551515000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81201 of cybermonklabs/legion run 81002 attempt 1 end (completed_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551575000000000,
+          "replayed": 1796551575000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81202 of cybermonklabs/legion run 81002 attempt 1 ready (created_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551515000000000,
+          "replayed": 1796551515000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81202 of cybermonklabs/legion run 81002 attempt 1 start (started_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551515000000000,
+          "replayed": 1796551515000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 81202 of cybermonklabs/legion run 81002 attempt 1 end (completed_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551545000000000,
+          "replayed": 1796551545000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 91101 of cybermonklabs/oh-my-pi run 91001 attempt 1 ready (created_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551380000000000,
+          "replayed": 1796551380000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 91101 of cybermonklabs/oh-my-pi run 91001 attempt 1 start (started_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551380000000000,
+          "replayed": 1796551380000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "job 91101 of cybermonklabs/oh-my-pi run 91001 attempt 1 end (completed_at)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551440000000000,
+          "replayed": 1796551440000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        }
+      ],
+      "verdict": "pass"
+    },
+    {
+      "name": "api",
+      "rows": [
+        {
+          "class": "translation of request 1 of trace trace-101-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337000000000,
+          "replayed": 1796551337000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of response 1 of trace trace-101-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337150000000,
+          "replayed": 1796551337150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of request 1 of trace trace-101-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337000000000,
+          "replayed": 1796551337000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of response 1 of trace trace-101-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337150000000,
+          "replayed": 1796551337150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of request 1 of trace trace-102-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517000000000,
+          "replayed": 1796551517000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of response 1 of trace trace-102-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517150000000,
+          "replayed": 1796551517150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of request 1 of trace trace-102-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517000000000,
+          "replayed": 1796551517000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "translation of response 1 of trace trace-102-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517150000000,
+          "replayed": 1796551517150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "replayed request 1 of trace trace-101-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337000000000,
+          "replayed": 1796551337000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "replayed response 1 of trace trace-101-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337150000000,
+          "replayed": 1796551337150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "replayed request 1 of trace trace-101-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337000000000,
+          "replayed": 1796551337000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "replayed response 1 of trace trace-101-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551337150000000,
+          "replayed": 1796551337150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "replayed request 1 of trace trace-102-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517000000000,
+          "replayed": 1796551517000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "replayed response 1 of trace trace-102-ci-ok",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517150000000,
+          "replayed": 1796551517150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "replayed request 1 of trace trace-102-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517000000000,
+          "replayed": 1796551517000000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "replayed response 1 of trace trace-102-pr-title",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1796551517150000000,
+          "replayed": 1796551517150000000,
+          "sign": "0",
+          "unit": "ns",
+          "verdict": "pass"
+        },
+        {
+          "class": "api actions_repository cybermonklabs/legion core trace part busiest 60 minutes",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 4,
+          "replayed": 4,
+          "sign": "0",
+          "unit": "units",
+          "verdict": "pass"
+        },
+        {
+          "class": "api actions_repository cybermonklabs/legion core trace part reset window [2026-12-06T09:50:00Z, 2026-12-06T10:50:00Z)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 4,
+          "replayed": 4,
+          "sign": "0",
+          "unit": "units",
+          "verdict": "pass"
+        },
+        {
+          "class": "api actions_repository cybermonklabs/legion core background caller stream-fixture-caller",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 1,
+          "replayed": 1,
+          "sign": "0",
+          "unit": "requests",
+          "verdict": "pass"
+        },
+        {
+          "class": "api actions_repository cybermonklabs/legion core combined busiest 60 minutes",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 5,
+          "replayed": 5,
+          "sign": "0",
+          "unit": "units",
+          "verdict": "pass"
+        },
+        {
+          "class": "api actions_repository cybermonklabs/legion core combined reset window [2026-12-06T09:50:00Z, 2026-12-06T10:50:00Z)",
+          "difference": 0,
+          "kind": "",
+          "reason": "",
+          "recorded": 5,
+          "replayed": 5,
+          "sign": "0",
+          "unit": "units",
+          "verdict": "pass"
+        }
+      ],
+      "verdict": "pass"
+    }
+  ],
+  "job_report": null,
+  "mode": "recorded_schedule",
+  "modeled_callers": [],
+  "revisions": [
+    {
+      "content_proven": 0,
+      "controlled": [],
+      "exact": 2,
+      "mode": "recorded_schedule",
+      "repository": "cybermonklabs/legion",
+      "scope": "each recorded run of cybermonklabs/legion that the span [2026-12-06T10:00:00Z, 2026-12-06T11:00:00Z) plays",
+      "selection_determined": 0,
+      "unproven": 0,
+      "unproven_runs": []
+    }
+  ],
+  "run_identity": "8b784ca43442209f494648f76702cdb20cac9893be0d154e48c5f51fa9b7a65a",
+  "scenario": "fitted",
+  "schema_version": 1,
+  "seed": "1",
+  "verdict": "pass"
+}

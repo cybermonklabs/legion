@@ -1,0 +1,332 @@
+[
+  {
+    "base_branch": null,
+    "cause_event_id": null,
+    "event_id": "f2adf733fb53769cbad9404e0b1177b86694df58203ddb11ef3c58850e3b2f86/43",
+    "kind": "workflow_created",
+    "payload": {
+      "event_name": "pull_request",
+      "revision_status": "content_proven",
+      "source_run_attempt": 1,
+      "source_run_id": "82001",
+      "source_run_template": {
+        "revision": {
+          "bound": {
+            "branch": "main",
+            "closes": "2026-12-06T10:20:00Z",
+            "head": "3333333333333333333333333333333333333333",
+            "kind": "merge_ref",
+            "opened_by": null,
+            "opens": "2026-12-06T10:19:00Z",
+            "opens_by": "head_push",
+            "tips": [
+              {
+                "activity": 0,
+                "activity_type": "",
+                "at": "2026-12-06T10:18:59Z",
+                "commit": "1111111111111111111111111111111111111111"
+              },
+              {
+                "activity": 0,
+                "activity_type": "",
+                "at": "2026-12-06T10:19:30Z",
+                "commit": "2222222222222222222222222222222222222222"
+              }
+            ]
+          },
+          "candidates": [
+            {
+              "input_set": "3bed1372a3b8f1b66daa0d9927ffa6b53e0cbbed0c5cc435df1179fbed98c7f1",
+              "tip": "1111111111111111111111111111111111111111",
+              "tree": "4444444444444444444444444444444444444444"
+            },
+            {
+              "input_set": "3bed1372a3b8f1b66daa0d9927ffa6b53e0cbbed0c5cc435df1179fbed98c7f1",
+              "tip": "2222222222222222222222222222222222222222",
+              "tree": "5555555555555555555555555555555555555555"
+            }
+          ],
+          "controlled": true,
+          "input_sets": [
+            {
+              "digest": "3bed1372a3b8f1b66daa0d9927ffa6b53e0cbbed0c5cc435df1179fbed98c7f1",
+              "inputs": [
+                {
+                  "blob": "8a0e41e8a5652c270c5774272682cdf70ecf0884",
+                  "path": ".github/workflows/proven.yaml"
+                }
+              ],
+              "jobs": [
+                "check"
+              ],
+              "selection": "6c78188b1ef09a8ff78a8d0e16d441751d9c4851bfd6abdada4d1720cf9df98a",
+              "starts": true,
+              "tips": [
+                "1111111111111111111111111111111111111111",
+                "2222222222222222222222222222222222222222"
+              ]
+            }
+          ],
+          "same_selection": true,
+          "status": "content_proven"
+        },
+        "revision_status": "content_proven",
+        "run_attempt": 1,
+        "run_id": "82001"
+      },
+      "triggering_event_id": null,
+      "workflow_path": ".github/workflows/proven.yaml",
+      "workflow_revision": {
+        "bound": {
+          "branch": "main",
+          "closes": "2026-12-06T10:20:00Z",
+          "head": "3333333333333333333333333333333333333333",
+          "kind": "merge_ref",
+          "opened_by": null,
+          "opens": "2026-12-06T10:19:00Z",
+          "opens_by": "head_push",
+          "tips": [
+            {
+              "activity": 0,
+              "activity_type": "",
+              "at": "2026-12-06T10:18:59Z",
+              "commit": "1111111111111111111111111111111111111111"
+            },
+            {
+              "activity": 0,
+              "activity_type": "",
+              "at": "2026-12-06T10:19:30Z",
+              "commit": "2222222222222222222222222222222222222222"
+            }
+          ]
+        },
+        "candidates": [
+          {
+            "input_set": "3bed1372a3b8f1b66daa0d9927ffa6b53e0cbbed0c5cc435df1179fbed98c7f1",
+            "tip": "1111111111111111111111111111111111111111",
+            "tree": "4444444444444444444444444444444444444444"
+          },
+          {
+            "input_set": "3bed1372a3b8f1b66daa0d9927ffa6b53e0cbbed0c5cc435df1179fbed98c7f1",
+            "tip": "2222222222222222222222222222222222222222",
+            "tree": "5555555555555555555555555555555555555555"
+          }
+        ],
+        "controlled": true,
+        "input_sets": [
+          {
+            "digest": "3bed1372a3b8f1b66daa0d9927ffa6b53e0cbbed0c5cc435df1179fbed98c7f1",
+            "inputs": [
+              {
+                "blob": "8a0e41e8a5652c270c5774272682cdf70ecf0884",
+                "path": ".github/workflows/proven.yaml"
+              }
+            ],
+            "jobs": [
+              "check"
+            ],
+            "selection": "6c78188b1ef09a8ff78a8d0e16d441751d9c4851bfd6abdada4d1720cf9df98a",
+            "starts": true,
+            "tips": [
+              "1111111111111111111111111111111111111111",
+              "2222222222222222222222222222222222222222"
+            ]
+          }
+        ],
+        "same_selection": true,
+        "status": "content_proven"
+      },
+      "workflow_run_id": "recorded:82001"
+    },
+    "provenance": "recorded",
+    "record_type": "event",
+    "recorded_at": "2026-12-06T10:20:00Z",
+    "repository": "cybermonklabs/legion",
+    "run_identity": "f2adf733fb53769cbad9404e0b1177b86694df58203ddb11ef3c58850e3b2f86",
+    "schema_version": 1,
+    "sequence": 43,
+    "sim_at_ns": "1200000000000",
+    "source_event_id": "cybermonklabs/legion/runs/82001"
+  },
+  {
+    "base_branch": null,
+    "cause_event_id": null,
+    "event_id": "f2adf733fb53769cbad9404e0b1177b86694df58203ddb11ef3c58850e3b2f86/46",
+    "kind": "workflow_created",
+    "payload": {
+      "event_name": "pull_request_target",
+      "revision_status": "selection_determined",
+      "source_run_attempt": 1,
+      "source_run_id": "82002",
+      "source_run_template": {
+        "revision": {
+          "bound": {
+            "branch": "main",
+            "closes": "2026-12-06T10:30:00Z",
+            "head": "3333333333333333333333333333333333333333",
+            "kind": "default_branch",
+            "opened_by": null,
+            "opens": "2026-12-06T10:29:00Z",
+            "opens_by": "event",
+            "tips": [
+              {
+                "activity": 0,
+                "activity_type": "",
+                "at": "2026-12-06T10:28:59Z",
+                "commit": "1111111111111111111111111111111111111111"
+              },
+              {
+                "activity": 0,
+                "activity_type": "",
+                "at": "2026-12-06T10:29:30Z",
+                "commit": "2222222222222222222222222222222222222222"
+              }
+            ]
+          },
+          "candidates": [
+            {
+              "input_set": "3bed1372a3b8f1b66daa0d9927ffa6b53e0cbbed0c5cc435df1179fbed98c7f1",
+              "tip": "1111111111111111111111111111111111111111",
+              "tree": "4444444444444444444444444444444444444444"
+            },
+            {
+              "input_set": "e2c276f29890a728b96fcad62fbe214b7c7b564fde471249b5407ce135666399",
+              "tip": "2222222222222222222222222222222222222222",
+              "tree": "5555555555555555555555555555555555555555"
+            }
+          ],
+          "controlled": true,
+          "input_sets": [
+            {
+              "digest": "3bed1372a3b8f1b66daa0d9927ffa6b53e0cbbed0c5cc435df1179fbed98c7f1",
+              "inputs": [
+                {
+                  "blob": "8a0e41e8a5652c270c5774272682cdf70ecf0884",
+                  "path": ".github/workflows/proven.yaml"
+                }
+              ],
+              "jobs": [
+                "check"
+              ],
+              "selection": "6c78188b1ef09a8ff78a8d0e16d441751d9c4851bfd6abdada4d1720cf9df98a",
+              "starts": true,
+              "tips": [
+                "1111111111111111111111111111111111111111"
+              ]
+            },
+            {
+              "digest": "e2c276f29890a728b96fcad62fbe214b7c7b564fde471249b5407ce135666399",
+              "inputs": [
+                {
+                  "blob": "31de193846594b778806a24e9e8b3bf8696b2785",
+                  "path": ".github/workflows/proven.yaml"
+                }
+              ],
+              "jobs": [
+                "check"
+              ],
+              "selection": "6c78188b1ef09a8ff78a8d0e16d441751d9c4851bfd6abdada4d1720cf9df98a",
+              "starts": true,
+              "tips": [
+                "2222222222222222222222222222222222222222"
+              ]
+            }
+          ],
+          "same_selection": true,
+          "status": "selection_determined"
+        },
+        "revision_status": "selection_determined",
+        "run_attempt": 1,
+        "run_id": "82002"
+      },
+      "triggering_event_id": null,
+      "workflow_path": ".github/workflows/proven.yaml",
+      "workflow_revision": {
+        "bound": {
+          "branch": "main",
+          "closes": "2026-12-06T10:30:00Z",
+          "head": "3333333333333333333333333333333333333333",
+          "kind": "default_branch",
+          "opened_by": null,
+          "opens": "2026-12-06T10:29:00Z",
+          "opens_by": "event",
+          "tips": [
+            {
+              "activity": 0,
+              "activity_type": "",
+              "at": "2026-12-06T10:28:59Z",
+              "commit": "1111111111111111111111111111111111111111"
+            },
+            {
+              "activity": 0,
+              "activity_type": "",
+              "at": "2026-12-06T10:29:30Z",
+              "commit": "2222222222222222222222222222222222222222"
+            }
+          ]
+        },
+        "candidates": [
+          {
+            "input_set": "3bed1372a3b8f1b66daa0d9927ffa6b53e0cbbed0c5cc435df1179fbed98c7f1",
+            "tip": "1111111111111111111111111111111111111111",
+            "tree": "4444444444444444444444444444444444444444"
+          },
+          {
+            "input_set": "e2c276f29890a728b96fcad62fbe214b7c7b564fde471249b5407ce135666399",
+            "tip": "2222222222222222222222222222222222222222",
+            "tree": "5555555555555555555555555555555555555555"
+          }
+        ],
+        "controlled": true,
+        "input_sets": [
+          {
+            "digest": "3bed1372a3b8f1b66daa0d9927ffa6b53e0cbbed0c5cc435df1179fbed98c7f1",
+            "inputs": [
+              {
+                "blob": "8a0e41e8a5652c270c5774272682cdf70ecf0884",
+                "path": ".github/workflows/proven.yaml"
+              }
+            ],
+            "jobs": [
+              "check"
+            ],
+            "selection": "6c78188b1ef09a8ff78a8d0e16d441751d9c4851bfd6abdada4d1720cf9df98a",
+            "starts": true,
+            "tips": [
+              "1111111111111111111111111111111111111111"
+            ]
+          },
+          {
+            "digest": "e2c276f29890a728b96fcad62fbe214b7c7b564fde471249b5407ce135666399",
+            "inputs": [
+              {
+                "blob": "31de193846594b778806a24e9e8b3bf8696b2785",
+                "path": ".github/workflows/proven.yaml"
+              }
+            ],
+            "jobs": [
+              "check"
+            ],
+            "selection": "6c78188b1ef09a8ff78a8d0e16d441751d9c4851bfd6abdada4d1720cf9df98a",
+            "starts": true,
+            "tips": [
+              "2222222222222222222222222222222222222222"
+            ]
+          }
+        ],
+        "same_selection": true,
+        "status": "selection_determined"
+      },
+      "workflow_run_id": "recorded:82002"
+    },
+    "provenance": "recorded",
+    "record_type": "event",
+    "recorded_at": "2026-12-06T10:30:00Z",
+    "repository": "cybermonklabs/legion",
+    "run_identity": "f2adf733fb53769cbad9404e0b1177b86694df58203ddb11ef3c58850e3b2f86",
+    "schema_version": 1,
+    "sequence": 46,
+    "sim_at_ns": "1800000000000",
+    "source_event_id": "cybermonklabs/legion/runs/82002"
+  }
+]

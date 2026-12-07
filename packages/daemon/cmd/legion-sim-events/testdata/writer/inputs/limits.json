@@ -1,0 +1,32 @@
+{
+  "budgets": [
+    {
+      "budget_owner_id": "cybermonklabs/legion",
+      "budget_owner_kind": "actions_repository",
+      "content_hour_limit": 500,
+      "content_minute_limit": 80,
+      "evidence_ref": {
+        "digest": "sha256:d66b01599d73561a6499cfd9f750dcbe3fbd35e317aabf3ac51f0616fa8005da",
+        "files": [
+          {
+            "artifact": "acme/stream-limits",
+            "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "version": "1"
+          }
+        ]
+      },
+      "primary_hourly_limit": 15000,
+      "rate_resource": "core",
+      "reset_observations": [
+        {
+          "limit": 15000,
+          "observed_at": "2026-12-06T10:00:00Z",
+          "reset_at": "2026-12-06T10:50:00Z"
+        }
+      ]
+    }
+  ],
+  "producer_revision": "fixture",
+  "schema_version": 1,
+  "source_digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+}

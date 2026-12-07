@@ -1,0 +1,147 @@
+{
+  "jobs": [
+    {
+      "event_name": "merge_group",
+      "job_duration_ns": 60000000000,
+      "job_key": "ci-ok",
+      "matrix": {},
+      "repository": "cybermonklabs/legion",
+      "requests": [
+        {
+          "api_host": "api.github.com",
+          "budget_owner_id": "cybermonklabs/legion",
+          "budget_owner_kind": "actions_repository",
+          "charge_basis": null,
+          "charge_class": "charged_rest",
+          "charge_upper_bound": null,
+          "charged_units": 1,
+          "content_creation": false,
+          "graphql_cost": null,
+          "method": "GET",
+          "offset_ns": 2000000000,
+          "rate_limit": 15000,
+          "rate_reset": 1796554200,
+          "rate_resource": "core",
+          "request_count": 1,
+          "request_seq": 1,
+          "response_offset_ns": 2150000000,
+          "route": "/repos/cybermonklabs/legion/actions/runs/81001"
+        }
+      ],
+      "selection_rule": "source_job",
+      "source_job_instance_id": "22222222-2222-4222-8222-222222222101",
+      "source_run_attempt": 1,
+      "source_run_id": "81001",
+      "trace_id": "trace-101-ci-ok",
+      "workflow_path": ".github/workflows/ci.yaml"
+    },
+    {
+      "event_name": "merge_group",
+      "job_duration_ns": 30000000000,
+      "job_key": "pr-title",
+      "matrix": {},
+      "repository": "cybermonklabs/legion",
+      "requests": [
+        {
+          "api_host": "api.github.com",
+          "budget_owner_id": "cybermonklabs/legion",
+          "budget_owner_kind": "actions_repository",
+          "charge_basis": null,
+          "charge_class": "charged_rest",
+          "charge_upper_bound": null,
+          "charged_units": 1,
+          "content_creation": false,
+          "graphql_cost": null,
+          "method": "GET",
+          "offset_ns": 2000000000,
+          "rate_limit": 15000,
+          "rate_reset": 1796554200,
+          "rate_resource": "core",
+          "request_count": 1,
+          "request_seq": 1,
+          "response_offset_ns": 2150000000,
+          "route": "/repos/cybermonklabs/legion/actions/runs/81001"
+        }
+      ],
+      "selection_rule": "source_job",
+      "source_job_instance_id": "22222222-2222-4222-8222-222222222102",
+      "source_run_attempt": 1,
+      "source_run_id": "81001",
+      "trace_id": "trace-101-pr-title",
+      "workflow_path": ".github/workflows/ci.yaml"
+    },
+    {
+      "event_name": "merge_group",
+      "job_duration_ns": 60000000000,
+      "job_key": "ci-ok",
+      "matrix": {},
+      "repository": "cybermonklabs/legion",
+      "requests": [
+        {
+          "api_host": "api.github.com",
+          "budget_owner_id": "cybermonklabs/legion",
+          "budget_owner_kind": "actions_repository",
+          "charge_basis": null,
+          "charge_class": "charged_rest",
+          "charge_upper_bound": null,
+          "charged_units": 1,
+          "content_creation": false,
+          "graphql_cost": null,
+          "method": "GET",
+          "offset_ns": 2000000000,
+          "rate_limit": 15000,
+          "rate_reset": 1796554200,
+          "rate_resource": "core",
+          "request_count": 1,
+          "request_seq": 1,
+          "response_offset_ns": 2150000000,
+          "route": "/repos/cybermonklabs/legion/actions/runs/81002"
+        }
+      ],
+      "selection_rule": "source_job",
+      "source_job_instance_id": "22222222-2222-4222-8222-222222222201",
+      "source_run_attempt": 1,
+      "source_run_id": "81002",
+      "trace_id": "trace-102-ci-ok",
+      "workflow_path": ".github/workflows/ci.yaml"
+    },
+    {
+      "event_name": "merge_group",
+      "job_duration_ns": 30000000000,
+      "job_key": "pr-title",
+      "matrix": {},
+      "repository": "cybermonklabs/legion",
+      "requests": [
+        {
+          "api_host": "api.github.com",
+          "budget_owner_id": "cybermonklabs/legion",
+          "budget_owner_kind": "actions_repository",
+          "charge_basis": null,
+          "charge_class": "charged_rest",
+          "charge_upper_bound": null,
+          "charged_units": 1,
+          "content_creation": false,
+          "graphql_cost": null,
+          "method": "GET",
+          "offset_ns": 2000000000,
+          "rate_limit": 15000,
+          "rate_reset": 1796554200,
+          "rate_resource": "core",
+          "request_count": 1,
+          "request_seq": 1,
+          "response_offset_ns": 2150000000,
+          "route": "/repos/cybermonklabs/legion/actions/runs/81002"
+        }
+      ],
+      "selection_rule": "source_job",
+      "source_job_instance_id": "22222222-2222-4222-8222-222222222202",
+      "source_run_attempt": 1,
+      "source_run_id": "81002",
+      "trace_id": "trace-102-pr-title",
+      "workflow_path": ".github/workflows/ci.yaml"
+    }
+  ],
+  "producer_revision": "fixture",
+  "schema_version": 1,
+  "source_digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+}

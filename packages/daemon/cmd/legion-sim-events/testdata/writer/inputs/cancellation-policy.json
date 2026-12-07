@@ -1,0 +1,29 @@
+{
+  "acts": [],
+  "attempts": [],
+  "background_digest": "63acfc6399c53ceefa409dcb532813bc1f678731e0e64f2994da427fa41e19bf",
+  "canceller_caller": null,
+  "capacity_input_digest": "c3423d8d6c107f438357e63f54410dbefd15532c061f263d092d31a2d2d8c908",
+  "incomplete": [],
+  "producer_revision": "fixture",
+  "record_end": "2026-12-06T11:00:00Z",
+  "record_from": "2026-12-06T10:00:00Z",
+  "revisions": [
+    {
+      "acts": [],
+      "listing_digest": "dc72faa82ea3a92a9d9ca0fde0e53831d2585a453a4e7cabae481207424d5ed0",
+      "repository": "cybermonklabs/legion",
+      "revision": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+      "unknown": []
+    }
+  ],
+  "schema_version": 1,
+  "status": "complete",
+  "targets": [],
+  "trace_bindings_digest": "4e9b5be564bc7f87921710081c4795bfb35d5947b5947ed8ce81448ed3c2a2bf",
+  "trace_manifest_digest": "2eaed70e4d9a43cae09e58aa0c3f2fb1853ed825e53793c623a1d99244417153",
+  "workload": "historical",
+  "workload_revisions": [
+    "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65"
+  ]
+}

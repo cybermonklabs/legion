@@ -1,0 +1,203 @@
+package main
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// targetControl is reader-only protocol evidence, not a simulator/exporter run or a collected
+// capacity manifest. It retains the captured writer header/input shapes and raw job pages, then
+// supplies the full required 9,440-source population (m=1). Exactly one source is open for one
+// second. The other sources have zero-length open spans. No simulator or heavy replay runs.
+func targetControl(t *testing.T, caller object) *fixture {
+	f := fixtureOf(t, "simulated")
+	f.withoutReport = true
+	f.header["mode"] = "candidate"
+	f.header["workload_revision"] = f.header["simulator_commit"]
+	f.header["traces_workload_head"] = f.header["simulator_commit"]
+	f.header["arrival_multiplicity"] = "manifest"
+	manifest := f.doc("inputs/manifest.json")
+	sources := []any{}
+	for i := range 9440 {
+		sources = append(sources, object{"copies": 1, "head": strings.Repeat("1", 40), "number": 101 + i, "ready_at": "2026-12-06T10:02:00Z", "repository": "cybermonklabs/legion"})
+	}
+	manifest["sources"] = sources
+	manifest["n"] = 9440
+	manifest["target"] = 9440
+	manifest["remainder"] = []any{}
+	f.header["arrival_manifest_digest"] = f.put("inputs/manifest.json", manifest)
+	side := f.doc("simulated.request.json")
+	side["mode"] = "candidate"
+	side["workload"] = f.header["workload_revision"]
+	side["traces_workload_head"] = f.header["traces_workload_head"]
+	for _, x := range list(asObject(side["templates"], "templates")["traces"], "traces") {
+		c := asObject(x, "trace")
+		c["content"] = object{
+			"execution": c["execution_revision"], "final": f.header["workload_revision"], "status": "proven", "reason": "",
+			"files": []any{object{"execution": strings.Repeat("a", 40), "final": strings.Repeat("a", 40), "path": c["workflow_path"]}},
+		}
+	}
+	f.header["request_input_digest"] = f.put("simulated.request.json", side)
+	for _, file := range []struct{ name, key string }{{"runner-policy.json", "runner_policy_digest"}, {"cancellation-policy.json", "cancellation_policy_digest"}} {
+		p := f.doc("inputs/" + file.name)
+		p["workload"] = f.header["workload_revision"]
+		f.header[file.key] = f.put("inputs/"+file.name, p)
+	}
+	bg := f.doc("inputs/background.json")
+	callers := []any{caller}
+	for _, prefix := range []string{"reader-app/reading/", "reader-app/results/"} {
+		r := boundedCaller(t, 0)
+		r["caller_id"], r["budget_owner_kind"], r["budget_owner_id"] = prefix+"2026-12-06T10:00:00Z", "app_installation", "900001"
+		r["observed_events"] = []any{}
+		asObject(r["bound"], "bound")["value"] = 0
+		callers = append(callers, r)
+	}
+	bg["callers"] = callers
+	f.header["background_manifest_digest"] = f.put("inputs/background.json", bg)
+	limits := f.doc("inputs/limits.json")
+	readerLimit := cloneObject(asObject(list(limits["budgets"], "budgets")[0], "limit"))
+	readerLimit["budget_owner_kind"], readerLimit["budget_owner_id"] = "app_installation", "900001"
+	limits["budgets"] = append(list(limits["budgets"], "budgets"), readerLimit)
+	f.header["resource_limit_manifest_digest"] = f.put("inputs/limits.json", limits)
+	for _, file := range []struct{ name, key string }{{"runner-policy.json", "runner_policy_digest"}, {"cancellation-policy.json", "cancellation_policy_digest"}} {
+		p := f.doc("inputs/" + file.name)
+		p["background_digest"] = f.header["background_manifest_digest"]
+		f.header[file.key] = f.put("inputs/"+file.name, p)
+	}
+	var events []object
+	for _, e := range f.events {
+		if e["kind"] == "opening_snapshot" || e["repository"] == "cybermonklabs/oh-my-pi" {
+			events = append(events, e)
+		}
+	}
+	f.events = events
+	for i := range 9440 {
+		id := fmt.Sprintf("cybermonklabs/legion#%d/1", 101+i)
+		source := strings.TrimSuffix(id, "/1")
+		at := int64(120 * time.Second)
+		end := at
+		if i == 0 {
+			end += int64(time.Second)
+		}
+		f.events = append(f.events, f.newEvent("ready_arrival", at, object{"arrival_copy_id": id, "source_pr_id": source, "source_head": strings.Repeat("1", 40), "source_class": "this_project", "ready_at": "2026-12-06T10:02:00Z", "manifest_entry_id": id}), f.newEvent("queue_entered", at, object{"arrival_copy_id": id, "queue_stay_id": id + "/s1", "source_head": strings.Repeat("1", 40), "priority": "normal", "queue_settings_version": "controlled"}))
+		removal := f.queueRemoval(id, "this_project", end)
+		p := ep(removal)
+		p["matched"] = true
+		p["source_censored"] = false
+		p["source_terminal_state"] = "closed"
+		p["source_terminal_at"] = "2026-12-06T10:02:01Z"
+		p["source_recorded_cause"] = "failed-checks"
+		p["source_cause_class"] = "failed-checks"
+		p["source_removal_id"] = source + "/removal/1"
+		p["reentry_origin"] = "abandoned"
+		p["reentry_allowed"] = false
+		p["reentry_delay_ns"] = nil
+		p["fit_scope"] = nil
+		p["class_wait_sample_count"] = nil
+		p["fallback_reason"] = nil
+		f.events = append(f.events, f.newEvent("copy_outcome", end, object{"arrival_copy_id": id, "outcome": "permanently_abandoned", "outcome_at_ns": strconv.FormatInt(end, 10), "reason": "matched closed-unmerged source"}))
+	}
+	for _, raw := range callers {
+		c := asObject(raw, "caller")
+		if c["load_relation"] != "bounded" {
+			continue
+		}
+		b := asObject(c["bound"], "bound")
+		iv := asObject(b["interval"], "interval")
+		f.events = append(f.events, f.newEvent("background_api_activity", 0, object{
+			"caller_id": c["caller_id"], "source_manifest_digest": f.header["background_manifest_digest"],
+			"point_at_ns": nil, "interval_start_ns": strconv.FormatInt(stamp(iv["start"], "start")-stamp(f.header["simulation_from"], "from"), 10),
+			"interval_end_ns":   strconv.FormatInt(stamp(iv["end"], "end")-stamp(f.header["simulation_from"], "from"), 10),
+			"budget_owner_kind": c["budget_owner_kind"], "budget_owner_id": c["budget_owner_id"], "rate_resource": c["rate_resource"],
+			"raw_count": 0, "free_count": 0, "charged_count": 0, "graphql_points": nil, "charge_bound": b["value"],
+			"content_creation": nil, "content_creating_units": c["content_creating_units"], "evidence": asObject(c["evidence_ref"], "evidence")["digest"],
+		}))
+	}
+	boundary := cloneObject(ep(fixtureOf(t, "simulated").event("boundary_snapshot", 0)))
+	f.events = append(f.events, f.newEvent("boundary_snapshot", int64(time.Hour), boundary))
+	f.events[len(f.events)-1]["provenance"] = "boundary"
+	sortedEvents(f)
+	return f
+}
+func boundedCaller(t *testing.T, content any) object {
+	f := fixtureOf(t, "simulated")
+	c := cloneObject(asObject(list(f.doc("inputs/background.json")["callers"], "callers")[0], "caller"))
+	c["content_creating_units"] = content
+	return c
+}
+func modeledCaller(t *testing.T, rate string) object {
+	c := boundedCaller(t, nil)
+	c["load_relation"] = "arrival_driven"
+	c["caller_id"] = "controlled-open-copy"
+	c["bound"] = nil
+	c["arrival_mapping"] = object{"unit": "open_copy_per_hour", "window_seconds": 600, "per_unit": rate, "content_creating_per_unit": "0.000000", "observed_units": 1, "observed_resource_units": 100, "basis": modelEnvelope, "evidence_ref": c["evidence_ref"]}
+	return c
+}
+func budgetMetric(t *testing.T, r object) object {
+	t.Helper()
+	for _, x := range list(r["budgets"], "budgets") {
+		b := asObject(x, "budget")
+		if asObject(b["budget"], "budget identity")["budget_owner_kind"] == "actions_repository" {
+			return b
+		}
+	}
+	t.Fatal("actions repository budget missing")
+	return nil
+}
+func TestIndependentAccountingArithmetic(t *testing.T) {
+	for _, row := range []struct {
+		name             string
+		m                any
+		content, verdict string
+	}{{"explicit zero known", 0, "0", "pass"}, {"null is unknown", nil, "0", "incomplete"}, {"positive subset minute fails", 81, "81", "fail"}} {
+		t.Run(row.name, func(t *testing.T) {
+			c := boundedCaller(t, row.m)
+			if row.m != nil && row.m.(int) > 20 {
+				asObject(c["bound"], "bound")["value"] = 100
+			}
+			f := targetControl(t, c)
+			b := budgetMetric(t, f.accepts())
+			if b["verdict"] != row.verdict || asObject(b["content_minute_peak"], "content peak")["units_or_bound"] != row.content {
+				t.Fatalf("content metric/verdict %v", b)
+			}
+			primary := "20"
+			if row.verdict == "fail" {
+				primary = "100"
+			}
+			if asObject(b["rolling_peak"], "primary peak")["units_or_bound"] != primary {
+				t.Fatalf("content subset added to primary: %v", b)
+			}
+			t.Logf("primary %s, content-minute %s, verdict %s", primary, row.content, row.verdict)
+		})
+	}
+	for _, row := range []struct{ rate, want string }{{"100.000000", "1/36"}, {"0.000000", "0"}} {
+		t.Run("burst model "+row.rate, func(t *testing.T) {
+			f := targetControl(t, modeledCaller(t, row.rate))
+			b := budgetMetric(t, f.accepts())
+			if asObject(b["rolling_peak"], "peak")["units_or_bound"] != row.want || len(stringsOf(b["modeled_callers"], "modeled callers")) != 1 || asObject(b["rolling_peak_without_modeled"], "without model")["units_or_bound"] != "0" {
+				t.Fatalf("burst model count %v", b)
+			}
+			t.Logf("100 calls/hour × m=1 × one open second/3600 seconds = 1/36; observed per-age burst is not a measured envelope; computed %s", row.want)
+		})
+	}
+	t.Run("unknown cancellation caller never placed", func(t *testing.T) {
+		c := modeledCaller(t, "0.000000")
+		m := asObject(c["arrival_mapping"], "mapping")
+		m["unit"] = "cancellation_policy"
+		for _, k := range []string{"window_seconds", "per_unit", "content_creating_per_unit", "observed_units", "observed_resource_units"} {
+			m[k] = nil
+		}
+		f := targetControl(t, c)
+		b := budgetMetric(t, f.accepts())
+		if b["verdict"] != "incomplete" || !strings.Contains(fmt.Sprint(b["missing_contributions"]), "not named") {
+			t.Fatalf("unnamed policy contribution %v", b)
+		}
+	})
+}
+
+func TestAccountingProductFileGate(t *testing.T) {
+	t.Fatal("--accounting producer output is missing at the committed checkpoint; no per-stream envelope or exact fractional units codec is agreed under API-contract v18/plan v61. Product raw/free/charged/unknown/source-count, content placement and missing_contributions/verdict mutants require that actual output, not an invented wrapper")
+}

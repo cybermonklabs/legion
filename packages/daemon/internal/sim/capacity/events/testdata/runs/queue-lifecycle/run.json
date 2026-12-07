@@ -1,0 +1,42 @@
+{
+  "emitter_args": [
+    "capacity", "run",
+    "--window", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/window.json",
+    "--capacity-input", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/capacity-input.json.gz",
+    "--manifest", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/manifest.json",
+    "--sources", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/event-sources.json",
+    "--selection-input", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/selection-input.json",
+    "--runner-policy", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/runner-policy.json",
+    "--cancellation-policy", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/cancellation-policy.json",
+    "--traces", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/traces.json",
+    "--trace-bindings", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/trace-bindings.json",
+    "--trace-reference", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/trace-reference.jsonl",
+    "--recorded-observations", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/traces.json",
+    "--recorded-observation-bindings", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/trace-bindings.json",
+    "--recorded-reference", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/trace-reference.jsonl",
+    "--background", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/background.json",
+    "--limits", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/limits.json",
+    "--request-input-out", "{{scratch}}/request-input.json",
+    "--report", "{{scratch}}/summary.json",
+    "--manifest-ref", "dispatch://ACME-1/artifact/capacity-arrival-manifest-json@v1",
+    "--contract-ref", "dispatch://ACME-1/artifact/event-contract-md@v19",
+    "--mode", "simulated_historical", "--multiplicity", "one", "--workload", "historical",
+    "--seeds", "1", "--scenarios", "fitted"
+  ],
+  "reader_args": [
+    "--manifest", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/manifest.json",
+    "--raw-dir", "../../../../../../../cmd/legion-sim-events/testdata/writer/raw",
+    "--runner-policy", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/runner-policy.json",
+    "--cancellation-policy", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/cancellation-policy.json",
+    "--request-input", "{{scratch}}/request-input.json",
+    "--traces", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/traces.json",
+    "--trace-bindings", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/trace-bindings.json",
+    "--trace-reference", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/trace-reference.jsonl",
+    "--recorded-observations", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/traces.json",
+    "--recorded-observation-bindings", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/trace-bindings.json",
+    "--recorded-reference", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/trace-reference.jsonl",
+    "--background", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/background.json",
+    "--limits", "../../../../../../../cmd/legion-sim-events/testdata/writer/inputs/limits.json",
+    "--report", "{{stream-report}}"
+  ]
+}

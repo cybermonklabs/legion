@@ -16,8 +16,8 @@ import (
 	"testing"
 )
 
-// This list is event-contract v11, independently of the rows/fixtures and of any
-// production kind registry: 24 table kinds plus its four transition additions.
+// This list covers the existing-model kinds of event-contract v19 independently of the writer.
+// The gated flake kinds remain explicit failing rows below until their producer input exists.
 var contractEventKinds = []string{
 	"opening_snapshot", "ready_arrival", "pr_event", "queue_entered", "queue_stay_ended", "copy_outcome",
 	"group_created", "group_replaced", "group_removed", "group_merged", "settings_changed", "jump",
@@ -56,7 +56,13 @@ var eventInventoryEmitter = sync.OnceValues(func() (string, error) { return buil
 
 func buildInventoryCommand(name string) (string, error) {
 	binary := filepath.Join(eventInventoryBuildDir, name)
-	command := exec.Command("go", "build", "-o", binary, "./cmd/"+name)
+	args := []string{"build", "-p=1", "-o", binary}
+	if name == "legion-sim" {
+		// Label the controlled fixture build explicitly. This is a test link-time identity,
+		// not a production flag that bypasses dirty/unknown revision refusal.
+		args = append(args, "-ldflags", "-X main.linkedSimulatorCommit=fixture")
+	}
+	command := exec.Command("go", append(args, "./cmd/"+name)...)
 	command.Dir = filepath.Join("..", "..", "..", "..")
 	if out, err := command.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build ./cmd/%s: %w\n%s", name, err, out)
@@ -145,21 +151,13 @@ func TestEveryContractEventKindIsEmittedAndRead(t *testing.T) {
 				return
 			}
 			for _, field := range row.Required {
-				if _, exists := payload[field]; !exists {
-					t.Errorf("%s fixture %s: required payload %s absent (%s)", kind, row.FixtureRun, field, row.ReaderCheck)
-					continue
-				}
-				// Remove each required key separately from an already accepted,
-				// actually emitted stream. The independent binary must reject it.
-				mutated := make(map[string]json.RawMessage, len(payload))
-				for key, value := range payload {
-					if key != field {
-						mutated[key] = value
-					}
-				}
-				changed, err := json.Marshal(mutated)
+				// A dotted field checks the contents of a source identity object as well as
+				// its top-level presence. Each mutant removes only that one member.
+				original := fixture.Records[index]["payload"]
+				changed, err := withoutInventoryField(original, strings.Split(field, "."))
 				if err != nil {
-					t.Fatal(err)
+					t.Errorf("%s fixture %s: required payload %s absent (%s): %v", kind, row.FixtureRun, field, row.ReaderCheck, err)
+					continue
 				}
 				path := filepath.Join(t.TempDir(), "missing-"+field+".jsonl")
 				if err := writeMutatedStream(path, fixture.Records, index, changed); err != nil {
@@ -176,6 +174,14 @@ func TestEveryContractEventKindIsEmittedAndRead(t *testing.T) {
 				}
 			}
 		})
+	}
+	for _, kind := range []string{"flake_introduced", "flake_fixed", "flake_failure"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Errorf("cr-flakes: %s parameters, per-job failures and drawn-fix producer input are not collected; v19 row is not a passing existing-model fixture", kind)
+		})
+	}
+	for _, gate := range []string{"cr-repos declared repository pools and coverage", "cr-heldout fit-set and decision evidence", "cr-required-checks collected manifest"} {
+		t.Run(gate, func(t *testing.T) { t.Errorf("%s: required producer input is not collected", gate) })
 	}
 }
 
@@ -223,6 +229,9 @@ func emitInventoryFixture(t *testing.T, name, reader string, readerErr error) em
 		return emittedFixture{Err: fmt.Errorf("%s wrote %d streams, want its one seed/scenario: %v", name, len(streams), err)}
 	}
 	readerArgs := expand(run.ReaderArgs)
+	for i := range readerArgs {
+		readerArgs[i] = strings.ReplaceAll(readerArgs[i], "{{stream-report}}", strings.TrimSuffix(streams[0], ".jsonl")+".report.json")
+	}
 	command = exec.Command(reader, append(append([]string{"validate"}, readerArgs...), streams[0])...)
 	command.Dir = directory
 	if out, err := command.CombinedOutput(); err != nil {
@@ -274,4 +283,26 @@ func writeMutatedStream(path string, records []map[string]json.RawMessage, index
 		}
 	}
 	return file.Close()
+}
+
+func withoutInventoryField(data json.RawMessage, parts []string) (json.RawMessage, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(data, &m); err != nil || m == nil {
+		return nil, fmt.Errorf("source identity is not an object")
+	}
+	key := parts[0]
+	child, ok := m[key]
+	if !ok {
+		return nil, fmt.Errorf("member %s is missing", key)
+	}
+	if len(parts) == 1 {
+		delete(m, key)
+	} else {
+		changed, err := withoutInventoryField(child, parts[1:])
+		if err != nil {
+			return nil, err
+		}
+		m[key] = changed
+	}
+	return json.Marshal(m)
 }

@@ -28,7 +28,7 @@
     "kind": "queue_entered",
     "fixture_run": "queue-lifecycle",
     "reader_check": "a queue stay belongs to one copy and the settings version used at entry",
-    "required": ["arrival_copy_id", "queue_stay_id", "source_head", "priority", "settings_version"]
+    "required": ["arrival_copy_id", "queue_stay_id", "source_head", "priority", "queue_settings_version"]
   },
   {
     "kind": "queue_stay_ended",
@@ -43,7 +43,7 @@
       "run_cause",
       "source_recorded_cause",
       "run_cause_class",
-      "source_recorded_cause_class",
+      "source_cause_class",
       "source_removal_id",
       "matched",
       "source_terminal_state",
@@ -55,7 +55,7 @@
       "class_wait_sample_count",
       "fallback_reason",
       "reentry_allowed",
-      "replacement_stay_id"
+      "replacement_queue_stay_id"
     ]
   },
   {
@@ -70,8 +70,8 @@
     "reader_check": "ordered membership, head/base identities, required-check mapping and creation-time deadline are complete",
     "required": [
       "group_id",
-      "members",
-      "head",
+      "member_ids",
+      "group_head",
       "base",
       "required_check_manifest_version",
       "required_check_manifest_digest",
@@ -125,7 +125,7 @@
       "queue_stay_id",
       "source",
       "actor",
-      "recorded_at",
+      "recorded_time",
       "applied_at_ns",
       "previous_position",
       "new_position",
@@ -150,13 +150,13 @@
     "kind": "attempt_started",
     "fixture_run": "workflow-jobs",
     "reader_check": "attempt identity belongs to its workflow and preserves the source attempt",
-    "required": ["workflow_attempt_id", "workflow_run_id", "attempt", "source_attempt_id"]
+    "required": ["workflow_attempt_id", "workflow_run_id", "attempt_number", "source_attempt", "source_attempt.run_id", "source_attempt.run_attempt"]
   },
   {
     "kind": "run_cancel_requested",
     "fixture_run": "workflow-jobs",
     "reader_check": "cancellation request has its cause group and workload cancellation rule, not an effective stop",
-    "required": ["workflow_attempt_id", "reason", "responsible_group", "cancellation_rule"]
+    "required": ["workflow_attempt_id", "reason", "responsible_group_id", "cancellation_rule"]
   },
   {
     "kind": "run_completed",
@@ -194,7 +194,7 @@
     "kind": "job_cancel_requested",
     "fixture_run": "workflow-jobs",
     "reader_check": "job cancel request preserves its cause and request time without releasing its slot",
-    "required": ["job_instance_id", "cause", "requested_at_ns"]
+    "required": ["job_instance_id", "cause", "request_at_ns"]
   },
   {
     "kind": "job_ended",
@@ -206,7 +206,8 @@
       "outcome",
       "slot_released",
       "outcome_fit",
-      "cancellation_class"
+      "cancel_class",
+      "flake_ids"
     ]
   },
   {
@@ -219,7 +220,7 @@
       "trace_id",
       "offset_ns",
       "method",
-      "route",
+      "normalized_route",
       "budget_owner_kind",
       "budget_owner_id",
       "rate_resource"
@@ -252,13 +253,17 @@
       "budget_owner_kind",
       "budget_owner_id",
       "rate_resource",
-      "raw_requests",
-      "free_requests",
-      "charged_rest_units",
+      "point_at_ns",
+      "interval_start_ns",
+      "interval_end_ns",
+      "raw_count",
+      "free_count",
+      "charged_count",
       "graphql_points",
-      "charge_upper_bound",
+      "charge_bound",
       "content_creation",
-      "evidence_ref"
+      "content_creating_units",
+      "evidence"
     ]
   },
   {
@@ -267,12 +272,12 @@
     "reader_check": "open work and unknown/bounded run-out competitors remain at the collected end",
     "required": [
       "boundary_at_ns",
-      "copies",
-      "queue_stays",
-      "groups",
-      "attempts",
-      "jobs",
-      "requests",
+      "open_copies",
+      "open_queue_stays",
+      "open_groups",
+      "open_attempts",
+      "open_jobs",
+      "open_requests",
       "remaining_contributions"
     ]
   },
@@ -284,16 +289,18 @@
       "question_id",
       "group_id",
       "subject_arrival_copy_id",
-      "opposing_arrival_copy_id",
-      "subject_head",
-      "opposing_head",
-      "source_heads",
+      "opposing_id",
+      "subject_simulated_head",
+      "opposing_simulated_head",
+      "subject_source_head",
+      "opposing_source_head",
       "initial_base_commit",
       "evaluation_point",
       "conflict",
       "decision_source",
       "reason",
-      "reused"
+      "reused",
+      "original_question_id"
     ]
   },
   {
@@ -310,7 +317,7 @@
       "resolved_at_ns",
       "resolving_event_id",
       "timed_out",
-      "outcome"
+      "group_outcome"
     ]
   },
   {
@@ -319,15 +326,18 @@
     "reader_check": "a posted check can precede job end; group/head/context/App, nullable conclusion and policy evidence are checked",
     "required": [
       "group_id",
-      "head",
+      "group_head",
       "context",
       "app_id",
       "workflow_attempt_id",
-      "source_job_id",
-      "state",
+      "source_job",
+      "source_job.run_id",
+      "source_job.run_attempt",
+      "source_job.job_id",
+      "observed_state",
       "conclusion",
       "reported_at_ns",
-      "source_policy_evidence"
+      "source_policy"
     ]
   },
   {

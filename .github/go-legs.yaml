@@ -67,6 +67,7 @@ packages/daemon:
       - internal/repocache                      # 20 s
       - internal/sim/collect                    # 9 s
       - cmd/legion-sim                          # 3 s
+      - cmd/legion-sim-events
       - internal/sim
       - internal/sim/capacity
       - internal/sim/capacity/selection

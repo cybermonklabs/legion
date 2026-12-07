@@ -1,0 +1,28 @@
+{
+  "cohort_end": "2026-12-06T11:00:00Z",
+  "cohort_from": "2026-12-06T10:00:00Z",
+  "n": 2,
+  "producer_revision": "fixture",
+  "remainder": [],
+  "schema_version": 1,
+  "seed": "7",
+  "source_digest": "eace54d648a9c33fe9146dcd725dd0b7a1ce1c91fe127c50b93a92f28211f5bd",
+  "sources": [
+    {
+      "copies": 4720,
+      "head": "1010101010101010101010101010101010101010",
+      "number": 101,
+      "ready_at": "2026-12-06T10:02:00Z",
+      "repository": "cybermonklabs/legion"
+    },
+    {
+      "copies": 4720,
+      "head": "2020202020202020202020202020202020202020",
+      "number": 102,
+      "ready_at": "2026-12-06T10:05:00Z",
+      "repository": "cybermonklabs/legion"
+    }
+  ],
+  "target": 9440,
+  "window_digest": "7160f7800cfca4f70f609aebe290dc4f8000e5d5a7dbd58ef85bd81fe7edb755"
+}
