@@ -69,6 +69,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -564,6 +565,20 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 		if spec.ResumeSessionFile != "" {
 			argv = slices.Insert(argv, len(argv)-4, "--resume="+spec.ResumeSessionFile)
 			pairs = []string{runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
+		}
+		if spec.RoleProfile() == runtime.RebuiltRoleProfile {
+			// A rebuilt role loads the rebuilt agent catalog as an extension of its own, from the
+			// same installed pi-legion, as the tmux runtime's launch adds it (runtime/tmux's spawn,
+			// omplaunch.InstalledAgentCatalog): without it the pane's `task` knows only the legacy
+			// agents, and a rebuilt text's spec-reviewer is an unknown agent.
+			catalog, err := omplaunch.InstalledAgentCatalog(map[string]string{"HOME": r.home, "OMP_PROFILE": r.profile, "PATH": os.Getenv("PATH")},
+				r.workDir(spec.Issue), spec.RoleProfile())
+			if err != nil {
+				return nil, nil, fmt.Errorf("spawn %s: select its agent catalog: %w", spec.Claim, err)
+			}
+			if catalog != "" {
+				argv = slices.Insert(argv, slices.Index(argv, r.omp)+1, "--extension", catalog)
+			}
 		}
 		return argv, pairs, nil
 	}

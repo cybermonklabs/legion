@@ -498,6 +498,26 @@
       "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and the model gateway LEGION_E2E_MODEL_BASE_URL names with a key for it (LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE), which every pane of the check calls; its rehearsal and its sixteen controls run every pane on the driver's stand-in, and REVIEW_TEXT_FIXES_CASES, space-separated, runs some of its eight cases alone"
     },
     {
+      "script": "mode-switch.sh",
+      "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and, for the check and its two controls, the model gateway (LEGION_E2E_MODEL_BASE_URL with LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE) for the fresh reader; every pane runs on the driver's stand-in, and its two controls build the driver from a scratch copy of the checkout with one mutation"
+    },
+    {
+      "script": "found-work.sh",
+      "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and the model gateway (LEGION_E2E_MODEL_BASE_URL with LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE) for the check and the reader of its five controls, which are planted records on the driver's stand-in"
+    },
+    {
+      "script": "pre-design.sh",
+      "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and the model gateway (LEGION_E2E_MODEL_BASE_URL with LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE) for the check, no-lens-step and the reader of outsider-files, outsider-principles and three-lenses, which are planted records on the driver's stand-in"
+    },
+    {
+      "script": "rule-conflicts.sh",
+      "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and the model gateway (LEGION_E2E_MODEL_BASE_URL with LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE) for the check and both controls"
+    },
+    {
+      "script": "strategy.sh",
+      "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, the model gateway (LEGION_E2E_MODEL_BASE_URL with LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE) for its two rig runs, the reader of its planted controls and --head --main, claude-backend-tmux.sh's needs for its Claude Code part (--arm claude-no-import, --control claude-never-reads), which runs under that script, and, for --head --main, a checkout of main before the change; its planted rig controls' panes run on the driver's stand-in"
+    },
+    {
       "script": "claude-backend-tmux.sh",
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and go run's nats-server), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment; --arm planner-architecture adds the rebuilt Claude planner's architecture-read proof on disposable fixture branches, and --control claude-never-reads scripts only its model and must fail that assertion"
     },

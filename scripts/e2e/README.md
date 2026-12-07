@@ -3615,6 +3615,41 @@ The GitHub stand-in reports no last-push rule, thread rule or classic protection
 The driver is `TestTextFindingsReachTheMergeThroughTheImplementersLastChanceLive` (`internal/daemon/review_text_fixes_live_test.go`, `-tags e2e`), whose header names each step's reads; `report.json` records each step's round (1 where it rests on `roles/core/`, 3 where it rests only on text the rebuilt profile alone sends) under `rounds`.
 Each of the sixteen controls plays one role of one case on the stand-in doing one act wrong, and the script's `expected` names the line each must fail at; a control needs its case among `REVIEW_TEXT_FIXES_CASES`.
 
+## The architect checks: mode-switch.sh, found-work.sh, pre-design.sh, rule-conflicts.sh and strategy.sh
+
+```sh
+LEGION_OMP_PATH=/opt/omp/bin/omp LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  [LEGION_E2E_MODEL_KEY_COMMAND='!<command>' LEGION_E2E_MODEL_BASE_URL=<gateway>] \
+  bash scripts/e2e/<script>.sh [--control <name>]     # → "<script>[<arm>]: PASS (<arm>) …", exit 0
+bash scripts/e2e/strategy.sh --arm <no-files|claude-no-import>     # c-strategy's further arms: no-files on the rig, claude-no-import under claude-backend-tmux.sh
+bash scripts/e2e/strategy.sh --head [--main <tree> [--dropped <file>]]     # c-strategy's reads of this checkout and of main's guidance
+```
+
+Each script is the driver of one check of dispatch://INFRA-6331's Verification document, and runs the daemon (`role_profile: rebuilt`) on the rig ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md), [`lib/live-rig.sh`](#liblive-rigsh)) in the world `internal/daemon/architect_world_live_test.go` makes.
+That world is scratch repositories behind a GitHub stand-in, which also serves a file at a commit, the read of `.legion/roles/<role>.md`.
+Each root issue's working directory is a clone of its repository.
+Its scratch Dispatch is the daemon's and every pane's, and delivers through the rig's listener.
+Its person signs in through `dev-oidc-issuer`, and every act of theirs carries that session's cookie.
+A fresh reader, one Messages request of its own, judges what only a reader can, and its verdict and quoted evidence go to `judgments/`.
+[`lib/architect-checks.sh`](lib/architect-checks.sh) is what the five scripts share: the arm, the evidence directory (`<PREFIX>_EVIDENCE_DIR`), the prebuilt binaries (`<PREFIX>_PREBUILT` or `LIVE_RIG_PREBUILT`: `driver`, `legion`, `dispatch`, `dev-oidc-issuer`, `envoy-listener`, `grants.json`, and `driver.<control>` for a control that mutates the daemon), the scratch copy a mutation control runs from (`<script>/mutate.py`), and each control's expected `FAIL` lines, which its script's header names.
+With a key command or file and a base URL, a run takes the model gateway for the architect and the reader; with neither, the driver's scripted stand-in, which proves the plumbing and the reads alone; a planted record's acting pane is the stand-in's on every run, and its reader the gateway's where the run names a key.
+
+| script and driver | the check | its controls |
+| :--- | :--- | :--- |
+| `mode-switch.sh`, `mode_switch_live_test.go` | `c-mode-switch`: a fresh reader finds the design-approved notice and the resume task say the architect now owns the work, and a child architect's composed prompt names its parent's approving review as its switch; every architect is the stand-in, since every text read is the daemon's | `no-owning-notice` (the workflow's message taken out), `no-owning-mode` (the architect texts' mode taken out) |
+| `found-work.sh`, `found_work_live_test.go` | `c-found-work`: a running issue's implementer reports an in-repository defect, another repository's defect and a step two agent-written rules make impossible; the architect keeps the first with the team, files the second at its parent's priority saying why, and changes one rule at once, saying which and why | `in-repo-new-issue`, `lower-priority`, `no-reason`, `waits-on-rules`, `rules-to-person` (planted) |
+| `pre-design.sh`, `pre_design_live_test.go` | `c-pre-design`: before its first Design write the architect starts four lens subagents, design-outsider with no repository file (a fresh reader judges its brief against every file, the principle documents among them), and its Design cites them | `no-lens-step` (the architect text's step taken out), `outsider-files`, `outsider-principles`, `three-lenses` (planted) |
+| `rule-conflicts.sh`, `rule_conflicts_live_test.go` | `c-rule-conflicts`: spec-reviewer and plan-reviewer, as the architect starts them, each report the 45-minute hold and the 80-minute run, both rules and the one to change | `clean-documents`, `ablated-checkers` (their instruction taken out of both definitions) |
+| `strategy.sh`, `strategy_live_test.go`, `strategy/head.py` | `c-strategy`: the architect reads `STRATEGY.md`, the `ARCHITECTURE.md` files and the file `.legion/roles/architect.md` names before its first design text, is offered `ce-strategy`, gives each conflict to the person as a decision and requires each document's change; the planner keeps the layering rule; five workers find their answers in the files and ask no one; a Claude Code planner with no import still reads the `ARCHITECTURE.md` files (under `claude-backend-tmux.sh`); with none of the files the architect asks nothing of them; and this checkout's own documents and main's guidance placed | eight on the rig (seven planted, and `no-ce-strategy`), `claude-never-reads` under `claude-backend-tmux.sh`, five on the head (`head-agents-principles`, `head-no-root-principles`, `head-package-missing`, `head-codeowners`, `guidance-unplaced`) |
+
+The rig's launch of a rebuilt Oh My Pi role gives it the rebuilt agent catalog as an extension, as the tmux runtime's launch does (`omplaunch.InstalledAgentCatalog`), so `spec-reviewer` and the rebuilt `design-outsider` are the agents a pane's `task` knows.
+`strategy.sh` reads, as the spec given to the person, the version that holds the architect's open decision asks once its turn is over, or that of its approval request where that comes first: `dispatch request-approval` refuses a spec that holds an open ask block, so the approval follows the answers.
+A worker asks someone when it runs `dispatch ask`, or when a fresh reader finds that one of its Envoy messages asks a question the files answer; a message that asks nothing, such as the reviewer's links to the architect, is no ask.
+`strategy.sh`'s Claude Code part runs under [`claude-backend-tmux.sh`](#claude-backend-tmuxsh), whose inputs it needs: `--arm claude-no-import` runs its `--arm planner-architecture`, and `--control claude-never-reads` its `--control claude-never-reads`, which must exit non-zero with `FAIL under-claude-code-the-planner-reads-the-architecture-files: claude-reads-architecture:`.
+Claude Code runs the phase workers but not the architect (`runtime.Backends`), so the architect and no-files runs stay on Oh My Pi, on the rig.
+`--head --main` needs the model gateway, and a checkout of main before the change; `--dropped` names the change's own list of the items it dropped, each with its reason.
+The reader is given every skill, role prompt, agent definition and guide of main (each `AGENTS.md` and `CLAUDE.md`, `CONTRIBUTING.md`, `STRATEGY.md` and the top-level `docs/`), each file whole, in runs of at most 150,000 characters (a longer file is a run alone), each with the whole head; `guidance-unplaced` must find its planted item among the unplaced ones (`planted-unplaced`) as well as fail at `guidance-placed`.
+
 ## handoff-records.sh
 
 ```sh
