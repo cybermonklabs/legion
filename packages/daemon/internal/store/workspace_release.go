@@ -107,7 +107,8 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 // itself on that observation as the pod's last read: its moment (last_read_at, decline.At) and its
 // evidence (last_evidence), as the first read's are stored. A reader of the records can so tell
 // that a read after a start of a role or a confirmation found no reader again, which neither the
-// pod's hold nor the notices say. A read that began before the last read on record leaves it.
+// pod's hold nor the notices say. A read that began before the first read or the last read on
+// record leaves the observation as it is: it is no read after either.
 func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	read := decline.NoReader
 	evidence := read.Evidence
@@ -120,7 +121,7 @@ func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decli
 	}
 	if observed {
 		if _, err := tx.Exec(ctx, `update workspace_no_reader_observations set last_read_at = $4, last_evidence = $5
-			where project = $1 and issue = $2 and pod_uid = $3 and (last_read_at is null or last_read_at < $4)`,
+			where project = $1 and issue = $2 and pod_uid = $3 and observed_at < $4 and (last_read_at is null or last_read_at < $4)`,
 			project, issue, decline.PodUID, decline.At, evidence); err != nil {
 			return false, fmt.Errorf("record the later read of the pod %s of %s that no path can read: %w", decline.PodUID, issue, err)
 		}
