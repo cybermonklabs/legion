@@ -42,9 +42,9 @@ import (
 // once ctx is canceled or within noStreamMargin of its deadline (nearEnd), and the last send's
 // answer is returned then. For the stored path that is nats.ErrNoStreamResponse itself, so a
 // caller still reads that the stream stored nothing. A bucket write under its caller's context
-// (CreateWithin, UpdateWithin, PutWithin; writtenWithin) sends under a context that ends
-// noStreamMargin earlier, so a send of it that runs into that end answers the context's end, a
-// deadline or a cancel, and that is the answer returned: a write no stream takes until its bound
+// (CreateWithin, UpdateWithin, PutWithin, DeleteWithin; writtenWithin) sends under a context that
+// ends noStreamMargin earlier, so a send of it that runs into that end answers the context's end,
+// a deadline or a cancel, and that is the answer returned: a write no stream takes until its bound
 // usually ends so. That is why this loop is the bus's and not nats.go's RetryAttempts(-1):
 // nats.go's loop sends again with a ctx that ended in its pause and answers ctx's error
 // (js.go:598-618), which the stored path must read as a send that may have stored the message
