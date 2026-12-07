@@ -59,9 +59,13 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // confirmPublished judge. It is a parameter so a test can make the server's answer arrive before
 // publish returns, which is the case the state read before it exists for.
 //
-// The publish and the flush each take nats.go's connection lock first, and the flush starts its
-// timer only once it holds the lock when no window clock is set. A window clock starts the flush
-// timeout before the lock. The calls themselves can still wait for the attempt (readWithin).
+// The publish and the flush each take nats.go's connection lock first. The flush's timeout runs on
+// the client's window clock (WithWindowClock) where one is set, and on the clock of the client's own
+// timers (WithClock) otherwise, and the flush also ends where ctx ends (flushWithin), so a request
+// whose ctx runs on a client's fake clock ends where the fake reaches its bound. The calls
+// themselves can still wait for the attempt (readWithin). A nil c is a connection no client owns
+// (RequestConfirmedOnConn): its flush runs on the wall clock, and a refusal of its publish is named
+// as a zero-value client names it.
 //
 // Both reads of conn's state wait for nats.go's connection lock, which nats.go holds through a
 // reconnect's dial and handshake, so each is made within ctx (observeWithin). A read before the
@@ -94,6 +98,9 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
 	if err := publish(msg); err != nil {
+		if c == nil {
+			return (&Client{}).refused(err, len(msg.Data))
+		}
 		return c.refused(err, len(msg.Data))
 	}
 	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
@@ -172,14 +179,27 @@ func (e flushFailed) Error() string {
 
 func (e flushFailed) Unwrap() error { return e.err }
 
-// flushWithin uses FlushTimeout in production. Its timeout starts once the flush
-// holds nats.go's connection lock. With a window clock, the timeout starts before
-// waiting for the lock and ends when that clock's timer fires or ctx ends.
+// flushWithin flushes conn and waits for the server's answer to its PING at most timeout, on the
+// client's window clock (WithWindowClock) where one is set and on the clock of its own timers
+// (WithClock) otherwise, and no later than ctx's end: a confirmed publish follows its caller's
+// context and its owner's clock, so a request bounded on a client's fake clock ends where the
+// fake reaches that bound, and not at a wall-clock timeout the fake does not move. A flush whose
+// ctx can never end and whose client sets no window clock - a window's probe and its request's
+// flush (window.Probe, window.request) - waits with nats.go's FlushTimeout, whose timeout starts
+// once the flush holds nats.go's connection lock. A nil c is a connection no client owns
+// (RequestConfirmedOnConn), whose flush runs on the wall clock.
 func (c *Client) flushWithin(ctx context.Context, conn *nats.Conn, timeout time.Duration) error {
-	if c.windowClock == nil {
-		return conn.FlushTimeout(timeout)
+	var flushClock clock.Clock
+	if c != nil {
+		flushClock = c.windowClock
 	}
-	flushing, cancel := clock.WithShownTimeout(c.windowClock, ctx, timeout)
+	if flushClock == nil {
+		if ctx.Done() == nil {
+			return conn.FlushTimeout(timeout)
+		}
+		flushClock = c.ownClock()
+	}
+	flushing, cancel := clock.WithShownTimeout(flushClock, ctx, timeout)
 	defer cancel()
 	return conn.FlushWithContext(flushing)
 }

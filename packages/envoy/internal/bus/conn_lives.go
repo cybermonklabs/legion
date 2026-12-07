@@ -44,7 +44,7 @@ type connLife struct {
 	conn *nats.Conn
 	// reports is the listener the drain takes nats.go's reports from, and checks carries the
 	// watch's reads of the reconnect count to the drain. quit closes when the connection closes, and
-	// ends the drain.
+	// ends the drain; a room request's wait for its replies ends at it too (Rooms.Request).
 	reports chan nats.Status
 	checks  chan reconnectRead
 	quit    chan struct{}

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -116,16 +115,28 @@ func (a *pastAnswer) leave(members []string) {
 // misnamedAbsent reports a past-time answer that names a member asof.AbsentFields does not hold
 // for its route, that cannot be taken out of the answer, or that the handler names after the
 // answer's status was decided: a programming error. In a test it fails the test, by a panic in
-// the handler. In a server it is logged, and the writer refuses the answer (refuse, finish): it
-// sends none of the handler's body, which can hold the present value of a member that the
-// records at the cut do not give.
+// the handler (misnamedAbsentPanics). In a server it is logged, and the writer refuses the answer
+// (refuse, finish): it sends none of the handler's body, which can hold the present value of a
+// member that the records at the cut do not give.
 func misnamedAbsent(route, problem string) {
-	if testing.Testing() {
+	if misnamedAbsentPanics {
 		panic("dispatch: the past-time answer of " + route + " is wrong: " + problem)
 	}
 	slog.Error("dispatch: a past-time answer names what it may not leave out; it is refused 500 with none of its body",
 		"route", route, "problem", problem)
 }
+
+// misnamedAbsentPanics says that misnamedAbsent panics rather than logs: true in every test binary
+// that links this package, each of which sets it from its TestMain (PanicOnMisnamedAbsentForTest),
+// and false in the server. It takes the place of testing.Testing, so the server's build imports
+// no testing package (INFRA-8447, Decision 12).
+var misnamedAbsentPanics bool
+
+// PanicOnMisnamedAbsentForTest makes a past-time answer that names what it may not leave out fail
+// the test that made it, by a panic in the handler (misnamedAbsent), where a server logs it and
+// refuses the answer. The TestMain of each test binary that links this package calls it before
+// its tests run; nothing else calls it.
+func PanicOnMisnamedAbsentForTest() { misnamedAbsentPanics = true }
 
 // refusedAnswerHeaders are the headers of the answer that refuse replaces with its 500: the cut
 // and the members left out, which only an answer names, and the headers that the handler sets to

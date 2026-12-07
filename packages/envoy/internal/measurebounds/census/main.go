@@ -141,6 +141,12 @@ var requestHelpers = []helper{
 	{pkg: busPackage, name: "BoundedOn", label: "BoundedOn"},
 	{pkg: busPackage, name: "BoundedOnConnection", label: "BoundedOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnection", label: "RequestOnConnection"},
+	// The helpers I1's routed sites go through (t-route-sites): the form for a connection no bus
+	// client owns, which the records copy (internal/bus/kvrecords) and the key list of a KeyValue no
+	// client owns ask through, and the room request, whose wait the routing ends at a replacement
+	// or a close of its running client's connection.
+	{pkg: busPackage, name: "RequestConfirmedOnConn", label: "RequestConfirmedOnConn"},
+	{pkg: busPackage, recv: "Rooms", name: "Request", label: "Rooms.Request"},
 	// The concrete places of Decision 14, matched by their callee as the helpers above are: the
 	// bus.KeyValue methods, through their owner client.
 	{pkg: busPackage, recv: "KeyValue", name: "Get", label: "KeyValue.Get", place: true},

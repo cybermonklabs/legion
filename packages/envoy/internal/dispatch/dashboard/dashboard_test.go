@@ -16,13 +16,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+// TestMain has a past-time answer that names what it may not leave out fail its test
+// (api.PanicOnMisnamedAbsentForTest): the dashboard's routes reach internal/dispatch/api.
+func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
+	os.Exit(storetest.MainEager(m))
+}
 
 // page is an index.html as Vite writes it, naming entry as its module script and a stylesheet
 // after it, with marker making two pages of one entry differ.

@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1894,6 +1895,9 @@ var dispatchTestParallelism = 8
 // in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a
 // build by name.
 func TestMain(m *testing.M) {
+	// A past-time answer that names what it may not leave out fails its test, in the tests and in
+	// each copy that serves them, as in every test binary that links internal/dispatch/api.
+	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
 		os.Exit(0)

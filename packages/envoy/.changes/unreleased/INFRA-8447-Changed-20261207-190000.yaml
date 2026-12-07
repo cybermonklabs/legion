@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `envoybus.Rooms.Request` ends with the new `envoybus.ErrLostWithConnection` when its connection
+  is replaced, or closed while `Rooms` runs, as the close is reported: a replacement does not carry
+  the request's reply subscription, so the request used to wait out its deadline and end with
+  `context.DeadlineExceeded`. The error does not match `nats.ErrConnectionClosed`. A reconnect in
+  place still keeps the request waiting for its replies, an outage before the send still answers
+  `ErrReconnecting`, an oversized message still answers `ErrTooLarge`, and `Rooms.Close` still
+  ends the request with `ErrClosed`.
+time: 2026-12-07T19:00:00Z
+custom:
+    Issue: INFRA-8447

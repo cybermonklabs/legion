@@ -15,21 +15,23 @@ import (
 )
 
 // The bucket, key and value every cell of TestEachRequestFormAnswersEachConnectionEvent asks for,
-// and stateSubject, the request each form sends for it: the direct get of the key's newest value,
-// which a KV read sends (KeyValue.Get). Every form asks this one question, each by its own route,
-// so one reply hold, one count of sends and one reply serve every cell.
+// and stateSubject, the request each form of the table's first column sends for it: the direct get
+// of the key's newest value, which a KV read sends (KeyValue.Get). Every such form asks this one
+// question, each by its own route, so one reply hold, one count of sends and one reply serve every
+// cell. roomStateSubject is the room subject Rooms.Request's cells ask on, whose responder answers
+// stateValue (roomResponder).
 const (
-	stateBucket  = "envoy_state_table"
-	stateKey     = "key"
-	stateValue   = "the stored value"
-	stateSubject = "$JS.API.DIRECT.GET.KV_" + stateBucket + ".$KV." + stateBucket + "." + stateKey
+	stateBucket      = "envoy_state_table"
+	stateKey         = "key"
+	stateValue       = "the stored value"
+	stateSubject     = "$JS.API.DIRECT.GET.KV_" + stateBucket + ".$KV." + stateBucket + "." + stateKey
+	roomStateSubject = RoomSubjectPrefix + "state-table.query"
 )
 
 // TestEachRequestFormAnswersEachConnectionEvent is the request's state table (INFRA-8447, R3): a
-// subtest, <form>/<event>, for each cell of the table's first column, the answer each form that a
-// listener or a relay sends a NATS request through gives at each event of the request's
-// connection. The table's unowned form (a request on a connection no bus client owns) and its
-// column for Rooms.Request come with a later task (t-route-sites), and are no cells here.
+// subtest, <form>/<event>, for each cell of the table, the answer each form that a listener or a
+// relay sends a NATS request through gives at each event of the request's connection, and the
+// answer of Rooms.Request, the table's second column, which keeps its wait across a drop.
 //
 // A cell decides the answer and an order, never a time. A loss is ErrRequestLostWithConnection,
 // read while the request's own deadline still runs and before nats.go reports the connection back.
@@ -54,7 +56,7 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 	left := 0
 	for _, form := range forms {
 		for _, event := range events {
-			if event.of == nil || event.of(form) {
+			if event.cell(form) != nil {
 				left++
 			}
 		}
@@ -62,16 +64,20 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 	for _, form := range forms {
 		t.Run(form.name, func(t *testing.T) {
 			for _, event := range events {
-				if event.of != nil && !event.of(form) {
+				run := event.cell(form)
+				if run == nil {
 					continue
 				}
 				t.Run(event.name, func(t *testing.T) {
 					share := testwait.Remaining(t, ownWaitSpare) / time.Duration(left)
 					left--
 					rig := newStateRig(t, url)
+					if form.rooms {
+						rig.openRooms(t, url)
+					}
 					own, cancel := context.WithTimeout(context.Background(), share)
 					defer cancel()
-					event.run(&stateCell{rig: rig, form: form, own: own}, t)
+					run(&stateCell{rig: rig, form: form, own: own}, t)
 				})
 			}
 		})
@@ -80,24 +86,39 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 
 // requestForm is one form a request takes: its name, whether its send flushes behind its publish
 // (publishConfirmed), whether it goes out on a handle its caller holds (a bucket's handle, a
-// JetStream context) rather than on the client's connection as it begins, and ask, the form's
-// request for stateKey's value under ctx, on the handle on where the form takes one.
+// JetStream context, a connection) rather than on the client's connection as it begins, whether
+// it is the form for a connection no client owns (RequestConfirmedOnConn), whether it is
+// Rooms.Request, the table's second column, and ask, the form's request for stateKey's value
+// under ctx, on the handle on where the form takes one, or for Rooms.Request the reply of
+// roomStateSubject's responder.
 type requestForm struct {
 	name     string
 	flush    flushes
 	onHandle bool
+	unowned  bool
+	rooms    bool
 	ask      func(ctx context.Context, client *Client, on stateHandle) ([]byte, error)
 }
 
-// stateForms is the table's first column, but its unowned form: the core request on a reply inbox
-// of its own (requestConfirmed, every session consumer call's and stored-message read's), the core
-// request on a channel inbox (RequestCore, the connection probe's), a KV call waited for through
-// BoundedOn and one through BoundedOnConnection (roles.Buckets' reads), and a JetStream request
-// handed its context (RequestOnConnection, Client.TakeoverRecords' and HandoverSuccessors').
+// stateForms is the table's forms: the core request on a reply inbox of its own (requestConfirmed,
+// every session consumer call's and stored-message read's), the same request on a connection no
+// client owns (RequestConfirmedOnConn, the operator's records copy's and the key list's of a
+// KeyValue no client owns), made on the handle's connection with no client of its own to read, the
+// core request on a channel inbox (RequestCore, the connection probe's), a KV call waited for
+// through BoundedOn and one through BoundedOnConnection (roles.Buckets' reads), a JetStream request
+// handed its context (RequestOnConnection, Client.TakeoverRecords' and HandoverSuccessors'), and
+// Rooms.Request, whose first reply its callback takes.
 func stateForms() []requestForm {
 	return []requestForm{
 		{name: "requestConfirmed", flush: withFlush, ask: func(ctx context.Context, client *Client, _ stateHandle) ([]byte, error) {
 			reply, err := client.requestConfirmed(ctx, stateSubject, nil)
+			if err != nil {
+				return nil, err
+			}
+			return reply.Data, nil
+		}},
+		{name: "RequestConfirmedOnConn", flush: withFlush, onHandle: true, unowned: true, ask: func(ctx context.Context, _ *Client, on stateHandle) ([]byte, error) {
+			reply, err := RequestConfirmedOnConn(ctx, on.conn, stateSubject, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -133,41 +154,75 @@ func stateForms() []requestForm {
 			}
 			return message.Data, nil
 		}},
+		{name: "Rooms.Request", flush: withFlush, rooms: true, ask: func(ctx context.Context, _ *Client, on stateHandle) ([]byte, error) {
+			var value []byte
+			_, err := on.rooms.Request(ctx, roomStateSubject, []byte("query"), RoomQueueBound{Messages: 8, Bytes: 1 << 20}, func(reply RoomMessage) bool {
+				value = reply.Data
+				return true
+			})
+			if err != nil {
+				return nil, err
+			}
+			return value, nil
+		}},
 	}
 }
 
-// connectionEvent is one row of the table: its name, of, which forms it is a cell of (nil for
-// every form), and run, the cell.
+// connectionEvent is one row of the table: its name, of, which forms of the first column it is a
+// cell of (nil for every one of them), run, the first column's cell, and rooms, Rooms.Request's
+// cell, nil where Rooms.Request is no cell of the row.
 type connectionEvent struct {
-	name string
-	of   func(requestForm) bool
-	run  func(*stateCell, *testing.T)
+	name  string
+	of    func(requestForm) bool
+	run   func(*stateCell, *testing.T)
+	rooms func(*stateCell, *testing.T)
 }
 
-// stateEvents is the table's rows, in its order.
+// cell is the row's cell of form, nil when form is no cell of it.
+func (e connectionEvent) cell(form requestForm) func(*stateCell, *testing.T) {
+	if form.rooms {
+		return e.rooms
+	}
+	if e.of != nil && !e.of(form) {
+		return nil
+	}
+	return e.run
+}
+
+// stateEvents is the table's rows, in its order. Rooms.Request's cells of a drop that the
+// connection reconnects from in place - a drop held and one with the callbacks held, a reconnect in
+// place, a ForceReconnect and a drop that failed its flush - each take a reply sent after the
+// reconnect (roomsTakeTheReplyAfterTheReconnect); its cells of a reply, a replacement, a close
+// and a caller's end are the first column's.
 func stateEvents() []connectionEvent {
 	return []connectionEvent{
-		{name: "the reply arrives before any event", run: (*stateCell).replyArrives},
-		{name: "a drop that loses the reply, the reconnect held", run: (*stateCell).dropWithTheReconnectHeld},
-		{name: "a drop that loses the reply, the reconnect and nats.go's callbacks held", run: (*stateCell).dropWithTheCallbacksHeld},
-		{name: "a reconnect in place after the reply was sent", run: (*stateCell).reconnectInPlace},
-		{name: "ForceReconnect", run: (*stateCell).forceReconnect},
-		{name: "a replacement", run: (*stateCell).replacement},
-		{name: "a close of a running client's connection", run: (*stateCell).closeOfARunningClientsConnection},
-		{name: "the client's own stop, the request cut off and one made after it", run: (*stateCell).ownStop},
-		// requestConfirmed and RequestCore are no cells of this row. Each takes the client's
-		// connection as it begins (watchConnection) and goes out on it, so no request of theirs is
-		// made on a handle of a connection the client has replaced; the one moment one could be, a
-		// replacement landed between the watch's read of the connection and the reply inbox's
-		// subscribe, no rig of main's lands a replacement in, and this step adds no product hook.
-		{name: "a close answer read in the request's own run, the connection still connected", of: func(f requestForm) bool { return f.onHandle }, run: (*stateCell).closeAnswerInTheRequestsOwnRun},
+		{name: "the reply arrives before any event", run: (*stateCell).replyArrives, rooms: (*stateCell).replyArrives},
+		{name: "a drop that loses the reply, the reconnect held", run: (*stateCell).dropWithTheReconnectHeld, rooms: (*stateCell).roomsDropWithTheReconnectHeld},
+		{name: "a drop that loses the reply, the reconnect and nats.go's callbacks held", run: (*stateCell).dropWithTheCallbacksHeld, rooms: (*stateCell).roomsDropWithTheCallbacksHeld},
+		{name: "a reconnect in place after the reply was sent", run: (*stateCell).reconnectInPlace, rooms: (*stateCell).roomsReconnectInPlace},
+		{name: "ForceReconnect", run: (*stateCell).forceReconnect, rooms: (*stateCell).roomsForceReconnect},
+		{name: "a replacement", run: (*stateCell).replacement, rooms: (*stateCell).replacement},
+		{name: "a close of a running client's connection", run: (*stateCell).closeOfARunningClientsConnection, rooms: (*stateCell).closeOfARunningClientsConnection},
+		// The form for a connection no client owns is no cell of this row: it has no client whose
+		// stop it could tell from a close, so the client's stop is to it a close of its
+		// connection, the row above, and its loss.
+		{name: "the client's own stop, the request cut off and one made after it", of: func(f requestForm) bool { return !f.unowned }, run: (*stateCell).ownStop, rooms: (*stateCell).roomsOwnStop},
+		// requestConfirmed, RequestCore and Rooms.Request are no cells of this row. Each takes the
+		// client's connection as it begins (watchConnection) and goes out on it, so no request of
+		// theirs is made on a handle of a connection the client has replaced; the one moment one
+		// could be, a replacement landed between the watch's read of the connection and the reply
+		// inbox's subscribe, no rig of main's lands a replacement in, and this step adds no
+		// product hook. Nor is the form for a connection no client owns: it has no client whose
+		// connection it could find still connected, and a close of the connection it was handed
+		// is its loss.
+		{name: "a close answer read in the request's own run, the connection still connected", of: func(f requestForm) bool { return f.onHandle && !f.unowned }, run: (*stateCell).closeAnswerInTheRequestsOwnRun},
 		// BoundedOn, BoundedOnConnection and RequestOnConnection are no cells of this row: none of
 		// them sends a confirmed publish (publishConfirmed), so none has a flush a drop can fail.
 		// Each sends its request with nats.go's own publish, which flushes nothing, and then waits
 		// for the reply, so a drop meets it in that wait, which the drop rows above hold.
-		{name: "the flush of the confirmed publish failed by a drop", of: func(f requestForm) bool { return bool(f.flush) }, run: (*stateCell).flushFailedByADrop},
-		{name: "a request made while the connection is down", run: (*stateCell).madeWhileDown},
-		{name: "the caller's context ends first", run: (*stateCell).contextEndsFirst},
+		{name: "the flush of the confirmed publish failed by a drop", of: func(f requestForm) bool { return bool(f.flush) }, run: (*stateCell).flushFailedByADrop, rooms: (*stateCell).roomsFlushFailedByADrop},
+		{name: "a request made while the connection is down", run: (*stateCell).madeWhileDown, rooms: (*stateCell).roomsMadeWhileDown},
+		{name: "the caller's context ends first", run: (*stateCell).contextEndsFirst, rooms: (*stateCell).contextEndsFirst},
 	}
 }
 
@@ -178,23 +233,26 @@ func stateEvents() []connectionEvent {
 // handshake of each connection made from then on while it leaves the one in use open, so the
 // reconnect or the replacement that follows a drop, a ForceReconnect or a close waits, and whose
 // Withhold holds back a send; and a relay nearest the server (testnats.UnansweredRelay), which
-// counts the sends of stateSubject. at is the bucket's handle on the client's connection.
+// counts the sends of stateSubject. at is the bucket's handle on the client's connection, and
+// room, for Rooms.Request's cells, the responder to roomStateSubject.
 type stateRig struct {
 	client *Client
 	hold   *testnats.ReplyHold
 	proxy  *testnats.Proxy
 	sends  *testnats.UnansweredRelay
 	at     stateHandle
+	room   *roomResponder
 }
 
 // stateHandle is a connection, a JetStream context on it, and the bucket's handle opened through
-// that context. The context's MaxWait is what the test binary's deadline leaves less ownWaitSpare,
-// so a KV call that takes no context of its own waits until its caller's context ends, never until
-// a wait of nats.go's.
+// that context, and, for Rooms.Request's cells, a Rooms on the client. The context's MaxWait is
+// what the test binary's deadline leaves less ownWaitSpare, so a KV call that takes no context of
+// its own waits until its caller's context ends, never until a wait of nats.go's.
 type stateHandle struct {
-	conn *nats.Conn
-	js   nats.JetStreamContext
-	kv   KeyValue
+	conn  *nats.Conn
+	js    nats.JetStreamContext
+	kv    KeyValue
+	rooms *Rooms
 }
 
 // newStateRig connects a client to the server at url through the relays, and opens the bucket on
@@ -228,6 +286,72 @@ func newStateRig(t *testing.T, url string) *stateRig {
 	return &stateRig{client: client, hold: hold, proxy: proxy, sends: sends, at: stateHandle{conn: conn, js: js, kv: kv}}
 }
 
+// openRooms readies the rig for Rooms.Request's cells: a Rooms on the rig's client (NewRooms),
+// apart from which the client stops in its own stop's cell, and a responder to roomStateSubject
+// straight on the server at url (roomResponder).
+func (r *stateRig) openRooms(t *testing.T, url string) {
+	t.Helper()
+	rooms, err := NewRooms(r.client, [][]byte{make([]byte, 32)})
+	if err != nil {
+		t.Fatalf("make the rooms on the client: %v", err)
+	}
+	r.at.rooms, r.room = rooms, respondToRooms(t, url, rooms)
+}
+
+// roomResponder answers each query on roomStateSubject at once with stateValue, sealed for its
+// reply address, from a connection of its own straight to the server, so no relay of the rig's
+// stands between it and the server: the reply hold withholds its reply on the client's side. It
+// keeps the first query (first), whose reply address a cell sends the reply to again once the
+// request's connection is back (again).
+type roomResponder struct {
+	rooms *Rooms
+	conn  *nats.Conn
+	first chan *nats.Msg
+}
+
+// respondToRooms subscribes the responder to roomStateSubject, the subscription flushed before it
+// returns, so a query sent after it is answered.
+func respondToRooms(t *testing.T, url string, rooms *Rooms) *roomResponder {
+	t.Helper()
+	responder := &roomResponder{rooms: rooms, conn: testnats.Connect(t, url), first: make(chan *nats.Msg, 1)}
+	if _, err := responder.conn.Subscribe(roomStateSubject, func(query *nats.Msg) {
+		select {
+		case responder.first <- query:
+		default:
+		}
+		_ = query.Respond(SealRoomForTest(rooms, query.Reply, []byte(stateValue)))
+	}); err != nil {
+		t.Fatalf("subscribe the responder to %s: %v", roomStateSubject, err)
+	}
+	if err := responder.conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the responder's subscription: %v", err)
+	}
+	return responder
+}
+
+// again sends the reply to the responder's first query once more, as a responder whose first reply
+// the connection's drop lost would, and flushes it, so the server has taken it before again
+// returns.
+func (r *roomResponder) again(t *testing.T) {
+	t.Helper()
+	query := testwait.Receive(t, "the responder's first query", r.first)
+	if err := r.conn.Publish(query.Reply, SealRoomForTest(r.rooms, query.Reply, []byte(stateValue))); err != nil {
+		t.Fatalf("send the reply again: %v", err)
+	}
+	if err := r.conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the reply sent again: %v", err)
+	}
+}
+
+// subject is what the cell's request asks on: roomStateSubject for Rooms.Request, and stateSubject
+// for every form of the first column.
+func (c *stateCell) subject() string {
+	if c.form.rooms {
+		return roomStateSubject
+	}
+	return stateSubject
+}
+
 // stateCell is one cell: the rig, the form, and own, the context of the request's own deadline.
 type stateCell struct {
 	rig  *stateRig
@@ -258,7 +382,7 @@ func (c *stateCell) ask(ctx context.Context, on stateHandle) <-chan stateAnswer 
 // request is past its publish and its flush (requireLostAtTheDrop's order).
 func (c *stateCell) waitingForItsReply(t *testing.T, ctx context.Context) <-chan stateAnswer {
 	t.Helper()
-	held := c.rig.hold.Hold(stateSubject)
+	held := c.rig.hold.Hold(c.subject())
 	answers := c.ask(ctx, c.rig.at)
 	awaitBefore(t, answers, held.Withheld(), "the hold to withhold the request's reply")
 	if c.form.flush {
@@ -597,6 +721,172 @@ func (c *stateCell) contextEndsFirst(t *testing.T) {
 	}
 	if c.own.Err() != nil {
 		t.Fatalf("the request through %s answered %v only once its own deadline had ended, want it at its caller's cancel", c.form.name, got.err)
+	}
+}
+
+// roomsTakeTheReplyAfterTheReconnect is how a cell of Rooms.Request decides that the request's
+// wait went on across an event its connection reconnects from in place, which is the request's
+// answer there: the request has not answered when nats.go reports the connection lost
+// (statusReports.lost), the cell lets the connection back (letBack), nats.go reports it back,
+// reconnected in place, with the reply subscription resent, and the responder sends its reply
+// again (roomResponder.again). The answer is that reply, which a wait the event had ended could
+// not take. Were no reply sent, the wait would go on to its caller's context, which the row of the
+// caller's end holds.
+func (c *stateCell) roomsTakeTheReplyAfterTheReconnect(t *testing.T, answers <-chan stateAnswer, reports statusReports, event string, letBack func()) {
+	t.Helper()
+	conn := c.rig.at.conn
+	report := testwait.Until(t, "nats.go's report of the connection lost at "+event, func() (lossReport, bool) {
+		select {
+		case report := <-reports.lost:
+			return report, true
+		default:
+		}
+		select {
+		case got := <-answers:
+			t.Fatalf("the request through %s answered %q, %v at %s before nats.go reported the connection lost", c.form.name, got.value, got.err, event)
+		default:
+		}
+		return lossReport{}, false
+	})
+	letBack()
+	awaitBefore(t, answers, reports.back, "nats.go's report of the connection back after "+event)
+	if got := c.rig.client.Connection(); got != conn {
+		t.Fatalf("the client's connection is %p once nats.go reported it back, want %p, the one the request went out on, reconnected in place", got, conn)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the reconnected connection, behind the reply subscription nats.go resent: %v", err)
+	}
+	c.rig.hold.Release()
+	c.rig.room.again(t)
+	got := testwait.Receive(t, "the answer of the request once the reply was sent again after "+event, answers)
+	if got.err != nil || string(got.value) != stateValue {
+		t.Fatalf("the request through %s answered %q, %v after %s and the reconnect; want the reply sent after the reconnect, %q, its wait going on", c.form.name, got.value, got.err, event, stateValue)
+	}
+	t.Logf("the request through %s took the reply sent after %s, which nats.go reported as %s, and the reconnect in place", c.form.name, event, report.status)
+}
+
+// roomsDropWithTheReconnectHeld: the request waits for its withheld reply, and the hold drops the
+// connection and refuses every reconnect (Cut). Once nats.go has reported the drop and the client
+// its disconnect, which the request's wait reads too, the hold lets the connection back, and the
+// request takes the reply sent after the reconnect (roomsTakeTheReplyAfterTheReconnect).
+func (c *stateCell) roomsDropWithTheReconnectHeld(t *testing.T) {
+	reports := watchStatus(t, c.rig.at.conn)
+	answers := c.waitingForItsReply(t, c.own)
+	disconnected := c.rig.client.ConnectionChanged()
+	c.rig.hold.Cut()
+	defer c.rig.hold.Restore()
+	c.roomsTakeTheReplyAfterTheReconnect(t, answers, reports, "the drop", func() {
+		awaitBefore(t, answers, disconnected, "the client's report of the drop")
+		c.rig.hold.Restore()
+	})
+}
+
+// roomsDropWithTheCallbacksHeld is roomsDropWithTheReconnectHeld with nats.go's callback goroutine
+// held from the drop's disconnect callback on (holdCallbacks), so no callback of the drop or of the
+// reconnect reaches the client before the answer: nats.go resends the reply subscription itself.
+func (c *stateCell) roomsDropWithTheCallbacksHeld(t *testing.T) {
+	reports := watchStatus(t, c.rig.at.conn)
+	holdCallbacks(t, c.rig.at.conn)
+	answers := c.waitingForItsReply(t, c.own)
+	c.rig.hold.Cut()
+	defer c.rig.hold.Restore()
+	c.roomsTakeTheReplyAfterTheReconnect(t, answers, reports, "the drop", c.rig.hold.Restore)
+}
+
+// roomsReconnectInPlace: the request waits for its withheld reply, the proxy holds the handshake of
+// each connection made from then on (heldAttempts), and the hold drops the connection, which
+// nats.go dials again through the hold. Once nats.go has reported the drop, the proxy lets the
+// handshake through, and the request takes the reply sent after the reconnect in place (R10).
+func (c *stateCell) roomsReconnectInPlace(t *testing.T) {
+	reports := watchStatus(t, c.rig.at.conn)
+	answers := c.waitingForItsReply(t, c.own)
+	c.heldAttempts(t)
+	defer c.rig.proxy.Restore()
+	c.rig.hold.Drop()
+	c.roomsTakeTheReplyAfterTheReconnect(t, answers, reports, "the drop before the reconnect in place", c.rig.proxy.Restore)
+}
+
+// roomsForceReconnect: the request waits for its withheld reply, the proxy holds the handshake of
+// each connection made from then on (heldAttempts), and the connection's ForceReconnect drops it.
+// Once nats.go has reported the drop, the hold lets go of the replies it held and the proxy of the
+// handshake, and the request takes the reply sent after the reconnect.
+func (c *stateCell) roomsForceReconnect(t *testing.T) {
+	conn := c.rig.at.conn
+	reports := watchStatus(t, conn)
+	answers := c.waitingForItsReply(t, c.own)
+	c.heldAttempts(t)
+	defer c.rig.proxy.Restore()
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("force the connection to reconnect: %v", err)
+	}
+	c.roomsTakeTheReplyAfterTheReconnect(t, answers, reports, "the ForceReconnect", func() {
+		c.rig.hold.Release()
+		c.rig.proxy.Restore()
+	})
+}
+
+// roomsFlushFailedByADrop: the hold withholds both the reply to the request and the PONG of the
+// flush of its confirmed publish (HoldFlush), so the request waits in that flush, and then drops
+// the connection and refuses every reconnect (Cut), which fails the flush. The request takes that
+// as a drop: once nats.go has reported it, the hold lets the connection back, and the request
+// takes the reply sent after the reconnect.
+func (c *stateCell) roomsFlushFailedByADrop(t *testing.T) {
+	reports := watchStatus(t, c.rig.at.conn)
+	c.rig.hold.Hold(roomStateSubject)
+	flush := c.rig.hold.HoldFlush(roomStateSubject)
+	answers := c.ask(c.own, c.rig.at)
+	awaitBefore(t, answers, flush.Withheld(), "the hold to withhold the PONG of the request's flush")
+	c.rig.hold.Cut()
+	defer c.rig.hold.Restore()
+	c.roomsTakeTheReplyAfterTheReconnect(t, answers, reports, "the drop that failed the flush", c.rig.hold.Restore)
+}
+
+// roomsOwnStop: the request waits for its withheld reply and the client stops apart from its Rooms
+// (Client.Close), which closes the connection. Once nats.go has reported the close to the
+// connection's life (connLife.quit), which the request's wait reads, the request has not
+// answered, and its caller cancels its context: the answer is context.Canceled and not the loss,
+// the request the stop cut off waiting for its caller's context as at main. A request made on the
+// stopped client answers ErrReconnecting from its check of the connection before the send
+// (prepareSend), and one made once Rooms.Close has begun answers ErrRoomsClosed.
+func (c *stateCell) roomsOwnStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(c.own)
+	defer cancel()
+	life := lifeOf(c.rig.at.conn)
+	answers := c.waitingForItsReply(t, ctx)
+	c.rig.client.Close()
+	awaitBefore(t, answers, life.quit, "nats.go's report of the close the client's stop made")
+	cancel()
+	if got := testwait.Receive(t, "the answer of the request the client's stop cut off, once its caller's context ended", answers); !errors.Is(got.err, context.Canceled) || errors.Is(got.err, ErrRequestLostWithConnection) {
+		t.Fatalf("the request through %s the client's stop cut off answered %q, %v once its caller's context ended; want context.Canceled and not ErrRequestLostWithConnection", c.form.name, got.value, got.err)
+	}
+	if got := testwait.Receive(t, "the answer of a request made on the stopped client", c.ask(c.own, c.rig.at)); !errors.Is(got.err, ErrReconnecting) || !errors.Is(got.err, nats.ErrConnectionReconnecting) || errors.Is(got.err, ErrRequestLostWithConnection) {
+		t.Fatalf("a request through %s made on the stopped client answered %q, %v; want ErrReconnecting with nats.ErrConnectionReconnecting, and not ErrRequestLostWithConnection", c.form.name, got.value, got.err)
+	}
+	if err := c.rig.at.rooms.Close(); err != nil {
+		t.Fatalf("close the rooms of the stopped client: %v", err)
+	}
+	if got := testwait.Receive(t, "the answer of a request made once Rooms.Close began", c.ask(c.own, c.rig.at)); !errors.Is(got.err, ErrRoomsClosed) {
+		t.Fatalf("a request through %s made once Rooms.Close began answered %q, %v; want ErrRoomsClosed", c.form.name, got.value, got.err)
+	}
+}
+
+// roomsMadeWhileDown: the hold drops the connection and refuses every reconnect (Cut), and once
+// nats.go has reported the drop the request is made. It answers ErrReconnecting from its check of
+// the connection before the send (prepareSend), as at main, and not the loss, and sends nothing:
+// the responder has no query.
+func (c *stateCell) roomsMadeWhileDown(t *testing.T) {
+	reports := watchStatus(t, c.rig.at.conn)
+	c.rig.hold.Cut()
+	defer c.rig.hold.Restore()
+	testwait.Receive(t, "nats.go's report of the drop", reports.lost)
+	got := testwait.Receive(t, "the answer of the request made while the connection is down", c.ask(c.own, c.rig.at))
+	if !errors.Is(got.err, ErrReconnecting) || errors.Is(got.err, ErrRequestLostWithConnection) {
+		t.Fatalf("the request through %s made while the connection was down answered %q, %v; want ErrReconnecting and not ErrRequestLostWithConnection", c.form.name, got.value, got.err)
+	}
+	select {
+	case query := <-c.rig.room.first:
+		t.Fatalf("the request through %s made while the connection was down reached the responder on %s; want nothing sent", c.form.name, query.Subject)
+	default:
 	}
 }
 

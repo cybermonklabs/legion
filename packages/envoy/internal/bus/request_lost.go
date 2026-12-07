@@ -24,7 +24,9 @@ import (
 // as unanswered, and a caller that retries sends it again on the connection once that connection
 // is back, rather than after a backoff: the failure says nothing about the request itself.
 // Client.requestConfirmed returns it (every session consumer call, the stream read behind them
-// and the stored-message reads), and so do Client.RequestCore (the send route's connection probe),
+// and the stored-message reads), and so do its form for a connection no bus client owns
+// (RequestConfirmedOnConn: the operator's records copy, internal/bus/kvrecords, and the key list
+// of a KeyValue no client owns), Client.RequestCore (the send route's connection probe),
 // a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets' reads), a
 // JetStream request RequestOnConnection makes (the STREAM.INFO of Client.TakeoverRecords and
 // Client.HandoverSuccessors), and every request the bus's own places wait for beside the watch of
@@ -32,18 +34,21 @@ import (
 // refusalReads) but the durable bind's Subscribe, on every context but the stream ensure's, whose
 // requests keep their own bounds (unwatchedJetStream), the role lane's forward
 // (Client.StartRequestStoredTo, PendingForward.Wait), each KeyValue call that waits on the server
-// (Get, GetRevision, Put, PutString, Create, Update, Delete, Purge, Status, ReadStreamState and
-// tooLarge's read of the stream), the open of a KeyValue's jetstream handle (wrapKeyValue) and a
-// watcher's stop (KeyWatcher.Stop).
+// (Get, GetRevision, Put, PutString, Create, Update, Delete, Purge, Status, ReadStreamState,
+// StoredKeys' pages and tooLarge's read of the stream), the open of a KeyValue's jetstream handle
+// (wrapKeyValue) and a watcher's stop (KeyWatcher.Stop). Rooms.Request returns it too, at a
+// replacement or a close of its running client's connection alone: a drop and a reconnect in place
+// keep its wait.
 //
 // Each of them answers it as a connectionLost, which names the client whose reconnect a retry
-// waits for (Reconnected), whether the request was sent (requestUnsent), and nats.go's own answer
-// where it gave one. On the session consumers' client a request made while its connection is down
-// answers it too, at once and unsent (withLossAtOnce, connForRequest). A close of a
-// running client's connection is such a loss, and so is a ForceReconnect: nats.go fails each
-// request in its request map, and wakes each sync subscription, with nats.ErrConnectionClosed
-// after a close and nats.ErrDisconnected after a ForceReconnect, before it reports the event
-// (nats.go@v1.55.0 nats.go:2664-2678, :4962-4966, :6265, context.go:69-73),
+// waits for (Reconnected), none for the form no client owns, whether the request was sent
+// (requestUnsent), and nats.go's own answer where it gave one. On the session consumers' client a
+// request made while its connection is down answers it too, at once and unsent (withLossAtOnce,
+// connForRequest). A close of a running client's connection is such a loss, and so is a
+// ForceReconnect: nats.go fails each request in its request map, and wakes each sync
+// subscription, with nats.ErrConnectionClosed after a close and nats.ErrDisconnected after a
+// ForceReconnect, before it reports the event (nats.go@v1.55.0 nats.go:2664-2678, :4962-4966,
+// :6265, context.go:69-73),
 // and a helper waiting for the request's answer reads that answer as the loss once the connection
 // was lost (closedUnder, lossOf), so such a wait never ends with nats.ErrConnectionClosed on a
 // running client; nor does the flush of a request's confirmed publish, which nats.go fails with
@@ -207,9 +212,10 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 }
 
 // lifeEndGateForTest runs the client's lifeEndGate test hook, when one is set, right before a
-// watch ends its request at the loss of its connection (bound). Nothing outside a test sets it.
+// watch ends its request at the loss of its connection (bound). Nothing outside a test sets it. A
+// watch of a connection no client owns (RequestConfirmedOnConn) has a nil client, and runs none.
 func (c *Client) lifeEndGateForTest() {
-	if c.lifeEndGate != nil {
+	if c != nil && c.lifeEndGate != nil {
 		c.lifeEndGate()
 	}
 }
@@ -384,9 +390,11 @@ func (w connWatch) lossOf(ctx, bounded context.Context, err error) (error, bool)
 // own answer for it, if any: the connectionLost a running client's caller retries (Reconnected),
 // and on a client that was stopped (Close, Drain) nats.ErrConnectionClosed, cause itself when it is
 // that error, since such a client's connection is gone for good and every caller reads that error
-// as lasting.
+// as lasting. A nil c is a connection no client owns (RequestConfirmedOnConn): nothing stops it
+// but its own close, which is a loss as a drop is, and its connectionLost names no client, so
+// Reconnected reports false for it and its caller answers the loss as it is.
 func (c *Client) lostOrClosed(cause error, unsent bool) error {
-	if !c.stopped() {
+	if c == nil || !c.stopped() {
 		return &connectionLost{client: c, unsent: unsent, cause: cause}
 	}
 	if errors.Is(cause, nats.ErrConnectionClosed) {
