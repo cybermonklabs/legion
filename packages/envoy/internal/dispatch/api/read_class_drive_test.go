@@ -304,6 +304,10 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/live-write-pauses/after-commit?wait=100ms",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
+	// Each reads this process's memory: a hold the drive never arms, and the marks of P's inbox
+	// views, which the drive never opens.
+	"GET /api/v1/live/_test/event-holds/{name}": {target: "/api/v1/live/_test/event-holds/unarmed", fromMemory: testHookRead},
+	"GET /api/v1/live/_test/list-marks":         {target: "/api/v1/live/_test/list-marks?reader=person:$person&kind=inbox", fromMemory: testHookRead},
 }
 
 // getWriteDrives is the drive of every GET row of the table that writes (readWritesState), keyed
