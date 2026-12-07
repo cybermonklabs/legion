@@ -34,6 +34,18 @@
 description = "Every tracked path has a quality-class value, and declared classes equal the base's set"
 run = ".github/scripts/census-input.sh"
 
+# The gate on .github/ci-tools.yaml, whose header states its rules: the policy's own tests over
+# a document the collector wrote, then the gate itself, which collects the tree and runs jv with
+# .github/ci-tools.schema.json and Conftest with rules/conftest/ci-tools over it.
+[tasks."check:ci-tools"]
+description = "Every tool row has its shape and its pins, and no file under .github fetches a tool asset no row names"
+shell = "bash -c"
+run = '''
+set -euo pipefail
+conftest verify --policy rules/conftest/ci-tools --data rules/conftest/ci-tools/fixtures.json
+.github/scripts/check-ci-tools.sh
+'''
+
 # Both inputs are TOML, including mise.lock despite its suffix. The manifest is native YAML
 # data (data.tools), not a third combined input forced through the TOML parser.
 [tasks."check:tool-pins"]
@@ -177,6 +189,7 @@ run = "bun --no-install test scripts/semantic-line-breaks.guides.test.ts"
 description = "Every check task of this file: the check before a push"
 depends = [
   "check:census",
+  "check:ci-tools",
   "check:tool-pins",
   "check:shellcheck",
   "check:biome",
@@ -191,6 +204,7 @@ depends = [
 description = "The check tasks of CI's lint job"
 depends = [
   "check:census",
+  "check:ci-tools",
   "check:tool-pins",
   "check:shellcheck",
   "check:biome",

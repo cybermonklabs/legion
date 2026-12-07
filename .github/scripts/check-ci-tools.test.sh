@@ -3,20 +3,23 @@
 # so each rule is shown to refuse what it should and to pass what it should.
 #
 # Each case builds a miniature repository under a temporary directory and symlinks the real
-# script into its .github/scripts/, so the code under test is the code CI runs, not a copy that
-# can drift: the script resolves its root from its own path (`cd "$(dirname "$0")/../.."`), which
-# the symlink puts at the fixture root.
+# gate into it — the entry script, its collector, the schema and the policy directory — so the
+# code under test is the code CI runs, not a copy that can drift: the script resolves its root
+# from its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture root.
 # A fixture holds the whole green tree — the manifest, the two pins the rows agree with, a
 # workflow and an action — and a red case changes one thing in it.
+# A refusal of the policy is asserted by its sentence, the file and the line; a refusal of the
+# schema by the node of the manifest's view jv names and the keyword that failed there, since
+# jv's words are jv's.
 #
 # NO CASE REACHES THE NETWORK. The check under test reads the tree alone and has no mode that
 # reads the package, because .github/scripts/mirror-ci-tools.sh reads the package on every run of
-# the ci-images job and is the only judge of a copy's state.
+# the ci-images job and is the only judge of a copy's state. jv and conftest come from PATH: CI
+# installs mise.toml's pins of both through .github/actions/install-mise before this runs.
 #
-# No case runs the gate over this repository's own tree: ci.yaml's lint job does
-# (.github/workflows/ci-job-lint.yaml, "Check every tool asset of .github/ci-tools.yaml agrees
-# with its pin"), on every change, so a case here would only reach that same verdict a second
-# time in the same CI run.
+# No case runs the gate over this repository's own tree: the lint job does, through
+# `mise run ci:lint`'s check:ci-tools, on every change, so a case here would only reach that same
+# verdict a second time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.test.sh
 # CI runs it in ci.yaml's test job.
@@ -27,14 +30,25 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo_root=$(cd "$script_dir/../.." && pwd)
 check_script="$script_dir/check-ci-tools.sh"
 repo_paths_script="$script_dir/repo-paths.sh"
+collector_script="$script_dir/ci-tools-input.py"
+schema_file="$repo_root/.github/ci-tools.schema.json"
+policy_dir="$repo_root/rules/conftest/ci-tools"
 model_tools=.github/actions/install-model-tools
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
+
+for tool in jv conftest jq; do
+  if ! command -v "$tool" > /dev/null; then
+    echo "FAIL: no $tool on PATH; the gate under test runs it, and CI prepares mise.toml's pin of it through .github/actions/install-mise" >&2
+    exit 1
+  fi
+done
 
 # colon is the colon of a path:line that the check under test prints. It is built at run
 # time so that this file's text holds no path followed by a colon and a line number, which
@@ -96,10 +110,13 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/actions/install-tool" \
-    "$root/packages/daemon/docker" "$root/packages/envoy/infra/internal/pulumitest"
+    "$root/packages/daemon/docker" "$root/packages/envoy/infra/internal/pulumitest" "$root/rules/conftest"
   ln -s "$check_script" "$root/.github/scripts/check-ci-tools.sh"
-  # The gate reads this repository's own name out of what repo-paths.sh answers, and stops with
-  # no verdict at all when it cannot run it, so the fixture holds the real script beside the
+  ln -s "$collector_script" "$root/.github/scripts/ci-tools-input.py"
+  ln -s "$schema_file" "$root/.github/ci-tools.schema.json"
+  ln -s "$policy_dir" "$root/rules/conftest/ci-tools"
+  # The gate reads this repository's own name out of what repo-paths.sh answers, and refuses
+  # with no other verdict when it cannot run it, so the fixture holds the real script beside the
   # gate. The name every fixture is judged against is the one that script defaults to,
   # cybermonklabs/legion, because the gate takes GITHUB_REPOSITORY out of its environment.
   ln -s "$repo_paths_script" "$root/.github/scripts/repo-paths.sh"
@@ -224,6 +241,18 @@ run_gate() {
   set -e
 }
 
+# holds <text> <fixed string>: true/false for check, a fixed string rather than contains' regex,
+# for jv's lines, which quote patterns and JSON pointers.
+holds() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
+
+# schema_refuses <description> <jv's line>: the gate failed on the schema, with jv's line for
+# the node and the keyword that failed there.
+schema_refuses() {
+  check "fails" "$(is "$status" 1)"
+  check "names the schema" "$(contains "$out" '^::error file=.github/ci-tools.schema.json::')"
+  check "$1" "$(holds "$out" "$2")"
+}
+
 echo "case: a tree every rule passes"
 root=$(fixture green)
 run_gate "$root"
@@ -251,10 +280,10 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
     npm_member: package/bin/bun
 YAML
 run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and the field it carries no value for" \
-  "$(contains "$out" 'the partial row carries no digest_of, and a npm row carries name, version, digest, digest_of, primary_source, primary, primary_digest, primary_digest_of, primary_member, second_source, max_time, npm_package, npm_member')"
-check "and counts the problem" "$(contains "$out" '^::error::1 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
+schema_refuses "names the row's node and the field it carries no value for" \
+  "- at '/root/fields/tools/items/6/fields': missing property 'digest_of'"
+check "and the policy refuses nothing more" \
+  "$(is "$(contains "$out" '^::error::[0-9]* problem(s)')" false)"
 
 echo "case: rule 1 — a digest that is not 64 lower-case hex"
 root=$(fixture shape-digest)
@@ -275,10 +304,8 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
     npm_member: package/bin/bun
 YAML
 run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and what a digest is" \
-  "$(contains "$out" "the shouty row's digest is sha256:${TOOL^^}, which is not 64 lower-case hex characters")"
-check "and says to write it bare" "$(contains "$out" 'Write it bare, with no sha256: prefix')"
+schema_refuses "names the row's digest and the bare 64-hex form it does not match" \
+  "- at '/root/fields/tools/items/6/fields/digest/text': 'sha256:${TOOL^^}' does not match pattern '^[0-9a-f]{64}\$'"
 
 echo "case: rule 1 — two rows with one name"
 root=$(fixture shape-two-names)
@@ -320,9 +347,8 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
     max_time: 60
 YAML
 run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and the six words the helper serves" \
-  "$(contains "$out" "the elsewhere row's second_source is s3, and .github/scripts/ci-tools.sh serves github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases.")"
+schema_refuses "names the row's second_source and the six words the helper serves" \
+  "- at '/root/fields/tools/items/6/fields/second_source/value': value must be one of 'github-release', 'ghcr-mirror', 'npm', 'pypi', 'pulumi-releases', 'helm-releases'"
 
 echo "case: rule 1 — a primary that does not hold the row's version"
 root=$(fixture shape-primary-version)
@@ -1025,11 +1051,8 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
     mirror_member: ""
 YAML
 run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and what a digest is" \
-  "$(contains "$out" "the shouty-primary row's primary_digest is sha256:${TOOL^^}, which is not 64 lower-case hex characters")"
-check "and says to write it bare, as the row's digest is written" \
-  "$(contains "$out" 'Write it bare, with no sha256: prefix, as this row.s digest is written')"
+schema_refuses "names the row's primary_digest and the bare 64-hex form it does not match" \
+  "- at '/root/fields/tools/items/6/fields/primary_digest/text': 'sha256:${TOOL^^}' does not match pattern '^(?:[0-9a-f]{64})?\$'"
 
 echo "case: rule 1 — a primary_source of ghcr-mirror"
 root=$(fixture shape-primary-source-copy)
@@ -1050,11 +1073,8 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
     mirror_member: ""
 YAML
 run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row and the four words a primary is written in" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the copied row's primary_source is ghcr-mirror, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases and helm-releases as a primary.")"
-check "and says why those two words are second sources" \
-  "$(contains "$out" 'are no origin of the bytes, so ghcr-mirror and npm are written on the second side alone.')"
+schema_refuses "names the row's primary_source and the four words a primary is written in" \
+  "- at '/root/fields/tools/items/6/fields/primary_source/value': value must be one of 'github-release', 'pypi', 'pulumi-releases', 'helm-releases'"
 
 echo "case: rule 1 — a primary_source no source of the helper reads"
 root=$(fixture shape-primary-source-unknown)
@@ -1075,9 +1095,8 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
     mirror_member: ""
 YAML
 run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the row, the word and the side it was written on" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the elsewhere-primary row's primary_source is s3, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases and helm-releases as a primary.")"
+schema_refuses "names the row's primary_source and the four words a primary is written in" \
+  "- at '/root/fields/tools/items/6/fields/primary_source/value': value must be one of 'github-release', 'pypi', 'pulumi-releases', 'helm-releases'"
 
 echo "case: rule 3 — an action that fetches a covered release asset no row names"
 root=$(fixture reach-unnamed-asset)
@@ -1636,9 +1655,8 @@ no_second_source:
     pinned_in: .github/workflows/ci.yaml
 YAML
 run_gate "$root"
-check "fails" "$(is "$status" 1)"
-check "names the missing field and the four an entry carries" \
-  "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: this no_second_source entry carries no why, and an entry carries url, digest, pinned_in, why: the URL it declines, the digest its bytes are pinned at, the file that pins them, and why there is no second source.$')"
+schema_refuses "names the entry's node and the field it carries no value for" \
+  "- at '/root/fields/no_second_source/items/0/fields': missing property 'why'"
 
 echo "case: a no_second_source entry whose why is a placeholder"
 # Whether the reason is true is the reviewer's judgement. Whether anything was written at all is
@@ -2073,5 +2091,744 @@ run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
 check "names the file neither rule read" \
   "$(contains "$out" '; 1 file(s) under .github are not valid UTF-8, so neither rule read them: .github/actions/install-tool/binary.dat$')"
+
+# ------------------------------------------------------------------ the cases the parity rows add
+
+# row <root> <name> <second_source> [field: value …]: appends a row whose primary is empty and
+# whose second side is the word given, with the fields that word wants at an address on that
+# word's own host, then each extra line given, which replaces nothing: a case that wants a field
+# changed edits it with edit_row.
+row() {
+  local root=$1 name=$2 second=$3
+  shift 3
+  {
+    printf '\n  - name: %s\n    version: 1.0.0\n    digest: %s\n    digest_of: the release tarball, whole\n' "$name" "$BUN"
+    printf '    primary_source: github-release\n    primary: ""\n    primary_digest: ""\n    primary_digest_of: ""\n    primary_member: ""\n'
+    printf '    second_source: %s\n    max_time: 60\n' "$second"
+    case $second in
+      ghcr-mirror) printf '    mirror_from: https://github.com/example/%s/releases/download/v1.0.0/%s-1.0.0.tar.gz\n    mirror_member: ""\n' "$name" "$name" ;;
+      npm) printf '    npm_package: "@example/%s"\n    npm_member: package/bin/%s\n' "$name" "$name" ;;
+      pypi) printf '    second_url: https://files.pythonhosted.org/packages/py3/x/%s/%s-1.0.0-py3-none-any.whl\n    second_member: ""\n' "$name" "$name" ;;
+      pulumi-releases) printf '    second_url: https://get.pulumi.com/releases/plugins/%s-v1.0.0-linux-amd64.tar.gz\n    second_member: ""\n' "$name" ;;
+      helm-releases) printf '    second_url: https://get.helm.sh/%s-v1.0.0-linux-amd64.tar.gz\n    second_member: ""\n' "$name" ;;
+      *) printf '    second_url: https://github.com/example/%s/releases/download/v1.0.0/%s-1.0.0.tar.gz\n    second_member: ""\n' "$name" "$name" ;;
+    esac
+    for line in "$@"; do
+      printf '    %s\n' "$line"
+    done
+  } >> "$root/.github/ci-tools.yaml"
+}
+
+# edit_row <root> <name> <field> <value>: rewrites one field of the named row in place, the rest
+# of the manifest as it was.
+edit_row() {
+  python3 - "$@" <<'PY'
+import re, sys
+root, name, field, value = sys.argv[1:]
+path = f"{root}/.github/ci-tools.yaml"
+text = open(path).read()
+start = text.index(f"  - name: {name}\n")
+end = text.find("\n  - name: ", start + 1)
+end = len(text) if end < 0 else end
+block = re.sub(rf"^(  - |    ){field}:.*$", lambda m: f"{m[1]}{field}: {value}", text[start:end], count=1, flags=re.M)
+open(path, "w").write(text[:start] + block + text[end:])
+PY
+}
+
+# drop_field <root> <name> <field>: deletes one field of the named row.
+drop_field() {
+  python3 - "$@" <<'PY'
+import re, sys
+root, name, field = sys.argv[1:]
+path = f"{root}/.github/ci-tools.yaml"
+text = open(path).read()
+start = text.index(f"  - name: {name}\n")
+end = text.find("\n  - name: ", start + 1)
+end = len(text) if end < 0 else end
+block = re.sub(rf"^    {field}:.*\n", "", text[start:end], count=1, flags=re.M)
+open(path, "w").write(text[:start] + block + text[end:])
+PY
+}
+
+echo "case: P-shape — no manifest at all"
+root=$(fixture shape-no-manifest)
+rm "$root/.github/ci-tools.yaml"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the manifest and what it is for" \
+  "$(contains "$out" '^::error file=.github/ci-tools.yaml::.github/ci-tools.yaml is missing: it is the one place that says which version of a tool a job installs')"
+check "and the schema refuses the view of a file that is not there" "$(holds "$out" "- at '/state': value must be 'parsed'")"
+
+echo "case: P-shape — a manifest that is not YAML"
+root=$(fixture shape-not-yaml)
+printf 'registry: [unclosed\ntools:\n' > "$root/.github/ci-tools.yaml"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the manifest and says it is not YAML" \
+  "$(contains "$out" '^::error file=.github/ci-tools.yaml::.github/ci-tools.yaml is not valid YAML: ')"
+
+echo "case: P-shape — a manifest that is a list rather than a mapping"
+root=$(fixture shape-not-a-mapping)
+printf -- '- registry\n- tools\n' > "$root/.github/ci-tools.yaml"
+run_gate "$root"
+schema_refuses "names the root and the kind it must be" "- at '/root/kind': value must be 'mapping'"
+
+echo "case: P-shape — a blank registry, an empty tools list, a tools mapping and a no_second_source mapping"
+for spec in 'blank-registry=registry: "  "' 'empty-tools=tools: []' 'mapped-tools=tools: {}' 'mapped-declines=no_second_source: {}'; do
+  shape=${spec#*=}
+  root=$(fixture "shape-container-${spec%%=*}")
+  key=${shape%%:*}
+  python3 - "$root/.github/ci-tools.yaml" "$key" "$shape" <<'PY'
+import sys
+path, key, line = sys.argv[1:]
+text = open(path).read()
+if key == "tools":
+    text = text[: text.index("tools:")] + line + "\n"
+elif key == "registry":
+    text = line + "\n" + text.split("\n", 1)[1]
+else:
+    text += "\n" + line + "\n"
+open(path, "w").write(text)
+PY
+  run_gate "$root"
+  case $shape in
+    registry*) schema_refuses "names the blank registry" "- at '/root/fields/registry/text': minLength: got 0, want 1" ;;
+    'tools: []') schema_refuses "names the empty tools list" "- at '/root/fields/tools/items': minItems: got 0, want 1" ;;
+    'tools: {}') schema_refuses "names tools that are no list" "- at '/root/fields/tools/kind': value must be 'sequence'" ;;
+    *) schema_refuses "names no_second_source that is no list" "- at '/root/fields/no_second_source/kind': value must be 'sequence'" ;;
+  esac
+done
+
+echo "case: P-shape — a row that is a scalar, a blank name and a name that is no string"
+root=$(fixture shape-scalar-row)
+printf '\n  - just-a-name\n' >> "$root/.github/ci-tools.yaml"
+run_gate "$root"
+schema_refuses "names the scalar row" "- at '/root/fields/tools/items/6/kind': value must be 'mapping'"
+root=$(fixture shape-blank-name)
+row "$root" placeholder npm
+edit_row "$root" placeholder name '"  "'
+run_gate "$root"
+schema_refuses "names the blank name" "- at '/root/fields/tools/items/6/fields/name/text': minLength: got 0, want 1"
+root=$(fixture shape-number-name)
+row "$root" placeholder npm
+edit_row "$root" placeholder name 7
+run_gate "$root"
+schema_refuses "names the name that is no string" "- at '/root/fields/tools/items/6/fields/name/type': value must be 'str'"
+
+echo "case: P-shape — each second source's own two fields, missing and empty"
+for spec in ghcr-mirror:mirror_from ghcr-mirror:mirror_member npm:npm_package npm:npm_member \
+  github-release:second_url pypi:second_member pulumi-releases:second_url helm-releases:second_member; do
+  second=${spec%%:*} field=${spec#*:}
+  root=$(fixture "shape-family-$second-$field")
+  row "$root" famous "$second"
+  drop_field "$root" famous "$field"
+  run_gate "$root"
+  schema_refuses "a $second row without $field names that field" \
+    "- at '/root/fields/tools/items/6/fields': missing property '$field'"
+done
+for spec in ghcr-mirror:mirror_from npm:npm_package npm:npm_member pypi:second_url; do
+  second=${spec%%:*} field=${spec#*:}
+  root=$(fixture "shape-family-empty-$second-$field")
+  row "$root" famous "$second"
+  edit_row "$root" famous "$field" '""'
+  run_gate "$root"
+  schema_refuses "a $second row whose $field is empty names that field" \
+    "- at '/root/fields/tools/items/6/fields/$field/text': minLength: got 0, want 1"
+done
+
+echo "case: P-shape — a field of another source's family is no field of this row's"
+# The fields a second source wants are the fields of its own word: a ghcr-mirror row that also
+# writes an empty second_url, and an npm row that writes an empty mirror_member, are read for
+# their own family alone, as the gate always read them.
+root=$(fixture shape-family-other)
+row "$root" mirrored ghcr-mirror 'second_url: ""'
+row "$root" packaged npm 'mirror_member: ""'
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: P-sources — npm as a primary"
+root=$(fixture sources-npm-primary)
+row "$root" packaged npm
+edit_row "$root" packaged primary_source npm
+run_gate "$root"
+schema_refuses "names the primary_source npm is no word of" \
+  "- at '/root/fields/tools/items/6/fields/primary_source/value': value must be one of 'github-release', 'pypi', 'pulumi-releases', 'helm-releases'"
+
+echo "case: P-sources — each word a primary and a second source may be written in"
+# Every word on each side it is allowed on, in one tree: the four primaries and the six second
+# sources. The rows' URL words put their hosts among the download hosts, and no file of the
+# tree fetches from them.
+root=$(fixture sources-every-side)
+for primary in pypi pulumi-releases helm-releases; do
+  row "$root" "from-$primary" ghcr-mirror
+  edit_row "$root" "from-$primary" primary_source "$primary"
+done
+for second in github-release helm-releases; do
+  row "$root" "to-$second" "$second"
+done
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and counts every row" "$(contains "$out" '^.github/ci-tools.yaml holds 11 row(s), each agreeing with the pin')"
+
+echo "case: P-sources — a null primary, a null primary_source and a blank second_source"
+root=$(fixture sources-null-primary)
+row "$root" thirdparty npm
+edit_row "$root" thirdparty primary null
+edit_row "$root" thirdparty primary_digest null
+run_gate "$root"
+check "a null primary and primary_digest read as empty, which they may be" "$(is "$status" 0)"
+root=$(fixture sources-null-primary-source)
+row "$root" thirdparty npm
+edit_row "$root" thirdparty primary_source null
+run_gate "$root"
+schema_refuses "a null primary_source is no word" \
+  "- at '/root/fields/tools/items/6/fields/primary_source/value': value must be one of"
+root=$(fixture sources-blank-second-source)
+row "$root" thirdparty npm
+edit_row "$root" thirdparty second_source '""'
+run_gate "$root"
+schema_refuses "a blank second_source is no word" \
+  "- at '/root/fields/tools/items/6/fields/second_source/value': value must be one of"
+
+echo "case: P-digests — a null digest and an empty digest_of"
+root=$(fixture digest-null)
+row "$root" unpinned npm
+edit_row "$root" unpinned digest null
+run_gate "$root"
+schema_refuses "a null digest reads as empty" "- at '/root/fields/tools/items/6/fields/digest/text': minLength: got 0, want 1"
+root=$(fixture digest-of-empty)
+row "$root" unsaid npm
+edit_row "$root" unsaid digest_of '""'
+run_gate "$root"
+schema_refuses "an empty digest_of is refused" "- at '/root/fields/tools/items/6/fields/digest_of/text': minLength: got 0, want 1"
+
+echo "case: P-digests — a valid archive digest beside a member of another version"
+# The archive is held (primary_digest and primary_digest_of are right), and the member taken out
+# of it names a path the archive does not hold: the archive's digest does not excuse the member.
+root=$(fixture digest-valid-archive-bad-member)
+cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: archived
+    version: 4.4.4
+    digest: $BUN
+    digest_of: the binary inside the release tarball
+    primary_source: github-release
+    primary: https://github.com/example/archived/releases/download/v4.4.4/archived-4.4.4.tar.gz
+    primary_digest: $SOLO
+    primary_digest_of: the release tarball, whole
+    primary_member: archived-4.4.2/archived
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/archived/releases/download/v4.4.4/archived-4.4.4.tar.gz
+    mirror_member: archived-4.4.4/archived
+YAML
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the primary_member and the version it holds" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the archived row's primary_member is archived-4.4.2/archived, which holds the version 4.4.2, and this row's version is 4.4.4.")"
+check "and refuses that alone, so the mirror_member at the row's version passes" \
+  "$(contains "$out" '^::error::1 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
+
+echo "case: P-versions — a mirror_from that does not hold its row's version"
+root=$(fixture versions-mirror-from)
+row "$root" adrift-copy ghcr-mirror
+edit_row "$root" adrift-copy mirror_from https://github.com/example/adrift-copy/releases/download/v0.9.0/adrift-copy-0.9.0.tar.gz
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the mirror_from and the version it does not hold" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the adrift-copy row's mirror_from is https://github.com/example/adrift-copy/releases/download/v0.9.0/adrift-copy-0.9.0.tar.gz and this row's version is 1.0.0, which that URL does not hold.")"
+
+echo "case: P-versions — a member with two version tokens"
+# Each token of a member is read: the row's own version beside another refuses the member and
+# names the other, and two tokens that are both the row's own pass.
+root=$(fixture versions-two-tokens)
+row "$root" twice ghcr-mirror 'extra: none'
+edit_row "$root" twice mirror_member twice-1.0.0/lib-2.3/twice
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the token that is not the row's version" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the twice row's mirror_member is twice-1.0.0/lib-2.3/twice, which holds the version 2.3, and this row's version is 1.0.0.")"
+root=$(fixture versions-two-own-tokens)
+row "$root" twice ghcr-mirror
+edit_row "$root" twice mirror_member twice-1.0.0/twice-1.0.0
+run_gate "$root"
+check "two tokens that are both the row's own pass" "$(is "$status" 0)"
+
+echo "case: P-pins — each pin file missing, or not UTF-8"
+for spec in missing:.bun-version undecodable:.bun-version missing:packages/daemon/docker/worker.Dockerfile \
+  undecodable:packages/daemon/docker/worker.Dockerfile missing:packages/envoy/infra/internal/pulumitest/pulumitest.go \
+  undecodable:packages/envoy/infra/internal/pulumitest/pulumitest.go; do
+  fault=${spec%%:*} file=${spec#*:}
+  root=$(fixture "pin-input-$fault-$(basename "$file")")
+  if [ "$fault" = missing ]; then
+    rm "$root/$file"
+  else
+    printf 'ARG MISE_VERSION=v7.7.7\n\377\376\n' > "$root/$file"
+  fi
+  run_gate "$root"
+  check "a $fault $file fails" "$(is "$status" 1)"
+  check "and names that file" "$(contains "$out" "^$file${colon}1: this file ")"
+done
+
+echo "case: P-pins — render-nats.sh not UTF-8 where a helm row exists"
+root=$(fixture pin-helm-undecodable)
+helm_row "$root" 3.3.3
+render_nats "$root"
+printf '\377\376\n' >> "$root/packages/envoy/loadtest/cluster/render-nats.sh"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file and the row that answers to it" \
+  "$(contains "$out" "^packages/envoy/loadtest/cluster/render-nats.sh${colon}1: this file is missing or is not readable as text, and the helm row")"
+
+echo "case: P-pins — a Dockerfile that declares no ARG UV_SHA256"
+root=$(fixture pin-no-uv-sha256)
+python3 - "$root/packages/daemon/docker/worker.Dockerfile" <<'PY'
+import sys
+path = sys.argv[1]
+open(path, "w").write("".join(line for line in open(path) if not line.startswith("ARG UV_SHA256=")))
+PY
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the ARG the file does not declare" \
+  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile${colon}1: this file declares no ARG UV_SHA256=<value>, and a row of .github/ci-tools.yaml carries what it pins\$")"
+
+echo "case: P-pins — the last assigned ARG decides, and a later bare ARG does not"
+root=$(fixture pin-last-arg)
+printf 'ARG MISE_VERSION=v8.8.8\n' >> "$root/packages/daemon/docker/worker.Dockerfile"
+run_gate "$root"
+check "a later ARG MISE_VERSION=v8.8.8 is the pin, which the row disagrees with" "$(is "$status" 1)"
+check "and names the later value" "$(contains "$out" "pins ARG MISE_VERSION=v8.8.8, which is 8.8.8 without its leading v")"
+root=$(fixture pin-earlier-arg)
+pins "$root" 9.9.9 v8.8.8
+printf 'ARG MISE_VERSION=v7.7.7\n' >> "$root/packages/daemon/docker/worker.Dockerfile"
+run_gate "$root"
+check "an earlier ARG at another version is overridden by the last one" "$(is "$status" 0)"
+root=$(fixture pin-bare-arg)
+printf 'FROM scratch AS later\nARG MISE_VERSION\nARG MISE_SHA256\nARG JJ_TOOL\n' >> "$root/packages/daemon/docker/worker.Dockerfile"
+run_gate "$root"
+check "a later bare ARG carries no value and changes nothing" "$(is "$status" 0)"
+
+echo "case: P-quint — a bundle without its arm64 evaluator"
+root=$(quint_fixture quint-partial-bundle)
+python3 - "$root/.github/ci-tools.yaml" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+start = text.index("  - name: quint-evaluator-aarch64\n")
+end = text.index("\n  - name: apalache", start)
+open(path, "w").write(text[:start] + text[end + 1:])
+PY
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the row the pairing wants" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the quint-evaluator-aarch64 row is missing, but the quint-aarch64 row's evaluator_version requires version 0.8.0$")"
+
+echo "case: P-quint — the arm64 evaluator at another version"
+root=$(quint_fixture quint-arm-mismatch)
+edit_row "$root" quint-evaluator-aarch64 version 0.9.0
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the arm64 row and the pin it disagrees with" \
+  "$(holds "$out" "the quint-evaluator-aarch64 row's version is '0.9.0', but the quint-aarch64 row's evaluator_version pins 0.8.0")"
+
+# quint_stub <root> <body>: replaces the fixture's helper with one whose pairing check runs <body>.
+quint_stub() {
+  rm "$1/.github/scripts/ci-tools.sh"
+  printf 'ci_tools_check_quint_pairing() {\n%s\n}\n' "$2" > "$1/.github/scripts/ci-tools.sh"
+}
+
+echo "case: P-quint — a pairing check whose output is no record"
+root=$(quint_fixture quint-malformed)
+quint_stub "$root" "  printf 'quint version\\n'"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the record that is not one" \
+  "$(contains "$out" "^.github/ci-tools.yaml${colon}1: cannot check the Quint release pairing: .github/scripts/ci-tools.sh printed quint version, which is not a")"
+
+echo "case: P-quint — the model installer's directory alone asks for the pairing"
+# A tree with no Quint row and the installer's directory is a tree the installer would refuse,
+# so the gate runs the pairing check there too, and its records refuse it.
+root=$(fixture quint-directory-only)
+ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
+mkdir -p "$root/$model_tools"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the Quint row the pairing wants" \
+  "$(contains "$out" "^.github/ci-tools.yaml${colon}3: the quint row is missing from the Quint release pairing$")"
+root=$(fixture quint-no-directory)
+ln -s "$script_dir/ci-tools.sh" "$root/.github/scripts/ci-tools.sh"
+run_gate "$root"
+check "and the same tree without that directory and with no Quint row passes" "$(is "$status" 0)"
+
+echo "case: P-input — a failed pairing check, and one that writes on stderr and passes"
+root=$(quint_fixture input-pairing-fails)
+quint_stub "$root" "  echo 'the manifest vanished' >&2; return 4"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the failed check and its diagnostic" \
+  "$(contains "$out" "^.github/ci-tools.yaml${colon}1: cannot check the Quint release pairing: the manifest vanished$")"
+root=$(quint_fixture input-pairing-stderr)
+quint_stub "$root" "  echo 'a warning of the check' >&2"
+run_gate "$root"
+check "a passing check's stderr is no refusal" "$(is "$status" 0)"
+
+echo "case: P-reach-npm — the controls of the npm half"
+# An npm URL under a scope no row names; one in a file of another suffix; one in a .YML whose
+# suffix is not the lower-case one the half reads; and a covered tarball whose trailing
+# punctuation the rule takes off, which leaves the row's own derived URL. None is refused.
+root=$(fixture reach-npm-controls)
+cat > "$root/.github/workflows/scopes.yaml" <<'YAML'
+name: Scopes
+on: [push]
+jobs:
+  scopes:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          curl -fsSL -O https://registry.npmjs.org/@other/pkg/-/pkg-1.0.0.tgz
+          echo "(https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.9.tgz),"
+YAML
+printf 'curl -O https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.8.tgz\n' \
+  > "$root/.github/workflows/fetch.yaml.bak"
+printf 'run: curl -O https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.8.tgz\n' \
+  > "$root/.github/workflows/fetch.YML"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: P-reach-npm — an action's and a .test. directory's npm fetch are read"
+root=$(fixture reach-npm-action)
+printf 'run: curl -O https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.8.tgz\n' \
+  >> "$root/.github/actions/install-tool/action.yml"
+mkdir -p "$root/.github/workflows/fixtures.test.d"
+printf 'run: curl -O https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.7.tgz\n' \
+  > "$root/.github/workflows/fixtures.test.d/fetch.yaml"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the action's fetch" \
+  "$(contains "$out" '^.github/actions/install-tool/action.yml:[0-9]*: this file fetches an npm package under @oven at https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.8.tgz')"
+check "and the fetch in a directory whose name, not whose file's, holds .test." \
+  "$(contains "$out" '^.github/workflows/fixtures.test.d/fetch.yaml:1: this file fetches an npm package under @oven')"
+
+# decline_case <name> <pinned_in> [pinned_as] [why]: a tree with one workflow fetching the solo
+# asset and an entry declining it, pinned where the case says.
+decline_case() {
+  local root
+  root=$(fixture "$1")
+  cat > "$root/.github/workflows/solo.yaml" <<YAML
+name: Solo
+on: [push]
+jobs:
+  solo:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: curl -fsSL -O $SOLO_URL
+YAML
+  {
+    printf '\nno_second_source:\n  - url: %s\n    digest: %s\n    pinned_in: %s\n' "$SOLO_URL" "$SOLO" "$2"
+    [ -z "${3-}" ] || printf '    pinned_as: %s\n' "$3"
+    printf '    why: %s\n' "${4:-No registry outside this release serves these bytes, and a copy is not built yet.}"
+  } >> "$root/.github/ci-tools.yaml"
+  printf '%s\n' "$root"
+}
+
+echo "case: P-declines — a digest that is no digest"
+root=$(decline_case decline-bad-digest .github/workflows/solo.yaml)
+python3 - "$root/.github/ci-tools.yaml" "$SOLO" <<'PY'
+import sys
+path, digest = sys.argv[1:]
+text = open(path).read()
+open(path, "w").write(text.replace(f"    digest: {digest}\n    pinned_in", "    digest: sha256:SHOUTY\n    pinned_in"))
+PY
+run_gate "$root"
+schema_refuses "names the entry's digest and the bare 64-hex form" \
+  "- at '/root/fields/no_second_source/items/0/fields/digest/text': 'sha256:SHOUTY' does not match pattern '^[0-9a-f]{64}\$'"
+
+echo "case: P-declines — a pin that is missing, and one that is not UTF-8"
+root=$(decline_case decline-pin-missing .github/workflows/nowhere.yaml)
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the missing pin" \
+  "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: this entry names .github/workflows/nowhere.yaml as the file that pins these bytes, and that file is missing or is not readable as text.')"
+root=$(decline_case decline-pin-undecodable .github/workflows/pin.bin)
+printf '%s \377\376\n' "$SOLO" > "$root/.github/workflows/pin.bin"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the pin that is not text" \
+  "$(contains "$out" '^.github/ci-tools.yaml:[0-9]*: this entry names .github/workflows/pin.bin as the file that pins these bytes, and that file is missing or is not readable as text.')"
+
+echo "case: P-declines — a pinned_as ARG the Dockerfile does not declare"
+root=$(fixture decline-missing-arg)
+decline_by_arg "$root" "ARG NOPE_SHA256" "# $SOLO"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the ARG and says there is none" \
+  "$(contains "$out" "pins ARG NOPE_SHA256=(no such ARG)")"
+
+echo "case: P-declines — a why one character short of the bound, and one at it"
+why39=$(printf 'w%.0s' $(seq 39))
+root=$(decline_case decline-why-39 .github/workflows/solo.yaml "" "$why39")
+printf '      - run: echo "%s  solo-2.2.2.tar.gz" | sha256sum -c -\n' "$SOLO" >> "$root/.github/workflows/solo.yaml"
+run_gate "$root"
+check "39 characters are refused" "$(is "$status" 1)"
+check "and named by the bound" "$(contains "$out" "this entry's why is $why39, which says nothing a reader could act on. Write at least 40 characters")"
+root=$(decline_case decline-why-40 .github/workflows/solo.yaml "" "${why39}w")
+printf '      - run: echo "%s  solo-2.2.2.tar.gz" | sha256sum -c -\n' "$SOLO" >> "$root/.github/workflows/solo.yaml"
+run_gate "$root"
+check "40 characters pass" "$(is "$status" 0)"
+
+echo "case: P-declines — each name a Dockerfile takes, and one it does not"
+for name in Dockerfile Dockerfile.ci ci.Dockerfile Dockerfile-ci; do
+  root=$(decline_case "decline-name-$name" "packages/docker/$name")
+  mkdir -p "$root/packages/docker"
+  printf 'FROM scratch\nARG SOLO_SHA256=%s\n' "$SOLO" > "$root/packages/docker/$name"
+  run_gate "$root"
+  if [ "$name" = Dockerfile-ci ]; then
+    check "$name is no Dockerfile name, so no pinned_as is asked of it" "$(is "$status" 0)"
+  else
+    check "$name is a Dockerfile, so an entry pinned there carries pinned_as" "$(is "$status" 1)"
+    check "and the refusal names its ARG" "$(contains "$out" "packages/docker/$name${colon}2 holds it as ARG SOLO_SHA256")"
+  fi
+done
+
+echo "case: P-shorthand — a short reference in the manifest and in a .test. file"
+# Rule 4's sweep reads the manifest and the files whose name holds .test., which rule 3 does
+# not: a short reference is refused wherever it is written but .github/ci-images.yaml.
+root=$(fixture short-reference-in-manifest)
+printf '# %s@sha256:%s\n' "$REGISTRY" "$TOOL" >> "$root/.github/ci-tools.yaml"
+printf 'ref=%s@sha256:%s\n' "$REGISTRY" "$MISE" > "$root/.github/scripts/blob.test.sh"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the manifest's line" \
+  "$(contains "$out" "^.github/ci-tools.yaml${colon}[0-9]*: this file names the tool row's blob as $REGISTRY@sha256:$TOOL, a registry reference")"
+check "and the test file's" \
+  "$(contains "$out" "^.github/scripts/blob.test.sh${colon}1: this file names the mise row's blob as $REGISTRY@sha256:$MISE, a registry reference")"
+
+# repo_paths_stub <root> <body>: replaces the fixture's repo-paths.sh with a script running <body>.
+repo_paths_stub() {
+  rm "$1/.github/scripts/repo-paths.sh"
+  printf '#!/usr/bin/env bash\n%s\n' "$2" > "$1/.github/scripts/repo-paths.sh"
+}
+
+echo "case: P-input — repo-paths.sh fails, and answers something that is no address"
+root=$(fixture input-repo-paths-fails)
+repo_paths_stub "$root" "echo 'no such answer' >&2; exit 3"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names repo-paths.sh, its status and its diagnostic" \
+  "$(contains "$out" '^::error file=.github/ci-tools.yaml::.github/scripts/repo-paths.sh did not answer plugin_download_url (it exited 3: no such answer)')"
+root=$(fixture input-repo-paths-malformed)
+repo_paths_stub "$root" "echo not-an-address"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names repo-paths.sh and its answer" \
+  "$(contains "$out" '^::error file=.github/ci-tools.yaml::.github/scripts/repo-paths.sh answered plugin_download_url with not-an-address, which is not a GitHub release-asset address')"
+
+echo "case: P-input — GITHUB_REPOSITORY is not the name the gate reads"
+# A fork's runner hands GITHUB_REPOSITORY its own name; this repository's own asset is still
+# this repository's, so the gate passes it whatever that variable holds.
+root=$(fixture input-github-repository)
+cat > "$root/.github/workflows/publish.yaml" <<'YAML'
+name: Publish
+on: [push]
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: curl -fsSL -O https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v1.2.3/envoy-infra-linux-amd64.tar.gz
+YAML
+set +e
+out=$(GITHUB_REPOSITORY=someone/fork "$root/.github/scripts/check-ci-tools.sh" 2>&1)
+status=$?
+set -e
+check "exits 0" "$(is "$status" 0)"
+
+echo "case: P-input — a file whose text holds backslashes"
+# The collector carries text as JSON, which escapes a backslash; the policy reads it back as the
+# file wrote it, so the address with a literal \n and a trailing \ is the one refused.
+root=$(fixture input-backslash)
+cat > "$root/.github/workflows/backslash.yaml" <<'YAML'
+name: Backslash
+on: [push]
+jobs:
+  backslash:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: curl -fsSL -O https://github.com/other/thing/releases/download/v3.0.0/thing\n3.0.0.tar.gz\
+YAML
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the address with its backslashes as written" \
+  "$(holds "$out" '.github/workflows/backslash.yaml:7: this file fetches a release asset of other/thing at https://github.com/other/thing/releases/download/v3.0.0/thing\n3.0.0.tar.gz\, and no row')"
+
+# mutate_collector <root> <python>: replaces the fixture's collector with one that runs the real
+# collector and then runs <python> over its `document`, which is how a case hands the policy a
+# document the real collector never writes.
+mutate_collector() {
+  rm "$1/.github/scripts/ci-tools-input.py"
+  {
+    printf 'import json, subprocess, sys\n'
+    printf 'document = json.loads(subprocess.run([sys.executable, "%s", *sys.argv[1:]], check=True, capture_output=True).stdout)\n' "$collector_script"
+    printf '%s\n' "$2"
+    printf 'json.dump(document, sys.stdout)\n'
+  } > "$1/.github/scripts/ci-tools-input.py"
+}
+
+echo "case: P-input — a document that omits a file's record, or holds it twice"
+root=$(fixture input-omitted-file)
+mutate_collector "$root" 'document["files"] = [f for f in document["files"] if f["path"] != ".github/workflows/ci.yaml"]'
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file find lists and the document omits" \
+  "$(contains "$out" '^preparation error: find lists .github/workflows/ci.yaml, and the collector carries no record of it$')"
+root=$(fixture input-duplicate-file)
+mutate_collector "$root" 'document["files"].append(document["files"][0])'
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file recorded twice" "$(contains "$out" '^preparation error: the collector carries more than one record of ')"
+
+echo "case: P-input — a document without one of its keys"
+for key in manifest inputs directories pins files children; do
+  root=$(fixture "input-no-$key")
+  mutate_collector "$root" "del document['$key']"
+  run_gate "$root"
+  check "a document without $key fails" "$(is "$status" 1)"
+  check "and says which key it lacks" "$(contains "$out" "preparation error: the collected document carries no [a-z]* $key\$")"
+done
+
+echo "case: P-input — a record of a file outside .github, and an input of the wrong identity"
+root=$(fixture input-wrong-directory)
+mutate_collector "$root" 'document["files"][0]["path"] = "elsewhere/" + document["files"][0]["path"]'
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the record outside .github" \
+  "$(contains "$out" '^preparation error: the collector carries a record of elsewhere/.*, which is not a read of a file under .github$')"
+check "and the file find lists that no record holds" \
+  "$(contains "$out" '^preparation error: find lists .*, and the collector carries no record of it$')"
+root=$(fixture input-wrong-identity)
+mutate_collector "$root" 'document["inputs"][1]["path"] = "elsewhere/worker.Dockerfile"'
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the input it lacks" \
+  "$(contains "$out" '^preparation error: expected one record of packages/daemon/docker/worker.Dockerfile among the collected inputs, found 0$')"
+
+echo "case: P-input — a collector that writes no document"
+root=$(fixture input-collector-fails)
+rm "$root/.github/scripts/ci-tools-input.py"
+printf 'raise SystemExit(5)\n' > "$root/.github/scripts/ci-tools-input.py"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the collector" \
+  "$(contains "$out" '^::error file=.github/scripts/ci-tools-input.py::.github/scripts/ci-tools-input.py could not write its document')"
+
+echo "case: the policy fails closed — missing, empty, in another namespace, and an invalid schema"
+root=$(fixture closed-no-policy)
+rm "$root/rules/conftest/ci-tools"
+run_gate "$root"
+check "a missing policy directory fails" "$(is "$status" 1)"
+check "and says conftest judged nothing" "$(contains "$out" '^::error file=rules/conftest/ci-tools::conftest exited 1 evaluating rules/conftest/ci-tools')"
+root=$(fixture closed-empty-policy)
+rm "$root/rules/conftest/ci-tools"
+mkdir "$root/rules/conftest/ci-tools"
+printf 'package main\n' > "$root/rules/conftest/ci-tools/ci_tools.rego"
+run_gate "$root"
+check "a policy with no rules fails" "$(is "$status" 1)"
+check "and says it gave no summary" "$(contains "$out" 'gave 0 summary line(s) rather than one, so it judged nothing')"
+root=$(fixture closed-other-namespace)
+rm "$root/rules/conftest/ci-tools"
+mkdir "$root/rules/conftest/ci-tools"
+sed 's/^package main$/package other/' "$policy_dir/ci_tools.rego" > "$root/rules/conftest/ci-tools/ci_tools.rego"
+run_gate "$root"
+check "the policy in another namespace fails" "$(is "$status" 1)"
+check "and says it gave no summary" "$(contains "$out" 'gave 0 summary line(s) rather than one, so it judged nothing')"
+root=$(fixture closed-invalid-schema)
+rm "$root/.github/ci-tools.schema.json"
+printf '{"type": 5}\n' > "$root/.github/ci-tools.schema.json"
+run_gate "$root"
+check "an invalid schema fails" "$(is "$status" 1)"
+check "and names it" "$(contains "$out" '^::error file=.github/ci-tools.schema.json::')"
+check "with jv's reading of it" "$(holds "$out" 'is not valid against metaschema')"
+
+echo "case: P-parser — PyYAML's readings of consumed fields"
+# The manifest is read with PyYAML's SafeLoader, as it always was: a duplicate key keeps its last
+# value and its last line, yes reads as true, 1.10 as the float 1.1, 0755 as the octal 493, a
+# date as a date, and a field no rule reads passes. Each reading is shown in a field a rule reads.
+root=$(fixture parser-readings)
+row "$root" readings ghcr-mirror 'unknown_field: anything' 'version: 1.0.0'
+edit_row "$root" readings max_time yes
+row "$root" octal ghcr-mirror
+edit_row "$root" octal max_time 0755
+cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: dated
+    version: 2026-01-01
+    digest: $SOLO
+    digest_of: the release tarball, whole
+    primary_source: github-release
+    primary: https://github.com/example/dated/releases/download/2026-01-01/dated.tar.gz
+    primary_digest: null
+    primary_digest_of: null
+    primary_member: null
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/dated/releases/download/2026-01-01/dated.tar.gz
+    mirror_member: null
+
+  - name: floating
+    version: 1.10
+    digest: $PLUGIN
+    digest_of: the release tarball, whole
+    primary_source: github-release
+    primary: https://github.com/example/floating/releases/download/v1.10/floating-1.10.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/floating/releases/download/v1.10/floating-1.10.tar.gz
+    mirror_member: ""
+YAML
+run_gate "$root"
+check "exits 0: yes, 0755, a date, null, 1.10 and an unknown field each read as the gate always read them" "$(is "$status" 0)"
+root=$(fixture parser-float-member)
+cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: floating
+    version: 1.10
+    digest: $PLUGIN
+    digest_of: the binary inside the release tarball
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/floating/releases/download/v1.10/floating-1.10.tar.gz
+    mirror_member: floating-1.10/floating
+YAML
+run_gate "$root"
+check "a version of 1.10 reads as 1.1, so a member at 1.10 is another version" "$(is "$status" 1)"
+check "and the refusal says so" \
+  "$(contains "$out" "the floating row's mirror_member is floating-1.10/floating, which holds the version 1.10, and this row's version is 1.1.")"
+root=$(fixture parser-duplicate-key)
+row "$root" twice ghcr-mirror 'version: 9.0.0'
+run_gate "$root"
+check "a duplicate version key keeps its last value, which the URLs do not hold" "$(is "$status" 1)"
+check "and the refusal reads the last value" \
+  "$(contains "$out" "^.github/ci-tools.yaml${colon}[0-9]*: the twice row's mirror_from is .* and this row's version is 9.0.0, which that URL does not hold.")"
+
+echo "case: P-parser — a numeric max_time of 0, false, and a null digest_of read as empty"
+for value in 0 false; do
+  root=$(fixture "parser-max-time-$value")
+  row "$root" stopped ghcr-mirror
+  edit_row "$root" stopped max_time "$value"
+  run_gate "$root"
+  schema_refuses "max_time: $value reads as empty" "- at '/root/fields/tools/items/6/fields/max_time/text': minLength: got 0, want 1"
+done
+root=$(fixture parser-null-digest-of)
+row "$root" unsaid ghcr-mirror
+edit_row "$root" unsaid digest_of null
+run_gate "$root"
+schema_refuses "digest_of: null reads as empty" "- at '/root/fields/tools/items/6/fields/digest_of/text': minLength: got 0, want 1"
 
 summary "check-ci-tools.sh"

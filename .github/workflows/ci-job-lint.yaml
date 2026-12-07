@@ -20,7 +20,7 @@ name: CI job lint
 # they finish before any pooled command starts. Before the Go commands: setup-go and the
 # go-notices restore, since no command may write the module cache while the restore extracts
 # into it. After those commands are queued, a plain module-dependency step and install-mise
-# prepare the seven checks of mise.toml, then one pooled `mise run` command runs that list.
+# prepare the checks of mise.toml's ci:lint, then one pooled `mise run` command runs that list.
 # Both preparation steps and the mise command run under !cancelled(), so an earlier failure
 # does not hide the checks' results.
 #
@@ -268,9 +268,6 @@ jobs:
 
       - name: Check every image a CI job fetches is a row of .github/ci-images.yaml
         run: .github/scripts/harness-pool.sh start check-ci-images-tree .github/scripts/check-ci-images.sh tree
-
-      - name: Check every tool asset of .github/ci-tools.yaml agrees with its pin
-        run: .github/scripts/harness-pool.sh start check-ci-tools .github/scripts/check-ci-tools.sh
 
       - name: Check every remote action is pinned to a commit SHA, every setup-go step reads Go from go.dev, and every buildx step skips the builder's teardown
         run: .github/scripts/harness-pool.sh start check-action-pins .github/scripts/check-action-pins.sh

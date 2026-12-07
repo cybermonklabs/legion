@@ -1,6 +1,6 @@
 # The mirror_ci_tools_test filter's gate: what job test reads. The harness pushes with the real
 # ORAS the two steps before it prepare, so what decides that ORAS is read here too.
-ORAS_INSTALL = "Install ORAS for the tool copy filler's harness"
+ORAS_INSTALL = "Install ORAS, jv and Conftest for the tool copy filler's and the tool manifest check's harnesses"
 ORAS_PATH = "Put ORAS on PATH for the tool copy filler's harness"
 GATE = harness("mirror_ci_tools_test", "Test the tool copy filler", f"{SCRIPTS}/mirror-ci-tools.test.sh", [
     (f"{SCRIPTS}/mirror-ci-tools.sh", "the script under test"),
