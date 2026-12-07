@@ -54,6 +54,12 @@ type MintRequest struct {
 	// leaves its token live until it lapses. So a caller learns the verdict before it spends
 	// anything on the release itself.
 	Check bool
+
+	// Listed is the installations listing this release's GitHubApp.Metadata read from GitHub
+	// (Metadata.Listed), which the github-app minter mints from in place of listing the App's
+	// installations again, so a release whose check must mint lists them once; nil, and a listing
+	// of another App, has it list them for itself. Every other minter ignores it.
+	Listed *InstallationListing
 }
 
 // named is how a minter's refusal names the secret a release is for: its name, and, for a profile

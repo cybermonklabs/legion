@@ -2,19 +2,18 @@
 // The rows of broker_airlock_github_calls_total: each call that the proxy forwards to the GitHub
 // API host and GitHub answers counts once, by the installation whose token it carries, the
 // configured name it is handled for and whether it is a repeat. A repeat is a GITHUB_READ REST GET
-// of the exact URL that a GET of the same grant already sent from the same pod in the same UTC
-// hour. The rows drive the rig's real proxy and read the counter from a registry of their own. The
-// grant source is the rig's fake (fakeGrants), but for the rows of the broker's own release
-// (newProfileRig). The cache rows of the same grants are in github_conditional_test.go.
+// of the exact URL that a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent
+// from the same pod in the same UTC hour. The rows drive the rig's real proxy and read the counter
+// from a registry of their own. The grant source is the rig's fake (fakeGrants), but for the rows of
+// the broker's own release (newProfileRig). The cache rows of the same grants are in
+// github_conditional_test.go.
 package proxy
 
 import (
-	"errors"
 	"io"
-	"log/slog"
 	"maps"
-	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -113,7 +112,7 @@ func (g repeatGrant) holdInstallations(r *rig, zed string, installations map[str
 }
 
 // client is a command's own client with g's placeholder as its proxy password, pointed at the
-// proxy at addr: the rig's own, or a second pod's (secondMeteredPod).
+// proxy at addr: the rig's own, or a second pod's (secondPod).
 func (g repeatGrant) client(r *rig, addr string) *http.Client {
 	r.t.Helper()
 	return r.clientAt(addr, g.placeholder)
@@ -136,37 +135,6 @@ func (g repeatGrant) get(t *testing.T, r *rig, client *http.Client, path string)
 func sentAuthorization(r *rig) string {
 	seen := r.requests()
 	return seen[len(seen)-1].Header.Get("Authorization")
-}
-
-// secondMeteredPod is another broker pod that counts on the rig's own
-// broker_airlock_github_calls_total, as two pods' samples of one series add up in one reading: a
-// Server of its own, so with a conditional cache and repeat identities of its own, given the same
-// grants, clock and way out as the rig's (secondPod). It answers the address this returns.
-func secondMeteredPod(t *testing.T, r *rig) string {
-	t.Helper()
-	second := New(Options{
-		Grants:        r.grants,
-		CA:            r.authority,
-		Log:           slog.New(r.logs),
-		Dial:          r.dial,
-		Clock:         r.proxy.clock,
-		Resolve:       r.resolve,
-		UpstreamRoots: r.service.Authority().Pool(),
-		GitHubCalls:   r.proxy.githubCalls.counter,
-	})
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("bind the second pod's proxy port: %v", err)
-	}
-	go func() {
-		if err := second.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			t.Errorf("the second pod stopped serving: %v", err)
-		}
-	}()
-	t.Cleanup(func() {
-		second.Shutdown(testwait.Context(t))
-	})
-	return listener.Addr().String()
 }
 
 // heldIdentities is how many repeat identities the rig's proxy holds now.
@@ -263,16 +231,16 @@ func requireNoSensitiveLabel(t *testing.T, registry *metrics.Registry, profiles 
 }
 
 // TestTheMeterCountsARepeatedGetOfOneURL: broker_airlock_github_calls_total counts each call
-// GitHub answered once, and a GITHUB_READ REST GET as a repeat when a GET of the same grant already
-// sent its exact URL, its escaped path and raw query byte for byte, from the same pod in the same
-// UTC hour. Two grants that hold one token each read one URL twice: two repeats in four calls, and
-// the repeats are GitHub's 304s, which the callers get as each grant's own stored 200. Two URLs, a
-// query in another order and an escaped path are each a first GET. So is the first GET of a new
-// hour, whose predecessor's identities are gone at that hour's end, even where it revalidates a
-// body stored in the hour before and GitHub answers it 304; and so is the first GET on another
-// pod. A remint keeps the grant's identity and moves its installation label to the new value
-// generation's. A POST and a HEAD, and a GET of another profile, are never repeats, and mark no
-// identity for a GET after them.
+// GitHub answered once, and a GITHUB_READ REST GET as a repeat when a GITHUB_READ REST GET of the
+// same grant that GitHub answered already sent its exact URL, its escaped path and raw query byte
+// for byte, from the same pod in the same UTC hour. Two grants that hold one token each read one
+// URL twice: two repeats in four calls, and the repeats are GitHub's 304s, which the callers get as
+// each grant's own stored 200. Two URLs, a query in another order and an escaped path are each a
+// first GET. So is the first GET of a new hour, whose predecessor's identities are gone at that
+// hour's end, even where it revalidates a body stored in the hour before and GitHub answers it 304;
+// and so is the first GET on another pod. A remint keeps the grant's identity and moves its
+// installation label to the new value generation's. A POST and a HEAD, and a GET of another
+// profile, are never repeats, and mark no identity for a GET after them.
 //
 // The negative control: count every GET as a repeat (githubCalls.count), and "two URLs" fails.
 func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
@@ -409,7 +377,7 @@ func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
 	t.Run("two pods", func(t *testing.T) {
 		r, registry := newRepeatRig(t, Options{})
 		readA.hold(r, repeatToken, repeatInstallation)
-		here, there := readA.client(r, r.addr), readA.client(r, secondMeteredPod(t, r))
+		here, there := readA.client(r, r.addr), readA.client(r, secondPod(t, r))
 		r.answerWith(stored(`"pod"`, "representation"))
 		readA.get(t, r, here, repeatURL)
 		readA.get(t, r, there, repeatURL)
@@ -560,4 +528,44 @@ func TestRepeatLabelsUseTrustedInstallationAndProfile(t *testing.T) {
 				token, held, released.ProxyPassword, grantID, profileRepository, "proofs", "ada", "acme")
 		})
 	}
+}
+
+// TestAGetAnsweredAfterTheShutdownKeepsNoRepeatIdentity: the proxy's shutdown drops the hour's
+// repeat identities and stops the timer armed at the hour's end, and a GITHUB_READ REST GET that
+// GitHub answers after it - a call still running as the proxy shut down, which its transport counts
+// once GitHub has answered (githubCallTransport) - counts as a call and as no repeat, holds no
+// identity and arms no timer, however many such GETs of one URL there are.
+//
+// The negative control: drop the closed check of githubCalls.repeated, and the GETs after the
+// shutdown make a set again, arm its timer at the hour's end, and the second counts as a repeat.
+func TestAGetAnsweredAfterTheShutdownKeepsNoRepeatIdentity(t *testing.T) {
+	fake := fakeClock()
+	r, registry := newRepeatRig(t, Options{Clock: fake})
+	readA.hold(r, repeatToken, repeatInstallation)
+	// Half an hour into the hour, so the hour's end is no moment the value cache's timer is armed
+	// at: that one is an hour after the grant's last use.
+	fake.Advance(30 * time.Minute)
+	hourEnds := fake.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"shutdown"`}}, "representation"))
+	readA.get(t, r, readA.client(r, r.addr), repeatURL)
+	if held, armed := heldIdentities(r), fake.Armed(); held != 1 || !slices.Contains(armed, hourEnds) {
+		t.Fatalf("after one GET the proxy holds %d repeat identities and the clock holds %v; want one, and the timer at the hour's end %s", held, armed, hourEnds)
+	}
+	if err := r.proxy.Shutdown(testwait.Context(t)); err != nil {
+		t.Fatalf("the proxy's shutdown: %v", err)
+	}
+	if held, armed := heldIdentities(r), fake.Armed(); held != 0 || slices.Contains(armed, hourEnds) {
+		t.Fatalf("after the shutdown the proxy holds %d repeat identities and the clock holds %v; want none, and no timer at %s", held, armed, hourEnds)
+	}
+
+	late := httptest.NewRequest(http.MethodGet, "https://"+conditionalHost+repeatURL, nil)
+	for range 2 {
+		r.proxy.githubCalls.count(githubCall{grant: readA.id, profile: gitHubReadProfile, installation: repeatInstallation}, late)
+	}
+	if held, armed := heldIdentities(r), fake.Armed(); held != 0 || slices.Contains(armed, hourEnds) {
+		t.Fatalf("after two GETs GitHub answered after the shutdown the proxy holds %d repeat identities and the clock holds %v; want none, and no timer at %s", held, armed, hourEnds)
+	}
+	requireCalls(t, registry, "a GET before the shutdown and two GitHub answered after it", map[string]int{
+		callsLabelled(strconv.Itoa(repeatInstallation), gitHubReadProfile, false): 3,
+	})
 }

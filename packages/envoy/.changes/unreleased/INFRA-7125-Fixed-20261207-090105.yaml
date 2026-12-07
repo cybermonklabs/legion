@@ -9,10 +9,10 @@ body: |-
   call it forwards to the GitHub API host and GitHub answers, a `304` among them, by
   `installation` (from the value generation the proxy selected, empty for a credential of no
   installation), `profile` (the configured name the call was handled for) and `repeat`. A call is
-  a repeat when it is a `GITHUB_READ` REST GET of a URL that a GET of the same grant already sent
-  from that pod in the same UTC hour. The pod holds only a hash of each grant and URL, and
-  discards them at the hour's end. No label holds a credential, a placeholder, a grant id or a
-  URL.
+  a repeat when it is a `GITHUB_READ` REST GET of a URL that a `GITHUB_READ` REST GET of the same
+  grant, one GitHub answered, already sent from that pod in the same UTC hour. The pod holds only
+  a hash of each grant and URL, and discards them at the hour's end. No label holds a credential,
+  a placeholder, a grant id or a URL.
 time: 2026-12-07T09:01:05Z
 custom:
     Issue: INFRA-7125

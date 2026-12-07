@@ -214,10 +214,15 @@ type accessHeld struct {
 	exchange sync.Mutex
 
 	// cache and owner are the value cache and the grant's entry the token is held in, whose place
-	// in the cache's expiry index the token's expiry moves (keep). Both are nil for a token of one
-	// request alone, whose grant's entry had left the cache when it asked (valueCache.accessFor).
+	// in the cache's expiry index the token's expiry moves (keep), and key is the token's place in
+	// the entry (grantValues.access). Both are nil for a token of one request alone, whose grant's
+	// entry had left the cache when it asked (valueCache.accessFor).
 	cache *valueCache
 	owner *grantValues
+	key   accessSlot
+	// uses is how many requests use the token now (valueCache.accessFor, valueCache.releaseAccess),
+	// read and written under valueCache.mu.
+	uses int
 
 	mu      sync.Mutex
 	value   string
@@ -237,7 +242,7 @@ func (h *accessHeld) held(now time.Time) (string, bool) {
 	if h.value == "" {
 		return "", false
 	}
-	if !h.expires.IsZero() && h.expires.Sub(now) < mintAgainBefore {
+	if nearExpiry(h.expires, now) {
 		return "", false
 	}
 	return h.value, true
@@ -263,6 +268,14 @@ func (h *accessHeld) expiry() time.Time {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.expires
+}
+
+// empty reports whether the token holds no value: no exchange has kept one in it, or it has left
+// its entry.
+func (h *accessHeld) empty() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.value == ""
 }
 
 // clear empties a token that has left its entry.
@@ -317,9 +330,11 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 	}
 	// The entry the token is kept in, taken before the exchange: a reread of the name, or the
 	// grant's entry leaving, while the exchange runs takes it out, and keep then holds nothing of
-	// a token the federated token's old version bought.
+	// a token the federated token's old version bought. An exchange that keeps no token leaves it
+	// empty, and the end of this request's use takes it out again (releaseAccess).
 	slot := azureAccessSlot(x)
 	held := s.values.accessFor(info.grant.GrantID, chosen.name, slot)
+	defer s.values.releaseAccess(held)
 	status, answer, err := s.exchangeAt(r.Context(), x.Endpoint, x.form(secret.Slots[requests.SlotAzureFederated]))
 	if err != nil {
 		s.refuse(w, r, info.callFor(chosen), http.StatusBadGateway, codeExchangeFailed, "the exchange of this grant's federated token could not be made at "+x.Endpoint+": "+err.Error())
@@ -373,6 +388,7 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 // rightly given.
 func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, secret requests.AirlockSecret) (string, error) {
 	held := s.values.accessFor(info.grant.GrantID, chosen.name, chosen.slot)
+	defer s.values.releaseAccess(held)
 	held.exchange.Lock()
 	defer held.exchange.Unlock()
 	if token, ok := held.held(s.clock.Now()); ok {

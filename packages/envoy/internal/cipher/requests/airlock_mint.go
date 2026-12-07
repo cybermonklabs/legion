@@ -177,7 +177,11 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 	}
 	released = releasedName{name: g.name, secretType: served.Type(), gitHubValue: gitHubValueOf(served)}
 	if metadata.CheckMints && (m.AirlockPod == nil || !m.AirlockPod.HoldsValues(grantID)) {
-		return m.mintForCheck(ctx, grantID, checked, released, request, scope, version, way)
+		// The listing the metadata read made, if it made one, is the mint's own, so this release
+		// lists the App's installations once.
+		request.Listed = metadata.Listed
+		released, err = m.mintForCheck(ctx, grantID, checked, released, request, scope, version, way)
+		return released, true, err
 	}
 	released.leftOut = metadata.LeftOut
 	if scope != nil {
@@ -190,30 +194,25 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 }
 
 // mintForCheck is airlockSlots' one mint: released, a name whose provider check its metadata
-// cannot answer, minted from request as the proxy would mint it, split as the proxy's read splits
-// it, and marked checkMinted for the hand-off. A split that refuses the value answers the value
-// with the error, so the caller holds it for its give-back.
-func (m *Machine) mintForCheck(ctx context.Context, grantID string, checked grantRelease, released releasedName, request secrets.MintRequest, scope *secrets.GitHubScope, version, way string) (releasedName, bool, error) {
-	mint := m.Minters[request.Type]
-	if mint == nil {
-		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, released.name,
-			fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", released.name, request.Type))
-	}
-	token, err := mint(ctx, request)
+// cannot answer, minted from request as the proxy would mint it (mintWith), split as the proxy's
+// read splits it, and marked checkMinted for the hand-off. A split that refuses the value answers
+// the value with the error, so the caller holds it for its give-back.
+func (m *Machine) mintForCheck(ctx context.Context, grantID string, checked grantRelease, released releasedName, request secrets.MintRequest, scope *secrets.GitHubScope, version, way string) (releasedName, error) {
+	mint, err := m.minterOf(released.name, request.Type)
 	if err != nil {
-		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, released.name, m.typeRefused(ctx, released.name, request.Type, version, err))
+		return releasedName{}, m.readFailed(grantID, checked.enrollmentID, released.name, err)
 	}
-	if scope != nil {
-		m.noteLeftOut(released.name, scope, token)
+	token, from, err := m.mintWith(ctx, mint, released.name, request, scope, version)
+	if err != nil {
+		return releasedName{}, m.readFailed(grantID, checked.enrollmentID, released.name, err)
 	}
 	released.value, released.expires, released.leftOut = token.Value, token.Expires, token.LeftOut
-	released.from, released.checkMinted = mintedFromOf(request.Type, request.Value, scope), true
-	if released.split, err = airlockSplitOf(way, released.secretType, released.gitHubValue, token.Value); err != nil {
-		return released, true, fmt.Errorf("release %s behind the airlock: %w", released.name, err)
+	released.from, released.checkMinted = from, true
+	if err := released.takeSplit(way, token); err != nil {
+		return released, err
 	}
-	released.split.identify(released.gitHubValue, token.Installations)
 	m.logMinted(grantID, checked.enrollmentID, released.name, cmp.Or(way, proxyrules.WayMint), released)
-	return released, true, nil
+	return released, nil
 }
 
 // placeholderDocumentLife is how long a document a session's release built from metadata says
@@ -253,7 +252,7 @@ func placeholderExpiry(grantEnds *time.Time, now time.Time) time.Time {
 func metadataSplit(secretType, gitHubValue string, metadata secrets.Metadata, expires time.Time) (airlockSplit, error) {
 	switch {
 	case policy.ServesGitHubTokens(secretType) && gitHubValue == githubname.ValueToken:
-		split := slotSplit(SlotValue)
+		split := valueSplit("")
 		split.identify(gitHubValue, metadata.Installations)
 		return split, nil
 	case policy.ServesGitHubTokens(secretType) && gitHubValue != githubname.ValueApp:
@@ -261,16 +260,7 @@ func metadataSplit(secretType, gitHubValue string, metadata secrets.Metadata, ex
 	case secretType == policy.TypeAzureLogin:
 		return azureMetadataSplit(metadata.Azure, expires)
 	default:
-		return slotSplit(SlotValue), nil
-	}
-}
-
-// slotSplit is the split of a value that is one string, learned from metadata: slot alone, holding
-// no value, and its placeholder as the whole of what the session holds.
-func slotSplit(slot string) airlockSplit {
-	return airlockSplit{
-		values: map[string]string{slot: ""},
-		fill:   func(bySlot map[string]string) (string, error) { return bySlot[slot], nil },
+		return valueSplit(""), nil
 	}
 }
 

@@ -146,7 +146,7 @@ func (g *grantValues) freshLocked(now time.Time, version string, keep bool) bool
 		return false
 	}
 	for _, secret := range g.values {
-		if !secret.Expires.IsZero() && secret.Expires.Sub(now) < mintAgainBefore {
+		if nearExpiry(secret.Expires, now) {
 			return false
 		}
 	}
@@ -194,7 +194,7 @@ func (g *grantValues) takeHanded(now time.Time, version string, keep bool) *requ
 	handed, spendable := g.handed, g.handed != nil && g.spendableLocked(now, version, keep)
 	g.handed = nil
 	g.mu.Unlock()
-	if handed != nil && !spendable {
+	if !spendable {
 		handed.GiveBack()
 		return nil
 	}
@@ -206,8 +206,7 @@ func (g *grantValues) spendableLocked(now time.Time, version string, keep bool) 
 	if keep {
 		return true
 	}
-	expires := g.handed.Expires()
-	return g.handed.Version() == version && g.handedAt == g.drops && (expires.IsZero() || expires.Sub(now) >= mintAgainBefore)
+	return g.handed.Version() == version && g.handedAt == g.drops && !nearExpiry(g.handed.Expires(), now)
 }
 
 // keep holds what one read answered, and the policy version it ran under, unless a name was
@@ -380,6 +379,14 @@ func (c *valueCache) take(grant requests.AirlockConnection, now time.Time) *gran
 	return held
 }
 
+// entry is the entry the cache holds of grantID now, nil for none. It takes nothing: an entry it
+// finds is not marked used.
+func (c *valueCache) entry(grantID string) *grantValues {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.grants[grantID]
+}
+
 // generation is the count of value generations begun so far. A read of a grant's connection takes
 // it as the read begins, and an end that read finds takes out only an entry whose generation had
 // begun by then (end).
@@ -455,7 +462,10 @@ func (c *valueCache) expire() {
 
 // accessFor is the entry this pod holds grantID's access token of name and slot in, made in the
 // grant's entry on the first request that asks for it; for a grant whose entry has left, a token
-// of the one request that asks, held nowhere.
+// of the one request that asks, held nowhere. Each call begins a use of the token, which its caller
+// ends (releaseAccess): a token made for an exchange that then fails holds no value, and the end of
+// its last use takes it out of the entry, so a token request the endpoint refuses, whatever scope
+// it names, leaves nothing in the cache.
 func (c *valueCache) accessFor(grantID, name, slot string) *accessHeld {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -469,10 +479,29 @@ func (c *valueCache) accessFor(grantID, name, slot string) *accessHeld {
 		if owner.access == nil {
 			owner.access = map[accessSlot]*accessHeld{}
 		}
-		token = &accessHeld{cache: c, owner: owner}
+		token = &accessHeld{cache: c, owner: owner, key: key}
 		owner.access[key] = token
 	}
+	token.uses++
 	return token
+}
+
+// releaseAccess ends one use of token that accessFor began. The end of its last use takes the
+// token out of its entry where it holds no value: no exchange kept one in it. A token that holds a
+// value stays, and leaves at its expiry or at a reread of its name as every token does; one that
+// has left its entry already is not the entry's to take out, and neither is a token of one request
+// alone, held nowhere.
+func (c *valueCache) releaseAccess(token *accessHeld) {
+	if token.owner == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	token.uses--
+	if token.uses > 0 || token.owner.access[token.key] != token || !token.empty() {
+		return
+	}
+	delete(token.owner.access, token.key)
 }
 
 // reindex puts held back into the index at its deadline, which an access token kept in it may
@@ -627,9 +656,7 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 // (requests.AirlockPod). A session's release whose check must mint answers that check from such a
 // generation, with no mint. Asking takes nothing: an entry it finds is not marked used.
 func (s *Server) HoldsValues(grantID string) bool {
-	s.values.mu.Lock()
-	held := s.values.grants[grantID]
-	s.values.mu.Unlock()
+	held := s.values.entry(grantID)
 	return held != nil && held.holds(s.clock.Now(), s.grants.PolicyVersion(), s.keepValues)
 }
 
@@ -668,9 +695,9 @@ func (s *Server) DropName(name string) {
 }
 
 // endedRead takes out of the cache the entry of the grant a read of a connection found ended, the
-// read having begun when the cache had made before entries (valueCache.generation), and answers
-// how many entries it took out. Only a requests.EndedGrantError names a grant, and only once the
-// placeholder the read was given resolved to its own row: every other error, the bare
+// read having begun when the cache had begun before value generations (valueCache.generation), and
+// answers how many entries it took out. Only a requests.EndedGrantError names a grant, and only once
+// the placeholder the read was given resolved to its own row: every other error, the bare
 // ErrGrantNotLive of a placeholder no row holds among them, takes nothing out.
 func (s *Server) endedRead(err error, before uint64) int {
 	var ended *requests.EndedGrantError
@@ -678,6 +705,19 @@ func (s *Server) endedRead(err error, before uint64) int {
 		return 0
 	}
 	return s.values.end(ended.GrantID, before)
+}
+
+// readConnection is one read of the grant behind placeholder (GrantSource.AirlockConnection), and
+// how many entries of this pod's value cache it took out: a grant the read finds ended leaves the
+// cache before the read answers, where its entry is no newer than the generation the cache had
+// begun as the read began (endedRead).
+func (s *Server) readConnection(ctx context.Context, placeholder string) (requests.AirlockConnection, int, error) {
+	before := s.values.generation()
+	grant, err := s.grants.AirlockConnection(ctx, placeholder)
+	if err != nil {
+		return grant, s.endedRead(err, before), err
+	}
+	return grant, 0, nil
 }
 
 // valuesRemoved sets Cipher-Proxy-Values-Removed on the answer about to be written, the 407 of a

@@ -52,8 +52,9 @@ var ErrAirlockNoNames = errors.New("this grant holds no airlock name the session
 // the placeholder resolved: a placeholder no row holds is the bare ErrGrantNotLive and names none.
 // Reason is the refusal the caller is answered in, ErrGrantNotLive or an error that wraps it, and
 // nil is ErrGrantNotLive itself. The error reads, and matches errors.Is, exactly as Reason does, so
-// a caller that answers ErrGrantNotLive answers it as before and no grant id reaches that answer.
-// The broker's proxy reads GrantID to take that grant's values out of what its pod holds.
+// a caller that answers ErrGrantNotLive answers this error as it answers Reason, and no grant id
+// reaches that answer. The broker's proxy reads GrantID to take that grant's values out of what its
+// pod holds.
 type EndedGrantError struct {
 	GrantID string
 	Reason  error

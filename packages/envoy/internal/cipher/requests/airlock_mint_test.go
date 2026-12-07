@@ -812,6 +812,33 @@ func TestACheckThatMintsHandsItsTokenToTheProxy(t *testing.T) {
 	})
 }
 
+// TestAReleaseWhoseCheckMintsListsTheAppOnce: a release whose provider check must mint lists the
+// App's installations once. On a pod whose broker holds no listing of the App, its metadata read
+// lists them, and the check's mint mints from that listing (secrets.MintRequest.Listed) rather than
+// list them again. On a pod that holds the listing, the metadata read answers from it, and the
+// mint lists them, once.
+//
+// The negative control: drop the listing airlockSlots hands the check's mint, and the release on
+// the pod that holds no listing lists the App's installations twice.
+func TestAReleaseWhoseCheckMintsListsTheAppOnce(t *testing.T) {
+	t.Parallel()
+	r := newMintRig(t)
+	asking := r.pod(t)
+	proofs, lean := r.ask(t, asking.Machine, "AUTO_PROOFS"), r.ask(t, asking.Machine, "AUTO_LEAN")
+	releasing := r.pod(t)
+	for _, row := range []struct{ name, grantID, pod string }{
+		{"AUTO_PROOFS", proofs, "a pod that holds no listing"},
+		{"AUTO_LEAN", lean, "a pod that holds the listing"},
+	} {
+		before := r.count()
+		r.release(t, releasing.Machine, row.grantID, row.name)
+		r.requireMints(t, before, 1, 0, "after the release of "+row.name+" on "+row.pod+", whose check minted")
+		if listed := r.count().since(before).listings; listed != 1 {
+			t.Fatalf("the release of %s on %s listed the App's installations %d times; want once", row.name, row.pod, listed)
+		}
+	}
+}
+
 // TestAnAirlockGrantMintsOnceForEachPodAndGeneration: a grant costs one mint for each pod and value
 // generation of it. A release mints nothing; the first calls of the grant through a pod's proxy,
 // eight of them at once, cost one token request, and the calls after them none; another pod's

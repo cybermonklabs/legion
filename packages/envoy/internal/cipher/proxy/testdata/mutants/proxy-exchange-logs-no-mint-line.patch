@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/azure.go
 +++ b/packages/envoy/internal/cipher/proxy/azure.go
-@@ -338,6 +338,6 @@
+@@ -353,6 +353,6 @@
  	}
  	token, expires := accessTokenOf(fields, s.clock.Now())
 -	s.logExchanged(info, chosen.name, slot, secret.Type, token)
@@ -13,7 +13,7 @@
  	// A read of this grant like any other, so it answers by the one rule (grantRefusal): a
  	// grant that ended while the exchange ran is the read's own answer, and a read that did
  	// not happen says nothing of the store it went to, which for Postgres would be the
-@@ -413,7 +413,7 @@
+@@ -429,7 +429,7 @@
  		return "", errors.New("the token endpoint's answer to this exchange " + err.Error())
  	}
  	token, expires := accessTokenOf(fields, s.clock.Now())

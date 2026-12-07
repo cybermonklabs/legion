@@ -7,7 +7,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -493,8 +493,11 @@
+@@ -500,8 +500,11 @@
  		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
  	}
  	// The call leaves the watch as this function returns, before the cancel above.

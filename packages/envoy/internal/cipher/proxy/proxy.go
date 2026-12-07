@@ -84,9 +84,9 @@ const (
 // once that version has moved.
 const watchInterval = 15 * time.Second
 
-// GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per
-// grant per pod, and the policy version that says whether what a pod holds was read under the
-// policy in force now.
+// GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
+// generation of a grant on each pod, and the policy version that says whether what a pod holds was
+// read under the policy in force now.
 //
 // The airlock remains a port of cipherd. The methods below are the current
 // in-process grant source, not a remote API. Any future airlock process must
@@ -624,12 +624,11 @@ func (s *Server) serveProxy(w http.ResponseWriter, r *http.Request) {
 	// lookup and a plain request's forward keep the request's own context.
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
-	// The value cache's generation as the read begins (endedRead): a grant the read finds ended
-	// leaves this pod's value cache before the 407, which says how many entries that took out.
-	before := s.values.generation()
-	grant, err := s.grants.AirlockConnection(reads, placeholder)
+	// The grant behind the password: a grant the read finds ended leaves this pod's value cache
+	// before the 407, which says how many entries that took out (readConnection).
+	grant, removed, err := s.readConnection(reads, placeholder)
 	if err != nil {
-		valuesRemoved(w, s.endedRead(err, before))
+		valuesRemoved(w, removed)
 		s.refuseRead(reads, w, r, call{host: requestHost(r)}, "connection", err)
 		return
 	}
@@ -966,7 +965,7 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 type plainWriter struct{ http.ResponseWriter }
 
 func (w plainWriter) WriteHeader(status int) {
-	if status >= 100 && status < 200 && status != http.StatusSwitchingProtocols {
+	if informational(status) {
 		w.Header().Del(valuesRemovedHeader)
 	}
 	w.ResponseWriter.WriteHeader(status)

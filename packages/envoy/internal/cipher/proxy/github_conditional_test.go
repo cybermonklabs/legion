@@ -308,7 +308,7 @@ func TestGitHubConditionalKeyTokensAndRemint(t *testing.T) {
 		otherHeader.Set("Authorization", "Bearer "+other.placeholder)
 		conditionalGet(t, r, other.client, "/token?exact=1", otherHeader)
 		conditionalValidator(t, r, "", "")
-		if seen := r.requests(); seen[len(seen)-1].Header.Get("Authorization") != other.got {
+		if sentAuthorization(r) != other.got {
 			t.Fatal("another grant's GET did not carry the token its row names")
 		}
 	}

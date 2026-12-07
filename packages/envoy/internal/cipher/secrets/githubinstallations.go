@@ -479,10 +479,7 @@ func (s servedInstallations) installations() []Installation {
 	for _, stored := range s.stored {
 		installed = append(installed, Installation{Account: stored.Account, ID: stored.InstallationID})
 	}
-	slices.SortFunc(installed, func(a, b Installation) int {
-		return strings.Compare(strings.ToLower(a.Account), strings.ToLower(b.Account))
-	})
-	return installed
+	return sortedInstallations(installed)
 }
 
 // serve is the stored tokens req's release serves, with every refusal Mint and Metadata make.

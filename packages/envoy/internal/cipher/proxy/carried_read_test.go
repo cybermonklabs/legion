@@ -11,9 +11,9 @@
 // HTTP/1.1 in both.
 //
 // The negative control of the shared read is proxy-carried-read-per-call (testdata/mutants): the
-// watch keeps an entry for each call rather than for each grant, as each call read its grant for
-// itself before, and the hundred calls of TestOneGrantsCarriedCallsShareOneRead cost a hundred
-// reads at one interval.
+// watch keeps an entry for each call rather than for each grant, so each call reads its grant for
+// itself, and the hundred calls of TestOneGrantsCarriedCallsShareOneRead cost a hundred reads at one
+// interval.
 package proxy
 
 import (

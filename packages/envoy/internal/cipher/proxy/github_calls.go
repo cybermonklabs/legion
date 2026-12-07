@@ -2,8 +2,9 @@
 // broker_airlock_github_calls_total: each call this pod forwards to the GitHub API host and GitHub
 // answers, counted by the installation whose token the call carries, the configured profile it is
 // handled for, and whether it is a repeat. A repeat is a GITHUB_READ REST GET of the exact URL that
-// a GET of the same grant already sent from this pod in the same UTC hour. The proxy is the one
-// producer of this series: no log line is counted into it.
+// a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent from this pod in the
+// same UTC hour: only such a GET records the identity a repeat is read against. The proxy is the
+// one producer of this series: no log line is counted into it.
 package proxy
 
 import (
@@ -25,7 +26,7 @@ const gitHubReadProfile = "GITHUB_READ"
 // takes.
 func NewGitHubCalls(r *metrics.Registry) *metrics.Counter {
 	return r.NewCounter("broker_airlock_github_calls_total",
-		"Calls that the airlock's proxy on this pod forwarded to the GitHub API host and that GitHub answered, a 304 among them. installation is the GitHub App installation whose token the call carried, as the value generation the proxy selected names it, and empty for a credential of no installation. profile is the configured profile or secret name the call was handled for. repeat is true for a GITHUB_READ REST GET of a URL that a GET of the same grant already sent from this pod in the same UTC hour, and false for every other call.")
+		"Calls that the airlock's proxy on this pod forwarded to the GitHub API host and that GitHub answered, a 304 among them. installation is the GitHub App installation whose token the call carried, as the value generation the proxy selected names it, and empty for a credential of no installation. profile is the configured profile or secret name the call was handled for. repeat is true for a GITHUB_READ REST GET of a URL that a GITHUB_READ REST GET of the same grant, one GitHub answered, already sent from this pod in the same UTC hour, and false for every other call.")
 }
 
 // githubCall is what one call counts under. Each field comes from the grant and the value
@@ -45,7 +46,8 @@ type githubCall struct {
 // GET of an hour starts a new set and arms a timer on the proxy's clock at the hour's end, which
 // discards the set, so a completed hour's identities leave memory at that hour's end whether or not
 // a call comes after it. A Server given no counter has no githubCalls (newGitHubCalls), and counts
-// and keeps nothing.
+// and keeps nothing; one that has shut down (close) still counts a call GitHub answers after it, as
+// no repeat, and keeps nothing.
 type githubCalls struct {
 	counter *metrics.Counter
 	clock   clock.Clock
@@ -57,6 +59,8 @@ type githubCalls struct {
 	seen map[githubDigest]struct{}
 	// ends is the timer armed at the end of hour, nil before the first GET.
 	ends clock.Timer
+	// closed is whether the proxy has shut down (close): no set is made and no timer armed after it.
+	closed bool
 }
 
 // newGitHubCalls is the count of counter on the proxy's clock, nil for a nil counter.
@@ -85,10 +89,14 @@ func (c *githubCalls) count(call githubCall, r *http.Request) {
 
 // repeated reports whether this hour's set already held identity, and adds it. The hour is the
 // UTC hour of the proxy's clock now: a set of another hour, which its timer has not discarded yet,
-// is replaced, and the timer of the new hour is armed.
+// is replaced, and the timer of the new hour is armed. After the proxy has shut down it reports
+// false and holds nothing, so a call GitHub answers then arms no timer and leaves no set.
 func (c *githubCalls) repeated(identity githubDigest) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
 	now := c.clock.Now()
 	hour := now.UTC().Truncate(time.Hour)
 	if c.seen == nil || !hour.Equal(c.hour) {
@@ -112,14 +120,16 @@ func (c *githubCalls) discard(hour time.Time) {
 	}
 }
 
-// close stops the hour's timer and drops its set, for a proxy that has shut down (Server.Shutdown).
-// The nil githubCalls of a Server given no counter has nothing to close.
+// close stops the hour's timer and drops its set, for a proxy that has shut down (Server.Shutdown),
+// and makes the count hold nothing from here on (repeated). The nil githubCalls of a Server given
+// no counter has nothing to close.
 func (c *githubCalls) close() {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closed = true
 	if c.ends != nil {
 		c.ends.Stop()
 	}

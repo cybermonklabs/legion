@@ -40,9 +40,9 @@ func NewCarriedGrants(r *metrics.Registry) *metrics.Gauge {
 // returns (watchCarried).
 //
 // seq orders the joins and the reads: each join and each read's start takes the next number, so a
-// reading applies to a call only when the read began after the call joined (reading). A read that
-// began before a call joined says nothing of what the call was admitted on: the call's own request
-// read its grant after that read began.
+// reading applies to a call only when the read began after the call joined (readingFor,
+// publishCarried). A read that began before a call joined says nothing of what the call was
+// admitted on: the call's own request read its grant after that read began.
 type carriedCalls struct {
 	// calls and grants are Options.CarriedCalls and Options.CarriedGrants, set at each join and
 	// each leave.
@@ -295,12 +295,11 @@ func (s *Server) beginCarriedRead(g *grantWatch) (uint64, bool, bool) {
 func (s *Server) readCarried(watch context.Context, placeholder, operator string, values bool) *grantReading {
 	ctx, endRead := s.grantReads(watch)
 	defer endRead()
-	// The value cache's generation as the read begins (endedRead), as serveBound takes it.
-	before := s.values.generation()
 	reading := &grantReading{}
-	grant, err := s.grants.AirlockConnection(ctx, placeholder)
+	// A grant the read finds ended leaves this pod's value cache at once, as it does at a
+	// request's read (readConnection).
+	grant, _, err := s.readConnection(ctx, placeholder)
 	if err != nil {
-		s.endedRead(err, before)
 		reading.decided = true
 		if reading.cut = s.carryRead(ctx, "connection", err); reading.cut == nil {
 			reading.cut = s.carryHold(ctx, operator)

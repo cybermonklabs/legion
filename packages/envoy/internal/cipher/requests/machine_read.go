@@ -851,22 +851,40 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	if err := azureApproval(g, secretType); err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
-	mint := m.Minters[secretType]
-	if mint == nil {
-		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", g.name, secretType)
+	mint, err := m.minterOf(g.name, secretType)
+	if err != nil {
+		return secrets.Minted{}, mintedFrom{}, err
 	}
 	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
+	return m.mintWith(ctx, mint, g.name, request, scope, version)
+}
+
+// minterOf is this broker's minter of secretType, for a release of name, and an error naming both
+// where it has none.
+func (m *Machine) minterOf(name, secretType string) (Minter, error) {
+	mint := m.Minters[secretType]
+	if mint == nil {
+		return nil, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", name, secretType)
+	}
+	return mint, nil
+}
+
+// mintWith is one release's mint of name with mint, the minter of request's type: the token it
+// answered and what it was minted from (mintedFromOf), with each entry the cut of scope left out
+// noted (noteLeftOut), or the minter's failure as a release answers it (typeRefused), version being
+// the value version request's stored value was read at (typeRequest).
+func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, request secrets.MintRequest, scope *secrets.GitHubScope, version string) (secrets.Minted, mintedFrom, error) {
 	token, err := mint(ctx, request)
 	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, m.typeRefused(ctx, g.name, secretType, version, err)
+		return secrets.Minted{}, mintedFrom{}, m.typeRefused(ctx, name, request.Type, version, err)
 	}
 	if scope != nil {
-		m.noteLeftOut(g.name, scope, token)
+		m.noteLeftOut(name, scope, token)
 	}
-	return token, mintedFromOf(secretType, request.Value, scope), nil
+	return token, mintedFromOf(request.Type, request.Value, scope), nil
 }
 
 // azureApproval refuses the release of g, a name of secretType, where secretType is azure-login and

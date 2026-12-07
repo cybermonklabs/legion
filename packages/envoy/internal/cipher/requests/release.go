@@ -267,6 +267,20 @@ type releasedName struct {
 // whether its split was taken.
 func (r releasedName) behindAirlock() bool { return r.split.values != nil }
 
+// takeSplit takes the split of r's value, minted as token or read as stored, for a name the
+// airlock holds back by way: the slots and the shape the session holds (airlockSplitOf), and the
+// installation of a bare token's one slot (airlockSplit.identify). A value the split refuses is the
+// release's refusal of r.
+func (r *releasedName) takeSplit(way string, token secrets.Minted) error {
+	split, err := airlockSplitOf(way, r.secretType, r.gitHubValue, token.Value)
+	if err != nil {
+		return fmt.Errorf("release %s behind the airlock: %w", r.name, err)
+	}
+	split.identify(r.gitHubValue, token.Installations)
+	r.split = split
+	return nil
+}
+
 // readRelease reads every name checked found granted — or, for the proxy, the names behind the
 // airlock alone — in the grant's own name order, and takes the split of each name the airlock
 // holds back: the session's release of a minted name behind the airlock reads its metadata and
@@ -320,17 +334,17 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 				read = append(read, handed)
 				continue
 			}
-			if !want.airlockOnly {
-				released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, entry.Way)
-				if handled {
-					// Held for the give-back first: a check's value whose split failed is
-					// answered with that failure, and goes back with every value before it.
-					read = append(read, released)
-					if err != nil {
-						return nil, err
-					}
-					continue
+		}
+		if entry != nil && !want.airlockOnly {
+			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, entry.Way)
+			if handled {
+				// Held for the give-back first: a check's value whose split failed is answered
+				// with that failure, and goes back with every value before it.
+				read = append(read, released)
+				if err != nil {
+					return nil, err
 				}
+				continue
 			}
 		}
 		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served)
@@ -345,10 +359,9 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		way := ""
 		if entry != nil {
 			way = entry.Way
-			if released.split, err = airlockSplitOf(way, released.secretType, released.gitHubValue, minted.Value); err != nil {
-				return nil, fmt.Errorf("release %s behind the airlock: %w", g.name, err)
+			if err := released.takeSplit(way, minted); err != nil {
+				return nil, err
 			}
-			released.split.identify(released.gitHubValue, minted.Installations)
 		}
 		if _, _, mintedType, _ := policy.ParseTypeSource(g.source); mintedType {
 			m.logMinted(grantID, checked.enrollmentID, g.name, cmp.Or(way, proxyrules.WayMint), *released)

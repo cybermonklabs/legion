@@ -45,6 +45,11 @@ type Metadata struct {
 	// release mints once, as Mint mints, and hands the value it minted on rather than discarding
 	// it (requests' HandedValues).
 	CheckMints bool
+	// Listed is the App's installations listing, every page of it, where a github-app's Metadata
+	// listed them from GitHub for this release, and nil where it answered from the listing it held
+	// or listed nothing. A release whose check must mint hands it to that mint
+	// (MintRequest.Listed), so the one release lists the App's installations once.
+	Listed *InstallationListing
 }
 
 // InstallationListingLife is how long GitHubApp.Metadata answers from an App's installations
@@ -69,6 +74,24 @@ type InstallationListings struct {
 type installationListing struct {
 	read          time.Time
 	installations []githubInstallation
+}
+
+// InstallationListing is one GitHub App's installations listing, every page of it, as
+// GitHubApp.Metadata read it from GitHub for one release (Metadata.Listed), for that release's
+// mint to take (MintRequest.Listed). It names installations, accounts and permissions, and no
+// credential, and only the github-app minter reads it.
+type InstallationListing struct {
+	appID         string
+	installations []githubInstallation
+}
+
+// of is the listing l holds of appID's installations, and false for none: a nil listing, or one of
+// another App.
+func (l *InstallationListing) of(appID string) ([]githubInstallation, bool) {
+	if l == nil || l.appID != appID {
+		return nil, false
+	}
+	return l.installations, true
 }
 
 // held is appID's listing while it is younger than InstallationListingLife at now, and false

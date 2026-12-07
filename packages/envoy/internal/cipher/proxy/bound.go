@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -39,6 +38,13 @@ import (
 // token that lapses in the middle of one fails the call rather than being retried.
 const mintAgainBefore = 5 * time.Minute
 
+// nearExpiry reports whether a value that stops working at expires is within mintAgainBefore of
+// that at now, and so is not spent: read and minted again, or exchanged again. A zero expires is a
+// value no clock ends, which never is.
+func nearExpiry(expires, now time.Time) bool {
+	return !expires.IsZero() && expires.Sub(now) < mintAgainBefore
+}
+
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
 // from the forwarded request and from the leftover scan alike. A header taken off one list alone
 // would go upstream (or be scanned) while the other did not see it.
@@ -46,13 +52,10 @@ var proxyOnlyHeaders = [...]string{"Proxy-Authorization", "Proxy-Connection"}
 
 // boundResult belongs to one forwarded call. The transport records the service's status
 // before a conditional response can replace it. The body reader finishes the cache result
-// before serveBound writes the call's line. installation is the GitHub App installation whose
-// token the call carries, from the slot the call was handled for
-// (requests.AirlockSecret.Installations), and zero for a call of any other value.
+// before serveBound writes the call's line.
 type boundResult struct {
 	upstreamStatus int
 	cache          string
-	installation   secrets.Installation
 }
 
 type boundStatusTransport struct {
@@ -132,28 +135,28 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// own idle limit is no bound on when that is: a command sending one request every few
 	// minutes holds one connection open for as long as it likes. The read is the three
 	// indexed reads AirlockConnection makes and nothing else, which is what its own contract
-	// says it is for - the full release checks are AirlockValues's, once per grant per pod.
+	// says it is for - the full release checks are AirlockValues's, once for each value
+	// generation of the grant on this pod.
 	// Every grant read below and the hold check run under this one bound (grantReads), but for two
 	// that take a bound of their own from the request's context at the read: the read of a leftover
 	// placeholder's grant (placeholderGrant), which comes after a Limited name's post or an AWS
 	// call's body has been read from the command, and the read of an access token's placeholder
 	// (exchangeToken), which comes after the exchange at the token endpoint. A long upload or a
 	// slow exchange could otherwise leave them this bound already ended, and a false ERROR line.
-	// The call carried to the service, and its watch, keep the request's own context.
+	// The call carried to the service keeps the request's own context, and its watch reads under
+	// a bound of its own from the context of its grant's entry (readCarried).
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
-	// The value cache's generation as the read begins: a grant the read finds ended leaves the
-	// cache only where its entry is no newer than the read (endedRead).
-	before := s.values.generation()
-	connection, err := s.grants.AirlockConnection(reads, info.password)
+	connection, removed, err := s.readConnection(reads, info.password)
 	if err != nil {
 		// The one rule for a failed grant read (grantRefusal): the read's own answer about
 		// this grant is 407 in the broker's words, which a command reads from its proxy, and
 		// a read that did not happen is 503 and says nothing of why. The line is logged
 		// against the grant the connection was opened for, which is the only grant this
-		// request has a name for. A grant the read found ended leaves this pod's value cache
-		// first, and the 407 says how many entries that took out (valuesRemoved).
-		valuesRemoved(w, s.endedRead(err, before))
+		// request has a name for. A grant the read found ended has left this pod's value cache
+		// already, where its entry is no newer than the read, and the 407 says how many entries
+		// that took out (valuesRemoved).
+		valuesRemoved(w, removed)
 		status, code, why := s.grantRefusal(reads, "connection", err)
 		s.refuse(w, r, info.callFor(pair{}), status, code, why)
 		return
@@ -523,7 +526,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the transport above.
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
-	result := &boundResult{installation: secret.Installations[chosen.slot]}
+	// The GitHub App installation whose token the call carries, from the slot the call was
+	// handled for (requests.AirlockSecret.Installations), and zero for a call of any other value.
+	installation := secret.Installations[chosen.slot].ID
+	result := &boundResult{}
 	transport = &boundStatusTransport{base: transport, result: result}
 	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
 		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this
@@ -531,7 +537,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// carries. It sits below the conditional cache, so GitHub's own 304 counts and a body the
 		// cache replays does not (githubCallTransport).
 		transport = &githubCallTransport{base: transport, calls: s.githubCalls, call: githubCall{
-			grant: info.grant.GrantID, profile: chosen.name, installation: result.installation.ID,
+			grant: info.grant.GrantID, profile: chosen.name, installation: installation,
 		}}
 	}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
@@ -641,8 +647,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if result.cache != "" {
 		fields = append(fields, "cache", result.cache)
 	}
-	if result.installation.ID != 0 {
-		fields = append(fields, "installation", result.installation.ID)
+	if installation != 0 {
+		fields = append(fields, "installation", installation)
 	}
 	s.log.Info(callMessage, fields...)
 }
@@ -1177,7 +1183,7 @@ func (w *statusWriter) FlushError() error {
 }
 
 func (w *statusWriter) WriteHeader(status int) {
-	if status >= 100 && status < 200 && status != http.StatusSwitchingProtocols {
+	if informational(status) {
 		w.Header().Del(forwardedHeader)
 		w.Header().Del(codeHeader)
 		w.Header().Del(valuesRemovedHeader)
@@ -1198,3 +1204,9 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 }
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// informational reports whether status is an informational answer, which another answer follows:
+// a 1xx, but 101, which ends the exchange.
+func informational(status int) bool {
+	return status >= 100 && status < 200 && status != http.StatusSwitchingProtocols
+}

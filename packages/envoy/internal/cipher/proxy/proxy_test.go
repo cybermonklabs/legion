@@ -1186,9 +1186,7 @@ func (c *testClock) set(now time.Time) {
 // cachedNames is the names a grant's held values still carry, which is what DropName changes.
 // Read through the same mutexes the proxy's own paths take.
 func cachedNames(s *Server, grantID string) []string {
-	s.values.mu.Lock()
-	held := s.values.grants[grantID]
-	s.values.mu.Unlock()
+	held := s.values.entry(grantID)
 	if held == nil {
 		return nil
 	}

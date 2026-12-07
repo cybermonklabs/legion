@@ -33,7 +33,7 @@ const (
 	// installationMetadataFixture is the file of captured Installation objects, and
 	// installationMetadataPin its SHA-256: a changed fixture changes its pin.
 	installationMetadataFixture = "testdata/github-installation-metadata.json"
-	installationMetadataPin     = "be904ce5b2359e153165375fe331840b4743a037cb198452686f74c4f0aaf000"
+	installationMetadataPin     = "761680cb2d32f94302c8c8fc2038870012592534ee415747e9ae40e7bd2c3080"
 	// installationMetadataSource is the content SHA-256 of version 1 of the Dispatch artifact the
 	// file's installations were taken from, which its provenance names.
 	installationMetadataSource = "df6625107eefa777d85a8986278c55df986dd6c05180e123380d305eacab0bb5"
@@ -341,4 +341,76 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 			t.Fatalf("the two mints asked for %d tokens; want one each", minted)
 		}
 	})
+}
+
+// TestAMintHandedItsReleasesListingListsNothing: a release whose check must mint lists the App's
+// installations once. Metadata that lists them from GitHub, every page, answers that listing
+// (Metadata.Listed), and a Mint handed it (MintRequest.Listed) mints from it and lists nothing. A
+// Metadata that answers from its held listing answers none, and a Mint handed none, or one of
+// another App, lists every page for itself.
+//
+// The negative control: have Mint list for itself whatever it is handed, as it did before, and the
+// first Mint lists both pages again.
+func TestAMintHandedItsReleasesListingListsNothing(t *testing.T) {
+	t.Parallel()
+	key, err := testAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured := readCapturedInstallations(t)
+	firstPage := make([]map[string]any, 100)
+	for i := range firstPage {
+		firstPage[i] = derivedRecord(t, captured.Installations[0], int64(1000+i), fmt.Sprintf("example-org-1-%03d", i))
+	}
+	stand := newListingStand(t, firstPage, []map[string]any{captured.Installations[1]})
+	app := secrets.GitHubApp{Base: stand.server.URL, HTTP: stand.server.Client(), Listings: &secrets.InstallationListings{}}
+	value, otherApp := githubAppValue(t, "123456", key), githubAppValue(t, "654321", key)
+	release := func(value string) secrets.MintRequest {
+		return secrets.MintRequest{Value: value, GitHub: readScope("example-org-2")}
+	}
+	requireListings := func(t *testing.T, mark int, want []string, when string) {
+		t.Helper()
+		if got := stand.listed()[mark:]; !slices.Equal(got, want) {
+			t.Fatalf("%s, the stand served the listings %q; want %q", when, got, want)
+		}
+	}
+
+	metadata, err := app.Metadata(t.Context(), release(value))
+	if err != nil || metadata.Listed == nil {
+		t.Fatalf("Metadata with no listing held = %+v, %v; want the listing it made", metadata, err)
+	}
+	requireListings(t, 0, bothPages, "after the release's Metadata")
+	handed := release(value)
+	handed.Listed = metadata.Listed
+	minted, err := app.Mint(t.Context(), handed)
+	if err != nil || !slices.Equal(minted.Installations, metadata.Installations) {
+		t.Fatalf("Mint handed the release's listing = %+v, %v; want the installations Metadata answered, %v", minted, err, metadata.Installations)
+	}
+	requireListings(t, 0, bothPages, "after the release's Mint handed that listing")
+
+	held, err := app.Metadata(t.Context(), release(value))
+	if err != nil || held.Listed != nil {
+		t.Fatalf("Metadata from the held listing = %+v, %v; want no listing answered", held, err)
+	}
+	requireListings(t, 0, bothPages, "after a Metadata from the held listing")
+
+	other, err := app.Metadata(t.Context(), release(otherApp))
+	if err != nil || other.Listed == nil {
+		t.Fatalf("Metadata of another App = %+v, %v; want the listing it made", other, err)
+	}
+	mark := len(stand.listed())
+	for _, row := range []struct {
+		what   string
+		listed *secrets.InstallationListing
+	}{{"no listing", nil}, {"another App's listing", other.Listed}} {
+		request := release(value)
+		request.Listed = row.listed
+		if _, err := app.Mint(t.Context(), request); err != nil {
+			t.Fatalf("Mint handed %s: %v", row.what, err)
+		}
+	}
+	requireListings(t, mark, append(slices.Clone(bothPages), bothPages...), "after a Mint handed no listing and one handed another App's")
+	if tokens := stand.tokens(); tokens != 3 {
+		t.Fatalf("the stand minted %d tokens; want one for each Mint", tokens)
+	}
 }

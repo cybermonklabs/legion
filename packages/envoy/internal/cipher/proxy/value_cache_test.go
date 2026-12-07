@@ -22,7 +22,6 @@ import (
 	"net/netip"
 	"net/textproto"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -176,8 +175,8 @@ func TestAnAzureTokenEntryLeavesAtItsExpiry(t *testing.T) {
 	client := r.client(azureFederatedPlaceholder)
 	fake.Set(firstExpiry.Add(-mintAgainBefore + time.Second))
 	served(t, r, client, holder, "/v1/subscriptions")
-	if seen := r.requests(); seen[len(seen)-1].Header.Get("Authorization") != "Bearer "+azureNextAccess {
-		t.Fatalf("the call within the first token's last five minutes carried %q; want the token of the second exchange", seen[len(seen)-1].Header.Get("Authorization"))
+	if got := sentAuthorization(r); got != "Bearer "+azureNextAccess {
+		t.Fatalf("the call within the first token's last five minutes carried %q; want the token of the second exchange", got)
 	}
 	secondExpiry := fake.Now().Add(azureLifetime * time.Second)
 
@@ -203,6 +202,55 @@ func TestAnAzureTokenEntryLeavesAtItsExpiry(t *testing.T) {
 	}
 	if tokens := heldTokens(r.proxy, testGrantID); len(tokens) != 1 {
 		t.Fatalf("the grant's entry holds %v after the third exchange; want its token", tokens)
+	}
+}
+
+// TestARefusedExchangeLeavesNoAccessTokenEntry: a token request whose exchange the endpoint
+// refuses leaves nothing in its grant's entry, whatever scope it names. The entry holds the one
+// access token an exchange got; fifty token requests after it, each for a scope of its own, are
+// refused by the endpoint, and so is one more of the scope the entry holds a token of. The entry
+// holds that one token after them and nothing else, and the token is still swapped into a call
+// with no exchange.
+//
+// The negative control: drop releaseAccess's take-out of a token that holds no value, as the proxy
+// had it before, and the entry holds fifty-one tokens after the refusals.
+func TestARefusedExchangeLeavesNoAccessTokenEntry(t *testing.T) {
+	r, stand := newAzureRig(t, Options{})
+	client := r.client(azureFederatedPlaceholder)
+	_, body := tokenRequest(t, r, client, azureFederatedPlaceholder)
+	holder := placeholderTokenOf(t, body)
+	if n := accessSlots(r.proxy, testGrantID); n != 1 {
+		t.Fatalf("the grant's entry holds %d access tokens after one exchange; want 1", n)
+	}
+
+	stand.Refuse(http.StatusBadRequest)
+	const refused = 50
+	for i := range refused {
+		form := tokenForm(azureFederatedPlaceholder)
+		form.Set("scope", fmt.Sprintf("https://scope-%02d.example.com/.default", i))
+		if answer, body := tokenRequestAt(t, r, client, azureTokenPath, form); answer.StatusCode != http.StatusBadRequest {
+			t.Fatalf("token request %d answered %d %q; want the endpoint's own 400", i, answer.StatusCode, body)
+		}
+	}
+	if answer, body := tokenRequest(t, r, client, azureFederatedPlaceholder); answer.StatusCode != http.StatusBadRequest {
+		t.Fatalf("the token request of the held scope answered %d %q; want the endpoint's own 400", answer.StatusCode, body)
+	}
+	if sent := stand.Exchanges(); len(sent) != refused+2 {
+		t.Fatalf("the endpoint was sent %d exchanges; want the first and the %d it refused", len(sent), refused+1)
+	}
+	if n, tokens := accessSlots(r.proxy, testGrantID), heldTokens(r.proxy, testGrantID); n != 1 || len(tokens) != 1 {
+		t.Fatalf("the grant's entry holds %d access tokens, %d of them with a value, after %d refused exchanges of scopes of their own; want the one it held before them", n, len(tokens), refused)
+	}
+
+	stand.Refuse(0)
+	if answer, body := r.get(client, "https://"+boundHost+"/v1/subscriptions", "Authorization", "Bearer "+holder); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the call with the held token's placeholder answered %d %q; want 200", answer.StatusCode, body)
+	}
+	if got := sentAuthorization(r); got != "Bearer "+azureRealAccess {
+		t.Fatalf("the call carried %q; want the token the entry held", got)
+	}
+	if sent := stand.Exchanges(); len(sent) != refused+2 {
+		t.Fatalf("the endpoint was sent %d exchanges after the call; want none for it", len(sent)-refused-2)
 	}
 }
 
@@ -336,8 +384,8 @@ func TestAnOldGenerationCannotEvictItsReplacement(t *testing.T) {
 		if r.grants.valueReads(testGrantID) != reads {
 			t.Fatal("the replacement's next request read the grant's values again; want it answered from the replacement")
 		}
-		if seen := r.requests(); seen[len(seen)-1].Header.Get("Authorization") != "Bearer "+replaced {
-			t.Fatalf("the replacement's next request carried %q; want the replacement's own value", seen[len(seen)-1].Header.Get("Authorization"))
+		if got := sentAuthorization(r); got != "Bearer "+replaced {
+			t.Fatalf("the replacement's next request carried %q; want the replacement's own value", got)
 		}
 	})
 	t.Run("the older generation's deadline and a reread of the name", func(t *testing.T) {
@@ -660,21 +708,10 @@ func newCacheRig(t *testing.T, o Options) (*rig, *metrics.Registry) {
 	return newRig(t, o), registry
 }
 
-// valueEntriesOf is registry's broker_airlock_value_entries, failing t when it has none.
+// valueEntriesOf is registry's broker_airlock_value_entries (gaugeValue).
 func valueEntriesOf(t *testing.T, registry *metrics.Registry) int {
 	t.Helper()
-	const metric = "broker_airlock_value_entries"
-	for line := range strings.Lines(string(registry.Text(metric))) {
-		if value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), metric+" "); ok {
-			n, err := strconv.Atoi(value)
-			if err != nil {
-				t.Fatalf("%s is no count: %q", metric, value)
-			}
-			return n
-		}
-	}
-	t.Fatalf("the registry holds no %s", metric)
-	return 0
+	return gaugeValue(t, registry, "broker_airlock_value_entries")
 }
 
 // cacheGrant is one grant a cache row adds to the fake: its id, and the placeholder that opens it.
@@ -735,9 +772,7 @@ func heldGrants(s *Server) []string {
 
 // heldEntry is the entry the cache holds of grantID now, nil for none.
 func heldEntry(s *Server, grantID string) *grantValues {
-	s.values.mu.Lock()
-	defer s.values.mu.Unlock()
-	return s.values.grants[grantID]
+	return s.values.entry(grantID)
 }
 
 // cachedGeneration is the generation of the entry the cache holds of grantID now, and 0 for none.
@@ -790,6 +825,17 @@ func heldTokens(s *Server, grantID string) map[string]string {
 		token.mu.Unlock()
 	}
 	return tokens
+}
+
+// accessSlots is how many access tokens grantID's entry holds, a token no exchange kept a value in
+// among them, and 0 for no entry.
+func accessSlots(s *Server, grantID string) int {
+	s.values.mu.Lock()
+	defer s.values.mu.Unlock()
+	if held := s.values.grants[grantID]; held != nil {
+		return len(held.access)
+	}
+	return 0
 }
 
 // served is one GET of path on the bound host with client, carrying holder in Authorization, which

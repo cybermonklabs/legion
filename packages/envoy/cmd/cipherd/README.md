@@ -97,7 +97,7 @@ The operate page's "The airlock's value cache" has the rules and how to observe 
 The proxy's conditional cache of GitHub API answers keys each entry by the grant, the token after the swap, the escaped path and the raw query, so two grants that hold the same token share no validator and no body.
 It stores no GraphQL answer.
 `broker_airlock_github_calls_total` on the metrics port counts each call the proxy forwards to the GitHub API host and GitHub answers, by `installation`, `profile` and `repeat`.
-A repeat is a `GITHUB_READ` REST `GET` of a URL that a `GET` of the same grant already sent from that pod in the same UTC hour, its `304`s included.
+A repeat is a `GITHUB_READ` REST `GET` of a URL that a `GITHUB_READ` REST `GET` of the same grant, one GitHub answered, already sent from that pod in the same UTC hour, its `304`s included.
 The operate page's "GitHub calls and repeats" has the rules.
 
 `envoy-broker` with no argument serves.

@@ -868,14 +868,14 @@ func TestTheGitHubStandListsATokensRepositories(t *testing.T) {
 	}
 }
 
-// TestTheGitHubStandRoutesARequestByItsOneTable: route reads githubRoutes alone and routes as its
-// routes did before they were one table. A request is the route of the first row it is, with the
-// account, repository, commit and permission its path and its row name. GET and HEAD /app are the
-// one route, and another method of /app is none. A token request is the route of the owner whose
-// installation id it names, and no route for an id no owner holds or one that is no number. A path
-// of more or fewer segments than a row's, or an empty segment where the row names one, is no route,
-// and a path of three segments under /repos/ is a repository even where its name is keys. A
-// change to what GitHubOperations answers changes no route.
+// TestTheGitHubStandRoutesARequestByItsOneTable: route reads githubRoutes alone. A request is the
+// route of the first row it is, with the account, repository, commit and permission its path and
+// its row name. GET and HEAD /app are the one route, and another method of /app is none. A token
+// request is the route of the owner whose installation id it names, and no route for an id no owner
+// holds or one that is no number. A path of more or fewer segments than a row's, or an empty
+// segment where the row names one, is no route, and a path of three segments under /repos/ is a
+// repository even where its name is keys. A change to what GitHubOperations answers changes no
+// route.
 func TestTheGitHubStandRoutesARequestByItsOneTable(t *testing.T) {
 	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7, "zed-org": 9}})
 	statuses := "/repos/acme-org/proofs/statuses/" + GitHubCommitSHA
