@@ -91,7 +91,7 @@ func readFixture(t *testing.T) map[fixtureKey]fixture {
 	t.Helper()
 	file, err := os.Open("testdata/keys_at_base.txt")
 	must(t, err)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	fixtureRows := make(map[fixtureKey]fixture)
 	scanner := bufio.NewScanner(file)
 	var capturedAt string
@@ -334,7 +334,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		tx, err := conn.Begin(ctx)
 		must(t, err)
 		q = tx
-		defer tx.Rollback(context.Background())
+		defer func() { _ = tx.Rollback(context.Background()) }()
 	}
 	var take Take
 	switch {

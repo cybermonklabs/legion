@@ -236,7 +236,7 @@ func TestTheHoldTable(t *testing.T) {
 			item := tracked.Queue(&batch, OwnerLocks(Exclusive, []string{"issue:ACME-1", "project:ACME"}, 600, 3600))
 			batch.Queue(`select 1`)
 			results := tracked.Send(r.ctx, tx, &batch)
-			defer results.Close()
+			defer func() { _ = results.Close() }()
 			rows, err := item.Query(results)
 			must(r.t, err)
 			if !rows.Next() {
@@ -281,7 +281,7 @@ func TestTheHoldTable(t *testing.T) {
 		}},
 		{"failed unlock leaves hold until close", func(r timerTest) {
 			conn := r.conn().Hijack()
-			defer conn.Close(context.Background())
+			defer func() { _ = conn.Close(context.Background()) }()
 			lock := LockDocumentRoom("the-room", Exclusive, Session)
 			r.take(conn, lock)
 			freed, err := LockDocumentRoom("not-the-room", Exclusive, Session).Unlock().Try(r.ctx, conn)
@@ -314,7 +314,7 @@ func TestTheHoldTable(t *testing.T) {
 		}},
 		{"test-hook hold ends only at listener close", func(r timerTest) {
 			conn := r.conn().Hijack()
-			defer conn.Close(context.Background())
+			defer func() { _ = conn.Close(context.Background()) }()
 			granted, err := LockTestHook(conn).Try(r.ctx, conn)
 			must(r.t, err)
 			if !granted {
@@ -362,7 +362,7 @@ func TestTheHoldTable(t *testing.T) {
 			defer pool.Close()
 			tx, err := pool.Begin(r.ctx)
 			must(r.t, err)
-			defer tx.Rollback(context.Background())
+			defer func() { _ = tx.Rollback(context.Background()) }()
 			r.take(tx, LockIssueRank("ACME"))
 			var batch pgx.Batch
 			var tracked Batch
@@ -437,7 +437,11 @@ func (r timerTest) waitBehind(asBatch bool) {
 	pid := waiter.Conn().PgConn().PID()
 	result := make(chan error, 1)
 	ctx, cancel := context.WithCancel(r.ctx)
-	defer func() { cancel(); <-result }()
+	defer func() {
+		cancel()
+		for range result {
+		}
+	}()
 	go func() {
 		defer close(result)
 		if asBatch {
@@ -448,7 +452,7 @@ func (r timerTest) waitBehind(asBatch bool) {
 			item := tracked.Queue(&batch, lock)
 			batch.Queue(`select 1`)
 			res := tracked.Send(ctx, waiter, &batch)
-			defer res.Close()
+			defer func() { _ = res.Close() }()
 			for range 2 {
 				if _, err := res.Exec(); err != nil {
 					result <- err
@@ -490,7 +494,8 @@ func (r timerTest) waitBehind(asBatch bool) {
 		r.t.Errorf("wait = %g seconds, want at least 0.3", sum)
 	}
 	// For a batch, its final result must have drained before the caller owns the connection again.
-	<-result
+	for range result {
+	}
 	r.sql(waiter, `commit`)
 	r.counts(&IssueRank, 1, 1)
 }

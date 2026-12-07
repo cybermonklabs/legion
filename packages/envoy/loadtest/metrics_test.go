@@ -70,11 +70,11 @@ func TestScrapeMetricsFailsWithoutTheEndpoint(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/ok/"):
-			fmt.Fprint(w, metricsText)
+			_, _ = fmt.Fprint(w, metricsText)
 		case strings.HasPrefix(r.URL.Path, "/locks/"):
-			fmt.Fprint(w, "envoy_dispatch_advisory_lock_hold_seconds_count{lock=\"issue-rank\"} 2\n")
+			_, _ = fmt.Fprint(w, "envoy_dispatch_advisory_lock_hold_seconds_count{lock=\"issue-rank\"} 2\n")
 		case strings.HasPrefix(r.URL.Path, "/other/"):
-			fmt.Fprint(w, "go_goroutines 3\nenvoy_dispatch_http_requests_total 9\n")
+			_, _ = fmt.Fprint(w, "go_goroutines 3\nenvoy_dispatch_http_requests_total 9\n")
 		default:
 			http.NotFound(w, r)
 		}
