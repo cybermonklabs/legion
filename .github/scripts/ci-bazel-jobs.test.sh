@@ -642,12 +642,12 @@ STEP_TRANSITIVE_READS = [
     (
         "//.github/scripts:dispatch_envoy_boundary",
         "packages/envoy/internal/dispatch/",
-        "lint's boundary step runs golangci-lint over ./internal/dispatch/..., whose files, tests among them, are where a denied import or a raw NATS handle would be written",
+        "lint's boundary target checks every package of ./internal/dispatch/... against the module notes and runs golangci-lint over the patterns dispatch-modules prints, so its files, tests among them, are where a denied import or a raw NATS handle would be written",
     ),
     (
         "//.github/scripts:dispatch_envoy_boundary",
         "packages/envoy/cmd/dispatch/",
-        "lint's boundary step runs golangci-lint over ./cmd/dispatch/..., whose files, tests among them, are where a denied import or a raw NATS handle would be written",
+        "lint's boundary target checks every package of ./cmd/dispatch/... against the module notes and runs golangci-lint over the patterns dispatch-modules prints, so its files, tests among them, are where a denied import or a raw NATS handle would be written",
     ),
     (
         "//.github/scripts:dispatch_envoy_boundary",
@@ -698,6 +698,11 @@ STEP_TRANSITIVE_READS = [
         "//.github/scripts:dispatch_envoy_boundary",
         ".github/scripts/fetch-depth-if-shallow.sh",
         "dispatch-modules-mode.sh fetches the first parent of the run's commit through it",
+    ),
+    (
+        "//.github/scripts:dispatch_envoy_boundary",
+        "tools/moves/registry/registry_test.go",
+        "dispatch-modules-mode.sh reads whether the head holds it, and a move's manifest beside it, to tell a move from another change",
     ),
     (
         "//packages/envoy/scripts:dispatch_head_build",

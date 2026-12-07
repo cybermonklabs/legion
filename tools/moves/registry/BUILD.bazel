@@ -31,3 +31,17 @@ go_test(
         "//tools/moves/internal/testrepo",
     ],
 )
+
+# What .github/scripts/dispatch-modules-mode.sh reads to tell a move from another change: each
+# move's manifest, which a pull request that is a move adds, and registry_test.go, whose presence
+# at the head holds the tree to the map. //.github/scripts:dispatch_envoy_boundary holds them, so
+# its cached result follows the mode its head chooses. No move is registered at every head, so the
+# glob may match nothing.
+filegroup(
+    name = "moves",
+    srcs = glob(
+        ["*/manifest.json"],
+        allow_empty = True,
+    ) + ["registry_test.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)

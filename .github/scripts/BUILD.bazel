@@ -1383,7 +1383,9 @@ step_test(
 # which check walks and golangci-lint type-checks, and of every package of this repository they
 # import; the tree aggregates of cmd/dispatch and internal/dispatch, every file where a denied
 # import or a raw NATS handle would be written, lint-packages.txt and the tests among them; the
-# baseline; and the pin file. prove runs golangci-lint over two scratch trees before the lint
+# baseline; the move registry's manifests and registry_test.go, which the mode script reads to tell
+# a move from another change, so a cached result's mode is the one its head chooses; and the pin
+# file. prove runs golangci-lint over two scratch trees before the lint
 # itself, so the target takes the long timeout.
 step_test(
     name = "dispatch_envoy_boundary",
@@ -1424,6 +1426,7 @@ step_test(
         "//packages/envoy/cmd/dispatch:tree",
         "//packages/envoy/cmd/dispatch-modules:baseline.txt",
         "//packages/envoy/internal/dispatch:tree",
+        "//tools/moves/registry:moves",
         "//tools/quality/internal/tools:golangci.go",
     ],
     env_inherit = ["GITHUB_EVENT_NAME"],

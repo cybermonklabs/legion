@@ -595,7 +595,6 @@ filegroup(
     srcs = glob([".dispatch/architecture/**"]),
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
-        "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/dispatch-modules:__pkg__",
         "//packages/envoy/internal/dispatch/tables:__pkg__",
