@@ -177,8 +177,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 // release's own. Standing down leaves the window's verdicts to that release: each process retries a
 // pass until one of its own runs (duty.WokenLoop.Retry), so a process of the release that stores
 // the value takes the lease for its own pass. duty.Exclusive frees the lease after this pass as
-// after any pass. The first value it cannot read is logged with its project, and a read that fails
-// with its error; either answers false.
+// after any pass.
 func (e *Evaluator) settingsReadable(ctx context.Context, lease *pgxpool.Conn) bool {
 	type setting struct{ project, value string }
 	rows, err := lease.Query(ctx, `select p.key, `+deliveryrank.SettingColumn+` from projects p order by p.key`)

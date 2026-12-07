@@ -158,10 +158,8 @@ func requireLogged(t *testing.T, step string, logged *logtest.Buffer, line stand
 
 // admitOneBoardOrder widens the check on projects.rank_order, in the test's own database, to admit
 // one_board_order, the value a later release's cutover stores. The migrated check admits only
-// priority_first, board_rank_alone and null; the shipped schema does not change. The column is the
-// one deliveryrank.SettingColumn reads; when the setting's storage moves, this fixture,
-// storeRankSetting and the column rename in TestAPassStandsDownWhenTheSettingReadFails move with
-// it.
+// priority_first, board_rank_alone and null. The column is the one deliveryrank.SettingColumn
+// reads.
 func admitOneBoardOrder(t *testing.T, h *mergewindowtest.Harness) {
 	t.Helper()
 	h.Exec(`alter table projects drop constraint projects_rank_order_check,
