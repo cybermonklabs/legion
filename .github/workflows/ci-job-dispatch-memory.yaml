@@ -7,7 +7,10 @@ name: CI job dispatch-memory
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
+# The steps are in two jobs that run beside each other: dispatch-memory, the Dispatch server's
+# memory tests, on Postgres, and dispatch-memory-cistore, the CI store's memory test.
+#
+# Each job's last step reports ci-ok for the caller: on a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
@@ -112,6 +115,74 @@ jobs:
           pattern=$(../../.github/scripts/go-tagged-tests.sh memory ./cmd/dispatch)
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-memory.jsonl" --format standard-verbose --raw-command -- go test -json -tags memory -count=1 -timeout 60m -v -run "$pattern" ./cmd/dispatch
         working-directory: packages/envoy
+
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 648 s (run 47450933848) leaves 64 min.
+        timeout-minutes: 43
+        env:
+          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: dispatch-memory
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The CI store's memory test, in a job of its own so it runs beside the server's memory tests
+  # rather than after them. The test runs its own NATS server in a child process and uses no
+  # database, so the job has no Postgres service.
+  dispatch-memory-cistore:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        # Fits: other work at most 647 s, inherited from run 47450933848's dispatch-memory, which
+        # ran this job's steps too before the split (this job unmeasured), leaves 34 min.
+        timeout-minutes: 29
+        uses: ./.github/actions/install-gotestsum
+      # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The module the CI store's memory test builds, downloaded once and retried before it, as
+      # dispatch-memory's step above does (ci-budgets.md's Retries note; the retried unit is the
+      # download, never the test): 180 s per attempt, the module bound that note derives.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
+        # Fits: other work at most 642 s, inherited from run 47450933848 (this job unmeasured),
+        # leaves 34 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the CI store
         run: |
@@ -130,10 +201,12 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report".
-        # Fits: other work 648 s (run 47450933848) leaves 64 min.
-        timeout-minutes: 43
+        # Cut to fit: other work at most 648 s, inherited from run 47450933848 (this job
+        # unmeasured), leaves 34 min of its 45, and no run has measured a floor for this step
+        # (.github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 34
         env:
-          STEP_TIMEOUT_MINUTES: 43 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 34 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-memory

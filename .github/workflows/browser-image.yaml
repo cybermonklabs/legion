@@ -461,7 +461,8 @@ jobs:
       # first checked out again, .github only, at the commit the run itself checked out
       # (github.sha), whose ci.yaml and report step the rest of the run reads. The image is
       # pushed by now, so nothing reads the build's tree.
-      - if: always()
+      # Standalone dispatches have no CI changes input, so they need neither this checkout nor the report.
+      - if: always() && inputs.ci-ok-changes != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -470,7 +471,7 @@ jobs:
       # Its 2580 s: ci-budgets.md's Budgets note, "The ci-ok report", which derives the report's
       # 2460 s once for every step that runs it.
       - name: Report ci-ok when this is the run's last job
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         # Its floor: 7-day max 1 s (job 141296916309) + ladder 151.2 s -> 3 min, above the 2 min
         # other work 35 s (run 47242151038) leaves.
         timeout-minutes: 3
