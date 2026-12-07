@@ -16,6 +16,9 @@ package api
 //ci:reads packages/envoy/internal/dispatch/specreport/testdata/report.jsonl resultsActionReport, the go test -json report TestTheResultsActionWritesTheChecksOfItsCheckRunsJob gives the action as its input report
 //ci:reads packages/envoy-client/bin/dispatch.ts resultsActionFakeBun runs `bun ../../../../envoy-client/bin/dispatch.ts`, this tree's dispatch command, for TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
 //ci:reads-set envoy_client_dep packages/envoy-client/bin/dispatch.ts, which TestTheResultsActionWritesTheChecksOfItsCheckRunsJob runs under Bun, imports src/dispatch-cli.ts
+//ci:reads .github/workflows/large-pr-lanes.yaml resultsActionWorkflows reads it under ../../../../../.github/workflows, the caller of ci.yaml whose secret chain TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds
+//ci:reads .github/workflows/ci.yaml resultsActionWorkflows reads it under ../../../../../.github/workflows, the file whose workflow_call secret and jobs' secrets TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds
+//ci:reads .github/workflows/ci-job-*.yaml resultsActionWorkflows reads each under ../../../../../.github/workflows, the called files whose steps that call the action TestTheResultsActionWritesTheChecksOfItsCheckRunsJob holds to their secret
 //ci:builds packages/envoy ./cmd/spec-check ./cmd/ci-report TestTheResultsActionWritesTheChecksOfItsCheckRunsJob builds both commands, whose binaries the action's steps run
 
 import (
@@ -29,6 +32,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -44,6 +48,9 @@ import (
 
 // resultsActionPath is the action, from this package's directory.
 var resultsActionPath = filepath.Join("..", "..", "..", "..", "..", ".github", "actions", "dispatch-results", "action.yml")
+
+// resultsActionWorkflows is the repository's .github/workflows, from this package's directory.
+var resultsActionWorkflows = filepath.Join("..", "..", "..", "..", "..", ".github", "workflows")
 
 // resultsActionReport is a real go test -json report (internal/dispatch/specreport's probe):
 // example.com/acme/probe/claims' TestTheClaimStaysAfterARestart passed and its
@@ -154,6 +161,24 @@ const (
 // resultsActionCalledPath is the file the job of a leg ran, as its job_workflow_ref names it.
 const resultsActionCalledPath = ".github/workflows/ci-job-envoy-go.yaml"
 
+// resultsActionCallerPath is the file a pull request review's run enters through, and
+// resultsActionCaller that file as its jobs are named: approval calls ci.yaml, so the check run of
+// a leg of ci.yaml's envoy-go is `approval / envoy-go / envoy-go (leg 3)` in that run.
+const (
+	resultsActionCallerPath = ".github/workflows/large-pr-lanes.yaml"
+	resultsActionCaller     = `name: Large PR lanes
+on:
+  pull_request_review:
+    types: [submitted]
+jobs:
+  lead:
+    runs-on: ubuntu-24.04-arm
+  approval:
+    needs: lead
+    uses: ./.github/workflows/ci.yaml
+`
+)
+
 // resultsActionDefaultBranch is the scratch repository's default branch as the event payload of
 // each run names it, and the base of the pull request whose run writes results.
 const resultsActionDefaultBranch = "main"
@@ -212,9 +237,9 @@ func resultsActionGit(t *testing.T, dir string, args ...string) string {
 }
 
 // newResultsActionRepo makes the scratch repository: the branch queue, one commit of the spec
-// files and the workflow file, which a merge queue's run tested; the branch head, a pull request's
-// head on that commit; the branch base, which adds base.yaml to it; and the branch pull, the merge
-// commit of head into base, which a pull request's run checks out.
+// files, the workflow file and the caller file, which a merge queue's run tested; the branch head,
+// a pull request's head on that commit; the branch base, which adds base.yaml to it; and the
+// branch pull, the merge commit of head into base, which a pull request's run checks out.
 func newResultsActionRepo(t *testing.T) resultsActionRepo {
 	t.Helper()
 	origin := t.TempDir()
@@ -222,6 +247,7 @@ func newResultsActionRepo(t *testing.T) resultsActionRepo {
 	for path, content := range map[string]string{
 		".dispatch/spec/probes.yaml": resultsActionSpec,
 		resultsActionCalledPath:      resultsActionWorkflow,
+		resultsActionCallerPath:      resultsActionCaller,
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(origin, path)), 0o755); err != nil {
 			t.Fatal(err)
@@ -356,18 +382,41 @@ type resultsActionRun struct {
 	tokens         int
 }
 
+// resultsActionTokenNotice starts the one notice the step plan prints of the run its token names.
+const resultsActionTokenNotice = "::notice title=The run the job token names::"
+
 // annotations is each line of the steps' standard output that starts with kind, `::notice`,
-// `::warning` or `::error`, in the order of the steps.
+// `::warning` or `::error`, in the order of the steps, but the notice of the token's run
+// (tokenNotices).
 func (r resultsActionRun) annotations(kind string) []string {
 	var lines []string
 	for _, id := range []string{"plan", "report"} {
 		for line := range strings.Lines(r.stdout[id]) {
-			if strings.HasPrefix(line, kind) {
+			if strings.HasPrefix(line, kind) && !strings.HasPrefix(line, resultsActionTokenNotice) {
 				lines = append(lines, strings.TrimSuffix(line, "\n"))
 			}
 		}
 	}
 	return lines
+}
+
+// tokenNotices is each line of the step plan's standard output that is the notice of the run its
+// token names, with the line of the token's mask before it: the index of each such line in the
+// step's output, and of the mask line, -1 where there is none.
+func (r resultsActionRun) tokenNotices(token string) (notices []string, at []int, maskAt int) {
+	maskAt = -1
+	i := 0
+	for line := range strings.Lines(r.stdout["plan"]) {
+		line = strings.TrimSuffix(line, "\n")
+		if line == "::add-mask::"+token {
+			maskAt = i
+		}
+		if notice, ok := strings.CutPrefix(line, resultsActionTokenNotice); ok {
+			notices, at = append(notices, notice), append(at, i)
+		}
+		i++
+	}
+	return notices, at, maskAt
 }
 
 // leadingMasks is each value the step plan masked before it printed any other line: the value of
@@ -416,11 +465,16 @@ var resultsActionExpression = regexp.MustCompile(`\$\{\{\s*([^}]*?)\s*\}\}`)
 // with spec-check through checkrunjob.JobOf, and writes through Dispatch's real results route one
 // result for each check whose job is envoy-go / envoy-go, with the verdict R4 gives, from a go
 // test -json report, from the files a pattern matches and from outcomes; from envoy-go (alone) it
-// writes that job's check and none of envoy-go / envoy-go; a check of another job gets no result;
-// with no check of the job, with no file the report names, or on a run R5 does not admit, it never
-// reaches Bun's install or the join and writes nothing; a config that lacks a field the run needs
-// fails naming the field and no value; and a write the route refuses is an error annotation that
-// names the check and the answer.
+// writes that job's check and none of envoy-go / envoy-go; on a pull_request_review run of
+// large-pr-lanes.yaml, from the leg approval / envoy-go / envoy-go (leg 3), it writes each check of
+// envoy-go / envoy-go, through checkrunjob.JobOfCalled; a check of another job gets no result;
+// with no check of the job, with no file the report names, or on a run R5 does not admit, a pull
+// request review's into another base among them, it never reaches Bun's install or the join and
+// writes nothing; a config that lacks a field the run needs fails naming the field and no value;
+// a write the route refuses is an error annotation that names the check and the answer; each run
+// that read its token prints one notice of the run the token names, after the token's mask; and
+// the secret DISPATCH_RESULTS reaches each job of ci.yaml that calls the action from
+// large-pr-lanes.yaml's job that calls ci.yaml, and no other secret does.
 func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Parallel()
 	text, err := os.ReadFile(resultsActionPath)
@@ -459,6 +513,113 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		t.Fatalf("step report is %+v, want a run: under the if: %s", report, resultsActionJoin)
 	}
 
+	// A called workflow gets a secret only from its direct caller (R5): large-pr-lanes.yaml's job
+	// that calls ci.yaml passes it DISPATCH_RESULTS by name and no other secret, ci.yaml declares
+	// that secret for workflow_call, not required, since its own pull_request, merge_group and
+	// schedule runs read the repository's, and each job of ci.yaml that reaches a step of the
+	// action in the file it calls passes that file DISPATCH_RESULTS as dispatch_results, which the
+	// file declares and the step reads as its config. A job of a file that two jobs of ci.yaml
+	// call runs for the one whose input job its `if:` names (ci.md, "Two jobs that call one
+	// file"). No job of ci.yaml passes any other secret, or a secret to a file it reaches no step
+	// of the action in.
+	t.Run("the secret DISPATCH_RESULTS reaches each step of the action from large-pr-lanes.yaml's call of ci.yaml", func(t *testing.T) {
+		type workflowFile struct {
+			On struct {
+				WorkflowCall *struct {
+					Secrets map[string]struct {
+						Required *bool `yaml:"required"`
+					} `yaml:"secrets"`
+				} `yaml:"workflow_call"`
+			} `yaml:"on"`
+			Jobs map[string]struct {
+				If      string         `yaml:"if"`
+				Uses    string         `yaml:"uses"`
+				With    map[string]any `yaml:"with"`
+				Secrets any            `yaml:"secrets"`
+				Steps   []struct {
+					Uses string            `yaml:"uses"`
+					With map[string]string `yaml:"with"`
+				} `yaml:"steps"`
+			} `yaml:"jobs"`
+		}
+		inputJob := regexp.MustCompile(`^inputs\.job == '([^']+)'$`)
+		read := func(t *testing.T, name string) workflowFile {
+			t.Helper()
+			text, err := os.ReadFile(filepath.Join(resultsActionWorkflows, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var file workflowFile
+			if err := yaml.Unmarshal(text, &file); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			return file
+		}
+		const passed = "${{ secrets.DISPATCH_RESULTS }}"
+		callers := 0
+		for id, job := range read(t, "large-pr-lanes.yaml").Jobs {
+			if job.Uses != "./.github/workflows/ci.yaml" {
+				if job.Secrets != nil {
+					t.Errorf("large-pr-lanes.yaml's job %s passes the secrets %v, and calls no ci.yaml", id, job.Secrets)
+				}
+				continue
+			}
+			callers++
+			if want := map[string]any{"DISPATCH_RESULTS": passed}; !reflect.DeepEqual(job.Secrets, want) {
+				t.Errorf("large-pr-lanes.yaml's job %s, which calls ci.yaml, passes the secrets %v, want %v and no other", id, job.Secrets, want)
+			}
+		}
+		if callers != 1 {
+			t.Fatalf("large-pr-lanes.yaml holds %d jobs that call ci.yaml, want one", callers)
+		}
+		ci := read(t, "ci.yaml")
+		if call := ci.On.WorkflowCall; call == nil || len(call.Secrets) != 1 || call.Secrets["DISPATCH_RESULTS"].Required == nil || *call.Secrets["DISPATCH_RESULTS"].Required {
+			t.Errorf("ci.yaml's on.workflow_call is %+v, want the one secret DISPATCH_RESULTS, with required: false", call)
+		}
+		reporters := 0
+		for id, job := range ci.Jobs {
+			called, ok := strings.CutPrefix(job.Uses, "./.github/workflows/")
+			if !ok {
+				if job.Secrets != nil {
+					t.Errorf("ci.yaml's job %s passes the secrets %v, and calls no workflow file", id, job.Secrets)
+				}
+				continue
+			}
+			file := read(t, called)
+			reports := false
+			for _, calledJob := range file.Jobs {
+				if only := inputJob.FindStringSubmatch(strings.TrimSpace(calledJob.If)); only != nil && job.With["job"] != only[1] {
+					continue
+				}
+				for _, step := range calledJob.Steps {
+					if step.Uses != "./.github/actions/dispatch-results" {
+						continue
+					}
+					reports = true
+					if step.With["config"] != "${{ secrets.dispatch_results }}" {
+						t.Errorf("%s's step of the action takes the config %q, want ${{ secrets.dispatch_results }}", called, step.With["config"])
+					}
+				}
+			}
+			if !reports {
+				if job.Secrets != nil {
+					t.Errorf("ci.yaml's job %s passes the secrets %v to %s, which holds no step of the action", id, job.Secrets, called)
+				}
+				continue
+			}
+			reporters++
+			if want := map[string]any{"dispatch_results": passed}; !reflect.DeepEqual(job.Secrets, want) {
+				t.Errorf("ci.yaml's job %s passes the secrets %v to %s, which holds a step of the action, want %v", id, job.Secrets, called, want)
+			}
+			if file.On.WorkflowCall == nil || file.On.WorkflowCall.Secrets["dispatch_results"].Required == nil {
+				t.Errorf("%s declares no secret dispatch_results for workflow_call", called)
+			}
+		}
+		if reporters == 0 {
+			t.Errorf("no job of ci.yaml calls a file with a step of the action")
+		}
+	})
+
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("this test runs the dispatch command under bun, which is not on PATH: %v", err)
@@ -485,35 +646,45 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	}
 	repo := newResultsActionRepo(t)
 
-	// runAction runs the action's steps as a runner runs them, in checkout, for a run of event
+	// runActionInto runs the action's steps as a runner runs them, in checkout, for a run of event
 	// whose token carries claims, with inputs. A run: step runs under `bash --noprofile --norc -eo
 	// pipefail`, in an environment written here and none of this process's but PATH and TMPDIR,
-	// with the runner's variables and the step's env:; GITHUB_BASE_REF is the token's base_ref, as
-	// the runner sets it from the same run, and GITHUB_EVENT_PATH a payload that names
-	// resultsActionDefaultBranch the repository's default branch. A step whose if: is
-	// resultsActionJoin runs only where plan's output join is true; the steps bun and tailnet are
-	// recorded and not run; and a step that fails ends the run, as the runner skips the later steps
-	// of a failed one.
-	runAction := func(t *testing.T, rig *actionsResultsRig, checkout, event string, claims []func(map[string]any), inputs map[string]string, withToken bool) resultsActionRun {
+	// with the runner's variables and the step's env:; GITHUB_BASE_REF, on pull_request alone, is
+	// the token's base_ref, as the runner sets it from the same run, and GITHUB_EVENT_PATH a
+	// payload that names resultsActionDefaultBranch the repository's default branch and, on a pull
+	// request event, pullBase the pull request's base. A step whose if: is resultsActionJoin runs
+	// only where plan's output join is true; the steps bun and tailnet are recorded and not run;
+	// and a step that fails ends the run, as the runner skips the later steps of a failed one.
+	runActionInto := func(t *testing.T, rig *actionsResultsRig, checkout, event, pullBase string, claims []func(map[string]any), inputs map[string]string, withToken bool) resultsActionRun {
 		t.Helper()
 		token := rig.actionsToken(t, actionsProbeCalledClaims, claims...)
-		base, _ := rig.actionsClaims(t, actionsProbeCalledClaims, claims...)["base_ref"].(string)
+		minted := rig.actionsClaims(t, actionsProbeCalledClaims, claims...)
+		base, _ := minted["base_ref"].(string)
 		github := &resultsActionGitHub{}
 		githubURL := github.serve(t, rig, token)
 		runnerTemp, home := t.TempDir(), t.TempDir()
 		goLog, bunLog := filepath.Join(t.TempDir(), "go.log"), filepath.Join(t.TempDir(), "bun.log")
 		payload := filepath.Join(t.TempDir(), "event.json")
-		if err := os.WriteFile(payload, fmt.Appendf(nil, `{"repository":{"full_name":%q,"default_branch":%q}}`, actionsRepository, resultsActionDefaultBranch), 0o644); err != nil {
+		eventPayload := map[string]any{"repository": map[string]any{"full_name": actionsRepository, "default_branch": resultsActionDefaultBranch}}
+		pullRequestEvent := event == "pull_request" || event == "pull_request_review"
+		if pullRequestEvent {
+			eventPayload["pull_request"] = map[string]any{"base": map[string]any{"ref": pullBase}}
+		}
+		encoded, _ := json.Marshal(eventPayload) // a map of maps and strings always encodes
+		if err := os.WriteFile(payload, encoded, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		env := []string{
 			"PATH=" + fakes + string(os.PathListSeparator) + os.Getenv("PATH"),
 			"TMPDIR=" + os.TempDir(), "HOME=" + home, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 			"GITHUB_ACTIONS=true", "GITHUB_EVENT_NAME=" + event, "GITHUB_REPOSITORY=" + actionsRepository,
-			"GITHUB_BASE_REF=" + base, "GITHUB_EVENT_PATH=" + payload,
+			"GITHUB_EVENT_PATH=" + payload,
 			"GITHUB_API_URL=" + githubURL, "GITHUB_WORKSPACE=" + checkout, "RUNNER_TEMP=" + runnerTemp,
 			"RESULTS_ACTION_BIN=" + bin, "RESULTS_ACTION_GO_LOG=" + goLog, "RESULTS_ACTION_BUN_LOG=" + bunLog,
 			"RESULTS_ACTION_BUN=" + bun, "RESULTS_ACTION_DISPATCH=" + dispatchEntry,
+		}
+		if event == "pull_request" {
+			env = append(env, "GITHUB_BASE_REF="+base)
 		}
 		if withToken {
 			env = append(env, "ACTIONS_ID_TOKEN_REQUEST_URL="+githubURL+"/_apis/idtoken?api-version=2.0",
@@ -613,7 +784,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 			}
 		}
 		masked := run.leadingMasks()
-		if slices.Contains([]string{"pull_request", "merge_group", "schedule"}, event) && (event != "pull_request" || base == resultsActionDefaultBranch) && withToken {
+		if slices.Contains([]string{"pull_request", "merge_group", "schedule", "pull_request_review"}, event) && (!pullRequestEvent || pullBase == resultsActionDefaultBranch) && withToken {
 			for _, value := range configStrings(t, inputs["config"]) {
 				if value != "" && !slices.Contains(masked, value) {
 					t.Errorf("step plan does not mask the config's value %q before it prints anything:\n%s", value, run.stdout["plan"])
@@ -622,6 +793,18 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		}
 		if len(github.audiences) > 0 && !slices.Contains(masked, token) {
 			t.Errorf("step plan does not mask the token before it prints anything:\n%s", run.stdout["plan"])
+		}
+		// Each run whose step plan read its token prints, after the token's mask, one notice that
+		// names the run the token names by its claims, and never the token.
+		notices, at, maskAt := run.tokenNotices(token)
+		if maskAt >= 0 {
+			want := fmt.Sprintf("event_name=%v ref=%v base_ref=%v sha=%v workflow_ref=%v job_workflow_ref=%v job_workflow_sha=%v check_run_id=%v",
+				minted["event_name"], minted["ref"], minted["base_ref"], minted["sha"], minted["workflow_ref"], minted["job_workflow_ref"], minted["job_workflow_sha"], minted["check_run_id"])
+			if !slices.Equal(notices, []string{want}) || at[0] < maskAt {
+				t.Errorf("step plan printed the notices %q of its token's run at lines %v, the token's mask at line %d; want the one %q after the mask", notices, at, maskAt, want)
+			}
+		} else if len(notices) != 0 {
+			t.Errorf("step plan printed the notices %q of a token's run, and masked no token", notices)
 		}
 		for id := range run.codes {
 			for _, stream := range []string{run.stdout[id], run.stderr[id]} {
@@ -639,14 +822,26 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		}
 		return run
 	}
+	// runAction is runActionInto of a pull request into the base the token's base_ref names, or
+	// into the default branch where it names none, as on pull_request_review.
+	runAction := func(t *testing.T, rig *actionsResultsRig, checkout, event string, claims []func(map[string]any), inputs map[string]string, withToken bool) resultsActionRun {
+		t.Helper()
+		pullBase, _ := rig.actionsClaims(t, actionsProbeCalledClaims, claims...)["base_ref"].(string)
+		if pullBase == "" {
+			pullBase = resultsActionDefaultBranch
+		}
+		return runActionInto(t, rig, checkout, event, pullBase, claims, inputs, withToken)
+	}
 
 	// The legs' check runs, and a job's that no check names, each of a run of ci.yaml that
-	// calls ci-job-envoy-go.yaml; and the inputs every case gives.
+	// calls ci-job-envoy-go.yaml, and the leg's of a pull request review's run of
+	// large-pr-lanes.yaml that calls ci.yaml; and the inputs every case gives.
 	const (
-		legCheckRun      = 146600000003
-		aloneCheckRun    = 146600000010
-		natsliveCheckRun = 146600000011
-		pullLegCheckRun  = 146600000023
+		legCheckRun       = 146600000003
+		aloneCheckRun     = 146600000010
+		natsliveCheckRun  = 146600000011
+		pullLegCheckRun   = 146600000023
+		reviewLegCheckRun = 146600000033
 	)
 	queueRunOf := func(checkRun int64) []func(map[string]any) {
 		return []func(map[string]any){eventRun("merge_group", actionsQueueRef, repo.queue, checkRun), workflowRefs(resultsActionCalledPath)}
@@ -656,10 +851,18 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		return []func(map[string]any){eventRun("pull_request", "refs/pull/7706/merge", repo.merged, pullLegCheckRun), workflowRefs(resultsActionCalledPath),
 			func(claims map[string]any) { claims["base_ref"] = base }}
 	}
+	// reviewRun is the claims of the leg of the pull request review's run of large-pr-lanes.yaml,
+	// with no base_ref and no head_ref, as GitHub mints them on that event (run 47834167184).
+	reviewRun := []func(map[string]any){eventRun("pull_request_review", "refs/pull/7753/merge", repo.merged, reviewLegCheckRun), workflowRefs(resultsActionCalledPath),
+		func(claims map[string]any) {
+			claims["workflow_ref"] = actionsRepository + "/" + resultsActionCallerPath + "@refs/pull/7753/merge"
+			claims["sub"] = "repo:cybermonklabs@351170127/legion@1146927990:pull_request"
+		}}
 	tailnetPairs := map[string]map[string]string{
-		"pull_request": {"oauth-client-id": "pull-request-client", "audience": "tailnet.example.test/dispatch-results-pr"},
-		"merge_group":  {"oauth-client-id": "merge-group-client", "audience": "tailnet.example.test/dispatch-results-queue"},
-		"schedule":     {"oauth-client-id": "schedule-client", "audience": "tailnet.example.test/dispatch-results-schedule"},
+		"pull_request":        {"oauth-client-id": "pull-request-client", "audience": "tailnet.example.test/dispatch-results-pr"},
+		"merge_group":         {"oauth-client-id": "merge-group-client", "audience": "tailnet.example.test/dispatch-results-queue"},
+		"schedule":            {"oauth-client-id": "schedule-client", "audience": "tailnet.example.test/dispatch-results-schedule"},
+		"pull_request_review": {"oauth-client-id": "review-client", "audience": "tailnet.example.test/dispatch-results-review"},
 	}
 	// configOf is the config a job passes from its DISPATCH_RESULTS secret, for project at the
 	// Dispatch served, and configInput its text.
@@ -680,18 +883,20 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		return inputs
 	}
 	// newRig is a Dispatch of the results route on a test Postgres, served on a port of its own,
-	// whose GitHub holds the check runs of these cases, the spec files at each commit and the
-	// workflow file at each commit a job ran it at.
+	// whose GitHub holds the check runs of these cases, the spec files at each commit, the
+	// workflow file and the caller file at each commit a job ran them at, and the merge commit's
+	// first parent, the base, a commit of the default branch, as GitHub's compare reads it.
 	newRig := func(t *testing.T) (*actionsResultsRig, string) {
 		t.Helper()
 		rig := newActionsResultsRig(t)
 		rig.github.mu.Lock()
 		defer rig.github.mu.Unlock()
 		for id, run := range map[int64]specCheckRunAnswer{
-			legCheckRun:      {name: "envoy-go / envoy-go (leg 3)", headSHA: repo.queue},
-			aloneCheckRun:    {name: "envoy-go / envoy-go (alone)", headSHA: repo.queue},
-			natsliveCheckRun: {name: "envoy-go / envoy-go (natslive)", headSHA: repo.queue},
-			pullLegCheckRun:  {name: "envoy-go / envoy-go (leg 3)", headSHA: repo.head},
+			legCheckRun:       {name: "envoy-go / envoy-go (leg 3)", headSHA: repo.queue},
+			aloneCheckRun:     {name: "envoy-go / envoy-go (alone)", headSHA: repo.queue},
+			natsliveCheckRun:  {name: "envoy-go / envoy-go (natslive)", headSHA: repo.queue},
+			pullLegCheckRun:   {name: "envoy-go / envoy-go (leg 3)", headSHA: repo.head},
+			reviewLegCheckRun: {name: "approval / envoy-go / envoy-go (leg 3)", headSHA: repo.head},
 		} {
 			rig.github.checkRuns[id] = run
 		}
@@ -699,8 +904,10 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		rig.github.files[repo.head] = map[string]string{"probes.yaml": resultsActionSpec}
 		rig.github.files[repo.merged] = map[string]string{"probes.yaml": resultsActionSpec, "base.yaml": resultsActionBaseSpec}
 		for _, commit := range []string{repo.queue, repo.merged} {
-			rig.github.workflows[commit] = map[string]string{resultsActionCalledPath: resultsActionWorkflow}
+			rig.github.workflows[commit] = map[string]string{resultsActionCalledPath: resultsActionWorkflow, resultsActionCallerPath: resultsActionCaller}
 		}
+		rig.github.parents[repo.merged] = []string{repo.base, repo.head}
+		rig.github.compares[resultsActionDefaultBranch+"..."+repo.base] = "behind"
 		served := httptest.NewServer(rig.handler)
 		t.Cleanup(served.Close)
 		return rig, served.URL
@@ -822,6 +1029,33 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		}
 	})
 
+	// A pull request review's run of large-pr-lanes.yaml runs ci.yaml's slow jobs under
+	// approval: its leg's check run is `approval / envoy-go / envoy-go (leg 3)`, and the action
+	// reads large-pr-lanes.yaml at the token's workflow_sha as spec-check's and ci-report's
+	// --caller-workflow, so the leg maps to envoy-go / envoy-go, picks the tailnet entry of its
+	// event, and writes at its check run's head_sha; the route takes its token, which names no
+	// base_ref, by its merge commit's first parent, a commit of the default branch.
+	t.Run("a pull request review's leg approval / envoy-go / envoy-go (leg 3) writes each check of envoy-go / envoy-go", func(t *testing.T) {
+		rig, served := newRig(t)
+		run := runAction(t, rig, repo.checkout(t, "pull"), "pull_request_review", reviewRun, inputsOf(served, actionsProject, map[string]string{"report": report}), true)
+		wrote(t, rig, run, "pull_request_review", repo.head, legs("leg 3"))
+		if read := rig.readAt(t, repo.merged); len(read) != 0 {
+			t.Errorf("Dispatch holds %d results at the merge commit, want none", len(read))
+		}
+	})
+
+	// The payload names the base of a pull request review's pull request, where GitHub sets no
+	// GITHUB_BASE_REF: a review of a pull request into another branch stops as a pull request's
+	// run into it does.
+	t.Run("a pull request review into another branch asks GitHub for nothing, writes nothing and never reaches the join", func(t *testing.T) {
+		rig, served := newRig(t)
+		run := runActionInto(t, rig, repo.checkout(t, "pull"), "pull_request_review", "feature", reviewRun, inputsOf(served, actionsProject, map[string]string{"report": report}), true)
+		wroteNothing(t, rig, run, "this pull request's base is feature, and Dispatch takes the results of a pull request into "+resultsActionDefaultBranch+", the repository's default branch, alone, so nothing is written")
+		if len(run.built) != 0 || run.tokens != 0 {
+			t.Errorf("the run built %q and asked for %d tokens, want neither", run.built, run.tokens)
+		}
+	})
+
 	t.Run("a job no check names writes nothing and never reaches the join", func(t *testing.T) {
 		rig, served := newRig(t)
 		run := runAction(t, rig, repo.checkout(t, "queue"), "merge_group", queueRunOf(natsliveCheckRun), inputsOf(served, actionsProject, map[string]string{"report": report}), true)
@@ -834,7 +1068,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("a push run asks GitHub for nothing, writes nothing and never reaches the join", func(t *testing.T) {
 		rig, served := newRig(t)
 		run := runAction(t, rig, repo.checkout(t, "queue"), "push", queueRunOf(legCheckRun), inputsOf(served, actionsProject, map[string]string{"report": report}), true)
-		wroteNothing(t, rig, run, "this run's event is push, and Dispatch takes the results of a pull_request, merge_group or schedule run alone, so nothing is written")
+		wroteNothing(t, rig, run, "this run's event is push, and Dispatch takes the results of a pull_request, merge_group, schedule or pull_request_review run alone, so nothing is written")
 		if len(run.built) != 0 {
 			t.Errorf("the run built %q, want nothing", run.built)
 		}

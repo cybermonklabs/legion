@@ -10,24 +10,33 @@ description: >-
   verdict of its step's outcome: success gives pass, failure gives fail, and any other outcome
   could_not_run. README.md beside this file says how a job calls it.
 
-  On an event other than pull_request, merge_group and schedule, on a pull request into another
-  branch than the repository's default branch (GITHUB_BASE_REF against the repository's
-  default_branch in the event's payload), whose run tests its head merged into code the default
-  branch does not hold, and in a job the runner gives no token (a fork's pull request, whose
-  secrets are empty too), it prints why as a notice and stops before it reads `config` and before
-  it asks GitHub for a token. Otherwise it masks each string value of `config`, then refuses a
-  field the run's event needs that is missing or empty, naming the field and never its value.
-  Where `report` matches no file, it prints a warning and stops. It asks GitHub for the job's
-  token, for the audience `config` names, the one Dispatch's results route takes
-  (DISPATCH_RESULTS_OIDC_AUDIENCE, else Dispatch's own URL), reads the token's check_run_id,
-  job_workflow_ref and job_workflow_sha,
+  On an event other than pull_request, merge_group, schedule and pull_request_review, on a pull
+  request into another branch than the repository's default branch (the base the event's payload
+  names, .pull_request.base.ref, against its .repository.default_branch, on both pull request
+  events, since GitHub sets GITHUB_BASE_REF on pull_request and pull_request_target alone), whose
+  run tests its head merged into code the default branch does not hold, and in a job the runner
+  gives no token (a fork's pull request, whose secrets are empty too), it prints why as a notice
+  and stops before it reads `config` and before it asks GitHub for a token. Otherwise it masks
+  each string value of `config`, then refuses a field the run's event needs that is missing or
+  empty, naming the field
+  and never its value. Where `report` matches no file, it prints a warning and stops. It asks
+  GitHub for the job's token, for the audience `config` names, the one Dispatch's results route
+  takes (DISPATCH_RESULTS_OIDC_AUDIENCE, else Dispatch's own URL), masks it, prints one notice
+  that names the run the token names (its event_name, ref, base_ref, sha, workflow_ref,
+  job_workflow_ref, job_workflow_sha and check_run_id, and never the token), reads the token's
+  check_run_id, job_workflow_ref and job_workflow_sha, and on pull_request_review its
+  workflow_ref and workflow_sha too,
   reads that check run's name and head_sha from GitHub's API, reads the job's workflow file at
-  job_workflow_sha and the spec files at head_sha through git, fetching a commit the checkout does
-  not hold, and lists the checks of the check run's job with packages/envoy's spec-check. Where no
+  job_workflow_sha, on pull_request_review the workflow file the run entered through
+  (large-pr-lanes.yaml) at workflow_sha, and the spec files at head_sha through git, fetching a
+  commit the checkout does not hold, and lists the checks of the check run's job with
+  packages/envoy's spec-check, given that entry file as its --caller-workflow on
+  pull_request_review. Where no
   check names the job, it prints why as a notice and stops before it installs Bun or joins the
   tailnet. Each of these stops writes nothing and succeeds. Otherwise it installs Bun and the
   workspace, joins the tailnet as tag:dispatch-results, with the federated identity of the run's
-  event, and runs ci-report, whose dispatch command presents the token as its bearer. It writes one
+  event, and runs ci-report, with the same --caller-workflow, whose dispatch command presents the
+  token as its bearer. It writes one
   JSON line for each check of the job to $RUNNER_TEMP/dispatch-results.jsonl and to the log, prints
   each write Dispatch refused, or that failed, as an error annotation that names the check and the
   answer, and fails after every write was tried.
@@ -46,8 +55,9 @@ inputs:
       The job's settings, from the secret DISPATCH_RESULTS, as one JSON object: `project`, the key
       of the Dispatch project the results are for; `url`, Dispatch's URL, which the job reaches
       through the tailnet; `audience`, the audience the job asks GitHub for its token for; and
-      `tailnet`, which holds for each of `pull_request`, `merge_group` and `schedule` the
-      `client_id` and the `audience` of the tailnet's federated identity of a run of that event.
+      `tailnet`, which holds for each of `pull_request`, `merge_group`, `schedule` and
+      `pull_request_review` the `client_id` and the `audience` of the tailnet's federated
+      identity of a run of that event.
       Each is private, so the action masks every string value of the object before it prints
       anything, and a refused field is named and its value never printed.
     required: true
@@ -74,18 +84,18 @@ runs:
   steps:
     # Everything before Bun's install and the tailnet join, which need none of it: the event, the
     # job's token, the config, the report's files, its check run, the two commits, the workflow
-    # file and the checks of the job. A run Dispatch takes no result of, a job that wrote no
-    # report and a job no check names stop here and succeed, so such a job pays neither. The
-    # inputs reach the script as environment variables and never as text of `run:`, so no input
-    # can become shell code; their names leave out the INPUT prefix, which this repository's Bun
-    # pin check reserves for an action's own inputs. The config's every string value, and then
-    # the token, is masked before anything can print one, and the runner's bearer and the job's
-    # token reach curl on its standard input, never its argument list. The check run's name and
-    # head_sha come from GITHUB_API_URL, the workflow file from job_workflow_sha and the spec files
-    # from head_sha, both through git and never from the working tree, since Dispatch reads the
-    # same files at the same commits; a pull request's checkout holds only the merge commit, so a
-    # commit it lacks is fetched. The runner (-eo pipefail) ends the step at the first command that
-    # fails.
+    # file, on pull_request_review the file the run entered through, and the checks of the job. A
+    # run Dispatch takes no result of, a job that wrote no report and a job no check names stop
+    # here and succeed, so such a job pays neither. The inputs reach the script as environment
+    # variables and never as text of `run:`, so no input can become shell code; their names leave
+    # out the INPUT prefix, which this repository's Bun pin check reserves for an action's own
+    # inputs. The config's every string value, and then the token, is masked before anything can
+    # print one, and the runner's bearer and the job's token reach curl on its standard input,
+    # never its argument list. The check run's name and head_sha come from GITHUB_API_URL, the
+    # workflow file from job_workflow_sha, the entry file from workflow_sha and the spec files from
+    # head_sha, all through git and never from the working tree, since Dispatch reads the same
+    # files at the same commits; a pull request's checkout holds only the merge commit, so a commit
+    # it lacks is fetched. The runner (-eo pipefail) ends the step at the first command that fails.
     - id: plan
       name: Find the checks of this job's check run
       shell: bash
@@ -102,18 +112,21 @@ runs:
           fail "the action takes the input report or the input outcomes, exactly one"
         fi
         case $GITHUB_EVENT_NAME in
-        pull_request | merge_group | schedule) ;;
-        *) stop "this run's event is $GITHUB_EVENT_NAME, and Dispatch takes the results of a pull_request, merge_group or schedule run alone, so nothing is written" ;;
+        pull_request | merge_group | schedule | pull_request_review) ;;
+        *) stop "this run's event is $GITHUB_EVENT_NAME, and Dispatch takes the results of a pull_request, merge_group, schedule or pull_request_review run alone, so nothing is written" ;;
         esac
         # A pull request's run tests its head merged into its base, and Dispatch takes the results
-        # of a pull request into the repository's default branch alone, which the event's payload
-        # names; a payload that names none is no run of GitHub's.
-        if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+        # of a pull request into the repository's default branch alone. The event's payload names
+        # both, on each pull request event, where GitHub sets GITHUB_BASE_REF on pull_request and
+        # pull_request_target alone; a payload that names neither is no run of GitHub's.
+        if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$GITHUB_EVENT_NAME" = pull_request_review ]; then
           default_branch=$(jq -r '.repository.default_branch // empty' "$GITHUB_EVENT_PATH" 2>/dev/null) ||
             fail "the event payload at GITHUB_EVENT_PATH does not read as JSON"
+          base=$(jq -r '.pull_request.base.ref // empty' "$GITHUB_EVENT_PATH")
           [ -n "$default_branch" ] || fail "the event payload names no default branch of the repository"
-          if [ "$GITHUB_BASE_REF" != "$default_branch" ]; then
-            stop "this pull request's base is $GITHUB_BASE_REF, and Dispatch takes the results of a pull request into $default_branch, the repository's default branch, alone, so nothing is written"
+          [ -n "$base" ] || fail "the event payload names no base of the pull request"
+          if [ "$base" != "$default_branch" ]; then
+            stop "this pull request's base is $base, and Dispatch takes the results of a pull request into $default_branch, the repository's default branch, alone, so nothing is written"
           fi
         fi
         if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
@@ -174,6 +187,11 @@ runs:
         payload=$(cut -d. -f2 <<<"$token" | tr -- '-_' '+/')
         case $((${#payload} % 4)) in 2) payload+='==' ;; 3) payload+='=' ;; esac
         claims=$(base64 -d <<<"$payload") || fail "the job's token holds no payload GitHub writes"
+        # The run the token names, in one line and never the token: #7742's first
+        # pull_request_review run reads these claims from it.
+        run_named=$(jq -r '"event_name=\(.event_name) ref=\(.ref) base_ref=\(.base_ref) sha=\(.sha) workflow_ref=\(.workflow_ref) job_workflow_ref=\(.job_workflow_ref) job_workflow_sha=\(.job_workflow_sha) check_run_id=\(.check_run_id)"' <<<"$claims" 2>/dev/null) ||
+          fail "the job's token holds no payload GitHub writes"
+        printf '::notice title=The run the job token names::%s\n' "$(command_text "$run_named")"
         check_run=$(jq -r '.check_run_id // empty' <<<"$claims")
         job_workflow_ref=$(jq -r '.job_workflow_ref // empty' <<<"$claims")
         job_workflow_sha=$(jq -r '.job_workflow_sha // empty' <<<"$claims")
@@ -182,22 +200,39 @@ runs:
         workflow_path=${job_workflow_ref#"$GITHUB_REPOSITORY/"}
         workflow_path=${workflow_path%@*}
         [ "$workflow_path" != "$job_workflow_ref" ] || fail "the job's workflow file, $job_workflow_ref, is no file of $GITHUB_REPOSITORY"
+        # On pull_request_review the run entered through large-pr-lanes.yaml, whose job that calls
+        # ci.yaml starts the name of each of its check runs: spec-check and ci-report read that
+        # file, at the commit the token names for it, as --caller-workflow.
+        entry_sha=
+        if [ "$GITHUB_EVENT_NAME" = pull_request_review ]; then
+          workflow_ref=$(jq -r '.workflow_ref // empty' <<<"$claims")
+          entry_sha=$(jq -r '.workflow_sha // empty' <<<"$claims")
+          [[ $entry_sha =~ ^[0-9a-f]{40}$ ]] || fail "the job's token names no commit of the workflow file its run entered through ($entry_sha)"
+          entry_path=${workflow_ref#"$GITHUB_REPOSITORY/"}
+          entry_path=${entry_path%@*}
+          [ "$entry_path" != "$workflow_ref" ] || fail "the workflow file the run entered through, $workflow_ref, is no file of $GITHUB_REPOSITORY"
+        fi
         run=$(curl --silent --show-error --fail-with-body --max-time 30 --retry 2 --header @- \
           --header 'Accept: application/vnd.github+json' "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/check-runs/$check_run" \
           <<<"Authorization: Bearer $GITHUB_TOKEN") || fail "GitHub's API refused the read of check run $check_run: $run"
         name=$(jq -r '.name // empty' <<<"$run")
         commit=$(jq -r '.head_sha // empty' <<<"$run")
         [ -n "$name" ] && [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "GitHub's API gives check run $check_run no name and head_sha: $run"
-        for sha in "$commit" "$job_workflow_sha"; do
+        for sha in "$commit" "$job_workflow_sha" ${entry_sha:+"$entry_sha"}; do
           git cat-file -e "$sha^{commit}" 2>/dev/null || git fetch --quiet --no-tags --depth=1 origin "$sha" ||
             fail "the commit $sha is not in the checkout, and git cannot fetch it from origin"
         done
         git show "$job_workflow_sha:$workflow_path" > "$work/workflow.yaml" || fail "$workflow_path cannot be read at $job_workflow_sha"
+        caller=()
+        if [ -n "$entry_sha" ]; then
+          git show "$entry_sha:$entry_path" > "$work/caller.yaml" || fail "$entry_path cannot be read at $entry_sha"
+          caller=(--caller-workflow "$work/caller.yaml")
+        fi
         if git cat-file -e "$commit:.dispatch/spec" 2>/dev/null; then
           git archive "$commit" .dispatch/spec | tar -x -C "$work/spec-tree"
         fi
         go build -o "$work/bin/spec-check" ./packages/envoy/cmd/spec-check
-        checks=$("$work/bin/spec-check" checks --dir "$work/spec-tree/.dispatch/spec" --check-run-name "$name" --workflow "$work/workflow.yaml") ||
+        checks=$("$work/bin/spec-check" checks --dir "$work/spec-tree/.dispatch/spec" --check-run-name "$name" --workflow "$work/workflow.yaml" "${caller[@]}") ||
           fail "spec-check could not list the checks of the check run $name at $commit"
         if [ "$checks" = '[]' ]; then
           stop "no check of .dispatch/spec at $commit names the job of the check run $name, so nothing is written"
@@ -237,7 +272,8 @@ runs:
     # join can take a good part of that. ci-report gets it in DISPATCH_RESULTS_TOKEN, and each
     # dispatch command it runs presents it as its bearer, at the config's url in DISPATCH_URL; the
     # step plan masked each value of the config already. ci-report gets each file of the report as
-    # a --report of its own. Every line it prints goes to the log and to
+    # a --report of its own, and on pull_request_review the file the run entered through, which the
+    # step plan read, as its --caller-workflow. Every line it prints goes to the log and to
     # $RUNNER_TEMP/dispatch-results.jsonl; each line of a call that exited non-zero, a refused or
     # a failed write, becomes one error annotation that names the check and the answer, and the
     # step ends with ci-report's status once every check got its call: 1 for a failed call, 2 for
@@ -271,6 +307,9 @@ runs:
           for report in "${reports[@]}"; do
             given+=(--report "$report")
           done
+        fi
+        if [ -f "$work/caller.yaml" ]; then
+          given+=(--caller-workflow "$work/caller.yaml")
         fi
         status=0
         DISPATCH_RESULTS_TOKEN=$token "$work/bin/ci-report" --dir .dispatch/spec --check-run-name "$(cat "$work/check-run-name")" \

@@ -15,7 +15,7 @@
 //	spec-check tree --dir <dir> [--allow-empty] [--retired <file>]
 //	spec-check changes --base <dir> --dir <dir>
 //	spec-check checks --dir <dir> --job <job>
-//	spec-check checks --dir <dir> --check-run-name <name> --workflow <file>
+//	spec-check checks --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>]
 //	spec-check compare --dir <dir> --approved <approved.json> [--allow-empty]
 //	spec-check print --approved <approved.json> --id <id> [--id <id>...] --dir <dir>
 //	spec-check guard --root <dir>
@@ -51,10 +51,14 @@
 // [{"id","runner","selector","job","procedure_sha256"}], [] when none, and exits 0. The job is
 // --job, or the job that checkrunjob.JobOf (R5) maps the check run named --check-run-name to, with
 // the jobs of --workflow, the workflow file that the check run's job ran, as a file of the
-// checkout. JobOf's doc gives how it reads the name and each name it maps to no job, a name that
-// two jobs of the file could make among them; for such a name, checks prints [] with a line on
-// standard error that says why, and exits 0. Both exit 2, with the problems on standard error,
-// when a tree they read has any problem, and checks exits 2 for a --workflow it cannot read. Both
+// checkout; with --caller-workflow, the workflow file the run entered through (large-pr-lanes.yaml
+// on a pull_request_review run), the job that checkrunjob.JobOfCalled maps it to, the name with
+// the name of that file's job that calls ci.yaml removed from its start first. JobOf's doc gives
+// R5's one rule: a name maps to a job only where exactly one job of the file can make it and no
+// other job of the file has that job's job name, and to no job otherwise; for such a name, checks
+// prints [] with a line on standard error that says why, and exits 0. Both exit 2, with the
+// problems on standard error, when a tree they read has any problem, and checks exits 2 for a
+// --workflow or a --caller-workflow it cannot read. Both
 // read a directory that does not exist as the empty tree, with a line on standard error that says
 // so, since git keeps no empty directory: the first change that adds a spec file lists each of its
 // statements as added, and a checkout with no spec file has no program check.
@@ -255,7 +259,7 @@ import (
 const usage = `usage: spec-check tree --dir <dir> [--allow-empty] [--retired <file>]
        spec-check changes --base <dir> --dir <dir>
        spec-check checks --dir <dir> --job <job>
-       spec-check checks --dir <dir> --check-run-name <name> --workflow <file>
+       spec-check checks --dir <dir> --check-run-name <name> --workflow <file> [--caller-workflow <file>]
        spec-check compare --dir <dir> --approved <approved.json> [--allow-empty]
        spec-check print --approved <approved.json> --id <id> [--id <id>...] --dir <dir>
        spec-check guard --root <dir>
