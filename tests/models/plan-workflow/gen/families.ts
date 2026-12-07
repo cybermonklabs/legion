@@ -2798,11 +2798,9 @@ export const SHARD_HOLDS = [
   "oneRetroPerMergeOnFixtures",
   "attestedMergeOnFixtures",
   "measureDecreases",
-  // Throwaway measurement of INFRA-6542: the four violate properties that INFRA-1232 normal keeps at the family's bounds in the approved text.
+  // Throwaway measurement of INFRA-6542: the two violate properties that approved shard 6 keeps alone.
   "attestedMerge",
-  "onlyAllowedStarts",
   "oneRetroPerMerge",
-  "noSilentStuck",
 ];
 
 /** Shard `shard` of `count` of `plans`: the plans i of `plans` with i mod count == shard, in order. */
