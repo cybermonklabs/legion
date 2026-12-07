@@ -484,7 +484,7 @@ its slot already, and its `why.state` is `waiting`.
 If the decision is not current, the daemon lists the waiting issues but starts none of them from the line, this resume included,
 and the root's `reason` says that the daemon starts no issue from the line until it reads Dispatch's delivery rank decision.
 Where Dispatch serves no delivery-rank route, the daemon resumes the root in the order it used before the reader release,
-though the `reason` keeps that sentence.
+and the `reason` says that Dispatch serves no delivery-rank route, so the line takes the order before the reader release.
 Nothing is sent to its architect about
 the wait, and the daemon resumes the root by itself on that pass, so neither the
 place nor the wait is anything to act on.

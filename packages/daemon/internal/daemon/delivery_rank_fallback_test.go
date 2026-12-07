@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -156,6 +157,18 @@ func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderR
 	}
 	if got, want := rankLineWaiting(t, w), []string{"RANK-2", "RANK-1"}; !slices.Equal(got, want) {
 		t.Fatalf("waiting line = %v, want %v: priority first, then board rank", got, want)
+	}
+	// legion state tells a waiting issue why it waits: the missing route and the order it gives,
+	// never that the daemon starts nothing until it reads a decision.
+	reason, err := store.ReadOnly(t.Context(), w.pool, "project the state", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: rankLineProject, Cap: 1, Now: time.Now().UTC()})
+		if err != nil || state.Issues["RANK-2"].WaitingLine == nil {
+			return "", err
+		}
+		return state.Issues["RANK-2"].WaitingLine.Reason, nil
+	})
+	if want := "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: priority first, then the work that came back, then new starts by board rank."; err != nil || reason != want {
+		t.Fatalf("RANK-2's waiting reason = %q, %v, want %q", reason, err, want)
 	}
 	lines := loggedLines(t, logs.String(), "delivery rank fallback: Dispatch serves no delivery-rank route, so the waiting line takes the order before the reader release")
 	if len(lines) == 0 {

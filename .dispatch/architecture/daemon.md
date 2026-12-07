@@ -57,6 +57,7 @@ The stored decision keeps the issues it was read for and the returned keys in th
 Without a current decision it starts nothing from the line, but for one unread state.
 A read Dispatch answers 404 (`dispatch.ErrNoDeliveryRankRoute`) stores `record.RankReasonNoRoute`, and the reader logs `delivery rank fallback` once for that read.
 While that state stands, `blockers.JudgeLine` orders the line by `record.LineBeforeRank`, the order before the reader release, and sets `record.LineFacts.RankFallback`, so the pass promotes from the line, treats it as able to move, and still asks for a decision.
+`legion state` then gives each waiting issue the reason that Dispatch serves no delivery-rank route, so the line takes the order before the reader release (`projection`'s `fallbackLineReason`).
 The slots reading in `legion state` and the tick notice name the current decision's `first` as the first slot waiter and count the holders the decision puts below it.
 Without a current decision the reading carries no `belowFirstWaiting`, and its `slots:` line says the count waits for Dispatch's decision.
 `admission.rank` in `legion state` and in the published admission block names the setting, the order, when Dispatch read it and why the line has none.
