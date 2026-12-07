@@ -11,7 +11,9 @@ description: >-
   verdict as its own check run and holds a failing one until the group is the front
   (.github/scripts/ci-ok-hold.sh). Call it with `if: always()`, so a failed, timed-out or cancelled
   job reaches it. The job needs `actions: read` (the run's jobs, which the posted check's summary
-  names), `contents: read` (the tip of the queue's branch) and `checks: write` (the post).
+  names), `contents: read` (the tip of the queue's branch) and `checks: write` (the post). Nor does
+  it post for a job cancelled from outside its run, or for one that ended only because a job it
+  needs or waits for (the input `upstream`) was: the `ci-ok` job's verdict runs their work again.
 
   It posts on a merge_group run and nowhere else, so on a pull request's run — a fork's included
   — the script prints what it saw and exits 0 before it makes any GitHub call. A fork's pull
@@ -30,6 +32,13 @@ inputs:
   job-status:
     description: "`job.status` of the job: success, failure or cancelled."
     required: true
+  upstream:
+    description: >-
+      The producer, as the run's jobs name it, whose cancel from outside the job's wait step ended
+      on: the wait's step output, given only when it writes its marker. Leave it out for a job
+      that waits for no producer. When ci-ok-replace.sh classes that producer cancelled from outside
+      its run and the wait is the job's one failed step, nothing is posted.
+    required: false
 
 runs:
   using: composite
@@ -46,4 +55,5 @@ runs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         BASE_SHA: ${{ github.event.merge_group.base_sha }}
         BASE_REF: ${{ github.event.merge_group.base_ref }}
+        UPSTREAM: ${{ inputs.upstream }}
       run: '"$GITHUB_ACTION_PATH/../../scripts/ci-ok-report.sh"'

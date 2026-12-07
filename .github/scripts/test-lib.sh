@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by the `.test.sh` harnesses beside it (release-push, check-bun-version): the counters,
-# the per-case reporter, and the two predicates they both spell the same way. Each harness keeps
-# its own fixtures — what they share is only how a case is reported and counted.
+# the per-case reporter, and the predicates they spell the same way. Each harness keeps its own
+# fixtures — what they share is only how a case is reported and counted.
 #
 # A harness sources this, runs its cases with `check <description> <true|false>`, and ends with
 # `summary <what was tested>`, which prints the tally and exits non-zero if anything failed.
@@ -34,6 +34,9 @@ is() { [ "$1" = "$2" ] && echo true || echo false; }
 # Measured on a 4000-line text with a match on line 1: 300/300 spurious with the pipe, 0/300
 # with the here-string.
 contains() { grep -q -- "$2" <<<"$1" && echo true || echo false; }
+
+# has_line <text> <line>: true/false for check; the text holds that whole line.
+has_line() { grep -q -x -F -- "$2" <<<"$1" && echo true || echo false; }
 
 summary() { # summary WHAT-WAS-TESTED
   echo

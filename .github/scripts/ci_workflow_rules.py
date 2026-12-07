@@ -39,9 +39,8 @@ CACHE_WORKFLOW = ".github/workflows/ci-caches.yaml"
 CACHE_WORKFLOWS = (CACHE_WORKFLOW,)
 REPO = Path.cwd().resolve()
 # The job of WORKFLOW that plans the run's requested targets into the shard, browser and lint jobs,
-# which every job but pr-title, private-names, changelog-fragments and cancel-started needs, and
-# which makes it the router: a ci.yaml without it (a test's fixture of another rule) is held to
-# none of ROUTER_RULES.
+# which every job but pr-title, private-names and changelog-fragments needs, and which makes it the
+# router: a ci.yaml without it (a test's fixture of another rule) is held to none of ROUTER_RULES.
 ROUTER_JOB = "changes"
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 
@@ -325,8 +324,8 @@ def check_push_conditions(documents: dict, problems: list) -> None:
 # succeeded and hands the attempt that job's outputs again, so an `if:` testing only
 # `needs.changes.outputs.<x>` runs the job in full on an attempt the group has no use for, and
 # its report step posts a ci-ok on the dead group's head. A job that runs on merge_group alone
-# (`cancel-started`) needs only the attempt half, so each job is asked for one term and never
-# for both.
+# needs only the attempt half, so each job is asked for one term and never for both. No job of
+# ci.yaml runs on merge_group alone: its cancel is a step of changes.
 #
 # A job named for a required check (REQUIRED_CHECKS) is asked for neither, and refused one,
 # because a skip is no safe outcome for it: a job an `if:` holds back is skipped, and a skipped

@@ -1,0 +1,14 @@
+[
+  {
+    "annotation_level": "failure",
+    "blob_href": "https://github.com/cybermonklabs/legion/blob/b15caba496d59cb096a0bb1d8e10b151ce4806a4/.github",
+    "end_column": null,
+    "end_line": 13,
+    "message": "The operation was canceled.",
+    "path": ".github",
+    "raw_details": "",
+    "start_column": null,
+    "start_line": 13,
+    "title": ""
+  }
+]

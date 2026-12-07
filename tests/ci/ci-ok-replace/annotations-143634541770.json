@@ -1,0 +1,26 @@
+[
+  {
+    "path": ".github",
+    "blob_href": "https://github.com/cybermonklabs/legion/blob/cb20da68bbe85136e5587cfa491ed5e2c44c4f0c/.github",
+    "start_line": 4689,
+    "start_column": null,
+    "end_line": 4689,
+    "end_column": null,
+    "annotation_level": "failure",
+    "title": "",
+    "message": "Process completed with exit code 1.",
+    "raw_details": ""
+  },
+  {
+    "path": "scripts/e2e/lib/nats-stream.test.ts",
+    "blob_href": "https://github.com/cybermonklabs/legion/blob/cb20da68bbe85136e5587cfa491ed5e2c44c4f0c/scripts/e2e/lib/nats-stream.test.ts",
+    "start_line": 34,
+    "start_column": 40,
+    "end_line": 34,
+    "end_column": 40,
+    "annotation_level": "failure",
+    "title": "error: docker run --detach --rm --name legion-nats-stream-a89fa13c-5f18-457d-8c7e-f62bc67930ea --cpus 0.5 --memory 512m -p 127.0.0.1::4222 ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f -js: Unable to find image 'ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f' locally",
+    "message": "\nRun 'docker run --help' for more information\n\n      at docker (/home/runner/work/legion/legion/scripts/e2e/lib/nats-stream.test.ts:34:40)\n      at startNats (/home/runner/work/legion/legion/scripts/e2e/lib/nats-stream.test.ts:39:3)\n      at <anonymous> (/home/runner/work/legion/legion/scripts/e2e/lib/nats-stream.test.ts:134:11)",
+    "raw_details": ""
+  }
+]

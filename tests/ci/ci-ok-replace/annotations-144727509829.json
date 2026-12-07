@@ -1,0 +1,14 @@
+[
+  {
+    "path": ".github",
+    "blob_href": "https://github.com/cybermonklabs/legion/blob/f1ba76850244867597719082f9465ea1942c2abc/.github",
+    "start_line": 1,
+    "start_column": null,
+    "end_line": 1,
+    "end_column": null,
+    "annotation_level": "failure",
+    "title": "",
+    "message": "The job has exceeded the maximum execution time of 10m0s",
+    "raw_details": ""
+  }
+]

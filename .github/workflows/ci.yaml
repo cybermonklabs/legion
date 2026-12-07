@@ -1,4 +1,6 @@
 name: CI
+# why: .github/ci-notes/ci-job-ci-ok.md#the-run-name-of-a-replacement-run
+run-name: "${{ fromJSON(toJSON(github.event.inputs))['replaces-run'] != '' && format('CI replacement: run {0}, work {1}, attempt {2}, head {3}', fromJSON(toJSON(github.event.inputs))['replaces-run'], fromJSON(toJSON(github.event.inputs)).job, inputs.attempt, github.sha) || '' }}"
 
 # why: .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs
 
@@ -35,6 +37,11 @@ on:
           before each one it tags.
         type: string
         required: false
+      # why: .github/ci-notes/ci-job-ci-ok.md#the-attempt-input
+      attempt:
+        description: Which replacement run of its work this is, 1 or 2, as the verdict's dispatch names it.
+        type: string
+        required: false
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       audit:
         description: >-
@@ -48,8 +55,9 @@ on:
 
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+# why: .github/ci-notes/ci-job-ci-ok.md#the-concurrency-key-of-a-replacement-run
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ fromJSON(toJSON(github.event.inputs)).job != '' && format('run-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ !fromJSON(toJSON(github.event.inputs)).job && inputs.two-builds-previous && '-' || '' }}${{ !fromJSON(toJSON(github.event.inputs)).job && inputs.two-builds-previous || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-is-empty
@@ -68,7 +76,6 @@ env:
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
     [
-      "cancel-started",
       "changelog-fragments",
       "ci-ok",
       "pr-title",
@@ -80,23 +87,29 @@ jobs:
   changes:
     name: changes
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
+    # why: .github/ci-notes/ci.md#why-changes-pr-title-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # The copy's 25 minutes, which the ci-images job held for it, and the plan's queries. The
-    # earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query.
-    timeout-minutes: 35
+    # The copy's 25 minutes, which the ci-images job held for it, and the plan's queries, with 4
+    # over for the limits of the cancel (2), the base upload (1) and the outputs record (1) steps.
+    timeout-minutes: 39
+    env:
+      JOB_TIMEOUT_MINUTES: 39 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     # why: .github/ci-notes/ci.md#why-the-changes-job-holds-packages-write
+    # why: .github/ci-notes/ci-job-changes.md#cancel-replaced-runs
     permissions:
       contents: read
       packages: write # mirror-ci-images.sh's crane copy and mirror-ci-tools.sh's push into ghcr.io
       id-token: write # setup-bazel trades the OIDC token for the remote cache's reader role
-    outputs:
+      actions: write # the cancel step lists this workflow's runs and force-cancels the replaced groups' runs
+    outputs: &changes_outputs
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       ref_is_main: ${{ steps.ref.outputs.is_main }}
       # Each matrix's entries, as the plan writes them: {entry, architecture, runs_on, groups}.
       shard: ${{ steps.plan.outputs.shard }}
       browser: ${{ steps.plan.outputs.browser }}
       lint: ${{ steps.plan.outputs.lint }}
+      # why: .github/ci-notes/ci-job-changes.md#the-changes-jobs-output-base
+      base: ${{ steps.base.outputs.sha }}
     steps:
       # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
       - name: Read whether this run's ref is exactly refs/heads/main
@@ -112,6 +125,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ inputs.two-builds-previous && '0' || '1' }}
+      # why: .github/ci-notes/ci-job-changes.md#cancel-replaced-runs
+      - name: Cancel replaced runs
+        if: ${{ startsWith(github.ref, 'refs/heads/gh-readonly-queue/') && (github.event_name != 'workflow_dispatch' || inputs.attempt != '' && fromJSON(toJSON(github.event.inputs))['replaces-run'] != '') }}
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STEP_TIMEOUT_MINUTES: 2
+        run: .github/scripts/cancel-started-act.sh
       # The one base policy runs before Bazel. Only the normalized registry check mode depends
       # on the event/ref; its dedicated configuration declares it without changing other keys.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
@@ -124,9 +146,21 @@ jobs:
           base=$(.github/scripts/edited-migrations-base.sh)
           base=$(git rev-parse --verify "$base^{commit}")
           echo "sha=$base" >> "$GITHUB_OUTPUT"
+          echo "$base" > "$RUNNER_TEMP/changes-base.txt"
           mode='head'
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; then mode=merged-range; fi
           echo "registry_mode=$mode" >> "$GITHUB_OUTPUT"
+      # why: .github/ci-notes/ci-job-changes.md#keep-the-base-this-run-measures-against
+      - name: Keep the base this run measures against
+        if: steps.base.outputs.sha && github.event_name != 'pull_request' && github.event_name != 'pull_request_review'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: changes-base
+          path: ${{ runner.temp }}/changes-base.txt
+          if-no-files-found: error
+          retention-days: 1
       # why: .github/ci-notes/ci.md#what-the-changes-job-copies-and-why-the-order-is-the-point
       - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: ./.github/actions/install-crane
@@ -206,6 +240,12 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
+      # why: .github/ci-notes/ci-job-changes.md#the-changes-jobs-step-that-uses-githubactionschanges-outputs
+      - uses: ./.github/actions/changes-outputs
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 1
+        env: *changes_outputs
 
   # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
   shard:
@@ -689,7 +729,7 @@ jobs:
     name: priority-conflicts
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -729,7 +769,7 @@ jobs:
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: ${{ !github.event.pull_request.draft }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -809,29 +849,6 @@ jobs:
           base=$(.github/scripts/edited-migrations-base.sh)
           .github/scripts/check-changelog-fragments.py "$base" HEAD
 
-  # why: .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top
-  cancel-started:
-    name: cancel-started
-    if: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    permissions:
-      actions: write # cancel-started-act.sh lists this workflow's runs and force-cancels the replaced groups' runs
-    steps:
-      # why: .github/ci-notes/ci.md#what-the-cancel-started-job-checks-out
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_BRANCH: ${{ github.ref_name }}
-          RUN_ID: ${{ github.run_id }}
-        run: .github/scripts/cancel-started-act.sh
-
   # why: .github/ci-notes/ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
   ci-ok:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
@@ -844,15 +861,15 @@ jobs:
       - browser-report
       - priority-conflicts
     if: ${{ always() }}
-    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
+    # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
-    # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the
-    # hold does not), with four over for the checkout, the two refusals and the classes' read.
+    # The verdict's 10 and the hold's 175 (the reconcile's 10 runs only without the hold), four over
+    # for the checkout, refusals and classes; the replacement wait's 170 ends at the hold's age bound.
     timeout-minutes: 189
     env:
       JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
-      actions: read # the hold step reads this run's creation time
+      actions: write # the replacement wait reads this run's jobs and dispatches replacement runs; the hold step reads this run's creation time
       checks: write # the verdict step reads this run's check runs, and the reconcile step PATCHes ci-ok
     steps:
       # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-ok-classessh-and-the-scripts-they-source
@@ -883,6 +900,14 @@ jobs:
         timeout-minutes: 1
         run: .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> "$GITHUB_OUTPUT"
 
+      # why: .github/ci-notes/ci-job-ci-ok.md#the-ci-ok-jobs-step-that-uses-githubactionsci-ok-replace
+      - if: github.event_name == 'merge_group' && github.run_attempt == '1'
+        id: replace
+        uses: ./.github/actions/ci-ok-replace
+        timeout-minutes: 170
+        env:
+          STEP_TIMEOUT_MINUTES: 170 # this step's timeout-minutes, for gh-read.sh's wait
+
       # why: .github/ci-notes/ci.md#needs-is-tojsonneeds-changes-result-and-outputs-with-every-other-jobs-result
       - name: Judge every job of this run
         id: verdict
@@ -894,6 +919,7 @@ jobs:
           ALWAYS_RUN: ${{ steps.classes.outputs.always_run }}
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUNNER_SHUTDOWN_CACHE: ${{ runner.temp }}/ci-ok-replace-cache
         run: .github/scripts/ci-ok.sh
 
       # why: .github/ci-notes/ci.md#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front

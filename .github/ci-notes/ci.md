@@ -69,7 +69,7 @@ Whole-run success or a requested label alone does not prove that the compatibili
 The plan prints the time each query took and their sum.
 The earlier 49-configuration plan took 156 s on two shared CPUs, 2 to 5 s per query, with the registry's varying inputs confined to its own query.
 The step keeps its 15-minute bound.
-The job's 35 minutes hold the copy's 25, which the job that made the copy before held for it, and the plan.
+The job's 39 minutes hold the copy's 25, which the job that made the copy before held for it, and the plan, with 4 over for the limits of the steps that keep a merge group's lost work replaceable: the cancel's 2, the base upload's 1 and the outputs record's 1 (.github/ci-notes/ci-job-changes.md).
 
 ## A lane label turns on one slow suite on a pull request
 
@@ -255,7 +255,7 @@ The router starts these jobs subject to the plan's membership policy, and no tar
 
 | Job | Jobs started | Runner | What it does |
 | --- | --- | --- | --- |
-| `changes` | 1 | arm64 | the image copy and the shard plan (#what-the-changes-job-does-the-image-copy-and-the-shard-plan) |
+| `changes` | 1 | arm64 | the image copy and the shard plan (#what-the-changes-job-does-the-image-copy-and-the-shard-plan), and on a merge group the cancel act (#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top) |
 | `shard` | at most 10 | the entry's | the plan's shard entries (#the-shard-browser-and-lint-jobs-run-the-plans-entries) |
 | `browser` | 1 to 4 | x86-64 | the plan's browser entries |
 | `lint` | 1 | arm64 | the plan's lint entry and the Runner.Worker case |
@@ -264,10 +264,9 @@ The router starts these jobs subject to the plan's membership policy, and no tar
 | `pr-title` | 1 | arm64 | #the-pr-title-job-what-it-checks-and-why-it-posts-nothing |
 | `changelog-fragments` | 1, on a pull request | arm64 | #the-jobs-outside-ci-oks-accounting |
 | `private-names` | 1, on a merge group | arm64 | #the-private-names-job-on-a-merge-group |
-| `cancel-started` | 1, on a merge group | arm64 | #the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top |
 | `ci-ok` | 1 | arm64 | the verdict (#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router) |
 
-So a pull request's run starts at most 21 jobs and a merge group's at most 22, within the 24 of R11 of dispatch://INFRA-7803/spec.
+So a pull request's run starts at most 21 jobs and a merge group's at most 21, within the 24 of R11 of dispatch://INFRA-7803/spec.
 `ci-ok` fails when a job it holds to success did not succeed: `changes` and every job of the table but the ones outside its accounting (#the-jobs-that-run-on-every-change).
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
@@ -348,7 +347,7 @@ naming the release before that one as the two-build tests' previous build
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and a
 dispatch whose `audit` input is true runs in that mode too.
 `large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting all configured targets.
-Its three inputs, `migration-base`, `two-builds-previous` and `audit`, remain dispatch inputs.
+Its four inputs, `migration-base`, `two-builds-previous`, `audit` and `attempt` (.github/ci-notes/ci-job-ci-ok.md#the-attempt-input), remain dispatch inputs.
 
 ## The daily run: every job a merge group can run, at main's tip
 
@@ -366,8 +365,8 @@ input its key does not hold runs again within a day of the change that broke it.
 After their invocations, every shard, browser and lint entry runs `bazel-cache daily` against its results root, including after a failed group or collection.
 This comparison does not depend on whether setup-bazel enabled the remote reader.
 An unavailable cache must fail the audit: the daily command's existing required-identifier, credential and bucket-read failures remain failures, not skipped comparisons.
-What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
-while a scheduled run replaces none.
+What it does not run: the cancel step of `changes`, which cancels the runs of the groups the queue
+replaced, while a scheduled run replaces none.
 
 Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
@@ -534,15 +533,13 @@ Each job's block holds the scopes its own steps use, and the line of each scope 
   `actions: read` reads the run's jobs, which that step names in the check it posts, and `checks: write` posts ci-ok.
   lint's quality-report step posts its own check run with that `checks: write` too (#the-quality-report-in-the-lint-job).
 
-- changes: the ghcr.io push its copy makes (#why-the-changes-job-holds-packages-write), and setup-bazel's `id-token: write`.
+- changes: the ghcr.io push its copy makes (#why-the-changes-job-holds-packages-write), setup-bazel's `id-token: write`, and `actions: write` for its cancel step (.github/ci-notes/ci-job-changes.md#cancel-replaced-runs).
 
 - priority-conflicts: its read of the priority pull requests, beside the ci-ok-report step's two scopes (#what-the-priority-conflicts-jobs-scopes-are-for).
 
-- ci-ok: `actions: read` and `checks: write` for its hold, verdict and reconcile steps (#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router).
+- ci-ok: `actions: write` and `checks: write` for its replacement wait, hold, verdict and reconcile steps (#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router).
 
 - pr-title: what check-pr-text.sh and find-pr-payload.sh read, and neither of the ci-ok-report step's two scopes, since it posts nothing (#what-the-pr-title-jobs-scopes-are-for).
-
-- cancel-started: `actions: write`, the cancel.
 
 - private-names and changelog-fragments: `contents: read` alone.
 
@@ -575,10 +572,8 @@ reads this list rather than knowing those names.
 
 ## The jobs outside ci-ok's accounting
 
-The jobs outside ci-ok's accounting, each for a reason of its own. `cancel-started` exists
-only to stop a merge-group run the queue has already thrown away, so it runs only on
-`merge_group`, holds `actions: write`, runs no dependency code, reports no result to ci-ok
-and is no job any verdict waits for. `ci-ok` is the verdict: it reports nothing to itself,
+The jobs outside ci-ok's accounting, each for a reason of its own.
+`ci-ok` is the verdict: it reports nothing to itself,
 and the jobs it judges are its `needs:`, which check-workflow-files.sh rule 16 holds to every job
 of this file but the exempt jobs. `pr-title` is another check main's ruleset requires, carried by
 that job's own check run: its result is nothing the verdict waits for, it carries no report step,
@@ -615,9 +610,9 @@ skips it and its check run carries the expression's text, never `private-names`:
 check run is a pass, and a pull request's head must get `private-names` from the list's run and
 nothing else.
 
-## Why changes, pr-title, cancel-started and ci-ok run on arm64
+## Why changes, pr-title and ci-ok run on arm64
 
-changes, pr-title, cancel-started and ci-ok run on arm64: pr-title, cancel-started and ci-ok run
+changes, pr-title and ci-ok run on arm64: pr-title and ci-ok run
 JavaScript actions and shell scripts over the image's own gh, jq, yq, git and coreutils, and
 `changes` copies images and runs Bazel's queries, so the architecture reaches nothing they
 compute; at busy hours the x64 pool queues a job for about 15 minutes where the arm64 pool starts
@@ -1749,9 +1744,8 @@ pull request out and rebuilds the groups above it. That removal deletes the grou
 .github/workflows/merge-group-removed.yaml force-cancels the removed group's own run, and the groups
 built on the failed one keep their runners until the queue rebuilds them.
 
-`cancel-started` runs at the start of every merge-group run, with no `needs:` so that it
-starts at once, and it has one act: it cancels the groups of the same pull request the
-queue has replaced, which test a tree that will not land. Its own queue branch names that
+The cancel step of `changes` runs at the start of every merge-group run, right after that job's checkout, and it has one act there: it cancels the groups of the same pull request the queue has replaced, which test a tree that will not land.
+Its own queue branch names that
 pull request (`gh-readonly-queue/<base>/pr-<n>-<parent sha>`), and
 .github/scripts/merge-group-cancels.sh decides from it and the run list which runs those
 are: the script makes no GitHub call and prints one `cancel <run id>` line per run to
@@ -1776,24 +1770,7 @@ the run and holds a failing one until the group is the front, for the same reaso
 ends, the entry leaves at the run's end, or when a later job of the run fails once the group is
 the front, rather than the moment the groups in front end.
 
-The job follows these rules:
-  * it runs only on `merge_group` and only on attempt 1
-    (.github/ci-notes/ci.md#why-a-re-run-attempt-of-a-merge-group-run-is-refused-in-a-step
-    says why a re-run attempt does nothing);
-  * `permissions:` is `actions: write` and nothing else. `gh run list` and the force-cancel
-    need it (a scope granted `write` grants its read); the checkout needs no
-    `contents: read`, because this repository is public and GitHub serves a public
-    repository's git data to any valid token — measured here with `git ls-remote` over https
-    against a public repository the token holds no grant on at all, which succeeded;
-  * it carries no ci-ok-report step and reports nothing to ci-ok, so its id is in
-    CI_OK_EXEMPT in this file's env, outside ci-ok's accounting;
-  * it runs this repository's own .github/scripts/cancel-started-act.sh, and the
-    merge-group-cancels.sh that script runs, out of the run's own checkout and nothing else:
-    no bun, no go, no node, no installed dependency, no npm or
-    bunx tool. A merge-group run checks out the queued tree, so the script it runs is the
-    queued change's copy, which that change's review has read;
-  * its step's token is ${{ github.token }}, and its time limit is short: the act is a
-    handful of API calls.
+The rules the step follows, the scopes of its job and its limit are in .github/ci-notes/ci-job-changes.md#cancel-replaced-runs.
 
 A force-cancel that fails leaves a warning rather than a red job: the run it names may have
 completed between the list and the call, and an act that reclaims nothing is no failure of
@@ -1801,17 +1778,11 @@ the run it runs in.
 
 The act reads its run list through .github/scripts/gh-read.sh's gh_read, three attempts, so a
 refusal GitHub lifts by itself is read again: merge-group run 45467602844 (pull request #5331's
-second group) went red whole when that list answered HTTP 500 once, in job 138706588845. A list
-still refused after the three attempts fails the job as before. That is the whole of the
-protection, on purpose: from 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90
-failed, and cancel-started succeeded in all 90, so the act's refusals are not told apart by
-status. The removal act of .github/workflows/merge-group-removed.yaml reads through the same
+second group) went red whole when that list answered HTTP 500 once, in job 138706588845.
+A list still refused after the three attempts fails the step, which `continue-on-error` keeps from failing `changes`.
+That is the whole of the protection, on purpose: from 2026-11-24T22:00Z to 2026-11-27, 1,212 merge-group runs ran, 90 failed, and the job that then ran the act succeeded in all 90, so the act's refusals are not told apart by status.
+The removal act of .github/workflows/merge-group-removed.yaml reads through the same
 ladder, and a read still refused there ends its job red with nothing cancelled.
-
-## What the cancel-started job checks out
-
-The job reads nothing of the tree but .github/scripts/cancel-started-act.sh and the
-merge-group-cancels.sh it runs, so the .github cone is the whole checkout it needs.
 
 ## The verdict, one of the checks main's ruleset requires of this router
 
@@ -1863,21 +1834,19 @@ On a draft, the required test jobs skip. The draft-refusal step fails so the dra
 carry a passing ci-ok. Marking the pull request ready for review starts a run of every job and
 a verdict over it.
 
-`checks: write` and `actions: read`: the verdict step reads this run's check runs and their
+`checks: write` and `actions: write`: the verdict step reads this run's check runs and their
 annotations, to tell a job a runner shutdown killed from one the change broke (ci-ok.sh's
 call of runner_shutdown_kills, runner-shutdown.sh), which `checks: read` covers and the
 `checks: write` here carries, and
 the reconcile step reads this head's ci-ok check runs and PATCHes them with that scope.
-`actions: read` is the hold step's one read of this run's creation time. The checkout needs no
-`contents: read`, as `cancel-started`'s does not — this repository is public, and GitHub serves
-a public repository's git data to any valid token — and the hold step's `git ls-remote` of the
-queue's refs needs no token at all.
+`actions: write` carries the `actions: read` of the hold step's one read of this run's creation time, and the replacement wait reads this run's jobs and dispatches replacement runs with it (.github/ci-notes/ci-job-ci-ok.md#the-ci-ok-jobs-step-that-uses-githubactionsci-ok-replace).
+The checkout needs no `contents: read` — this repository is public, and GitHub serves a public repository's git data to any valid token, as `git ls-remote` over https against a public repository the token holds no grant on at all showed — and the hold step's `git ls-remote` of the queue's refs needs no token at all.
 
 ## The job reads nothing of the tree but ci-ok.sh, ci-ok-classes.sh and the scripts they source
 
 The job reads nothing of the tree but ci-ok.sh, ci-ok-classes.sh, ci-ok-classes.jq,
 ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the always-run list is read off),
-and the gh-read.sh and runner-shutdown.sh they source, so the .github cone is the whole checkout
+and the gh-read.sh and runner-shutdown.sh they source, with the replacement wait's .github/actions/ci-ok-replace, ci-ok-replace.sh, the ci-ok-replace-work.sh it sources and .github/wait-in-place-producers.yaml where the tree holds one, so the .github cone is the whole checkout
 it needs.
 
 ## Why a draft pull request is refused in a step
@@ -1920,6 +1889,7 @@ runner's shutdown annotation tells a job the platform killed from one the change
 (runner-shutdown.sh). That read is this job's `checks: write`, which carries the
 `checks: read` it needs; the reconcile step, "Set every other ci-ok on this head to this job's conclusion", reads the same route with the same
 token. GITHUB_REPOSITORY and GITHUB_RUN_ID, the rest of what it reads, are Actions' own.
+RUNNER_SHUTDOWN_CACHE names the directory where the replacement wait (.github/ci-notes/ci-job-ci-ok.md#the-ci-ok-jobs-step-that-uses-githubactionsci-ok-replace) keeps the annotations and logs of the ended jobs it read, so runner-shutdown.sh takes each from there and reads it once for the job; on a run with no wait it starts empty.
 
 ## Why a failing verdict of a group behind the front waits for the front
 

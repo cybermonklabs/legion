@@ -1,0 +1,2375 @@
+{
+  "total_count": 2500,
+  "workflow_runs": [
+    {
+      "id": 47555626269,
+      "name": "CI",
+      "node_id": "WFR_kwLORFy7ds8AAAALEolFHQ",
+      "head_branch": "legion/INFRA-5794",
+      "head_sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+      "path": ".github/workflows/ci.yaml",
+      "display_title": "CI",
+      "run_number": 50761,
+      "event": "workflow_dispatch",
+      "status": "queued",
+      "conclusion": null,
+      "workflow_id": 397779729,
+      "check_suite_id": 128591836121,
+      "check_suite_node_id": "CS_kwDORFy7ds8AAAAd8Kuz2Q",
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555626269",
+      "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47555626269",
+      "pull_requests": [
+        {
+          "url": "https://api.github.com/repos/cybermonklabs/legion/pulls/5852",
+          "id": 5528151517,
+          "number": 5852,
+          "head": {
+            "ref": "legion/INFRA-5794",
+            "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+            "repo": {
+              "id": 1146927990,
+              "url": "https://api.github.com/repos/cybermonklabs/legion",
+              "name": "legion"
+            }
+          },
+          "base": {
+            "ref": "main",
+            "sha": "60db419008bc0c1b48a32e94538e2b0062a7474c",
+            "repo": {
+              "id": 1146927990,
+              "url": "https://api.github.com/repos/cybermonklabs/legion",
+              "name": "legion"
+            }
+          }
+        }
+      ],
+      "created_at": "2026-12-05T18:45:52Z",
+      "updated_at": "2026-12-05T18:45:52Z",
+      "actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "run_attempt": 1,
+      "referenced_workflows": [
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-client.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/worker-image.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-private-names-port.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race-api.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/browser-image.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-infra-go.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-listener-server-change.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-tool-fallback.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-test-fixtures.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/docs-site.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-two-builds.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-text-checks.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-ui.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-plugin-pack.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-daemon-go.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-e2e-local.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-ci-filters.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-multiprocess.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-broker-multiprocess.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-broker-client.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-legion.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-smoke.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-conflicts-script.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-build.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-typecheck.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-lint.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-envoy.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-test.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-sessions-script.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race-docs.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-contracts.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-ci-images.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-claim-model.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-checks.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-tool-fallback-arm.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-airlock-lean.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-claude-envoy.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-memory.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-session-stall.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-merge-window-image.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-proof-sdk-offline.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-shared.yaml@39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "sha": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+          "ref": "refs/heads/legion/INFRA-5794"
+        }
+      ],
+      "run_started_at": "2026-12-05T18:45:52Z",
+      "triggering_actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "jobs_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555626269/jobs",
+      "logs_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555626269/logs",
+      "check_suite_url": "https://api.github.com/repos/cybermonklabs/legion/check-suites/128591836121",
+      "artifacts_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555626269/artifacts",
+      "cancel_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555626269/cancel",
+      "rerun_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555626269/rerun",
+      "previous_attempt_url": null,
+      "workflow_url": "https://api.github.com/repos/cybermonklabs/legion/actions/workflows/397779729",
+      "head_commit": {
+        "id": "39b3b25255069497f18e5c3515a4bd0a72eafad0",
+        "tree_id": "840298a14fe730ba36731b355d076696d539b0a9",
+        "message": "fix(go-test): keep the CPU recorder behind an explicit test executor\n\nOmp-Session: 01a21ac8-c8b6-72df-8981-461245be1fcc\nLegion-Role: implementer",
+        "timestamp": "2026-12-05T18:44:20Z",
+        "author": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com"
+        },
+        "committer": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com"
+        }
+      },
+      "repository": {
+        "id": 1146927990,
+        "node_id": "R_kgDORFy7dg",
+        "name": "legion",
+        "full_name": "cybermonklabs/legion",
+        "private": false,
+        "owner": {
+          "login": "cybermonklabs",
+          "id": 351170127,
+          "node_id": "O_kgDOFO5uTw",
+          "avatar_url": "https://avatars.githubusercontent.com/u/351170127?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/cybermonklabs",
+          "html_url": "https://github.com/cybermonklabs",
+          "followers_url": "https://api.github.com/users/cybermonklabs/followers",
+          "following_url": "https://api.github.com/users/cybermonklabs/following{/other_user}",
+          "gists_url": "https://api.github.com/users/cybermonklabs/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/cybermonklabs/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/cybermonklabs/subscriptions",
+          "organizations_url": "https://api.github.com/users/cybermonklabs/orgs",
+          "repos_url": "https://api.github.com/users/cybermonklabs/repos",
+          "events_url": "https://api.github.com/users/cybermonklabs/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/cybermonklabs/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/cybermonklabs/legion",
+        "description": null,
+        "fork": false,
+        "url": "https://api.github.com/repos/cybermonklabs/legion",
+        "forks_url": "https://api.github.com/repos/cybermonklabs/legion/forks",
+        "keys_url": "https://api.github.com/repos/cybermonklabs/legion/keys{/key_id}",
+        "collaborators_url": "https://api.github.com/repos/cybermonklabs/legion/collaborators{/collaborator}",
+        "teams_url": "https://api.github.com/repos/cybermonklabs/legion/teams",
+        "hooks_url": "https://api.github.com/repos/cybermonklabs/legion/hooks",
+        "issue_events_url": "https://api.github.com/repos/cybermonklabs/legion/issues/events{/number}",
+        "events_url": "https://api.github.com/repos/cybermonklabs/legion/events",
+        "assignees_url": "https://api.github.com/repos/cybermonklabs/legion/assignees{/user}",
+        "branches_url": "https://api.github.com/repos/cybermonklabs/legion/branches{/branch}",
+        "tags_url": "https://api.github.com/repos/cybermonklabs/legion/tags",
+        "blobs_url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs{/sha}",
+        "git_tags_url": "https://api.github.com/repos/cybermonklabs/legion/git/tags{/sha}",
+        "git_refs_url": "https://api.github.com/repos/cybermonklabs/legion/git/refs{/sha}",
+        "trees_url": "https://api.github.com/repos/cybermonklabs/legion/git/trees{/sha}",
+        "statuses_url": "https://api.github.com/repos/cybermonklabs/legion/statuses/{sha}",
+        "languages_url": "https://api.github.com/repos/cybermonklabs/legion/languages",
+        "stargazers_url": "https://api.github.com/repos/cybermonklabs/legion/stargazers",
+        "contributors_url": "https://api.github.com/repos/cybermonklabs/legion/contributors",
+        "subscribers_url": "https://api.github.com/repos/cybermonklabs/legion/subscribers",
+        "subscription_url": "https://api.github.com/repos/cybermonklabs/legion/subscription",
+        "commits_url": "https://api.github.com/repos/cybermonklabs/legion/commits{/sha}",
+        "git_commits_url": "https://api.github.com/repos/cybermonklabs/legion/git/commits{/sha}",
+        "comments_url": "https://api.github.com/repos/cybermonklabs/legion/comments{/number}",
+        "issue_comment_url": "https://api.github.com/repos/cybermonklabs/legion/issues/comments{/number}",
+        "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/{+path}",
+        "compare_url": "https://api.github.com/repos/cybermonklabs/legion/compare/{base}...{head}",
+        "merges_url": "https://api.github.com/repos/cybermonklabs/legion/merges",
+        "archive_url": "https://api.github.com/repos/cybermonklabs/legion/{archive_format}{/ref}",
+        "downloads_url": "https://api.github.com/repos/cybermonklabs/legion/downloads",
+        "issues_url": "https://api.github.com/repos/cybermonklabs/legion/issues{/number}",
+        "pulls_url": "https://api.github.com/repos/cybermonklabs/legion/pulls{/number}",
+        "milestones_url": "https://api.github.com/repos/cybermonklabs/legion/milestones{/number}",
+        "notifications_url": "https://api.github.com/repos/cybermonklabs/legion/notifications{?since,all,participating}",
+        "labels_url": "https://api.github.com/repos/cybermonklabs/legion/labels{/name}",
+        "releases_url": "https://api.github.com/repos/cybermonklabs/legion/releases{/id}",
+        "deployments_url": "https://api.github.com/repos/cybermonklabs/legion/deployments"
+      },
+      "head_repository": {
+        "id": 1146927990,
+        "node_id": "R_kgDORFy7dg",
+        "name": "legion",
+        "full_name": "cybermonklabs/legion",
+        "private": false,
+        "owner": {
+          "login": "cybermonklabs",
+          "id": 351170127,
+          "node_id": "O_kgDOFO5uTw",
+          "avatar_url": "https://avatars.githubusercontent.com/u/351170127?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/cybermonklabs",
+          "html_url": "https://github.com/cybermonklabs",
+          "followers_url": "https://api.github.com/users/cybermonklabs/followers",
+          "following_url": "https://api.github.com/users/cybermonklabs/following{/other_user}",
+          "gists_url": "https://api.github.com/users/cybermonklabs/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/cybermonklabs/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/cybermonklabs/subscriptions",
+          "organizations_url": "https://api.github.com/users/cybermonklabs/orgs",
+          "repos_url": "https://api.github.com/users/cybermonklabs/repos",
+          "events_url": "https://api.github.com/users/cybermonklabs/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/cybermonklabs/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/cybermonklabs/legion",
+        "description": null,
+        "fork": false,
+        "url": "https://api.github.com/repos/cybermonklabs/legion",
+        "forks_url": "https://api.github.com/repos/cybermonklabs/legion/forks",
+        "keys_url": "https://api.github.com/repos/cybermonklabs/legion/keys{/key_id}",
+        "collaborators_url": "https://api.github.com/repos/cybermonklabs/legion/collaborators{/collaborator}",
+        "teams_url": "https://api.github.com/repos/cybermonklabs/legion/teams",
+        "hooks_url": "https://api.github.com/repos/cybermonklabs/legion/hooks",
+        "issue_events_url": "https://api.github.com/repos/cybermonklabs/legion/issues/events{/number}",
+        "events_url": "https://api.github.com/repos/cybermonklabs/legion/events",
+        "assignees_url": "https://api.github.com/repos/cybermonklabs/legion/assignees{/user}",
+        "branches_url": "https://api.github.com/repos/cybermonklabs/legion/branches{/branch}",
+        "tags_url": "https://api.github.com/repos/cybermonklabs/legion/tags",
+        "blobs_url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs{/sha}",
+        "git_tags_url": "https://api.github.com/repos/cybermonklabs/legion/git/tags{/sha}",
+        "git_refs_url": "https://api.github.com/repos/cybermonklabs/legion/git/refs{/sha}",
+        "trees_url": "https://api.github.com/repos/cybermonklabs/legion/git/trees{/sha}",
+        "statuses_url": "https://api.github.com/repos/cybermonklabs/legion/statuses/{sha}",
+        "languages_url": "https://api.github.com/repos/cybermonklabs/legion/languages",
+        "stargazers_url": "https://api.github.com/repos/cybermonklabs/legion/stargazers",
+        "contributors_url": "https://api.github.com/repos/cybermonklabs/legion/contributors",
+        "subscribers_url": "https://api.github.com/repos/cybermonklabs/legion/subscribers",
+        "subscription_url": "https://api.github.com/repos/cybermonklabs/legion/subscription",
+        "commits_url": "https://api.github.com/repos/cybermonklabs/legion/commits{/sha}",
+        "git_commits_url": "https://api.github.com/repos/cybermonklabs/legion/git/commits{/sha}",
+        "comments_url": "https://api.github.com/repos/cybermonklabs/legion/comments{/number}",
+        "issue_comment_url": "https://api.github.com/repos/cybermonklabs/legion/issues/comments{/number}",
+        "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/{+path}",
+        "compare_url": "https://api.github.com/repos/cybermonklabs/legion/compare/{base}...{head}",
+        "merges_url": "https://api.github.com/repos/cybermonklabs/legion/merges",
+        "archive_url": "https://api.github.com/repos/cybermonklabs/legion/{archive_format}{/ref}",
+        "downloads_url": "https://api.github.com/repos/cybermonklabs/legion/downloads",
+        "issues_url": "https://api.github.com/repos/cybermonklabs/legion/issues{/number}",
+        "pulls_url": "https://api.github.com/repos/cybermonklabs/legion/pulls{/number}",
+        "milestones_url": "https://api.github.com/repos/cybermonklabs/legion/milestones{/number}",
+        "notifications_url": "https://api.github.com/repos/cybermonklabs/legion/notifications{?since,all,participating}",
+        "labels_url": "https://api.github.com/repos/cybermonklabs/legion/labels{/name}",
+        "releases_url": "https://api.github.com/repos/cybermonklabs/legion/releases{/id}",
+        "deployments_url": "https://api.github.com/repos/cybermonklabs/legion/deployments"
+      }
+    },
+    {
+      "id": 47555052301,
+      "name": "CI",
+      "node_id": "WFR_kwLORFy7ds8AAAALEoCDDQ",
+      "head_branch": "linux-2309/hold-cleanup",
+      "head_sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+      "path": ".github/workflows/ci.yaml",
+      "display_title": "CI",
+      "run_number": 50744,
+      "event": "workflow_dispatch",
+      "status": "queued",
+      "conclusion": null,
+      "workflow_id": 397779729,
+      "check_suite_id": 128590342339,
+      "check_suite_node_id": "CS_kwDORFy7ds8AAAAd8JToww",
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555052301",
+      "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47555052301",
+      "pull_requests": [
+        {
+          "url": "https://api.github.com/repos/cybermonklabs/legion/pulls/6964",
+          "id": 5634932525,
+          "number": 6964,
+          "head": {
+            "ref": "linux-2309/hold-cleanup",
+            "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+            "repo": {
+              "id": 1146927990,
+              "url": "https://api.github.com/repos/cybermonklabs/legion",
+              "name": "legion"
+            }
+          },
+          "base": {
+            "ref": "main",
+            "sha": "d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd",
+            "repo": {
+              "id": 1146927990,
+              "url": "https://api.github.com/repos/cybermonklabs/legion",
+              "name": "legion"
+            }
+          }
+        }
+      ],
+      "created_at": "2026-12-05T18:40:01Z",
+      "updated_at": "2026-12-05T18:46:43Z",
+      "actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "run_attempt": 1,
+      "referenced_workflows": [
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-tool-fallback-arm.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-listener-server-change.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-checks.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-merge-window-image.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-ci-images.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-memory.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/worker-image.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-e2e-local.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-test-fixtures.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-ui.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-smoke.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-shared.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-multiprocess.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-envoy.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-proof-sdk-offline.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-sessions-script.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-test.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race-docs.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-ci-filters.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-conflicts-script.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-lint.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-typecheck.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-tool-fallback.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-legion.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-session-stall.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-two-builds.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-build.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-claim-model.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/browser-image.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-airlock-lean.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-broker-multiprocess.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-client.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-claude-envoy.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-text-checks.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-infra-go.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-daemon-go.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race-api.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-contracts.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-plugin-pack.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/docs-site.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-private-names-port.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-broker-client.yaml@f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "sha": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+          "ref": "refs/heads/linux-2309/hold-cleanup"
+        }
+      ],
+      "run_started_at": "2026-12-05T18:40:01Z",
+      "triggering_actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "jobs_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555052301/jobs",
+      "logs_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555052301/logs",
+      "check_suite_url": "https://api.github.com/repos/cybermonklabs/legion/check-suites/128590342339",
+      "artifacts_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555052301/artifacts",
+      "cancel_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555052301/cancel",
+      "rerun_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555052301/rerun",
+      "previous_attempt_url": null,
+      "workflow_url": "https://api.github.com/repos/cybermonklabs/legion/actions/workflows/397779729",
+      "head_commit": {
+        "id": "f3c42f666170b0f5f01013eb97a54e785e5ab913",
+        "tree_id": "e523b58ea70d4140a5eed981c34985fbf20477e4",
+        "message": "docs(daemon): no page or comment promises the cyber_policy hold any more\n\n#6964 removes the hold of a claim a daemon failed under OpenAI's cyber_policy\nrefusal, and its body lists the comments and docs that promised the hold as\nremoved. Three passages of the troubleshooting page and one comment still\npromised it at 6fc302ee:\n- docs/site/src/content/docs/legion/troubleshooting.md, `legion claims retry`:\n  the controller is its keeper's to retry in every state (supervise's\n  askedRetry refuses the operator's retry of every controller); the exception\n  for a controller held for cyber_policy, and the sentence that a held claim's\n  agent is launched in a new session, are gone.\n- The same page, `legion claims compact`: `--fresh-session` refuses the\n  controller in every state (api's claimFreshSession), and the compaction names\n  the keeper for a failed or retired controller (api's startsAgain); the\n  cyber_policy exception and the sentence naming `legion claims retry` for a\n  held controller are gone.\n- The same page, the relaunch that ended work: the sentence that none of those\n  retries resumes a claim held for cyber_policy is gone; such a claim is\n  released by the migration and resumed as any claim a provider error failed.\n- packages/daemon/internal/shimwire/frames.go: a `cyber_policy` failure clears\n  whatever its status (supervise's classifyProviderError), rather than holding\n  the issue.\n\npackages/daemon/.changes/unreleased/LINUX-2309-Fixed-20261202-181000.yaml stays\nas main has it: its text is already in the release notes of legion-v26.102.1.\n\nDispatch: LINUX-2309\nOmp-Session: 01a2371a-5255-7087-b224-5cf7e8bc7768\nLegion-Role: architect",
+        "timestamp": "2026-12-05T18:31:15Z",
+        "author": {
+          "name": "legion-reviewer[bot]",
+          "email": "343353696+legion-reviewer[bot]@users.noreply.github.com"
+        },
+        "committer": {
+          "name": "legion-reviewer[bot]",
+          "email": "343353696+legion-reviewer[bot]@users.noreply.github.com"
+        }
+      },
+      "repository": {
+        "id": 1146927990,
+        "node_id": "R_kgDORFy7dg",
+        "name": "legion",
+        "full_name": "cybermonklabs/legion",
+        "private": false,
+        "owner": {
+          "login": "cybermonklabs",
+          "id": 351170127,
+          "node_id": "O_kgDOFO5uTw",
+          "avatar_url": "https://avatars.githubusercontent.com/u/351170127?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/cybermonklabs",
+          "html_url": "https://github.com/cybermonklabs",
+          "followers_url": "https://api.github.com/users/cybermonklabs/followers",
+          "following_url": "https://api.github.com/users/cybermonklabs/following{/other_user}",
+          "gists_url": "https://api.github.com/users/cybermonklabs/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/cybermonklabs/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/cybermonklabs/subscriptions",
+          "organizations_url": "https://api.github.com/users/cybermonklabs/orgs",
+          "repos_url": "https://api.github.com/users/cybermonklabs/repos",
+          "events_url": "https://api.github.com/users/cybermonklabs/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/cybermonklabs/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/cybermonklabs/legion",
+        "description": null,
+        "fork": false,
+        "url": "https://api.github.com/repos/cybermonklabs/legion",
+        "forks_url": "https://api.github.com/repos/cybermonklabs/legion/forks",
+        "keys_url": "https://api.github.com/repos/cybermonklabs/legion/keys{/key_id}",
+        "collaborators_url": "https://api.github.com/repos/cybermonklabs/legion/collaborators{/collaborator}",
+        "teams_url": "https://api.github.com/repos/cybermonklabs/legion/teams",
+        "hooks_url": "https://api.github.com/repos/cybermonklabs/legion/hooks",
+        "issue_events_url": "https://api.github.com/repos/cybermonklabs/legion/issues/events{/number}",
+        "events_url": "https://api.github.com/repos/cybermonklabs/legion/events",
+        "assignees_url": "https://api.github.com/repos/cybermonklabs/legion/assignees{/user}",
+        "branches_url": "https://api.github.com/repos/cybermonklabs/legion/branches{/branch}",
+        "tags_url": "https://api.github.com/repos/cybermonklabs/legion/tags",
+        "blobs_url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs{/sha}",
+        "git_tags_url": "https://api.github.com/repos/cybermonklabs/legion/git/tags{/sha}",
+        "git_refs_url": "https://api.github.com/repos/cybermonklabs/legion/git/refs{/sha}",
+        "trees_url": "https://api.github.com/repos/cybermonklabs/legion/git/trees{/sha}",
+        "statuses_url": "https://api.github.com/repos/cybermonklabs/legion/statuses/{sha}",
+        "languages_url": "https://api.github.com/repos/cybermonklabs/legion/languages",
+        "stargazers_url": "https://api.github.com/repos/cybermonklabs/legion/stargazers",
+        "contributors_url": "https://api.github.com/repos/cybermonklabs/legion/contributors",
+        "subscribers_url": "https://api.github.com/repos/cybermonklabs/legion/subscribers",
+        "subscription_url": "https://api.github.com/repos/cybermonklabs/legion/subscription",
+        "commits_url": "https://api.github.com/repos/cybermonklabs/legion/commits{/sha}",
+        "git_commits_url": "https://api.github.com/repos/cybermonklabs/legion/git/commits{/sha}",
+        "comments_url": "https://api.github.com/repos/cybermonklabs/legion/comments{/number}",
+        "issue_comment_url": "https://api.github.com/repos/cybermonklabs/legion/issues/comments{/number}",
+        "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/{+path}",
+        "compare_url": "https://api.github.com/repos/cybermonklabs/legion/compare/{base}...{head}",
+        "merges_url": "https://api.github.com/repos/cybermonklabs/legion/merges",
+        "archive_url": "https://api.github.com/repos/cybermonklabs/legion/{archive_format}{/ref}",
+        "downloads_url": "https://api.github.com/repos/cybermonklabs/legion/downloads",
+        "issues_url": "https://api.github.com/repos/cybermonklabs/legion/issues{/number}",
+        "pulls_url": "https://api.github.com/repos/cybermonklabs/legion/pulls{/number}",
+        "milestones_url": "https://api.github.com/repos/cybermonklabs/legion/milestones{/number}",
+        "notifications_url": "https://api.github.com/repos/cybermonklabs/legion/notifications{?since,all,participating}",
+        "labels_url": "https://api.github.com/repos/cybermonklabs/legion/labels{/name}",
+        "releases_url": "https://api.github.com/repos/cybermonklabs/legion/releases{/id}",
+        "deployments_url": "https://api.github.com/repos/cybermonklabs/legion/deployments"
+      },
+      "head_repository": {
+        "id": 1146927990,
+        "node_id": "R_kgDORFy7dg",
+        "name": "legion",
+        "full_name": "cybermonklabs/legion",
+        "private": false,
+        "owner": {
+          "login": "cybermonklabs",
+          "id": 351170127,
+          "node_id": "O_kgDOFO5uTw",
+          "avatar_url": "https://avatars.githubusercontent.com/u/351170127?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/cybermonklabs",
+          "html_url": "https://github.com/cybermonklabs",
+          "followers_url": "https://api.github.com/users/cybermonklabs/followers",
+          "following_url": "https://api.github.com/users/cybermonklabs/following{/other_user}",
+          "gists_url": "https://api.github.com/users/cybermonklabs/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/cybermonklabs/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/cybermonklabs/subscriptions",
+          "organizations_url": "https://api.github.com/users/cybermonklabs/orgs",
+          "repos_url": "https://api.github.com/users/cybermonklabs/repos",
+          "events_url": "https://api.github.com/users/cybermonklabs/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/cybermonklabs/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/cybermonklabs/legion",
+        "description": null,
+        "fork": false,
+        "url": "https://api.github.com/repos/cybermonklabs/legion",
+        "forks_url": "https://api.github.com/repos/cybermonklabs/legion/forks",
+        "keys_url": "https://api.github.com/repos/cybermonklabs/legion/keys{/key_id}",
+        "collaborators_url": "https://api.github.com/repos/cybermonklabs/legion/collaborators{/collaborator}",
+        "teams_url": "https://api.github.com/repos/cybermonklabs/legion/teams",
+        "hooks_url": "https://api.github.com/repos/cybermonklabs/legion/hooks",
+        "issue_events_url": "https://api.github.com/repos/cybermonklabs/legion/issues/events{/number}",
+        "events_url": "https://api.github.com/repos/cybermonklabs/legion/events",
+        "assignees_url": "https://api.github.com/repos/cybermonklabs/legion/assignees{/user}",
+        "branches_url": "https://api.github.com/repos/cybermonklabs/legion/branches{/branch}",
+        "tags_url": "https://api.github.com/repos/cybermonklabs/legion/tags",
+        "blobs_url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs{/sha}",
+        "git_tags_url": "https://api.github.com/repos/cybermonklabs/legion/git/tags{/sha}",
+        "git_refs_url": "https://api.github.com/repos/cybermonklabs/legion/git/refs{/sha}",
+        "trees_url": "https://api.github.com/repos/cybermonklabs/legion/git/trees{/sha}",
+        "statuses_url": "https://api.github.com/repos/cybermonklabs/legion/statuses/{sha}",
+        "languages_url": "https://api.github.com/repos/cybermonklabs/legion/languages",
+        "stargazers_url": "https://api.github.com/repos/cybermonklabs/legion/stargazers",
+        "contributors_url": "https://api.github.com/repos/cybermonklabs/legion/contributors",
+        "subscribers_url": "https://api.github.com/repos/cybermonklabs/legion/subscribers",
+        "subscription_url": "https://api.github.com/repos/cybermonklabs/legion/subscription",
+        "commits_url": "https://api.github.com/repos/cybermonklabs/legion/commits{/sha}",
+        "git_commits_url": "https://api.github.com/repos/cybermonklabs/legion/git/commits{/sha}",
+        "comments_url": "https://api.github.com/repos/cybermonklabs/legion/comments{/number}",
+        "issue_comment_url": "https://api.github.com/repos/cybermonklabs/legion/issues/comments{/number}",
+        "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/{+path}",
+        "compare_url": "https://api.github.com/repos/cybermonklabs/legion/compare/{base}...{head}",
+        "merges_url": "https://api.github.com/repos/cybermonklabs/legion/merges",
+        "archive_url": "https://api.github.com/repos/cybermonklabs/legion/{archive_format}{/ref}",
+        "downloads_url": "https://api.github.com/repos/cybermonklabs/legion/downloads",
+        "issues_url": "https://api.github.com/repos/cybermonklabs/legion/issues{/number}",
+        "pulls_url": "https://api.github.com/repos/cybermonklabs/legion/pulls{/number}",
+        "milestones_url": "https://api.github.com/repos/cybermonklabs/legion/milestones{/number}",
+        "notifications_url": "https://api.github.com/repos/cybermonklabs/legion/notifications{?since,all,participating}",
+        "labels_url": "https://api.github.com/repos/cybermonklabs/legion/labels{/name}",
+        "releases_url": "https://api.github.com/repos/cybermonklabs/legion/releases{/id}",
+        "deployments_url": "https://api.github.com/repos/cybermonklabs/legion/deployments"
+      }
+    },
+    {
+      "id": 47555053263,
+      "name": "CI",
+      "node_id": "WFR_kwLORFy7ds8AAAALEoCGzw",
+      "head_branch": "legion/LINUX-2503",
+      "head_sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+      "path": ".github/workflows/ci.yaml",
+      "display_title": "CI",
+      "run_number": 50745,
+      "event": "workflow_dispatch",
+      "status": "queued",
+      "conclusion": null,
+      "workflow_id": 397779729,
+      "check_suite_id": 128590345508,
+      "check_suite_node_id": "CS_kwDORFy7ds8AAAAd8JT1JA",
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555053263",
+      "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47555053263",
+      "pull_requests": [
+        {
+          "url": "https://api.github.com/repos/cybermonklabs/legion/pulls/6972",
+          "id": 5635642478,
+          "number": 6972,
+          "head": {
+            "ref": "legion/LINUX-2503",
+            "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+            "repo": {
+              "id": 1146927990,
+              "url": "https://api.github.com/repos/cybermonklabs/legion",
+              "name": "legion"
+            }
+          },
+          "base": {
+            "ref": "main",
+            "sha": "600918f74c58ded2a1a087812bc1ab1ac8c289af",
+            "repo": {
+              "id": 1146927990,
+              "url": "https://api.github.com/repos/cybermonklabs/legion",
+              "name": "legion"
+            }
+          }
+        }
+      ],
+      "created_at": "2026-12-05T18:40:01Z",
+      "updated_at": "2026-12-05T18:48:14Z",
+      "actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "run_attempt": 1,
+      "referenced_workflows": [
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race-docs.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-broker-multiprocess.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-claim-model.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-envoy.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-multiprocess.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-claude-envoy.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-typecheck.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-ci-filters.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-contracts.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-e2e-local.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-smoke.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-private-names-port.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-tool-fallback-arm.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-proof-sdk-offline.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/worker-image.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-daemon-go.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-conflicts-script.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-ui.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-tool-fallback.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-sessions-script.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-broker-client.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/docs-site.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-text-checks.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-test.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-memory.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-infra-go.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/browser-image.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-airlock-lean.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-session-stall.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-merge-window-image.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-build.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-checks.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-plugin-pack.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-lint.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-shared.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-ci-images.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-client.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-legion.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-listener-server-change.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-test-fixtures.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race-api.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-two-builds.yaml@3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "sha": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+          "ref": "refs/heads/legion/LINUX-2503"
+        }
+      ],
+      "run_started_at": "2026-12-05T18:40:01Z",
+      "triggering_actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "jobs_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555053263/jobs",
+      "logs_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555053263/logs",
+      "check_suite_url": "https://api.github.com/repos/cybermonklabs/legion/check-suites/128590345508",
+      "artifacts_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555053263/artifacts",
+      "cancel_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555053263/cancel",
+      "rerun_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47555053263/rerun",
+      "previous_attempt_url": null,
+      "workflow_url": "https://api.github.com/repos/cybermonklabs/legion/actions/workflows/397779729",
+      "head_commit": {
+        "id": "3cc9e23e540b8c3db2464bd58a67c84c223dd5c2",
+        "tree_id": "8ac7ea0610c6ea62cafa36fca456c619bd880543",
+        "message": "test(claude-envoy): take each mod refusal and effort value from the fixture row\n\nOmp-Session: 01a23dc5-bc59-74fd-91e4-71add440f013\nLegion-Role: implementer",
+        "timestamp": "2026-12-05T18:30:16Z",
+        "author": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com"
+        },
+        "committer": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com"
+        }
+      },
+      "repository": {
+        "id": 1146927990,
+        "node_id": "R_kgDORFy7dg",
+        "name": "legion",
+        "full_name": "cybermonklabs/legion",
+        "private": false,
+        "owner": {
+          "login": "cybermonklabs",
+          "id": 351170127,
+          "node_id": "O_kgDOFO5uTw",
+          "avatar_url": "https://avatars.githubusercontent.com/u/351170127?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/cybermonklabs",
+          "html_url": "https://github.com/cybermonklabs",
+          "followers_url": "https://api.github.com/users/cybermonklabs/followers",
+          "following_url": "https://api.github.com/users/cybermonklabs/following{/other_user}",
+          "gists_url": "https://api.github.com/users/cybermonklabs/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/cybermonklabs/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/cybermonklabs/subscriptions",
+          "organizations_url": "https://api.github.com/users/cybermonklabs/orgs",
+          "repos_url": "https://api.github.com/users/cybermonklabs/repos",
+          "events_url": "https://api.github.com/users/cybermonklabs/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/cybermonklabs/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/cybermonklabs/legion",
+        "description": null,
+        "fork": false,
+        "url": "https://api.github.com/repos/cybermonklabs/legion",
+        "forks_url": "https://api.github.com/repos/cybermonklabs/legion/forks",
+        "keys_url": "https://api.github.com/repos/cybermonklabs/legion/keys{/key_id}",
+        "collaborators_url": "https://api.github.com/repos/cybermonklabs/legion/collaborators{/collaborator}",
+        "teams_url": "https://api.github.com/repos/cybermonklabs/legion/teams",
+        "hooks_url": "https://api.github.com/repos/cybermonklabs/legion/hooks",
+        "issue_events_url": "https://api.github.com/repos/cybermonklabs/legion/issues/events{/number}",
+        "events_url": "https://api.github.com/repos/cybermonklabs/legion/events",
+        "assignees_url": "https://api.github.com/repos/cybermonklabs/legion/assignees{/user}",
+        "branches_url": "https://api.github.com/repos/cybermonklabs/legion/branches{/branch}",
+        "tags_url": "https://api.github.com/repos/cybermonklabs/legion/tags",
+        "blobs_url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs{/sha}",
+        "git_tags_url": "https://api.github.com/repos/cybermonklabs/legion/git/tags{/sha}",
+        "git_refs_url": "https://api.github.com/repos/cybermonklabs/legion/git/refs{/sha}",
+        "trees_url": "https://api.github.com/repos/cybermonklabs/legion/git/trees{/sha}",
+        "statuses_url": "https://api.github.com/repos/cybermonklabs/legion/statuses/{sha}",
+        "languages_url": "https://api.github.com/repos/cybermonklabs/legion/languages",
+        "stargazers_url": "https://api.github.com/repos/cybermonklabs/legion/stargazers",
+        "contributors_url": "https://api.github.com/repos/cybermonklabs/legion/contributors",
+        "subscribers_url": "https://api.github.com/repos/cybermonklabs/legion/subscribers",
+        "subscription_url": "https://api.github.com/repos/cybermonklabs/legion/subscription",
+        "commits_url": "https://api.github.com/repos/cybermonklabs/legion/commits{/sha}",
+        "git_commits_url": "https://api.github.com/repos/cybermonklabs/legion/git/commits{/sha}",
+        "comments_url": "https://api.github.com/repos/cybermonklabs/legion/comments{/number}",
+        "issue_comment_url": "https://api.github.com/repos/cybermonklabs/legion/issues/comments{/number}",
+        "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/{+path}",
+        "compare_url": "https://api.github.com/repos/cybermonklabs/legion/compare/{base}...{head}",
+        "merges_url": "https://api.github.com/repos/cybermonklabs/legion/merges",
+        "archive_url": "https://api.github.com/repos/cybermonklabs/legion/{archive_format}{/ref}",
+        "downloads_url": "https://api.github.com/repos/cybermonklabs/legion/downloads",
+        "issues_url": "https://api.github.com/repos/cybermonklabs/legion/issues{/number}",
+        "pulls_url": "https://api.github.com/repos/cybermonklabs/legion/pulls{/number}",
+        "milestones_url": "https://api.github.com/repos/cybermonklabs/legion/milestones{/number}",
+        "notifications_url": "https://api.github.com/repos/cybermonklabs/legion/notifications{?since,all,participating}",
+        "labels_url": "https://api.github.com/repos/cybermonklabs/legion/labels{/name}",
+        "releases_url": "https://api.github.com/repos/cybermonklabs/legion/releases{/id}",
+        "deployments_url": "https://api.github.com/repos/cybermonklabs/legion/deployments"
+      },
+      "head_repository": {
+        "id": 1146927990,
+        "node_id": "R_kgDORFy7dg",
+        "name": "legion",
+        "full_name": "cybermonklabs/legion",
+        "private": false,
+        "owner": {
+          "login": "cybermonklabs",
+          "id": 351170127,
+          "node_id": "O_kgDOFO5uTw",
+          "avatar_url": "https://avatars.githubusercontent.com/u/351170127?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/cybermonklabs",
+          "html_url": "https://github.com/cybermonklabs",
+          "followers_url": "https://api.github.com/users/cybermonklabs/followers",
+          "following_url": "https://api.github.com/users/cybermonklabs/following{/other_user}",
+          "gists_url": "https://api.github.com/users/cybermonklabs/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/cybermonklabs/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/cybermonklabs/subscriptions",
+          "organizations_url": "https://api.github.com/users/cybermonklabs/orgs",
+          "repos_url": "https://api.github.com/users/cybermonklabs/repos",
+          "events_url": "https://api.github.com/users/cybermonklabs/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/cybermonklabs/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/cybermonklabs/legion",
+        "description": null,
+        "fork": false,
+        "url": "https://api.github.com/repos/cybermonklabs/legion",
+        "forks_url": "https://api.github.com/repos/cybermonklabs/legion/forks",
+        "keys_url": "https://api.github.com/repos/cybermonklabs/legion/keys{/key_id}",
+        "collaborators_url": "https://api.github.com/repos/cybermonklabs/legion/collaborators{/collaborator}",
+        "teams_url": "https://api.github.com/repos/cybermonklabs/legion/teams",
+        "hooks_url": "https://api.github.com/repos/cybermonklabs/legion/hooks",
+        "issue_events_url": "https://api.github.com/repos/cybermonklabs/legion/issues/events{/number}",
+        "events_url": "https://api.github.com/repos/cybermonklabs/legion/events",
+        "assignees_url": "https://api.github.com/repos/cybermonklabs/legion/assignees{/user}",
+        "branches_url": "https://api.github.com/repos/cybermonklabs/legion/branches{/branch}",
+        "tags_url": "https://api.github.com/repos/cybermonklabs/legion/tags",
+        "blobs_url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs{/sha}",
+        "git_tags_url": "https://api.github.com/repos/cybermonklabs/legion/git/tags{/sha}",
+        "git_refs_url": "https://api.github.com/repos/cybermonklabs/legion/git/refs{/sha}",
+        "trees_url": "https://api.github.com/repos/cybermonklabs/legion/git/trees{/sha}",
+        "statuses_url": "https://api.github.com/repos/cybermonklabs/legion/statuses/{sha}",
+        "languages_url": "https://api.github.com/repos/cybermonklabs/legion/languages",
+        "stargazers_url": "https://api.github.com/repos/cybermonklabs/legion/stargazers",
+        "contributors_url": "https://api.github.com/repos/cybermonklabs/legion/contributors",
+        "subscribers_url": "https://api.github.com/repos/cybermonklabs/legion/subscribers",
+        "subscription_url": "https://api.github.com/repos/cybermonklabs/legion/subscription",
+        "commits_url": "https://api.github.com/repos/cybermonklabs/legion/commits{/sha}",
+        "git_commits_url": "https://api.github.com/repos/cybermonklabs/legion/git/commits{/sha}",
+        "comments_url": "https://api.github.com/repos/cybermonklabs/legion/comments{/number}",
+        "issue_comment_url": "https://api.github.com/repos/cybermonklabs/legion/issues/comments{/number}",
+        "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/{+path}",
+        "compare_url": "https://api.github.com/repos/cybermonklabs/legion/compare/{base}...{head}",
+        "merges_url": "https://api.github.com/repos/cybermonklabs/legion/merges",
+        "archive_url": "https://api.github.com/repos/cybermonklabs/legion/{archive_format}{/ref}",
+        "downloads_url": "https://api.github.com/repos/cybermonklabs/legion/downloads",
+        "issues_url": "https://api.github.com/repos/cybermonklabs/legion/issues{/number}",
+        "pulls_url": "https://api.github.com/repos/cybermonklabs/legion/pulls{/number}",
+        "milestones_url": "https://api.github.com/repos/cybermonklabs/legion/milestones{/number}",
+        "notifications_url": "https://api.github.com/repos/cybermonklabs/legion/notifications{?since,all,participating}",
+        "labels_url": "https://api.github.com/repos/cybermonklabs/legion/labels{/name}",
+        "releases_url": "https://api.github.com/repos/cybermonklabs/legion/releases{/id}",
+        "deployments_url": "https://api.github.com/repos/cybermonklabs/legion/deployments"
+      }
+    },
+    {
+      "id": 47554236700,
+      "name": "CI",
+      "node_id": "WFR_kwLORFy7ds8AAAALEnQRHA",
+      "head_branch": "legion/INFRA-4377-b6",
+      "head_sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+      "path": ".github/workflows/ci.yaml",
+      "display_title": "CI",
+      "run_number": 50735,
+      "event": "workflow_dispatch",
+      "status": "queued",
+      "conclusion": null,
+      "workflow_id": 397779729,
+      "check_suite_id": 128588211806,
+      "check_suite_node_id": "CS_kwDORFy7ds8AAAAd8HRmXg",
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47554236700",
+      "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47554236700",
+      "pull_requests": [
+        {
+          "url": "https://api.github.com/repos/cybermonklabs/legion/pulls/6947",
+          "id": 5630517535,
+          "number": 6947,
+          "head": {
+            "ref": "legion/INFRA-4377-b6",
+            "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+            "repo": {
+              "id": 1146927990,
+              "url": "https://api.github.com/repos/cybermonklabs/legion",
+              "name": "legion"
+            }
+          },
+          "base": {
+            "ref": "main",
+            "sha": "dfe63b07c6917bd1f4da1ddcd4ee88ac9513c667",
+            "repo": {
+              "id": 1146927990,
+              "url": "https://api.github.com/repos/cybermonklabs/legion",
+              "name": "legion"
+            }
+          }
+        }
+      ],
+      "created_at": "2026-12-05T18:31:38Z",
+      "updated_at": "2026-12-05T18:40:41Z",
+      "actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "run_attempt": 1,
+      "referenced_workflows": [
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-infra-go.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-memory.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-broker-multiprocess.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-proof-sdk-offline.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-test.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-claude-envoy.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-envoy.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-daemon-go.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-two-builds.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-conflicts-script.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-ui.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-contracts.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-merge-window-image.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-text-checks.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-listener-server-change.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/docs-site.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-session-stall.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-tool-fallback.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-e2e-local.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-plugin-pack.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race-api.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-sessions-script.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-checks.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-client.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/worker-image.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-test-fixtures.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-multiprocess.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-legion.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-smoke.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-ci-filters.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/browser-image.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-private-names-port.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-typecheck.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-ci-images.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-lint.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-tool-fallback-arm.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-claim-model.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-shared.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-build.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race-docs.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-airlock-lean.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-broker-client.yaml@e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "sha": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+          "ref": "refs/heads/legion/INFRA-4377-b6"
+        }
+      ],
+      "run_started_at": "2026-12-05T18:31:38Z",
+      "triggering_actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "jobs_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47554236700/jobs",
+      "logs_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47554236700/logs",
+      "check_suite_url": "https://api.github.com/repos/cybermonklabs/legion/check-suites/128588211806",
+      "artifacts_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47554236700/artifacts",
+      "cancel_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47554236700/cancel",
+      "rerun_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47554236700/rerun",
+      "previous_attempt_url": null,
+      "workflow_url": "https://api.github.com/repos/cybermonklabs/legion/actions/workflows/397779729",
+      "head_commit": {
+        "id": "e592f253a9da7b02e9e02d6dfbd13e6871a27467",
+        "tree_id": "0853fdafbfae1bd11de2b9b7af7616b3e143528b",
+        "message": "fix(daemon): one worker rule for a task's step; a failure or a retry naming a claim is of that claim's task (INFRA-4377 slices B3, B6 and B7)\n\nThe simplify pass over the merge's resolution (80db643f2f84) found three defects where main's\ntask scope (#6933) meets B7's claims, which the architect confirmed\n(dispatch://INFRA-4377/comment/3e28a067-87fd-4cc5-bd5f-f9997255a48a):\n\n- record.StepWorkerAt is the one rule of the worker of a task's step, which the step-worker\n  fences, workflow.ScopeWorker and record.PhaseHolder read: the claim the step's row names, and\n  before that row stands the claim the step's entry will name (record.PlaceClaim over\n  record.StepOfPlace, the retro on its task's last step of the type implementation), so a step's\n  worker is one claim before its entry and after it.\n- A retry is held to the worker of its task's step (stepMovedRefusal over ScopeWorker).\n- A failure or a restart that names a claim goes from that claim to its step\n  (record.Issue.StepOfClaimAgent) and is held to that task's worker (claimWorksOn).\n\nTests: TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands and\nTestAFailureOrARetryNamingAClaimIsOfThatClaimsTask, each with its controls. With them, the pass's\nsimplifications (rowWorker for implementerWorker, roleRowFound, stepRowIn, readyStepOf's scope, one\nheldStepRole read for a retry, checkRig.closeChild, agentVersions gone, PhaseRowAt gone) and its\ndoc fixes (admission's promotion comment and owner token, two changelog entries).\n\nOmp-Session: 01a23734-a5e2-769c-be02-469ccf421c6d\nLegion-Role: implementer",
+        "timestamp": "2026-12-05T18:30:06Z",
+        "author": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com"
+        },
+        "committer": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com"
+        }
+      },
+      "repository": {
+        "id": 1146927990,
+        "node_id": "R_kgDORFy7dg",
+        "name": "legion",
+        "full_name": "cybermonklabs/legion",
+        "private": false,
+        "owner": {
+          "login": "cybermonklabs",
+          "id": 351170127,
+          "node_id": "O_kgDOFO5uTw",
+          "avatar_url": "https://avatars.githubusercontent.com/u/351170127?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/cybermonklabs",
+          "html_url": "https://github.com/cybermonklabs",
+          "followers_url": "https://api.github.com/users/cybermonklabs/followers",
+          "following_url": "https://api.github.com/users/cybermonklabs/following{/other_user}",
+          "gists_url": "https://api.github.com/users/cybermonklabs/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/cybermonklabs/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/cybermonklabs/subscriptions",
+          "organizations_url": "https://api.github.com/users/cybermonklabs/orgs",
+          "repos_url": "https://api.github.com/users/cybermonklabs/repos",
+          "events_url": "https://api.github.com/users/cybermonklabs/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/cybermonklabs/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/cybermonklabs/legion",
+        "description": null,
+        "fork": false,
+        "url": "https://api.github.com/repos/cybermonklabs/legion",
+        "forks_url": "https://api.github.com/repos/cybermonklabs/legion/forks",
+        "keys_url": "https://api.github.com/repos/cybermonklabs/legion/keys{/key_id}",
+        "collaborators_url": "https://api.github.com/repos/cybermonklabs/legion/collaborators{/collaborator}",
+        "teams_url": "https://api.github.com/repos/cybermonklabs/legion/teams",
+        "hooks_url": "https://api.github.com/repos/cybermonklabs/legion/hooks",
+        "issue_events_url": "https://api.github.com/repos/cybermonklabs/legion/issues/events{/number}",
+        "events_url": "https://api.github.com/repos/cybermonklabs/legion/events",
+        "assignees_url": "https://api.github.com/repos/cybermonklabs/legion/assignees{/user}",
+        "branches_url": "https://api.github.com/repos/cybermonklabs/legion/branches{/branch}",
+        "tags_url": "https://api.github.com/repos/cybermonklabs/legion/tags",
+        "blobs_url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs{/sha}",
+        "git_tags_url": "https://api.github.com/repos/cybermonklabs/legion/git/tags{/sha}",
+        "git_refs_url": "https://api.github.com/repos/cybermonklabs/legion/git/refs{/sha}",
+        "trees_url": "https://api.github.com/repos/cybermonklabs/legion/git/trees{/sha}",
+        "statuses_url": "https://api.github.com/repos/cybermonklabs/legion/statuses/{sha}",
+        "languages_url": "https://api.github.com/repos/cybermonklabs/legion/languages",
+        "stargazers_url": "https://api.github.com/repos/cybermonklabs/legion/stargazers",
+        "contributors_url": "https://api.github.com/repos/cybermonklabs/legion/contributors",
+        "subscribers_url": "https://api.github.com/repos/cybermonklabs/legion/subscribers",
+        "subscription_url": "https://api.github.com/repos/cybermonklabs/legion/subscription",
+        "commits_url": "https://api.github.com/repos/cybermonklabs/legion/commits{/sha}",
+        "git_commits_url": "https://api.github.com/repos/cybermonklabs/legion/git/commits{/sha}",
+        "comments_url": "https://api.github.com/repos/cybermonklabs/legion/comments{/number}",
+        "issue_comment_url": "https://api.github.com/repos/cybermonklabs/legion/issues/comments{/number}",
+        "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/{+path}",
+        "compare_url": "https://api.github.com/repos/cybermonklabs/legion/compare/{base}...{head}",
+        "merges_url": "https://api.github.com/repos/cybermonklabs/legion/merges",
+        "archive_url": "https://api.github.com/repos/cybermonklabs/legion/{archive_format}{/ref}",
+        "downloads_url": "https://api.github.com/repos/cybermonklabs/legion/downloads",
+        "issues_url": "https://api.github.com/repos/cybermonklabs/legion/issues{/number}",
+        "pulls_url": "https://api.github.com/repos/cybermonklabs/legion/pulls{/number}",
+        "milestones_url": "https://api.github.com/repos/cybermonklabs/legion/milestones{/number}",
+        "notifications_url": "https://api.github.com/repos/cybermonklabs/legion/notifications{?since,all,participating}",
+        "labels_url": "https://api.github.com/repos/cybermonklabs/legion/labels{/name}",
+        "releases_url": "https://api.github.com/repos/cybermonklabs/legion/releases{/id}",
+        "deployments_url": "https://api.github.com/repos/cybermonklabs/legion/deployments"
+      },
+      "head_repository": {
+        "id": 1146927990,
+        "node_id": "R_kgDORFy7dg",
+        "name": "legion",
+        "full_name": "cybermonklabs/legion",
+        "private": false,
+        "owner": {
+          "login": "cybermonklabs",
+          "id": 351170127,
+          "node_id": "O_kgDOFO5uTw",
+          "avatar_url": "https://avatars.githubusercontent.com/u/351170127?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/cybermonklabs",
+          "html_url": "https://github.com/cybermonklabs",
+          "followers_url": "https://api.github.com/users/cybermonklabs/followers",
+          "following_url": "https://api.github.com/users/cybermonklabs/following{/other_user}",
+          "gists_url": "https://api.github.com/users/cybermonklabs/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/cybermonklabs/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/cybermonklabs/subscriptions",
+          "organizations_url": "https://api.github.com/users/cybermonklabs/orgs",
+          "repos_url": "https://api.github.com/users/cybermonklabs/repos",
+          "events_url": "https://api.github.com/users/cybermonklabs/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/cybermonklabs/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/cybermonklabs/legion",
+        "description": null,
+        "fork": false,
+        "url": "https://api.github.com/repos/cybermonklabs/legion",
+        "forks_url": "https://api.github.com/repos/cybermonklabs/legion/forks",
+        "keys_url": "https://api.github.com/repos/cybermonklabs/legion/keys{/key_id}",
+        "collaborators_url": "https://api.github.com/repos/cybermonklabs/legion/collaborators{/collaborator}",
+        "teams_url": "https://api.github.com/repos/cybermonklabs/legion/teams",
+        "hooks_url": "https://api.github.com/repos/cybermonklabs/legion/hooks",
+        "issue_events_url": "https://api.github.com/repos/cybermonklabs/legion/issues/events{/number}",
+        "events_url": "https://api.github.com/repos/cybermonklabs/legion/events",
+        "assignees_url": "https://api.github.com/repos/cybermonklabs/legion/assignees{/user}",
+        "branches_url": "https://api.github.com/repos/cybermonklabs/legion/branches{/branch}",
+        "tags_url": "https://api.github.com/repos/cybermonklabs/legion/tags",
+        "blobs_url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs{/sha}",
+        "git_tags_url": "https://api.github.com/repos/cybermonklabs/legion/git/tags{/sha}",
+        "git_refs_url": "https://api.github.com/repos/cybermonklabs/legion/git/refs{/sha}",
+        "trees_url": "https://api.github.com/repos/cybermonklabs/legion/git/trees{/sha}",
+        "statuses_url": "https://api.github.com/repos/cybermonklabs/legion/statuses/{sha}",
+        "languages_url": "https://api.github.com/repos/cybermonklabs/legion/languages",
+        "stargazers_url": "https://api.github.com/repos/cybermonklabs/legion/stargazers",
+        "contributors_url": "https://api.github.com/repos/cybermonklabs/legion/contributors",
+        "subscribers_url": "https://api.github.com/repos/cybermonklabs/legion/subscribers",
+        "subscription_url": "https://api.github.com/repos/cybermonklabs/legion/subscription",
+        "commits_url": "https://api.github.com/repos/cybermonklabs/legion/commits{/sha}",
+        "git_commits_url": "https://api.github.com/repos/cybermonklabs/legion/git/commits{/sha}",
+        "comments_url": "https://api.github.com/repos/cybermonklabs/legion/comments{/number}",
+        "issue_comment_url": "https://api.github.com/repos/cybermonklabs/legion/issues/comments{/number}",
+        "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/{+path}",
+        "compare_url": "https://api.github.com/repos/cybermonklabs/legion/compare/{base}...{head}",
+        "merges_url": "https://api.github.com/repos/cybermonklabs/legion/merges",
+        "archive_url": "https://api.github.com/repos/cybermonklabs/legion/{archive_format}{/ref}",
+        "downloads_url": "https://api.github.com/repos/cybermonklabs/legion/downloads",
+        "issues_url": "https://api.github.com/repos/cybermonklabs/legion/issues{/number}",
+        "pulls_url": "https://api.github.com/repos/cybermonklabs/legion/pulls{/number}",
+        "milestones_url": "https://api.github.com/repos/cybermonklabs/legion/milestones{/number}",
+        "notifications_url": "https://api.github.com/repos/cybermonklabs/legion/notifications{?since,all,participating}",
+        "labels_url": "https://api.github.com/repos/cybermonklabs/legion/labels{/name}",
+        "releases_url": "https://api.github.com/repos/cybermonklabs/legion/releases{/id}",
+        "deployments_url": "https://api.github.com/repos/cybermonklabs/legion/deployments"
+      }
+    },
+    {
+      "id": 47553418614,
+      "name": "CI",
+      "node_id": "WFR_kwLORFy7ds8AAAALEmeVdg",
+      "head_branch": "legion/LINUX-2465",
+      "head_sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+      "path": ".github/workflows/ci.yaml",
+      "display_title": "CI",
+      "run_number": 50722,
+      "event": "workflow_dispatch",
+      "status": "queued",
+      "conclusion": null,
+      "workflow_id": 397779729,
+      "check_suite_id": 128586102985,
+      "check_suite_node_id": "CS_kwDORFy7ds8AAAAd8FQ4yQ",
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47553418614",
+      "html_url": "https://github.com/cybermonklabs/legion/actions/runs/47553418614",
+      "pull_requests": [
+        {
+          "url": "https://api.github.com/repos/cybermonklabs/legion/pulls/6940",
+          "id": 5628305383,
+          "number": 6940,
+          "head": {
+            "ref": "legion/LINUX-2465",
+            "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+            "repo": {
+              "id": 1146927990,
+              "url": "https://api.github.com/repos/cybermonklabs/legion",
+              "name": "legion"
+            }
+          },
+          "base": {
+            "ref": "main",
+            "sha": "b8933ef66602723f6e4b09f3e56c99b43b5ae22d",
+            "repo": {
+              "id": 1146927990,
+              "url": "https://api.github.com/repos/cybermonklabs/legion",
+              "name": "legion"
+            }
+          }
+        }
+      ],
+      "created_at": "2026-12-05T18:23:28Z",
+      "updated_at": "2026-12-05T18:23:28Z",
+      "actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "run_attempt": 1,
+      "referenced_workflows": [
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-broker-client.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-contracts.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-conflicts-script.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-claim-model.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-plugin-pack.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-shared.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-merge-window-image.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-two-builds.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-test.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-client.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/browser-image.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-checks.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-build.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-ci-images.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/worker-image.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-multiprocess.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-text-checks.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-tool-fallback.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-sessions-script.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/docs-site.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race-docs.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-airlock-lean.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-envoy.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-daemon-go.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-listener-server-change.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-ui.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-dispatch-memory.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-pi-legion.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-broker-multiprocess.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-infra-go.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-go-race-api.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-lint.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-typecheck.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-smoke.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-session-stall.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-test-fixtures.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-private-names-port.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-proof-sdk-offline.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-claude-envoy.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-tool-fallback-arm.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-envoy-e2e-local.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        },
+        {
+          "path": "cybermonklabs/legion/.github/workflows/ci-job-ci-filters.yaml@459cc9a88966c082f616cf32618d0a22b7799f96",
+          "sha": "459cc9a88966c082f616cf32618d0a22b7799f96",
+          "ref": "refs/heads/legion/LINUX-2465"
+        }
+      ],
+      "run_started_at": "2026-12-05T18:23:28Z",
+      "triggering_actor": {
+        "login": "legion-implementer[bot]",
+        "id": 343353655,
+        "node_id": "BOT_kgDOFHcpNw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/5074378?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/legion-implementer%5Bbot%5D",
+        "html_url": "https://github.com/apps/legion-implementer",
+        "followers_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/legion-implementer%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "jobs_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47553418614/jobs",
+      "logs_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47553418614/logs",
+      "check_suite_url": "https://api.github.com/repos/cybermonklabs/legion/check-suites/128586102985",
+      "artifacts_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47553418614/artifacts",
+      "cancel_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47553418614/cancel",
+      "rerun_url": "https://api.github.com/repos/cybermonklabs/legion/actions/runs/47553418614/rerun",
+      "previous_attempt_url": null,
+      "workflow_url": "https://api.github.com/repos/cybermonklabs/legion/actions/workflows/397779729",
+      "head_commit": {
+        "id": "459cc9a88966c082f616cf32618d0a22b7799f96",
+        "tree_id": "70813e3e8f895a6d5aa9f897dc6acf5cba608e53",
+        "message": "chore(dispatch): merge main into LINUX-2465\n\nOmp-Session: 01a23bfa-445e-711f-a2bb-fc04a371c2ca\nLegion-Role: implementer",
+        "timestamp": "2026-12-05T16:18:08Z",
+        "author": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com"
+        },
+        "committer": {
+          "name": "legion-implementer[bot]",
+          "email": "343353655+legion-implementer[bot]@users.noreply.github.com"
+        }
+      },
+      "repository": {
+        "id": 1146927990,
+        "node_id": "R_kgDORFy7dg",
+        "name": "legion",
+        "full_name": "cybermonklabs/legion",
+        "private": false,
+        "owner": {
+          "login": "cybermonklabs",
+          "id": 351170127,
+          "node_id": "O_kgDOFO5uTw",
+          "avatar_url": "https://avatars.githubusercontent.com/u/351170127?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/cybermonklabs",
+          "html_url": "https://github.com/cybermonklabs",
+          "followers_url": "https://api.github.com/users/cybermonklabs/followers",
+          "following_url": "https://api.github.com/users/cybermonklabs/following{/other_user}",
+          "gists_url": "https://api.github.com/users/cybermonklabs/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/cybermonklabs/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/cybermonklabs/subscriptions",
+          "organizations_url": "https://api.github.com/users/cybermonklabs/orgs",
+          "repos_url": "https://api.github.com/users/cybermonklabs/repos",
+          "events_url": "https://api.github.com/users/cybermonklabs/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/cybermonklabs/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/cybermonklabs/legion",
+        "description": null,
+        "fork": false,
+        "url": "https://api.github.com/repos/cybermonklabs/legion",
+        "forks_url": "https://api.github.com/repos/cybermonklabs/legion/forks",
+        "keys_url": "https://api.github.com/repos/cybermonklabs/legion/keys{/key_id}",
+        "collaborators_url": "https://api.github.com/repos/cybermonklabs/legion/collaborators{/collaborator}",
+        "teams_url": "https://api.github.com/repos/cybermonklabs/legion/teams",
+        "hooks_url": "https://api.github.com/repos/cybermonklabs/legion/hooks",
+        "issue_events_url": "https://api.github.com/repos/cybermonklabs/legion/issues/events{/number}",
+        "events_url": "https://api.github.com/repos/cybermonklabs/legion/events",
+        "assignees_url": "https://api.github.com/repos/cybermonklabs/legion/assignees{/user}",
+        "branches_url": "https://api.github.com/repos/cybermonklabs/legion/branches{/branch}",
+        "tags_url": "https://api.github.com/repos/cybermonklabs/legion/tags",
+        "blobs_url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs{/sha}",
+        "git_tags_url": "https://api.github.com/repos/cybermonklabs/legion/git/tags{/sha}",
+        "git_refs_url": "https://api.github.com/repos/cybermonklabs/legion/git/refs{/sha}",
+        "trees_url": "https://api.github.com/repos/cybermonklabs/legion/git/trees{/sha}",
+        "statuses_url": "https://api.github.com/repos/cybermonklabs/legion/statuses/{sha}",
+        "languages_url": "https://api.github.com/repos/cybermonklabs/legion/languages",
+        "stargazers_url": "https://api.github.com/repos/cybermonklabs/legion/stargazers",
+        "contributors_url": "https://api.github.com/repos/cybermonklabs/legion/contributors",
+        "subscribers_url": "https://api.github.com/repos/cybermonklabs/legion/subscribers",
+        "subscription_url": "https://api.github.com/repos/cybermonklabs/legion/subscription",
+        "commits_url": "https://api.github.com/repos/cybermonklabs/legion/commits{/sha}",
+        "git_commits_url": "https://api.github.com/repos/cybermonklabs/legion/git/commits{/sha}",
+        "comments_url": "https://api.github.com/repos/cybermonklabs/legion/comments{/number}",
+        "issue_comment_url": "https://api.github.com/repos/cybermonklabs/legion/issues/comments{/number}",
+        "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/{+path}",
+        "compare_url": "https://api.github.com/repos/cybermonklabs/legion/compare/{base}...{head}",
+        "merges_url": "https://api.github.com/repos/cybermonklabs/legion/merges",
+        "archive_url": "https://api.github.com/repos/cybermonklabs/legion/{archive_format}{/ref}",
+        "downloads_url": "https://api.github.com/repos/cybermonklabs/legion/downloads",
+        "issues_url": "https://api.github.com/repos/cybermonklabs/legion/issues{/number}",
+        "pulls_url": "https://api.github.com/repos/cybermonklabs/legion/pulls{/number}",
+        "milestones_url": "https://api.github.com/repos/cybermonklabs/legion/milestones{/number}",
+        "notifications_url": "https://api.github.com/repos/cybermonklabs/legion/notifications{?since,all,participating}",
+        "labels_url": "https://api.github.com/repos/cybermonklabs/legion/labels{/name}",
+        "releases_url": "https://api.github.com/repos/cybermonklabs/legion/releases{/id}",
+        "deployments_url": "https://api.github.com/repos/cybermonklabs/legion/deployments"
+      },
+      "head_repository": {
+        "id": 1146927990,
+        "node_id": "R_kgDORFy7dg",
+        "name": "legion",
+        "full_name": "cybermonklabs/legion",
+        "private": false,
+        "owner": {
+          "login": "cybermonklabs",
+          "id": 351170127,
+          "node_id": "O_kgDOFO5uTw",
+          "avatar_url": "https://avatars.githubusercontent.com/u/351170127?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/cybermonklabs",
+          "html_url": "https://github.com/cybermonklabs",
+          "followers_url": "https://api.github.com/users/cybermonklabs/followers",
+          "following_url": "https://api.github.com/users/cybermonklabs/following{/other_user}",
+          "gists_url": "https://api.github.com/users/cybermonklabs/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/cybermonklabs/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/cybermonklabs/subscriptions",
+          "organizations_url": "https://api.github.com/users/cybermonklabs/orgs",
+          "repos_url": "https://api.github.com/users/cybermonklabs/repos",
+          "events_url": "https://api.github.com/users/cybermonklabs/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/cybermonklabs/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "html_url": "https://github.com/cybermonklabs/legion",
+        "description": null,
+        "fork": false,
+        "url": "https://api.github.com/repos/cybermonklabs/legion",
+        "forks_url": "https://api.github.com/repos/cybermonklabs/legion/forks",
+        "keys_url": "https://api.github.com/repos/cybermonklabs/legion/keys{/key_id}",
+        "collaborators_url": "https://api.github.com/repos/cybermonklabs/legion/collaborators{/collaborator}",
+        "teams_url": "https://api.github.com/repos/cybermonklabs/legion/teams",
+        "hooks_url": "https://api.github.com/repos/cybermonklabs/legion/hooks",
+        "issue_events_url": "https://api.github.com/repos/cybermonklabs/legion/issues/events{/number}",
+        "events_url": "https://api.github.com/repos/cybermonklabs/legion/events",
+        "assignees_url": "https://api.github.com/repos/cybermonklabs/legion/assignees{/user}",
+        "branches_url": "https://api.github.com/repos/cybermonklabs/legion/branches{/branch}",
+        "tags_url": "https://api.github.com/repos/cybermonklabs/legion/tags",
+        "blobs_url": "https://api.github.com/repos/cybermonklabs/legion/git/blobs{/sha}",
+        "git_tags_url": "https://api.github.com/repos/cybermonklabs/legion/git/tags{/sha}",
+        "git_refs_url": "https://api.github.com/repos/cybermonklabs/legion/git/refs{/sha}",
+        "trees_url": "https://api.github.com/repos/cybermonklabs/legion/git/trees{/sha}",
+        "statuses_url": "https://api.github.com/repos/cybermonklabs/legion/statuses/{sha}",
+        "languages_url": "https://api.github.com/repos/cybermonklabs/legion/languages",
+        "stargazers_url": "https://api.github.com/repos/cybermonklabs/legion/stargazers",
+        "contributors_url": "https://api.github.com/repos/cybermonklabs/legion/contributors",
+        "subscribers_url": "https://api.github.com/repos/cybermonklabs/legion/subscribers",
+        "subscription_url": "https://api.github.com/repos/cybermonklabs/legion/subscription",
+        "commits_url": "https://api.github.com/repos/cybermonklabs/legion/commits{/sha}",
+        "git_commits_url": "https://api.github.com/repos/cybermonklabs/legion/git/commits{/sha}",
+        "comments_url": "https://api.github.com/repos/cybermonklabs/legion/comments{/number}",
+        "issue_comment_url": "https://api.github.com/repos/cybermonklabs/legion/issues/comments{/number}",
+        "contents_url": "https://api.github.com/repos/cybermonklabs/legion/contents/{+path}",
+        "compare_url": "https://api.github.com/repos/cybermonklabs/legion/compare/{base}...{head}",
+        "merges_url": "https://api.github.com/repos/cybermonklabs/legion/merges",
+        "archive_url": "https://api.github.com/repos/cybermonklabs/legion/{archive_format}{/ref}",
+        "downloads_url": "https://api.github.com/repos/cybermonklabs/legion/downloads",
+        "issues_url": "https://api.github.com/repos/cybermonklabs/legion/issues{/number}",
+        "pulls_url": "https://api.github.com/repos/cybermonklabs/legion/pulls{/number}",
+        "milestones_url": "https://api.github.com/repos/cybermonklabs/legion/milestones{/number}",
+        "notifications_url": "https://api.github.com/repos/cybermonklabs/legion/notifications{?since,all,participating}",
+        "labels_url": "https://api.github.com/repos/cybermonklabs/legion/labels{/name}",
+        "releases_url": "https://api.github.com/repos/cybermonklabs/legion/releases{/id}",
+        "deployments_url": "https://api.github.com/repos/cybermonklabs/legion/deployments"
+      }
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "total_count": 1,
+  "artifacts": [
+    {
+      "id": 15801827087,
+      "node_id": "MDg6QXJ0aWZhY3QxNTgwMTgyNzA4Nw==",
+      "name": "ci-filters",
+      "size_in_bytes": 36322,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15801827087",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/15801827087/zip",
+      "expired": false,
+      "digest": "sha256:d22f11ef7910061602cf19d295bf2f9fef3ec3bec9dba369bd6724b45fdc34f1",
+      "created_at": "2026-12-04T02:38:01Z",
+      "updated_at": "2026-12-04T02:38:01Z",
+      "expires_at": "2026-12-11T02:38:00Z",
+      "workflow_run": {
+        "id": 47251097814,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "gh-readonly-queue/main/pr-6861-6fe28d84be4f4a4ccd6f4fb80383bc728cd6e6c1",
+        "head_sha": "6e0db2eea80679b38125c53b1e5b428a8f0ea3d9"
+      }
+    }
+  ]
+}

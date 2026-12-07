@@ -173,7 +173,7 @@ So the report takes, for each target, the blob report of the highest attempt, pr
 
 ## Why the merge job runs on arm64
 
-arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 gives (INFRA-4222).
+arm64, for the reason .github/ci-notes/ci.md#why-changes-pr-title-and-ci-ok-run-on-arm64 gives (INFRA-4222).
 The report runs `playwright merge-reports`, which starts no browser, and two scripts over jq, with the Bun Bazel fetched for the runner's machine.
 At busy hours the x64 pool held the 35-second merge job for about 35 minutes (run 44126172228 on 2026-11-17), and it holds every browser run's report.
 

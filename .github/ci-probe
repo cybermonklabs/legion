@@ -1,0 +1,6 @@
+# The probe file of the router's test job, for the merge queue's live check.
+# A merge group whose diff against its base adds the line "# ci-probe: end-runner", alone on its line, to this file ends the runner of its test / test job.
+# The step "End this runner when the group adds the probe line" of .github/workflows/ci-job-test.yaml runs .github/scripts/ci-probe-end-runner.sh, which reads this file at the group's base and head and sends SIGTERM to the runner's listener when the head holds more such lines than the base.
+# So that live check can watch a merge group lose a runner on purpose and run its work again in a replacement run.
+# A change to this file alone selects the test job, and no other run of the router reads it.
+# This file holds comment lines only, and the probe's own pull request adds the one line.
