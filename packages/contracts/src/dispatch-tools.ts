@@ -1037,6 +1037,18 @@ function deployRepoProblem(value: unknown): string | undefined {
     : undefined;
 }
 
+const MERGE_BOT_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** What is wrong with `dispatch merge-bot-shadow`'s repo and day, or undefined where both hold. */
+function mergeBotDayProblem(value: unknown): string | undefined {
+  const repo = deployRepoProblem(value);
+  if (repo !== undefined) return repo;
+  const day = (value as Record<string, unknown>)["day"];
+  return typeof day === "string" && MERGE_BOT_DAY.test(day)
+    ? undefined
+    : "day must be a UTC date, YYYY-MM-DD";
+}
+
 function deployProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
   const repo = deployRepoProblem(input);
@@ -2894,6 +2906,33 @@ export const dispatchToolSpecs = [
       message: "repo must be owner/repo",
       refusal: (value) => deployRepoProblem(value) ?? "repo must be owner/repo",
     },
+  },
+  {
+    name: "dispatch_merge_bot_shadow",
+    example: { repo: "cybermonklabs/legion", day: "2026-12-07" },
+    description:
+      "Print the merge bot's print-only day of a repository beside GitHub's merge-group runs of it " +
+      "(GET /api/v2/merge-bot/shadow). It prints each group the bot recorded on the day (UTC), with " +
+      "its members in order and their ranks, N, p and the sample p was read over, and each pull " +
+      "request it left out by its reason's code; then each merge-group run created on the day, " +
+      "oldest first, with its conclusion, its members and each member's outcome (or that its " +
+      "membership is unknown: no queue read holds its merge group), the bot's group beside it, and, " +
+      "for a failed run, its cause: the pull requests whose own failure it names with the failed " +
+      "test, none, or unknown. It ends with each CI run the bot started and each reason the day fails " +
+      "as a print-only day (no group, no run, no membership known, a CI run the bot started, or a day " +
+      "not over), or a line that the day stands. --json prints the complete wire answer.",
+    arguments: (z) => ({
+      repo: z.string().describe("The repository, owner/name, such as cybermonklabs/legion."),
+      day: z.string().describe("The UTC day to read, YYYY-MM-DD."),
+      json: z.boolean().describe("Print the complete wire answer as JSON.").optional(),
+    }),
+    validation: {
+      check: (value) => mergeBotDayProblem(value) === undefined,
+      message: "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
+      refusal: (value) =>
+        mergeBotDayProblem(value) ?? "repo must be owner/repo and day a UTC date, YYYY-MM-DD",
+    },
+    strict: true,
   },
   {
     name: "dispatch_results",

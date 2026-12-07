@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `dispatch merge-bot-shadow --repo <owner/name> --day <YYYY-MM-DD>` prints the merge bot's
+  print-only day of a repository beside GitHub's merge-group runs of it, read from
+  `GET /api/v2/merge-bot/shadow`: each group the bot recorded with its members' ranks, N, p and
+  each pull request it left out by its reason's code; each merge-group run with its members (or
+  that they are unknown), each member's outcome, the bot's group beside it and the cause of a
+  failed run; each CI run the bot started; and each reason the day fails as a print-only day, or
+  that it stands. `--json` prints the wire answer. `DispatchClient.mergeBotShadow` is the
+  client's first read of an `/api/v2` route.
+time: 2026-12-07T22:13:35Z
+custom:
+  Issue: merge-bot-shadow

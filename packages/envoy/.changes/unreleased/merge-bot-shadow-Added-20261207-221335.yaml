@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `GET /api/v2/merge-bot/shadow?repo=&day=` answers the merge bot's print-only day of a repository:
+  the groups it recorded (each pull request's issue named only to a caller who sees its project),
+  the day's queue reads and outcomes, and every merge-group run of `.github/workflows/ci.yaml`
+  created on the day, read from GitHub on each call, with its members from the first queue read
+  that holds its merge group (or `null`, unknown), each member's outcome, the bot's group beside
+  it and a failed run's cause. Outcomes are read through the six hours after the day. `bot_runs`
+  are push runs of ci.yaml on `automation/merge-bot/` branches, and `failures` names each reason
+  the day fails as a print-only day. A Dispatch whose dependencies hold no merge bot records
+  answers `404 FEATURE_OFF`; a GitHub listing that ends short of the runs GitHub names is
+  `502 GITHUB_UNREADABLE` (`delivery.ListWorkflowEventRuns`).
+time: 2026-12-07T22:13:35Z
+custom:
+  Issue: merge-bot-shadow

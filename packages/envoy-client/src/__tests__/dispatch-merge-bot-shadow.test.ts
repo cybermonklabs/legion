@@ -1,0 +1,229 @@
+import { expect, test } from "bun:test";
+import type { MergeBotShadowV2 } from "@legion/contracts/dispatch-api-v2";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { runDispatchCli } from "../dispatch-cli";
+
+const directory = temporaryDirectories("dispatch-merge-bot-shadow");
+const rank = {
+  known: true,
+  unread: "",
+  has_issue: true,
+  issue_key: "",
+  project: "",
+  resolved_priority: null,
+  board_rank: "",
+};
+const run = {
+  attempt: 1,
+  head_branch: "gh-readonly-queue/main/pr-12-base",
+  status: "completed",
+  members_read_at: null,
+  bot_group: null,
+};
+
+/** A day of one group and three runs: one with its members and a named cause, one whose failure
+ *  names no member, and one whose members are unknown. */
+const report: MergeBotShadowV2 = {
+  groups: [
+    {
+      id: "0193f0aa-0000-7000-8000-000000000001",
+      pass_at: "2026-12-07T00:30:00Z",
+      base_sha: "b".repeat(40),
+      members: [
+        {
+          number: 11,
+          head: "h11",
+          rank: {
+            ...rank,
+            issue_key: "ACME-1",
+            project: "ACME",
+            resolved_priority: 1,
+            board_rank: "a0",
+          },
+        },
+        { number: 12, head: "h12", rank },
+      ],
+      size: 13,
+      failure_rate: 0.05,
+      sample: 100,
+      left_out: [
+        { number: 13, reason: "check_not_passed", check: "e2e private-name", behind: 0, fact: "" },
+        { number: 14, reason: "waits_for_layer", check: "", behind: 11, fact: "" },
+        { number: 15, reason: "fact_not_read", check: "", behind: 0, fact: "reviews" },
+      ],
+      mode: "print",
+    },
+  ],
+  queue_reads: [],
+  outcomes: [],
+  runs: [
+    {
+      ...run,
+      id: 101,
+      head_sha: "1".repeat(40),
+      created_at: "2026-12-07T01:00:00Z",
+      conclusion: "failure",
+      url: "https://github.com/cybermonklabs/legion/actions/runs/101",
+      members: [
+        {
+          number: 11,
+          head: "h11",
+          position: 1,
+          outcome: {
+            number: 11,
+            head: "h11",
+            kind: "left_own_failure",
+            ended_at: "2026-12-07T01:40:00Z",
+            group_sha: null,
+            group_id: null,
+            run: 101,
+            test: "//packages/envoy:api_test",
+          },
+        },
+        { number: 12, head: "h12", position: 2, outcome: null },
+      ],
+      members_read_at: "2026-12-07T00:59:00Z",
+      bot_group: "0193f0aa-0000-7000-8000-000000000001",
+      cause: { known: true, named: [{ number: 11, test: "//packages/envoy:api_test" }] },
+    },
+    {
+      ...run,
+      id: 102,
+      head_sha: "2".repeat(40),
+      created_at: "2026-12-07T02:00:00Z",
+      conclusion: "failure",
+      url: "https://github.com/cybermonklabs/legion/actions/runs/102",
+      members: [],
+      members_read_at: "2026-12-07T02:01:00Z",
+      cause: { known: true, named: [] },
+    },
+    {
+      ...run,
+      id: 103,
+      head_sha: "3".repeat(40),
+      created_at: "2026-12-07T03:00:00Z",
+      conclusion: "cancelled",
+      url: "https://github.com/cybermonklabs/legion/actions/runs/103",
+      members: null,
+      cause: null,
+    },
+  ],
+  bot_runs: [],
+  failures: [],
+};
+
+async function cli(argv: readonly string[], answer: MergeBotShadowV2) {
+  const root = directory();
+  const requests: string[] = [];
+  let output = "";
+  const code = await runDispatchCli(
+    argv,
+    {
+      HOME: root,
+      DISPATCH_STATE_DIR: root,
+      DISPATCH_URL: "https://dispatch.example.com",
+      DISPATCH_TOKEN: fixtureSecret("dsp"),
+      DISPATCH_HOST: "omp",
+      DISPATCH_SESSION_ID: "merge-bot-shadow-cli",
+    },
+    {
+      cwd: root,
+      stdout: (text) => {
+        output += text;
+      },
+      stderr: () => {},
+      readText: () => {
+        throw new Error("this call reads no file");
+      },
+      fetchImpl: Object.assign(
+        async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+          const url = new URL(new Request(input, init).url);
+          requests.push(`${url.pathname}${url.search}`);
+          if (url.pathname !== "/api/v2/merge-bot/shadow")
+            return Response.json({ error: "unexpected route" }, { status: 500 });
+          return Response.json(answer);
+        },
+        { preconnect: fetch.preconnect }
+      ),
+    }
+  );
+  return { code, output, requests };
+}
+
+// The command reads the one /api/v2 route and prints the day: each group with its members' ranks,
+// N and p, and each left-out pull request by its code (the lower pull request or the fact where
+// the code has one, never the check's name); each run with its members and outcomes, the bot's
+// group beside it, and its cause, a run whose failure names no member, a run whose members are
+// unknown; and the day's verdict. A command that printed the check's free text would print
+// "e2e private-name"; one that skipped unknown members would not say so.
+test("dispatch merge-bot-shadow prints the bot's groups beside GitHub's merge-group runs", async () => {
+  const result = await cli(
+    ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
+    report
+  );
+  expect(result.code, result.output).toBe(0);
+  expect(result.requests).toEqual([
+    "/api/v2/merge-bot/shadow?repo=cybermonklabs%2Flegion&day=2026-12-07",
+  ]);
+  for (const line of [
+    "Groups the bot recorded: 1",
+    "N=13, p=0.05 over 100 heads; #11 (ACME-1, P1, board rank a0), #12 (an issue you do not see)",
+    "left out: #13 check_not_passed, #14 waits_for_layer #11, #15 fact_not_read reviews",
+    "GitHub's merge-group runs: 3",
+    "- run 101 at 2026-12-07T01:00:00Z, failure, merge group 111111111111",
+    "members, read at 2026-12-07T00:59:00Z: #11 (left_own_failure), #12 (not ended)",
+    "beside the bot's group 0193f0aa-0000-7000-8000-000000000001",
+    "cause: #11 //packages/envoy:api_test",
+    "cause: names no member of the group",
+    "members unknown: no queue read holds its merge group",
+    "The day stands as a print-only day.",
+  ])
+    expect(result.output).toContain(line);
+  expect(result.output).not.toContain("e2e private-name");
+  const json = await cli(
+    ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07", "--json"],
+    report
+  );
+  expect(JSON.parse(json.output)).toEqual(report);
+});
+
+// A day that fails prints each reason with its detail in place of the line that it stands. A
+// command that printed "stands" whatever failures holds fails here.
+test("dispatch merge-bot-shadow names each reason a day fails", async () => {
+  const failing: MergeBotShadowV2 = {
+    ...report,
+    groups: [],
+    failures: [
+      {
+        kind: "no_group",
+        detail: "the merge bot recorded no group of cybermonklabs/legion on 2026-12-07",
+      },
+      {
+        kind: "memberships_unknown",
+        detail: "no queue read holds the merge group of any of the 3 merge-group runs",
+      },
+    ],
+  };
+  const result = await cli(
+    ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "2026-12-07"],
+    failing
+  );
+  expect(result.code, result.output).toBe(0);
+  expect(result.output).toContain("The day fails as a print-only day:");
+  expect(result.output).toContain(
+    "- no_group: the merge bot recorded no group of cybermonklabs/legion on 2026-12-07"
+  );
+  expect(result.output).toContain("- memberships_unknown: no queue read holds");
+  expect(result.output).not.toContain("stands");
+});
+
+// A day of another form is refused before any request.
+test("dispatch merge-bot-shadow refuses a day that is no UTC date", async () => {
+  const result = await cli(
+    ["merge-bot-shadow", "--repo", "cybermonklabs/legion", "--day", "yesterday"],
+    report
+  );
+  expect(result.code).not.toBe(0);
+  expect(result.output + result.requests.join("")).not.toContain("/api/v2/merge-bot/shadow");
+});

@@ -1,5 +1,5 @@
 {
-  "commands": 61,
+  "commands": 62,
   "refusals": 38,
   "runs": [
     {
@@ -1620,6 +1620,38 @@
         "One markdown document: 1,048,576 bytes.",
         "One handoff body: 262,144 bytes.",
         "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one."
+      ]
+    },
+    {
+      "tool": "dispatch_merge_bot_shadow",
+      "call": "valid",
+      "args": {
+        "day": "2026-12-07",
+        "repo": "cybermonklabs/legion"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/merge-bot/shadow?day=2026-12-07&repo=cybermonklabs/legion",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Merge bot print-only day of cybermonklabs/legion on 2026-12-07 (UTC).",
+        "",
+        "Groups the bot recorded: 0",
+        "",
+        "GitHub's merge-group runs: 0",
+        "",
+        "CI runs the bot started: 0",
+        "",
+        "The day stands as a print-only day."
       ]
     },
     {
