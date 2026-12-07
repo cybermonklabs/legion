@@ -26,10 +26,9 @@ import (
 
 // Each kind of status row makes its write through one client call, and only the todo that starts a
 // next change goes on the marked route (dispatch.Client.SetStatusMarked), which stores the row's
-// UUID on the write's own event: every other kind writes on PATCH (SetStatusAt), as it did before
-// the marked route, and the hand-over through its own write (HandOver). The kinds are read from
-// record.StatusRowKinds, so a kind added there is asked too, and is held to PATCH until this test
-// says otherwise.
+// UUID on the write's own event: every other kind writes on PATCH (SetStatusAt), and the hand-over
+// through its own write (HandOver). The kinds are read from record.StatusRowKinds, so a kind added
+// there is asked too, and is held to PATCH until this test says otherwise.
 func TestOnlyANextChangesTodoGoesOnTheMarkedRoute(t *testing.T) {
 	t.Parallel()
 	for _, kind := range record.StatusRowKinds {

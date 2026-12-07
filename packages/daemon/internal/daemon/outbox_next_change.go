@@ -16,11 +16,11 @@ import (
 
 // nextChangeRule judges the todo that starts an issue's next change (record.NextChangeStatusRow).
 // What sets the kind apart is how its write is sent (nextChangeWrite), not whether the write is
-// owed: it is a move inside the workflow, which an ordinary row made before the kind was its own,
-// so each of its three decisions is the ordinary rule's. nextChangeWrite.first asks stillWanted
-// too where an earlier run's request can no longer land (writeDead), since the issue changed after
-// that request's read. refused leaves the identity the row kept in place: the outbox never deletes
-// one, so a request of the row that can still commit keeps its attribution.
+// owed: it is a move inside the workflow, so each of its three decisions is the ordinary rule's.
+// nextChangeWrite.first asks stillWanted too where an earlier run's request can no longer land
+// (writeDead), since the issue changed after that request's read. refused leaves the identity the
+// row kept in place: the outbox never deletes one, so a request of the row that can still commit
+// keeps its attribution.
 type nextChangeRule struct{ ordinaryRule }
 
 // writeOutcome is what the events after a request's sequence say of that request of a next
@@ -173,17 +173,7 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 		w.patch = true
 		w.r.log.Info("outbox next change's todo met a Dispatch that does not serve the marked status write; the row writes on PATCH, with no UUID, for the rest of this run",
 			"row", row.ID, "issue", row.Issue, "write_id", w.id.WriteID, "seq", read.LastSeq)
-		outcome, recoverErr := w.recover(ctx, row)
-		switch {
-		case recoverErr != nil:
-			return false, recoverErr
-		case outcome == writeLanded:
-			return false, nil
-		case outcome == writeOpen:
-			return w.r.patchStatus(ctx, row, payload, read)
-		default:
-			return true, nil
-		}
+		return w.settle(ctx, row, func() (bool, error) { return w.r.patchStatus(ctx, row, payload, read) })
 	}
 	switch dispatch.VerdictOf(err) {
 	case dispatch.Landed:
@@ -192,29 +182,14 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 		return false, fmt.Errorf("set Dispatch issue %s to %s with its marked write %s at sequence %d: the answer settles nothing, so the row's next run reads the events after that sequence before it writes: %v",
 			row.Issue, payload.Status, w.id.WriteID, read.LastSeq, err)
 	case dispatch.Committed:
-		outcome, recoverErr := w.recover(ctx, row)
-		switch {
-		case recoverErr != nil:
-			return false, recoverErr
-		case outcome == writeLanded:
-			return false, nil
-		case outcome == writeDead:
-			return true, nil
-		default:
+		return w.settle(ctx, row, func() (bool, error) {
 			return false, fmt.Errorf("set Dispatch issue %s to %s with its marked write %s at sequence %d: Dispatch committed part of the request and no event after that sequence shows the write yet: %v",
 				row.Issue, payload.Status, w.id.WriteID, read.LastSeq, err)
-		}
+		})
 	}
 	var refusal *dispatch.Error
 	if errors.As(err, &refusal) && refusal.Code == "ISSUE_CHANGED" {
-		outcome, recoverErr := w.recover(ctx, row)
-		if recoverErr != nil {
-			return false, recoverErr
-		}
-		if outcome == writeLanded {
-			return false, nil
-		}
-		return true, nil
+		return w.settle(ctx, row, func() (bool, error) { return true, nil })
 	}
 	if _, permanent := dispatch.PermanentRefusal(err); permanent {
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
@@ -234,6 +209,23 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 	}
 	return false, fmt.Errorf("set Dispatch issue %s to %s with its marked write %s: Dispatch refused it without writing, so its retry goes under the key's round %d: %v",
 		row.Issue, payload.Status, w.id.WriteID, w.id.KeyRound+1, err)
+}
+
+// settle answers a request of the row whose outcome the events after its sequence decide (recover),
+// for answer: a read that fails is the row's error; landed, the row is done; dead, the issue changed
+// under the request; open, what onOpen answers, which each case of answer gives as its own.
+func (w *nextChangeWrite) settle(ctx context.Context, row record.OutboxRow, onOpen func() (bool, error)) (bool, error) {
+	outcome, err := w.recover(ctx, row)
+	switch {
+	case err != nil:
+		return false, err
+	case outcome == writeLanded:
+		return false, nil
+	case outcome == writeDead:
+		return true, nil
+	default:
+		return onOpen()
+	}
 }
 
 // recover reads what the events after the sequence of the row's newest request (w.id.ReadSeq) say

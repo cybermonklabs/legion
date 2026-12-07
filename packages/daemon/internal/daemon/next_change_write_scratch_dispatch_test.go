@@ -1,14 +1,14 @@
 // The whole-daemon tests of the event of a next change's own todo write (record.NextChangeStatusRow)
-// on the done-by-checks rig (done_by_checks_rig_test.go), against the Dispatch binary this checkout
-// builds, which serves the marked status write (POST /api/v2/issues/{key}/status-writes): the
-// daemon's consumer, workflow, admission and outbox, and a real Dispatch between them. Each test
-// walks the root ACME-1 to its merge, files a child under it as a person files one, walks the child
-// to its merge, and records a fail of the child's check after the merge, which starts the child's
-// next change. The rig's gate (statusRowGate) holds the outbox's todo of that change before it reads
-// Dispatch until admission has promoted the change into planning, so the write's event comes back
-// after the record moved on from todo, as it came back to the incident's issues. Each test then puts
-// the write, the proxy's answer to it (doneByChecksProxy) and the event in the order its case of the
-// spec's Design names. Where Dispatch marks the write with its UUID, the event moves nothing: no
+// on the done-by-checks rig (done_by_checks_rig_test.go), booted with the seams of
+// next_change_write_rig_test.go, against the Dispatch binary this checkout builds, which serves the
+// marked status write (POST /api/v2/issues/{key}/status-writes): the daemon's consumer, workflow,
+// admission and outbox, and a real Dispatch between them. Each test walks the root ACME-1 to its
+// merge, files a child under it as a person files one, walks the child to its merge, and records a
+// fail of the child's check after the merge, which starts the child's next change. The rig's gate
+// (statusRowGate) holds the outbox's todo of that change before it reads Dispatch until admission has
+// promoted the change into planning, so the write's event comes back after the record moved on from
+// todo. Each test then puts the write, the proxy's answer to it (doneByChecksProxy) and the event in
+// the order its case names. Where Dispatch marks the write with its UUID, the event moves nothing: no
 // generation, change, phase, status, gate or hold of the child, and no re-entry notice. Where the
 // proxy answers the router's 404, as a Dispatch that does not serve the route does, the row writes on
 // PATCH at its read sequence with no UUID and waits for nothing, and the event takes main's path.
@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -65,12 +64,21 @@ const (
 	outboxRouterNotFoundLine = "outbox next change's todo met a Dispatch that does not serve the marked status write; the row writes on PATCH, with no UUID, for the rest of this run"
 )
 
-// nextChangeWriteRig is the rig of this file's tests: the done-by-checks rig with its holds and its
-// proxy (doneByChecksOptions holds, proxied), the root ACME-1 merged and waiting in verifying, and
-// the child under it whose next change each test drives.
+// nextChangeWriteRig is the rig of this file's tests: the done-by-checks rig booted with its seams
+// and its proxy (newNextChangeWriteRig), the root ACME-1 merged and waiting in verifying, and the
+// child under it whose next change each test drives.
 type nextChangeWriteRig struct {
 	*doneByChecksRig
 	root, child string
+	// proxy is the proxy the daemon's Dispatch client calls the scratch Dispatch through.
+	proxy *doneByChecksProxy
+	// rows holds the outbox's status rows a test names before they run
+	// (overrides.beforeOutboxStatusWrite), events holds an event the consumers deliver inside the
+	// transaction that applies it (overrides.dropConsumedEvent), and finishes fails the outbox's
+	// finish of a row a test names, once (overrides.failOutboxFinish).
+	rows     *statusRowGate
+	events   *consumedEventHold
+	finishes *finishFailure
 	// change is the gate's hold of the child's next-change todo rows, and row that row as its
 	// first run reached the gate (startChange).
 	change *heldStatusRow
@@ -81,8 +89,8 @@ type nextChangeWriteRig struct {
 }
 
 // nextChangeStanding is what the child on its next change holds that the event of the change's own
-// todo write must not move (spec R1): its generation, its change and its count of changes, its
-// phase, its status, its hold and its gates.
+// todo write must not move: its generation, its change and its count of changes, its phase, its
+// status, its hold and its gates.
 type nextChangeStanding struct {
 	generation, nextChange uint64
 	changes                int
@@ -92,23 +100,35 @@ type nextChangeStanding struct {
 	gates                  map[record.DesignStep]record.DesignGate
 }
 
-// newNextChangeWriteRig boots the rig, tune changing the daemon's overrides beyond its holds', walks
-// ACME-1 to its merge, files the child under it, and walks the child to its merge, whose merger
-// completes, so the child waits in verifying for its check after the merge. No controller tick runs:
-// a tick's status repair retires the identity of a write whose row has finished and whose event the
-// record has applied (record.Store.SweepStatusWrites), and each test reads that identity back after
-// the event.
+// newNextChangeWriteRig boots the rig with its gate, its hold and its finish failure at the daemon's
+// seams and its proxy in front of the scratch Dispatch, tune changing the daemon's overrides beyond
+// theirs, walks ACME-1 to its merge, files the child under it, and walks the child to its merge,
+// whose merger completes, so the child waits in verifying for its check after the merge. Each seam
+// holds nothing until a test arms it, and lets through what it holds once the test's own steps are
+// over, before the daemon stops, which waits for the goroutines the seams keep. No controller tick
+// runs: a tick's status repair retires the identity of a write whose row has finished and whose
+// event the record has applied (record.Store.SweepStatusWrites), and each test reads that identity
+// back after the event.
 func newNextChangeWriteRig(t *testing.T, tune func(*overrides)) *nextChangeWriteRig {
 	t.Helper()
-	rig := newDoneByChecksRigWith(t, doneByChecksOptions{holds: true, proxied: true, tune: func(o *overrides) {
+	r := &nextChangeWriteRig{rows: newStatusRowGate(), events: newConsumedEventHold(), finishes: &finishFailure{}}
+	r.doneByChecksRig = newDoneByChecksRigWith(t, doneByChecksOptions{tune: func(o *overrides) {
+		o.beforeOutboxStatusWrite, o.dropConsumedEvent, o.failOutboxFinish = r.rows.before, r.events.drops, r.finishes.fails
 		o.controllerTicks = make(chan time.Time)
 		if tune != nil {
 			tune(o)
 		}
+	}, dispatchURL: func(scratch string) string {
+		r.proxy = newDoneByChecksProxy(t, scratch)
+		return r.proxy.url
 	}, issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
 	}})
-	r := &nextChangeWriteRig{doneByChecksRig: rig, root: rig.key}
+	r.root = r.key
+	// Registered after the boot's, so they run before the daemon stops (t.Cleanup's order).
+	t.Cleanup(r.rows.open)
+	t.Cleanup(r.events.open)
+	t.Cleanup(r.proxy.open)
 	r.walkToMerging(doneByChecksPull, stepRecordsHead)
 	merged := r.mergeOf(r.root, doneByChecksPull, doneByChecksMergeCommit)
 	r.awaitCloseRead(r.root, "the root's merge", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
@@ -371,17 +391,11 @@ func (r *nextChangeWriteRig) awaitRowFinished(what string) {
 
 // logged is how many lines of the daemon's log say msg of the change's row.
 func (r *nextChangeWriteRig) logged(msg string) int {
-	count := 0
-	for line := range strings.Lines(r.logs.String()) {
-		var entry struct {
-			Msg string `json:"msg"`
-			Row int64  `json:"row"`
-		}
-		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == msg && entry.Row == r.row.ID {
-			count++
-		}
-	}
-	return count
+	r.t.Helper()
+	return len(slices.DeleteFunc(loggedMessages(r.t, r.logs.String(), msg), func(entry map[string]any) bool {
+		row, _ := entry["row"].(float64)
+		return int64(row) != r.row.ID
+	}))
 }
 
 // todoWrites is every status write of todo on the child the proxy was sent, marked or on PATCH.
@@ -480,13 +494,12 @@ func (r *nextChangeWriteRig) reenteredAsOnMain() {
 	t.Logf("%s took main's path: it re-entered its tree at generation 3 with no change, and its architect was told: %v", r.child, r.reentryTold())
 }
 
-// R1, on the real surface: admission's promotion of a child's next change comes before the event of
-// the change's own todo write, as it came to the incident's issues. The gate holds the outbox's todo
-// until the child stands promoted into planning; the write then goes out on the marked route, and
-// its event comes back carrying its UUID, the only event that does. The consumer matches it, and the
-// child keeps its generation, its change, its phase and its status, and no architect is told of a
-// re-entry. A passing read of its checks then ends the change, which no read could end once main's
-// re-entry had replaced the run.
+// On the real surface: admission's promotion of a child's next change comes before the event of the
+// change's own todo write. The gate holds the outbox's todo until the child stands promoted into
+// planning; the write then goes out on the marked route, and its event comes back carrying its UUID,
+// the only event that does. The consumer matches it, and the child keeps its generation, its change,
+// its phase and its status, and no architect is told of a re-entry. A passing read of its checks then
+// ends the change, which no read could end once main's re-entry had replaced the run.
 func TestANextChangesTodoHeldUntilPromotionLeavesItsChangeAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newNextChangeWriteRig(t, nil)
@@ -519,7 +532,7 @@ func TestANextChangesTodoHeldUntilPromotionLeavesItsChangeAgainstScratchDispatch
 	}
 }
 
-// R1, before the row finishes: the proxy forwards the marked write and holds Dispatch's answer, so
+// Before the row finishes: the proxy forwards the marked write and holds Dispatch's answer, so
 // the event of the write comes back and the consumer matches it while the row that made it is still
 // unfinished. The child moves nothing. The answer then goes to the row, which finishes at its first
 // run, and the child still moves nothing.
@@ -546,7 +559,7 @@ func TestTheMarkedEventBeforeTheRowFinishesMovesNothingAgainstScratchDispatch(t 
 	r.movedNothing("the row's finish")
 }
 
-// R1, a reply lost after Dispatch committed the write: the proxy forwards the marked write and
+// A reply lost after Dispatch committed the write: the proxy forwards the marked write and
 // breaks the connection before the answer. The consumers' hold keeps the write's event from the
 // workflow, and the gate holds the row's retry, which the lost reply sends after its backoff, until
 // the test has kept, or swept, the key the write's request went under (Dispatch's request_keys, as
@@ -609,7 +622,7 @@ func TestALostReplyOfTheMarkedWriteFindsItsEventAgainstScratchDispatch(t *testin
 	}
 }
 
-// R1, the row's finish failed: the marked write lands and the consumer matches its event, but the
+// The row's finish failed: the marked write lands and the consumer matches its event, but the
 // finish of the row fails once (overrides.failOutboxFinish), so the row stays leased until its lease
 // lapses and then runs again; the test lapses the lease once the finish has failed, rather than
 // wait out outboxLease on the wall clock. That run finds Dispatch at todo and finishes, writing
@@ -647,13 +660,13 @@ func TestAFailedFinishOfTheMarkedWriteMovesNothingAgainstScratchDispatch(t *test
 	r.movedNothing("the row's run after its failed finish")
 }
 
-// R1, a hand-over queued while the change's row is unfinished: with the gate holding the change's
+// A hand-over queued while the change's row is unfinished: with the gate holding the change's
 // todo, a person closes the root, which waits in verifying, and the close of its tree at the end of
 // its linger (the rig's is none) hands the child to Legion: a hand-over row of the child, with its
 // fence (record.Handover), queued behind the change's row, which the gate holds too. The change's
 // todo then goes out, and its event is matched before the hand-over's fence is read (the
 // workflow's rejectStaleHandover): the child moves nothing and the fence stands while the hand-over
-// waits. Let through, the hand-over finds the fence and hands the child over as it does on main.
+// waits. Let through, the hand-over finds the fence and hands the child over.
 func TestAHandOverQueuedBehindTheMarkedWriteKeepsItsFenceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newNextChangeWriteRig(t, nil)
@@ -730,12 +743,11 @@ func (r *nextChangeWriteRig) rowsOf(kind record.StatusRowKind) int {
 }
 
 // The rollout, a Dispatch that does not serve the marked write: the proxy answers it with the
-// router's 404, as production Dispatch answered the route before it served it, and forwards
-// nothing. The row writes on PATCH, with no UUID, at the sequence it read, in the same run: no
-// event came after that sequence, so the PATCH's fence passes, and the row waits for no deploy.
-// Dispatch shows the change's todo, whose event carries no UUID, and the event takes main's path:
-// the child re-enters its tree at the next generation, as on main. R1 holds only for a write
-// Dispatch marks.
+// router's 404 (routerNotFoundBody) and forwards nothing. The row writes on PATCH, with no UUID, at
+// the sequence it read, in the same run: no event came after that sequence, so the PATCH's fence
+// passes, and the row waits for no deploy. Dispatch shows the change's todo, whose event carries no
+// UUID, and the event takes main's path: the child re-enters its tree at the next generation. Only
+// the event of a write Dispatch marks moves nothing.
 func TestARouterNotFoundWritesOnPatchAsMainDoesAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newNextChangeWriteRig(t, nil)
