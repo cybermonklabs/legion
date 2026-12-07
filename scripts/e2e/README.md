@@ -196,6 +196,8 @@ Each item below names a script, then what it proves.
 
   `worker_backends` on tmux: an implementer the daemon runs on Claude Code (`legion claude-bridge -- claude -p`) registers its Claude Code transcript as its session, takes its phase, is reminded by Claude Code's own `Stop` hook when a turn of its ends with that phase still open, completes it through the `legion` MCP tool's `handoff_complete` naming the Dispatch handoff record it wrote under that session beside its pushed commit, which changes nothing under `.legion/`, and, its pane killed, relaunches with `claude --resume` into the same session id, its earlier turns unchanged on disk and in its context.
   Its Oh My Pi tester then sends the issue back from testing once with the verdict `fail`, naming one correction, for a second implementer step, whose start the daemon reads with the Claude Code implementer live, and which the implementer ends by pushing that correction to the same pull request and completing again.
+  `--arm planner-architecture` also runs the rebuilt planner on Claude Code in c-strategy's two-component fixture, whose `CLAUDE.md` imports no `AGENTS.md`, and checks its actual architecture reads before its Dispatch plan.
+  `--control claude-never-reads` scripts only that planner's model and must fail the architecture-read assertion.
   With no `docker` on `PATH` it runs Postgres on the host's `legion-testpg` and NATS with `go run` of the nats-server `packages/envoy/go.mod` pins, and with no `claude` it installs the Claude Code `/opt/legion/claude-code` pins with `npm ci` and runs that.
   Run inside a Legion role's process, as in an issue pod, it first drops the role's own environment, and `LEGION_E2E_PROOF_HUMAN_SECRET` names a broker proxy profile of the proof human's App, which the driver's own `gh` alone runs through.
   With no `LEGION_E2E_REVIEW_APP_KEY_COMMAND` it takes the proxy route, where both roles act as the implement App and every GitHub call made with a role's credential goes through the secrets broker's airlock proxy.
@@ -972,6 +974,14 @@ LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> \
 LEGION_E2E_PROOF_HUMAN_SECRET=GITHUB_APP_SJAWHAR_AGENT \
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> LEGION_E2E_MODEL_BASE_URL=<the in-cluster model gateway's base URL> \
   bash scripts/e2e/claude-backend-tmux.sh     # the same from a Legion issue pod, on the proxy route, whose gh is not the proof human
+
+# c-strategy's supported Claude Code planner path, followed by every implementer check above:
+LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 gateway key file> LEGION_E2E_MODEL_BASE_URL=<gateway base URL> \
+  bash scripts/e2e/claude-backend-tmux.sh --arm planner-architecture
+# Same real Claude Code planner, with a scripted model that reads STRATEGY.md but neither architecture file:
+LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 gateway key file> LEGION_E2E_MODEL_BASE_URL=<gateway base URL> \
+  bash scripts/e2e/claude-backend-tmux.sh --control claude-never-reads
+# Expected: exit 1, "FAIL under-claude-code-the-planner-reads-the-architecture-files: claude-reads-architecture: ..."
 ```
 
 The key file may come from a secret store whose client puts the key in one command's environment (the form `agent-secrets <NAME> -- <command>` takes).
@@ -1001,6 +1011,38 @@ In a Legion issue pod it runs on the proxy route, with `LEGION_E2E_MODEL_ROUTE=k
 It proves `worker_backends` on the tmux runtime: a real Go daemon whose `legion.yaml` puts the implementer on Claude Code (`worker_backends:
 {implementer: claude}`) drives one scratch Dispatch issue, a real Oh My Pi architect and planner take it to implementing, the implementer runs as `legion claude-bridge -- claude -p …` in its pane, and its completion moves the issue to testing, where the daemon starts an Oh My Pi tester.
 That tester's verdict `fail` sends the issue back from testing once, for a second step of the same Claude Code implementer, live in its relaunched pane, which is the step the run's reading of its own step records judges.
+
+The optional `--arm planner-architecture` also proves c-strategy's supported Claude Code planner path.
+It selects `role_profile: rebuilt` and puts both planner and implementer on Claude Code; architect and tester remain on Oh My Pi.
+Before admission, the driver creates an unlabelled issue and copies the two-component shop fixture of `strategy_live_test.go`'s `stRepository`, with a root `CLAUDE.md` that imports no `AGENTS.md`, into new fixture and issue branches on the smoke repository.
+The helper `lib/claude-planner-proof.py fixture` supplies only that neutral fixture, never source from this checkout.
+The files therefore exist before the architect starts and before the planner launches.
+The fixture's root `CLAUDE.md` imports no `AGENTS.md`.
+The issue asks for one new Markdown file in `payments/`; its pull request targets the fixture branch so that its diff still contains only the implementer's one-file change.
+The default branch is only read, and teardown closes the pull request and deletes both branches.
+The default invocation keeps its original profile, repository and lifecycle.
+
+The arm adds two checks:
+
+- `claude-planner-registers`: the planner registers its own Claude Code transcript and session, runs under the recorded `rebuilt` profile through the real bridge, and receives `--session-id` and a system-prompt file.
+  Its workspace holds the architecture files and the exact no-import `CLAUDE.md`.
+  The evidence's `planner/` directory keeps its claim, argv, settings, prompt and prompt checksum, and the build's source identity.
+
+- `under-claude-code-the-planner-reads-the-architecture-files`: the proof asks for a plan without telling the planner which files to read.
+  It reads the actual Claude transcript and the issue's Dispatch `plan.md`, which must contain `plan_task`.
+  Its reader follows the sibling driver's `archCallBody`, `stReads` and `stUnread`: assistant tool inputs only, before the first call naming `plan.md`, excluding `write` and `edit`, and counting the root architecture path separately from component paths.
+  Both the root `ARCHITECTURE.md` and `payments/ARCHITECTURE.md` must have been read.
+  The evidence keeps the transcript, plan, calls before the plan, unread paths and a report with source, backend, model, launch and prompt identity.
+  Then the planner's handoff and every original implementer check run, including reminders, background work, resume, the correction step and step-model accounting.
+
+`--control claude-never-reads` implies that arm.
+It runs the same real daemon, tmux, Claude Code binary, bridge and plugins.
+Only the planner's model endpoint is replaced by the helper's scripted endpoint, as in the sibling driver's control: `Read STRATEGY.md`, then a real `Bash` call that writes Dispatch `plan.md`, with no architecture read.
+Other roles retain their real model route.
+The requests are kept in `planner-control-requests/`, and the unchanged transcript assertion must fail with `claude-reads-architecture`.
+A failure during setup, launch, registration or plan creation is not the intended control result.
+The control ends at that assertion before implementation; the positive arm retains the complete original implementer lifecycle.
+
 The checks:
 
 - `claude-implementer-registers`: the implementer's claim registers its Claude Code transcript, `<state>/claude/<claim token>/projects/<cwd>/<session id>.jsonl`, as its session file and the session id as its session;
@@ -1051,8 +1093,10 @@ The checks:
 
 - `step-models-c-real`: before the teardown the run reads its own Claude Code step's record, as an operator reads one with [`step-models-check.sh`](#step-models-checksh).
   The step it judges is the implementer's second, from `claude-implementer-second-step`: the comparator takes a step only on one read of its agent's calls at its start and one at its end, the daemon reads at a step's start only an agent whose launch is live then (`keepStartTotals`, `packages/daemon/internal/workflow/step_models.go`), and the implementer's first step started before its claim launched.
-  It writes the agents file `step-models/agents.json` in the evidence directory from `legion claims list`: each claim with a session file, by claim token, with its transcript copied beside the file and named by that copy, its harness `claude` for the implementer and `omp` for every other role, and its `setModel` read from the run's own settings, never from a record.
-  The Claude Code claim's is `anthropic/` and the `model` of its claim directory's `settings.json`, and an Oh My Pi claim's is the `modelRoles` default of the run's Oh My Pi profile's `config.yml`; a copy of each settings file is kept beside the agents file.
+  It writes the agents file `step-models/agents.json` in the evidence directory from `legion claims list`: each claim with a session file, by claim token, with its transcript copied beside the file and named by that copy.
+  A transcript under the claim's own Claude Code `projects/` directory selects harness `claude`, including the planner under the optional arm; every other transcript selects `omp`.
+  Its `setModel` comes from the run's settings, never from a record.
+  A Claude Code claim uses `anthropic/` and the `model` of its claim directory's `settings.json`, and an Oh My Pi claim uses the `modelRoles` default of the run's Oh My Pi profile's `config.yml`; a copy of each settings file is kept beside the agents file.
   It then runs `step-models-check.sh --issue <issue> --daemon-log <evidence>/logs/daemon.log --agents <that file>` against the run's own Dispatch, as the daemon's Go live proofs run it: a `dispatch` first on its `PATH` runs this checkout's CLI under `bun`, `DISPATCH_URL` is the scratch Dispatch and `DISPATCH_TOKEN_FILE` the run's agent token, and nothing else of the caller's environment reaches it but `PATH` and the run's mark, so no Dispatch, token or session of an operator's shell is read.
   The first output must hold the comparator's line `PASS: c-real: harness claude: …`, and the same reading with `--lower-one`, its negative control, its line `FAIL: c-real: harness claude: …`: that reading's `c-real: FAIL`, its last line but one, is the verdict over every harness, which an Oh My Pi step's fault alone would make.
   Both outputs are in the run's notes and in the evidence's `step-models-check.txt` and `step-models-check-lower-one.txt`.
@@ -1084,6 +1128,8 @@ With `LEGION_E2E_MODEL_BASE_URL` named it holds that endpoint to more ([`lib/mod
 the alias its `GET /key/info` names for the key is noted (or that it names none); and the agents' key file, when it is another file, is held to the same.
 The run copies the pane's key once into its work directory, 0600, and writes the implementer's claim directory (`<state>/claude/<claim token>`, which the daemon creates only when missing) before the claim exists:
 a `settings.json` whose `apiKeyHelper` is a command that prints that copy, and whose `model` is `claude-sonnet-5`.
+The optional planner arm writes the same route into the planner's claim directory before admission.
+The control changes only that planner's model endpoint; it uses no alternate Claude binary or plugin.
 So no pane's environment carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_FOUNDRY_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, which the watcher checks for every agent process, and the key is in no argv and no transcript.
 `CLAUDE_E2E_EVIDENCE_DIR` names the evidence directory; by default it is a fresh one under `/tmp`.
 `LEGION_E2E_PROOF_HUMAN_SECRET` (optional, no default) gives the run its proof human where the caller's `gh` is not it, as in a Legion issue pod (the proof human, below).
