@@ -54,22 +54,25 @@ const (
 	// referenceExcerptsLease is the lease name of docs.RunReferenceExcerptReconciliation
 	// (docs/reference_excerpts.go:574, unexported).
 	referenceExcerptsLease = "reference-excerpts"
-	// previousRefsFormsLease is the lease the release before drains refs_forms_owed under. This
-	// build's forms drain runs under docs.RefsFormsLease, a name the release before does not know
-	// (cmd/dispatch's README, "Its lease has a new name"), so a row that holds the forms drain of a
-	// database a process of the release before serves holds both names (formsLeases).
-	previousRefsFormsLease = "refs-forms"
+	// previousRefsFormsLease is the lease the release before runs its forms duty under. That duty
+	// drains refs_forms_owed and the Decisions page's queues. legacyRefsFormsLease is the lease an
+	// older build can drain refs_forms_owed alone under. This build's forms drain runs under
+	// docs.RefsFormsLease, which neither takes (cmd/dispatch's README, "The duty's lease,
+	// `refs-forms-store`"). So a row that holds the forms drain of a database an earlier build
+	// serves holds all three names (formsLeases).
+	previousRefsFormsLease = "refs-forms-decisions"
+	legacyRefsFormsLease   = "refs-forms"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
 	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
 
-	// excerptLeaseHoldTimeout bounds acquiring the three background leases when a pass is in
-	// flight.
+	// excerptLeaseHoldTimeout bounds taking the held worker leases (holdWorkerLeases) while a pass
+	// is in flight.
 	excerptLeaseHoldTimeout = 60 * time.Second
 	// excerptSettlementTimeout bounds waiting for background excerpt, block-index and forms
 	// drains after releasing held leases: above one BlockIndexReconcileInterval (30 s) tick so
-	// both timer loops (block-index and refs-forms) have room to fire and index a 2,001-block
+	// both timer loops (block-index and the forms drain) have room to fire and index a 2,001-block
 	// document under CI load.
 	excerptSettlementTimeout = 3 * docs.BlockIndexReconcileInterval
 
@@ -210,15 +213,16 @@ func processOutputs(processes ...*dispatchProcess) string {
 // of them: duty.FreeSessionLock scans the one boolean pg_advisory_unlock answers.
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-// formsLeases is the forms drain's lease under each name a build of the pair takes it by: this
-// build's docs.RefsFormsLease and the release before's previousRefsFormsLease.
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease}
+// formsLeases holds each name a build of the pair can take the forms drain's lease by. They are
+// this build's docs.RefsFormsLease, the release before's previousRefsFormsLease and an older
+// build's legacyRefsFormsLease.
+var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, legacyRefsFormsLease}
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
 // advisory locks of the three background drains (reference-excerpts, block-index and the forms
-// drain, under both its names, formsLeases), keyed exactly as duty.takeLease keys them
+// drain, under each of its three names, formsLeases), keyed exactly as duty.takeLease keys them
 // (holdWorkerLeases). While held, any server serving database skips those passes ("leased pass
-// skipped"). The returned release function frees all four locks once, requiring the session held
+// skipped"). The returned release function frees all five locks once, requiring the session held
 // each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
@@ -954,7 +958,7 @@ func largeListTail(items int) string {
 //   - a target no document mentions;
 //   - a recorded mention, a version changing no excerpt, and a version changing an excerpt;
 //   - an upload of a version over 2,000 blocks before and after its drains (held by taking the
-//     reference-excerpts, block-index and refs-forms advisory leases);
+//     advisory leases of the reference-excerpts, block-index and forms drains);
 //   - an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits;
 //   - an unrendered upload (identical markdown replacement) before and after its drains;
 //   - an owed mention inserted by rebuild-refs before and after its drains;
@@ -1971,7 +1975,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 //     stamps, the third is null, as every build inserts a mention, and the owed row is above the
 //     freshness (excerptRowOwed), while this build's routes answer the document's name for each
 //     mention, as the previous build answers on the twin before its drains;
-//   - with the block-index and refs-forms drains still held, and a reference_excerpt_backoff row
+//   - with the block-index and forms drains still held, and a reference_excerpt_backoff row
 //     an hour away holding the reconciliation, this build's process stops and leaves the
 //     registry, and the previous build starts on the shared database and runs its first excerpt
 //     pass. A previous build that reads no owed row (its schema, probed on the twin, holds no
@@ -2168,7 +2172,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	}
 	compareWithTwin("owed whole while this build serves alone, drains held", alone, "artifact", named)
 
-	// The rollback. The block-index and refs-forms drains stay held, and a backoff row of the
+	// The rollback. The block-index and forms drains stay held, and a backoff row of the
 	// latest version an hour away holds the reconciliation of the document without holding the
 	// first excerpt pass's MarkStaleExcerpts. This build's process stops and leaves the registry;
 	// the reference-excerpts lease is given back, and the previous build starts on the shared

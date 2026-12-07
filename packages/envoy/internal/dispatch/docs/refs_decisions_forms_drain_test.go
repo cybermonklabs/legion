@@ -215,39 +215,73 @@ func TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	}
 }
 
-// The duty runs under a lease of its own, so a pass of the release before, which holds `refs-forms`
-// for the length of its pass, takes nothing from it: the decisions queue is drained while that
-// lease is held, which a duty under the same name would find held and skip until the older pass
-// ended, in a period of its own.
+// The duty runs under a lease of its own. An earlier build's forms duty holds its own lease for the
+// length of its pass, which takes nothing from this duty. Each row holds one earlier lease, and
+// leaves a comment owed where a settle of that build leaves it. An older build drains
+// refs_forms_owed alone under `refs-forms` and deletes the comment's row there. The relays owe
+// that row to the decisions queue and the store forms queue. The release before drains
+// refs_forms_owed and the Decisions page's queues under `refs-forms-decisions`. It clears the
+// decisions queue's row as well. Only the store forms queue then owes the comment, and that
+// release never drains it. The comment is re-indexed while the earlier lease is held. A duty under
+// the same name would find the lease held and skip until the earlier pass ended, in a period of
+// its own.
 func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
-	holder, mine := storetest.Leases(t, database.Pool), storetest.Leases(t, database.Pool)
-	comment := createRawComment(t, database, "The decisions: dispatch://CORE-2/decisions.")
-	if _, err := database.Pool.Exec(context.Background(), `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, comment); err != nil {
-		t.Fatalf("settle the comment's forms row as the release before does: %v", err)
-	}
-	held, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		duty.Exclusive(context.Background(), nil, holder, "refs-forms", time.Now(), BlockIndexReconcileInterval, func(context.Context) {
-			close(held)
-			<-release
+	for _, row := range []struct {
+		lease  string
+		settle []string
+		owedIn []string
+	}{
+		{
+			"refs-forms",
+			[]string{`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`},
+			[]string{"refs_decisions_forms_owed", "refs_store_forms_owed"},
+		},
+		{
+			"refs-forms-decisions",
+			[]string{
+				`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
+				`delete from refs_decisions_forms_owed where kind = 'comment' and id = $1::uuid`,
+			},
+			[]string{"refs_store_forms_owed"},
+		},
+	} {
+		t.Run(row.lease, func(t *testing.T) {
+			t.Parallel()
+			database, service := blockIndexService(t)
+			holder, mine := storetest.Leases(t, database.Pool), storetest.Leases(t, database.Pool)
+			comment := createRawComment(t, database, "The decisions: dispatch://CORE-2/decisions.")
+			for _, statement := range row.settle {
+				if _, err := database.Pool.Exec(context.Background(), statement, comment); err != nil {
+					t.Fatalf("settle the comment as the build under %s does (%s): %v", row.lease, statement, err)
+				}
+			}
+			for _, queue := range []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed"} {
+				want := slices.Contains(row.owedIn, queue)
+				if _, owed := owedRowsOf(t, database, queue)["comment "+comment]; owed != want {
+					t.Fatalf("%s owes the comment = %t after the settle of the build under %s, want %t", queue, owed, row.lease, want)
+				}
+			}
+			held, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				duty.Exclusive(context.Background(), nil, holder, row.lease, time.Now(), BlockIndexReconcileInterval, func(context.Context) {
+					close(held)
+					<-release
+				})
+			}()
+			testcleanup.Add(t, func() {
+				close(release)
+				<-done
+			})
+			testwait.Receive[struct{}](t, "the stand-in for the "+row.lease+" pass to take its lease", held)
+
+			runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, mine) })
+
+			testwait.Eventually(t, "the duty to re-index the comment while "+row.lease+" is held", func() bool {
+				return citesIssue(t, database, "comment", comment, "CORE-2")
+			})
 		})
-	}()
-	testcleanup.Add(t, func() {
-		close(release)
-		<-done
-	})
-	testwait.Receive[struct{}](t, "the stand-in for the release before's pass to take its lease", held)
-
-	runExcerpts(t, func(ctx context.Context) { service.RunRefsFormsReconciliation(ctx, mine) })
-
-	testwait.Eventually(t, "the duty to re-index the decisions queue's comment while the release before holds refs-forms", func() bool {
-		return citesIssue(t, database, "comment", comment, "CORE-2")
-	})
-	if RefsFormsLease == "refs-forms" {
-		t.Fatalf("the duty's lease is %q, the name the release before drains under", RefsFormsLease)
 	}
 }
 

@@ -12,13 +12,16 @@ import (
 )
 
 // RefsFormsLease names the lease one pass of the forms duty runs under
-// (RunRefsFormsReconciliation), which drains its four queues, refs_forms_owed,
-// refs_decisions_forms_owed, refs_store_forms_owed and refs_decisions_forms_seed_owed. A previous
-// build can hold the block index lease without draining these queues. It can also settle
-// refs_forms_owed under its own refs-forms lease, and thereby enqueue work it cannot finish in the
-// queues the relays of that settle write. The new lease lets this build drain that work without
-// sharing a period with the old duty.
-const RefsFormsLease = "refs-forms-decisions"
+// (RunRefsFormsReconciliation). The duty drains four queues: refs_forms_owed,
+// refs_decisions_forms_owed, refs_store_forms_owed and refs_decisions_forms_seed_owed. No earlier
+// build takes this lease. The release before runs its forms duty under refs-forms-decisions and
+// drains every queue but refs_store_forms_owed. An older build can run one under refs-forms and
+// drain refs_forms_owed alone. Either settles refs_forms_owed, and the relays of that settle write
+// work only this build finishes. Under a shared lease, a period a process of either build served
+// would skip this build's pass (duty.Exclusive). Beside such a process, in a roll forward or back,
+// the queues it does not drain would then wait. A previous build can also hold the block index
+// lease without draining these queues.
+const RefsFormsLease = "refs-forms-store"
 
 // RefsFormsTick is what one pass of the forms drain did (ReconcileRefsForms).
 type RefsFormsTick struct {
