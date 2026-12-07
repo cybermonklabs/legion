@@ -194,7 +194,7 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			reader: "leave",
 			open: func(t *testing.T, m mergingIssue) {
 				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					return m.engine.leave(ctx, tx, child, record.DoneStatus)
+					return m.engine.leave(ctx, tx, child, record.DoneStatus, "a test")
 				})
 				if check := productionCheck(t, m.pool, "LEGION-209"); check != nil {
 					t.Fatalf("a done of LEGION-209 while #45 is open opened the production check %+v, want none", check)
