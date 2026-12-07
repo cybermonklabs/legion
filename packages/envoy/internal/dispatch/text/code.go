@@ -8,13 +8,11 @@ import (
 
 // codeRange is a half-open byte range of a body, [start, end). block is true for a fenced or an
 // indented code block and false for a code span, set by codeRanges as it places the range, so
-// CodeRanges tells the two apart without working it out again; fenced is true for a fenced code
-// block alone, set by codeBlocks, which reads the fence.
+// CodeRanges tells the two apart without working it out again.
 type codeRange struct {
-	start  int
-	end    int
-	block  bool
-	fenced bool
+	start int
+	end   int
+	block bool
 }
 
 // container is one container open at the line being read - a block quote, a list item or a
@@ -198,14 +196,11 @@ func codeRanges(body string) []codeRange {
 // CodeRange is one code context of a body, the half-open byte range [Start, End) codeRanges
 // reads (see there for what it reads and what it deliberately does not). Block is true for a
 // fenced or an indented code block, which runs from the first byte of its opening line,
-// containers' markers included, to the end of its last line, and false for a code span. Fenced is
-// true for a fenced code block alone, whose first line is its opening fence (OpensFence), and
-// false for an indented block, whose first line is code, and for a span.
+// containers' markers included, to the end of its last line, and false for a code span.
 type CodeRange struct {
-	Start  int
-	End    int
-	Block  bool
-	Fenced bool
+	Start int
+	End   int
+	Block bool
 }
 
 // CodeRanges is every code context of body, in order and never overlapping, each telling a block
@@ -217,9 +212,31 @@ func CodeRanges(body string) []CodeRange {
 	ranges := codeRanges(body)
 	exported := make([]CodeRange, len(ranges))
 	for index, candidate := range ranges {
-		exported[index] = CodeRange{Start: candidate.start, End: candidate.end, Block: candidate.block, Fenced: candidate.fenced}
+		exported[index] = CodeRange{Start: candidate.start, End: candidate.end, Block: candidate.block}
 	}
 	return exported
+}
+
+// CodeBlockLines reports, for each line of body as strings.Split cuts it at its line feeds,
+// whether a fenced or an indented code block of codeRanges holds the line's start: the one reading
+// of which lines are code for a reader that scans a body line by line, the pre-mortem's headings
+// (api's parsePremortem) and the load test's replay scanners among them. A fence's own lines are
+// its block's. The ranges are in order and never overlap, so one walk over them answers every line.
+func CodeBlockLines(body string) []bool {
+	ranges := codeRanges(body)
+	code := make([]bool, 0, strings.Count(body, "\n")+1)
+	block := 0
+	for start := 0; ; {
+		for block < len(ranges) && (!ranges[block].block || ranges[block].end <= start) {
+			block++
+		}
+		code = append(code, block < len(ranges) && ranges[block].start <= start)
+		end := strings.IndexByte(body[start:], '\n')
+		if end < 0 {
+			return code
+		}
+		start += end + 1
+	}
 }
 
 // inCode reports whether the byte at offset is inside one of ranges, which codeRanges wrote in
@@ -262,7 +279,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int, quoted []quotedL
 		case fencedLeaf:
 			if matched == len(stack) {
 				if fence.ClosedBy(column-col, body[indent:end]) {
-					blocks = append(blocks, codeRange{start: start, end: next, fenced: true})
+					blocks = append(blocks, codeRange{start: start, end: next})
 					leaf = noLeaf
 				}
 				at = next
@@ -271,7 +288,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int, quoted []quotedL
 			// The line left the containers the fence opened in, and no code block is carried on
 			// by a line that leaves them: the block ends with the line before this one, which is
 			// then read as any other.
-			blocks = append(blocks, codeRange{start: start, end: at, fenced: true})
+			blocks = append(blocks, codeRange{start: start, end: at})
 			leaf = noLeaf
 		case indentedLeaf:
 			if matched == len(stack) {
@@ -430,7 +447,7 @@ func codeBlocks(body string) (blocks []codeRange, breaks []int, quoted []quotedL
 
 	switch leaf {
 	case fencedLeaf:
-		blocks = append(blocks, codeRange{start: start, end: len(body), fenced: true})
+		blocks = append(blocks, codeRange{start: start, end: len(body)})
 	case indentedLeaf:
 		blocks = append(blocks, codeRange{start: start, end: last})
 	}

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The branches chooseAnchor takes, by name, as replay-fetch counts them, the seed records them
@@ -276,10 +278,11 @@ func padOverhead(baseLen int) int {
 var atxHeading = regexp.MustCompile(`^#{1,6} `)
 
 // sectionStarts are the offsets in text where a removable run may start or end: 0 and each ATX
-// heading line that follows a blank line outside code blocks (codeLines) and directive blocks.
+// heading line that follows a blank line outside code blocks (text.CodeBlockLines, read over the
+// whole text, a front matter's lines included) and directive blocks.
 func sectionStarts(text string) []int {
 	starts := []int{0}
-	code := codeLines(text)
+	code := dispatchtext.CodeBlockLines(text)
 	directive, pos, prevBlank := 0, 0, true
 	for i, line := range strings.Split(text, "\n") {
 		s := strings.TrimSpace(line)

@@ -10,14 +10,13 @@ import (
 // fenceCase is one row of the shared fence cases (testdata/cases/fences.json): a text and what
 // one of its lines is, as CommonMark reads it. Reads is "opens" for the opening fence of a fenced
 // code block, "closes" for its closing fence, "code" for any other line of a code block and
-// "prose" for a line outside every code block. Fenced, on a row whose line is in a block, is
-// whether that block is fenced rather than indented.
+// "prose" for a line outside every code block. The table's `fenced` column is pmdoc's to read
+// (pmdoc's TestQuestionBlocksAndSearchSnippetsReadTheFenceCases).
 type fenceCase struct {
-	Name   string `json:"name"`
-	Text   string `json:"text"`
-	Line   int    `json:"line"`
-	Reads  string `json:"reads"`
-	Fenced bool   `json:"fenced"`
+	Name  string `json:"name"`
+	Text  string `json:"text"`
+	Line  int    `json:"line"`
+	Reads string `json:"reads"`
 }
 
 // readFenceCases reads the shared fence cases, each row's line inside its text.
@@ -57,19 +56,19 @@ func fenceCaseLine(c fenceCase) (start, end int) {
 	return start, end
 }
 
-// blockHolding is the code block of ranges that holds the whole of [start, end), and whether one
-// does; reaches is whether a block holds any byte of it.
-func blockHolding(ranges []CodeRange, start, end int) (block CodeRange, holds, reaches bool) {
+// blockHolding reports whether a code block of ranges holds the whole of [start, end), and
+// reaches whether a block holds any byte of it.
+func blockHolding(ranges []CodeRange, start, end int) (holds, reaches bool) {
 	for _, candidate := range ranges {
 		if !candidate.Block || candidate.End <= start || candidate.Start >= end {
 			continue
 		}
 		if candidate.Start <= start && end <= candidate.End {
-			return candidate, true, true
+			return true, true
 		}
 		reaches = true
 	}
-	return CodeRange{}, false, reaches
+	return false, reaches
 }
 
 // TestCodeRangesReadTheFenceCases reads the shared fence cases (testdata/cases/fences.json) with
@@ -80,7 +79,7 @@ func blockHolding(ranges []CodeRange, start, end int) (block CodeRange, holds, r
 func TestCodeRangesReadTheFenceCases(t *testing.T) {
 	for _, c := range readFenceCases(t) {
 		start, end := fenceCaseLine(c)
-		_, holds, reaches := blockHolding(CodeRanges(c.Text), start, end)
+		holds, reaches := blockHolding(CodeRanges(c.Text), start, end)
 		if inCode := c.Reads != "prose"; holds != inCode || reaches != inCode {
 			t.Errorf("%s: CodeRanges(%q) holds line %d (%q) in a code block %t, reaches it %t; want %t, the line %s",
 				c.Name, c.Text, c.Line, c.Text[start:end], holds, reaches, inCode, c.Reads)

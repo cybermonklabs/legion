@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // replaySeedActorID is the session the seed's own synthetic writes act as: the project, the
@@ -223,13 +225,14 @@ const fallbackSyntax = "`*_~[](){}<>#|\\!:=&\"$^@"
 var blockMarker = regexp.MustCompile(`^(?:[-*+]|\d+[.)]|>)\s+`)
 
 // fallbackCandidates are the sentences of text an anchor can fall back to, in text order: plain
-// text of 20 to 200 bytes outside code blocks (codeLines), front matter and directive blocks,
+// text of 20 to 200 bytes outside code blocks (text.CodeBlockLines, read over the whole text
+// before the front matter is read), front matter and directive blocks,
 // starting with a letter, holding no markdown syntax character, tab or double blank, and
 // occurring exactly once in the text.
 func fallbackCandidates(text string) []string {
 	var out []string
 	seen := map[string]bool{}
-	code := codeLines(text)
+	code := dispatchtext.CodeBlockLines(text)
 	inFront := false
 	directive := 0
 	for i, line := range strings.Split(text, "\n") {
