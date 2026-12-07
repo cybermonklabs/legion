@@ -303,7 +303,7 @@ async function startSession(
         attempt: Number(accept[2]),
       });
     }
-    if (/^\/api\/v1\/messages\/[^/]+\/deliveries\/\d+\/reply$/.test(url.pathname)) {
+    if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
       return Response.json({}, { status: 201 });
     }
     // The Envoy listener: registration and any read answer with an interest. A held startup

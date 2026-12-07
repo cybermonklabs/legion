@@ -570,6 +570,16 @@ export async function startProof(options: {
         )
       )
     : undefined;
+  // The daemon's golden health answer, read by the controller's boot check (`GET /healthz`) for
+  // the project it serves before it registers.
+  const controllerHealth = options.controller
+    ? JSON.parse(
+        await readFile(
+          path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/health.json"),
+          "utf8"
+        )
+      )
+    : undefined;
   const env: Record<string, string> = {
     OMP_TEST_PROOF_NOW: String(START),
     OMP_TEST_PROOF_DRIVER_OUTPUT: driverOutput,
@@ -583,7 +593,9 @@ export async function startProof(options: {
     OMP_ASKGATE: "warn",
     LEGION_PROJECT: "resume",
     OMP_ASKGATE_RECORD_PROJECT: "PROOF",
-    ...(options.controller ? { LEGION_PROJECT: "legion" } : {}),
+    // The daemon always names the project's Slack channels to the controller it launches, empty
+    // for none (`daemonControllerSlackChannels`).
+    ...(options.controller ? { LEGION_PROJECT: "legion", LEGION_SLACK_CHANNELS: "" } : {}),
     ...options.env,
   };
   const initialObservation = { frames, observer };
@@ -593,7 +605,12 @@ export async function startProof(options: {
       case "gate-subscribe":
         return [
           call("bash", {
-            command: `${dispatch} ask --issue PROOF-2 --question ${quote(GATE_QUESTION)}`,
+            // A quoted here-document in a double-quoted substitution: bash expands nothing in its
+            // body and strips the newline before the delimiter, so the CLI gets GATE_QUESTION's
+            // exact bytes, and AskGate reads the value as literal (`heredocSubstitution`). A
+            // single-quoted word writes each apostrophe as `'\''`, whose backslash AskGate does not
+            // read, and `--question-file -` would post the body's final newline.
+            command: `${dispatch} ask --issue PROOF-2 --question "$(cat <<'EOF'\n${GATE_QUESTION}\nEOF\n)"`,
           }),
           ...(mode === "gate-subscribe"
             ? [call("envoy_subscribe", { topics: services.topics })]
@@ -607,9 +624,10 @@ export async function startProof(options: {
         return [
           {
             type: "text",
+            // Repeated filler trips the host's loop guard and skips normal stop-time producers.
             text: services.askWaiting
               ? "I am waiting on a person to decide."
-              : `${mode === "active" ? "The phase still needs work." : "WAITING: verification has been recorded."} ${"The requested words remain intact. ".repeat(20)}`,
+              : `${mode === "active" ? "The phase still needs work." : "WAITING: verification has been recorded."} The requested words remain intact.`,
           },
         ];
     }
@@ -766,7 +784,7 @@ export async function startProof(options: {
           });
         }
         if (
-          /\/deliveries\/\d+\/reply$/.test(route) ||
+          /^\/api\/v1\/(?:messages|comments)\/[^/]+\/reply$/.test(route) ||
           route === "/api/v1/issues/PROOF-2/asks" ||
           route === "/v1/messages/publish"
         ) {
@@ -804,6 +822,7 @@ export async function startProof(options: {
             ? Response.json({ code: "FORBIDDEN", error: "fixture record refusal" }, { status: 403 })
             : Response.json({});
         }
+        if (options.controller && route === "/healthz") return Response.json(controllerHealth);
         if (options.controller && route === "/legion/v1/claims/register") {
           return Response.json(controllerRegistration);
         }
@@ -1137,23 +1156,36 @@ export async function restore(proof: Proof, text: string) {
 }
 const SNAPSHOT_PATHS = ["state", "home/.local/state", "home/.omp/agent/dispatch"] as const;
 
+/**
+ * Copies the pane's private state into `<output>/<name>` and answers the reset that puts it back
+ * before an arm: the plugins' state directories, and the session's artifact directory, the
+ * transcript's path less `.jsonl`, where the host's `ArtifactManager` keeps `<id>.<tool>.log`.
+ * A resumed host numbers its next artifact one past the highest id it finds there, so an arm that
+ * started from the artifacts an earlier arm wrote would name its output `artifact://<n+1>` where
+ * the earlier arm named `artifact://<n>`.
+ */
 export async function privateSnapshot(proof: Proof, name: string) {
   const copy = path.join(proof.output, name);
   await mkdir(copy, { recursive: true });
-  for (const part of SNAPSHOT_PATHS) {
-    const from = path.join(proof.pane.root, part);
+  const { file } = await proof.pane.session();
+  if (!file.endsWith(".jsonl"))
+    throw new Error(`the host's session file ${file} names no artifact directory`);
+  const parts: [live: string, kept: string][] = [
+    ...SNAPSHOT_PATHS.map((part): [string, string] => [path.join(proof.pane.root, part), part]),
+    [file.slice(0, -".jsonl".length), "session-artifacts"],
+  ];
+  for (const [live, kept] of parts) {
     try {
-      await cp(from, path.join(copy, part), { recursive: true });
+      await cp(live, path.join(copy, kept), { recursive: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
   return async () => {
-    for (const part of SNAPSHOT_PATHS) {
-      const destination = path.join(proof.pane.root, part);
-      await rm(destination, { recursive: true, force: true });
+    for (const [live, kept] of parts) {
+      await rm(live, { recursive: true, force: true });
       try {
-        await cp(path.join(copy, part), destination, { recursive: true });
+        await cp(path.join(copy, kept), live, { recursive: true });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
@@ -1390,10 +1422,17 @@ export async function compare(
     fullBuiltRecord,
     "the real full manager must build a record from the original entries"
   ).toBeDefined();
-  expect(
-    JSON.stringify(partialBuiltRecord),
-    "composed and independent from-full production records differ"
-  ).toBe(JSON.stringify(fullBuiltRecord));
+  const composedRecord = JSON.stringify(partialBuiltRecord);
+  const fullRecord = JSON.stringify(fullBuiltRecord);
+  // A failed equality's message cuts long strings, the encoded reducer states among them, so
+  // both complete records are kept, as written, before the assertion fails.
+  if (composedRecord !== fullRecord) {
+    await writeFile(path.join(proof.output, `${label}-composed-record.json`), composedRecord);
+    await writeFile(path.join(proof.output, `${label}-full-record.json`), fullRecord);
+  }
+  expect(composedRecord, "composed and independent from-full production records differ").toBe(
+    fullRecord
+  );
   expect(full.trace.find((event) => event.event === "admission")?.loaded).toBe(true);
   const fullCoverage = assertStoredCoverage(
     full.trace,

@@ -295,6 +295,18 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
             rpc,
             "A person must decide the release question before work continues."
           );
+          // The prompt settles before the stop-time self-check runs (`checkAtSettle`, on the host's
+          // timer after the run ends), so the person's decision stays pending until the reminder
+          // its WAITING verdict steers is written and the turn that reminder starts has settled.
+          await settled(
+            "the actual stop-time self-check to deliver its ask reminder",
+            until("a real ask reminder message", async () =>
+              writtenLines(await textOf(proof), "alive").some(
+                (line) => JSON.parse(line).customType === "dispatch-ask-reminder"
+              )
+            )
+          );
+          await idle(rpc);
           proof.services.askWaiting = false;
           await prompt(proof, rpc, "The prior waiting reminder is historical, not a new request.");
           await compact(proof, rpc);
@@ -323,6 +335,7 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
         });
         await seedBytes(proof, 1_200_000);
         await life(proof, async (rpc) => {
+          const from = proof.services.effects.length;
           proof.services.owed = true;
           await prompt(proof, rpc, "The implementing phase still needs work.", "active");
           await settled(
@@ -333,6 +346,17 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
                 (line) => JSON.parse(line).customType === "legion-phase-reminder"
               );
             })
+          );
+          // The architect is told only once `architectAfter` (2 here) delivered reminders in a row
+          // changed nothing (`architectDue`, pi-shared's phase-reminder.ts), after the first
+          // reminder: the phase stays owed until that publication.
+          await settled(
+            "the actual phase stall to tell the architect",
+            until("the real architect publication", () =>
+              proof.services.effects
+                .slice(from)
+                .some((effect) => effect.path === "/v1/messages/publish")
+            )
           );
           proof.services.owed = false;
           await idle(rpc);

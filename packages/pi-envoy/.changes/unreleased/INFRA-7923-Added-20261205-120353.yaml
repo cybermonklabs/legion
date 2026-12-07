@@ -8,7 +8,8 @@ body: |-
     a query beyond one loads full history before effects instead of returning an incomplete answer.
     Failed-call ids are also bounded without forgetting failures a later tool result can name.
     The agent stream
-    and shown pictures restore from live context without reading pre-cut bodies. Older hosts use
+    and shown pictures restore from live context without reading pre-cut bodies, a compaction
+    that keeps no entry (an empty `firstKeptEntryId`) included. Older hosts use
     the same reducers over full history. Plugin bundles keep the host's history-fence constructor
     external, and no plugin custom entry is copied into a reducer-enabled resume record.
 time: 2026-12-05T12:03:53Z

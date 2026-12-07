@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { appendFile, cp, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { roleToken } from "@legion/contracts";
 import {
   type Cleanup,
   type PaneTranscriptStorage,
@@ -295,7 +296,18 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
               "Do the current phase's owed work without saying WAITING.",
               "active"
             );
+            // A persisted reminder count proves the daemon read owed=true before it is cleared.
+            await settled(
+              "the actual phase stall to record the owed phase's reminder",
+              until("a real phase stall entry counting a reminder", async () =>
+                writtenLines(await textOf(proof), "alive").some((line) => {
+                  const entry = JSON.parse(line);
+                  return entry.customType === "legion-phase-stall" && entry.data?.count >= 1;
+                })
+              )
+            );
             proof.services.owed = false;
+            await idle(rpc);
           }
           await prompt(proof, rpc, "Keep only this final turn after all producer witnesses.");
           if (answerKeep) {
@@ -495,6 +507,7 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
       useRowGuard(TWO_LIFE_GUARD_MS);
       const proof = await fixture("fork-file-rebinding");
       const parent = await proof.pane.session();
+      let foreign: { id: string; envelope: string } | undefined;
       await life(proof, async (rpc) => {
         const old = await send(
           proof,
@@ -502,6 +515,11 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
           "foreign-command",
           "!printf 'original execution\\n' >> foreign-command-count"
         );
+        await flush(proof, rpc);
+        // The command's receipt is a custom entry written after the command's last message, so a
+        // fork at that message would leave it behind: a real turn after it puts the fork's
+        // message after the receipt, and the flush writes that turn before the leaf is read.
+        await prompt(proof, rpc, "Go on after the executed command.");
         await flush(proof, rpc);
         const entries = writtenLines(await textOf(proof), "alive").map((line) => JSON.parse(line));
         const leaf = entries.findLast((entry) => entry.type === "message");
@@ -520,14 +538,7 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
         const payload = JSON.parse(envelope.payload);
         payload.event.payload.target = `session:${childId}`;
         envelope.payload = JSON.stringify(payload);
-        const before = proof.services.effects.filter((effect) =>
-          effect.path.endsWith("/accept")
-        ).length;
-        await relay(proof, JSON.stringify(envelope));
-        await idle(rpc);
-        expect(
-          proof.services.effects.filter((effect) => effect.path.endsWith("/accept"))
-        ).toHaveLength(before + 1);
+        foreign = { id: old.id, envelope: JSON.stringify(envelope) };
         expect(
           await readFile(path.join(proof.pane.workspace, "foreign-command-count"), "utf8")
         ).toBe("original execution\n");
@@ -540,7 +551,54 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
       const text = await textOf(proof);
       compactionRow(text, 0, witnessesOf(text, ["command", "handled", "managed"]));
       await prepared(proof);
-      await compare(proof, "fork-file-rebinding");
+      // The fork copied the parent's handled-attempt entry and command receipt (the witnesses
+      // above), and the handled-attempt guard reads the whole file: the child shows its parent's
+      // addressed command as a card, with no accept POST and no shell run. Each open relays the
+      // envelope once, after the comparison's own prompt, so the measured partial path to the
+      // first provider request is the one the comparison has without it. The relay returns once
+      // the frame is done, after any accept POST or command; the card's own turn, a wake's on an
+      // idle open, is awaited at the provider, as `card` awaits it, before the host is idle.
+      const addressed = foreign!;
+      const shown = z.object({
+        content: z.unknown(),
+        details: z.object({
+          event_id: z.literal("foreign-addressed-receipt"),
+          dispatchMessageId: z.literal(addressed.id),
+        }),
+      });
+      await compare(proof, "fork-file-rebinding", async (rpc) => {
+        await prompt(proof, rpc, "Read the restored state without repeating prior work.");
+        const effectsFrom = proof.services.effects.length;
+        const framesFrom = proof.frames.length;
+        const turnsFrom = proof.pane.turns().length;
+        await relay(proof, addressed.envelope);
+        expect(
+          proof.services.effects
+            .slice(effectsFrom)
+            .filter((effect) => effect.path.endsWith("/accept")),
+          "the child must send no accept POST for its parent's handled command"
+        ).toEqual([]);
+        expect(
+          await readFile(path.join(proof.pane.workspace, "foreign-command-count"), "utf8"),
+          "the child must not run its parent's handled command"
+        ).toBe("original execution\n");
+        await settled(
+          "the provider to receive the child's card of its parent's handled command",
+          until("a provider turn holding the foreign command", () =>
+            JSON.stringify(proof.pane.turns().slice(turnsFrom)).includes("foreign-command-count")
+          )
+        );
+        await idle(rpc);
+        expect(
+          proof.frames.slice(framesFrom).some((frame) => {
+            const card = shown.safeParse(customMessage(frame, "envoy-message"));
+            return (
+              card.success && JSON.stringify(card.data.content).includes("foreign-command-count")
+            );
+          }),
+          "the child must show its parent's handled command as a card"
+        ).toBe(true);
+      });
     },
     TWO_LIFE_GUARD_MS
   );
@@ -573,15 +631,54 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
       const oldCards = records(fixtureText)
         .filter((entry) => entry.customType === "envoy-message")
         .map((entry) => entry.id);
+      // The role this pane's claim boot takes in every life (the harness's claim token).
+      const role = roleToken("resume", "PROOF-2", "implementer");
       const run = async (held: boolean) => {
         const effectsFrom = proof.services.effects.length;
         let deliveryWireFrom = 0;
         const traceFrom = proof.traceLines();
         const traceBytes = (await stat(proof.trace)).size;
+        const wireFrom = proof.services.wire.length;
         const result = await life(
           proof,
           async (rpc) => {
             expect(old).toBeDefined();
+            // The claim boot readies the claim, then takes the role at the session's first turn or
+            // at the fixture's 100 ms bound, whichever is first (`claimRoleAtFirstTurn`): Envoy's
+            // bridge registers the session again and sets the role hard. That claim is this
+            // life's startup, not an effect of the old command, so the command is offered only
+            // once this life's ready, that registration and the hard claim have all landed.
+            const { id: session } = await proof.pane.session();
+            await settled(
+              "this life's claim boot to ready its claim and take its role",
+              until("the ready, registration and hard role claim of this session", () => {
+                const wire = proof.services.wire.slice(wireFrom);
+                const ready = wire.findIndex(
+                  (request) =>
+                    request.path === "/legion/v1/claims/ready" &&
+                    request.body.claimToken === role &&
+                    request.body.sessionId === session
+                );
+                if (ready < 0) return false;
+                const registered = wire.findIndex(
+                  (request, index) =>
+                    index > ready &&
+                    request.path === "/v1/interests/subscribe" &&
+                    request.body.session_id === session
+                );
+                return (
+                  registered >= 0 &&
+                  wire.some(
+                    (request, index) =>
+                      index > registered &&
+                      request.path === "/v1/roles/set" &&
+                      request.body.role === role &&
+                      request.body.session_id === session &&
+                      request.body.soft !== true
+                  )
+                );
+              })
+            );
             deliveryWireFrom = proof.services.wire.length;
             const offered = relay(proof, old!.envelope);
             if (held) {

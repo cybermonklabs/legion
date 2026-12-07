@@ -64,7 +64,8 @@ export interface LiveContext {
 }
 
 /** Reads only live bodies. A record stores no pre-cut bodies: its cut and compaction are in the
- *  host's loaded tail. A later compaction asking for an older body raises the fence. */
+ *  host's loaded tail. A later compaction asking for an older body raises the fence; one whose
+ *  `firstKeptEntryId` is empty keeps no entry, and `liveContext` starts at it. */
 export function liveContextReducer(fence: HistoryFence): SessionReducer<LiveState, LiveContext> {
   return {
     id: "pi-envoy.live-context",
@@ -90,6 +91,7 @@ export function liveContextReducer(fence: HistoryFence): SessionReducer<LiveStat
           const kept = entry.firstKeptEntryId;
           if (
             typeof kept === "string" &&
+            kept !== "" &&
             kept !== entry.id &&
             !state.entries.slice(0, index).some((candidate) => candidate.id === kept)
           ) {

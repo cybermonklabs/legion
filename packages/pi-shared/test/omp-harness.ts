@@ -7,8 +7,8 @@
 // flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin bump that
 // changes one is fixed here once.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
@@ -44,6 +44,20 @@ export type Reply = readonly Block[] | ((request: Request) => readonly Block[]);
 export type Cleanup = (() => Promise<void>)[];
 
 /**
+ * Where a run keeps a pane's evidence past its cleanup, when `OMP_TEST_EVIDENCE_DIR` names a
+ * directory: a directory of its own per scratch root, named as the directory that holds `home` is
+ * (`ompRoot`'s `<prefix>XXXXXX`), with each omp child's stderr as `omp-<pid>.stderr` (`spawnRpc`)
+ * and the home's omp log directory as `logs/` (`ompRoot`). A case's cleanup removes the scratch
+ * root, and with it the only record of what a host that failed, at its startup or later, did.
+ * Unset, nothing is kept.
+ */
+function paneEvidence(home: string): string | undefined {
+  const kept = process.env.OMP_TEST_EVIDENCE_DIR;
+  if (kept === undefined || kept === "") return undefined;
+  return path.join(kept, path.basename(path.dirname(home)));
+}
+
+/**
  * A scratch root with the profile's home, the session's workspace and its transcript directory.
  * The home's Oh My Pi natives are hardlinks to `binary`'s one cached copy (omp-natives.ts), so
  * a case writes none of them.
@@ -63,6 +77,18 @@ export async function ompRoot(
   const home = path.join(root, "home");
   const workspace = path.join(root, "workspace");
   const sessions = path.join(root, "sessions");
+  const evidence = paneEvidence(home);
+  // Pushed after the root's removal, so it runs before it (a `Cleanup` runs last first), and
+  // after the kill of every child the case starts later, so each log is whole.
+  if (evidence !== undefined) {
+    cleanup.push(async () => {
+      try {
+        await cp(path.join(home, ".omp", "logs"), path.join(evidence, "logs"), { recursive: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    });
+  }
   for (const directory of [path.join(home, ".omp", "agent"), workspace, sessions]) {
     await mkdir(directory, { recursive: true });
   }
@@ -707,7 +733,26 @@ export function spawnRpc(
     await child.exited;
   });
 
-  const stderr = new Response(child.stderr).text();
+  // omp's stderr, read to its end for `closed`'s message and, where a run keeps evidence
+  // (`paneEvidence`), written there as it comes, so a child that never settles leaves it too.
+  const evidence = paneEvidence(options.home);
+  let kept: number | undefined;
+  if (evidence !== undefined) {
+    mkdirSync(evidence, { recursive: true });
+    kept = openSync(path.join(evidence, `omp-${child.pid}.stderr`), "a");
+  }
+  const stderr = (async (): Promise<string> => {
+    const chunks: Uint8Array[] = [];
+    try {
+      for await (const chunk of child.stderr) {
+        chunks.push(chunk);
+        if (kept !== undefined) writeSync(kept, chunk);
+      }
+    } finally {
+      if (kept !== undefined) closeSync(kept);
+    }
+    return new TextDecoder().decode(Buffer.concat(chunks));
+  })();
   const closed = (async (): Promise<never> => {
     const pieces: string[] = [];
     for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {

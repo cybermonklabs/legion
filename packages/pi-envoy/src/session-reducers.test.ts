@@ -461,6 +461,36 @@ test("live context reads no pre-cut body and gives the same stream and picture c
   });
 });
 
+// The host writes an empty `firstKeptEntryId` for a compaction that keeps no entry (a killed
+// turn's cut), and its loaded cut is then the compaction itself; `liveContext` starts there.
+test("a compaction keeping no entry reads from itself; one keeping a pre-cut entry fences", () => {
+  const rows = (firstKeptEntryId: string) =>
+    history([
+      { type: "message", message: { role: "user", timestamp: 0, content: "old" } },
+      { type: "message", message: { role: "assistant", timestamp: 1, content: "interrupted" } },
+      { type: "compaction", firstKeptEntryId, summary: "summary" },
+      { type: "message", message: { role: "assistant", timestamp: 2, content: "tail" } },
+    ]);
+  const empty = rows("");
+  for (const entry of empty.slice(0, 2)) {
+    Object.defineProperty(entry, "message", {
+      get() {
+        throw new Error("pre-cut body read");
+      },
+    });
+  }
+  expect(resumedAcross(liveContextReducer(fence), empty, empty, undefined, ["m2"], RESUME)).toEqual(
+    {
+      messages: transcriptMessages(liveContext(empty)),
+      pictures: transcriptPictures(liveContext(empty)),
+    }
+  );
+  const retained = rows("m1");
+  expect(() =>
+    resumedAcross(liveContextReducer(fence), retained, retained, undefined, ["m2"], RESUME)
+  ).toThrow(Fence);
+});
+
 test("generated mixed histories preserve every reader answer or fence before returning one", () => {
   const successes = new Map<string, number>();
   const checked = new Set<string>();
