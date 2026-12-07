@@ -105,3 +105,51 @@ func TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository(t *testing.T) {
 		})
 	}
 }
+
+// GitHub answers GET /pulls a page at a time, thirty pull requests to a page unless the request asks
+// for more, and names the next page in its Link header (rel="next"), under /repositories/<id>/.
+// OpenPullRequestsOn reads every page and filters them all as one list. Here the branch's newest
+// open pull request, #44 onto a base of the task's own, is the first page; the second holds a
+// fork's #43 and the oldest, #42 onto main. #44 and #42 count, in GitHub's order.
+//
+// The fault: a read of the first page alone, under which #42, the pull request onto the default
+// branch, is never read, and the boot's read, the read of the branches after a close and the
+// implementer's completion see only the pull request onto the other base.
+func TestOpenPullRequestsOnReadsEveryPageGitHubAnswers(t *testing.T) {
+	t.Parallel()
+	// pull is pull request number as GitHub lists it: open onto onto of acme/widgets, from
+	// legion/LEGION-208 of head.
+	pull := func(number int, onto, head string) string {
+		return fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":%q,"repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/LEGION-208","sha":"head-%d","repo":{"full_name":%q}}}`,
+			number, onto, number, head)
+	}
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("head") != "acme:legion/LEGION-208" || r.URL.Query().Get("state") != "open" {
+			t.Errorf("listed pull requests by %q, want the open ones on acme:legion/LEGION-208", r.URL.RawQuery)
+		}
+		switch r.URL.Path {
+		case "/repos/acme/widgets/pulls":
+			w.Header().Set("Link", "<"+server.URL+"/repositories/42/pulls?"+r.URL.RawQuery+`&page=2>; rel="next"`)
+			_, _ = fmt.Fprintf(w, "[%s]", pull(44, "legion/LEGION-208-base", "acme/widgets"))
+		case "/repositories/42/pulls":
+			_, _ = fmt.Fprintf(w, "[%s,%s]", pull(43, "main", "acme/widgets-fork"), pull(42, "main", "acme/widgets"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	github := Client{Token: "token", API: RepositoryAPI(server.URL, ghrepo.MustParse("acme/widgets"))}
+	pulls, err := github.OpenPullRequestsOn(context.Background(), "acme", "legion/LEGION-208")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var numbers []int
+	for _, got := range pulls {
+		numbers = append(numbers, got.Number)
+	}
+	if want := []int{44, 42}; !slices.Equal(numbers, want) {
+		t.Fatalf("the list answered %v, want %v: each pull request of both pages whose head is legion/LEGION-208 in its own base repository, in GitHub's order",
+			numbers, want)
+	}
+}

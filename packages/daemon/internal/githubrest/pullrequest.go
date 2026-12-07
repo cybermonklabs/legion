@@ -93,12 +93,12 @@ func (r *Repo) fullName() string {
 // list's filter is not taken on trust: a listed pull request counts only when its head.ref is
 // branch and its head lives in its own base repository (HeadInBase), since the filter names an
 // owner, not a repository, and GitHub lets an organization fork its own repository, so the list
-// can hold a fork's pull request on a branch of the same name. It reads GitHub's first page,
-// thirty pull requests, far more than any branch holds open.
+// can hold a fork's pull request on a branch of the same name. It reads every page GitHub answers
+// (GetPages), and filters them all as one list.
 func (c Client) OpenPullRequestsOn(ctx context.Context, owner, branch string) ([]PullRequest, error) {
-	var listed []PullRequest
 	query := url.Values{"head": {owner + ":" + branch}, "state": {"open"}}
-	if err := c.Get(ctx, "/pulls?"+query.Encode(), &listed); err != nil {
+	listed, err := GetPages[PullRequest](ctx, c, "/pulls?"+query.Encode())
+	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(listed, func(pull PullRequest) bool {
