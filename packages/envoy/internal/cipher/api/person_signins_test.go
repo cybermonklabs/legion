@@ -15,13 +15,13 @@ import (
 	"testing"
 	"time"
 
+	wire "github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // The people, box keys and machine these tests sign in with. Each thumbprint is the 43 base64url

@@ -37,8 +37,8 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	wire "github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 

@@ -12,10 +12,10 @@ import (
 	"errors"
 	"net/http"
 
+	wire "github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // pendingResponse is GET /v1/pending's answer: wire.PendingResponse itself, named here because

@@ -88,7 +88,7 @@ var brokerServer = []string{
 	"packages/envoy/internal/cipher/store",
 	"packages/envoy/internal/cipher/approval",
 	"packages/envoy/internal/cipher/judge",
-	"packages/envoy/internal/cipher/wire",
+	"packages/envoy/cipherwire",
 	"packages/envoy/cmd/cipherd",
 }
 

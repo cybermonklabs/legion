@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	wire "github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,7 +18,7 @@ var _ = declareRoute(routeDecl{
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	// A relay route: Dispatch writes the broker's bytes unparsed (relayBrokerResponse), so the
 	// Response names the shape the broker's own handler answers with, declared in
-	// internal/cipher/wire and matched through the cipher.Client method the handler calls.
+	// cipherwire and matched through the cipher.Client method the handler calls.
 	Shape: routeShape{
 		// GET /v1/pending (cipher.Client.Pending).
 		Status: http.StatusOK, Response: wire.PendingResponse{}, Params: credentialApproverQuery{},

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	wire "github.com/sjawhar/envoy/cipherwire"
 )
 
 var _ = declareRow(func(s *server) routeRow {

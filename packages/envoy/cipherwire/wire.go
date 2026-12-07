@@ -10,7 +10,7 @@
 //
 // It is a leaf: data and its doc comments, importing nothing of the broker's API package and
 // nothing holding a store, an OAuth client or a database.
-package wire
+package cipherwire
 
 import "time"
 
