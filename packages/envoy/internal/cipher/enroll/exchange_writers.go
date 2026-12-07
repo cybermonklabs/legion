@@ -61,13 +61,13 @@ func (s *Service) MachineCredentials() oauth.MachineCredentials {
 // invalid_grant saying which.
 // The answer carries the sign-in's approve state. A trade asking on a sign-in that never opened
 // a request answers oauth.ErrApproveNeedsNewSignIn.
-func PersonSignIns(endUnrecorded bool) oauth.PersonSignIns {
+func (s *Service) PersonSignIns(endUnrecorded bool) oauth.PersonSignIns {
 	return func(ctx context.Context, in oauth.PersonSignIn) (oauth.SignInState, error) {
 		tx, ok := oauthstore.TxFrom(ctx)
 		if !ok {
 			return oauth.SignInState{}, errors.New("broker: a person's sign-in is recorded in the exchange's transaction")
 		}
-		state, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+		state, err := s.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 			Person: in.Person, Thumbprint: in.Thumbprint, MachineAccount: in.Machine,
 			Account:       store.IssuerSubject{Issuer: in.Issuer, Subject: in.Subject},
 			EndUnrecorded: endUnrecorded,

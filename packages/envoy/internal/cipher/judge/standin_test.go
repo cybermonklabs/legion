@@ -571,7 +571,8 @@ func messageText(content json.RawMessage) (string, error) {
 // fakeRequests is the request machine as the judge sees it: it answers the policy question a
 // test sets and keeps every detail object the judge wrote.
 type fakeRequests struct {
-	mu sync.Mutex
+	mu     sync.Mutex
+	policy PolicyReader
 	// decision, withheld, admin and policyErr are what JudgePolicy answers, and
 	// policyAsked the names it was asked about. withheldName, when set, is the one name
 	// withheld answers true for, which is how a test withholds one key of several;
@@ -770,6 +771,12 @@ func (f *fakeRequests) JudgeRequestState(_ context.Context, _ string) (string, e
 	return f.state, f.stateErr
 }
 
+func (f *fakeRequests) RecordScope(_ context.Context, id string) (*policy.Set, string, error) {
+	set := f.policy.Get()
+	return set, requests.ScopeDigest(set, requests.RecordDetail{RecordID: id,
+		Identifiers: pending().Secrets, LifetimeSeconds: pending().LifetimeSeconds}), nil
+}
+
 // transact is one write of this machine: the time it takes, and then whether the caller's
 // context outlived it. A transaction needs its context alive to commit, so a run that reaches a
 // write with none of its budget left writes nothing and says why, as Postgres would.
@@ -781,7 +788,7 @@ func (f *fakeRequests) transact(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any) (requests.Decision, error) {
+func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, shownDigest string) (requests.Decision, error) {
 	f.mu.Lock()
 	reads, commit, clk := f.applyTakes, f.commitTakes, f.clock
 	f.mu.Unlock()
@@ -837,7 +844,7 @@ func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged map[st
 	return requests.JudgedLog{Write: wrote, Verdict: verdict}, f.logErr
 }
 
-func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string) (requests.Decision, error) {
+func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, shownDigest string) (requests.Decision, error) {
 	if err := f.transact(ctx); err != nil {
 		return requests.Decision{}, err
 	}
@@ -897,8 +904,9 @@ func tokenFile(t *testing.T, token string) string {
 // testSecret.
 func testOptions(t *testing.T, d *dispatchStandIn, m *modelStandIn, r *fakeRequests) Options {
 	t.Helper()
+	r.policy = testPolicy(t)
 	return Options{
-		Policy:   testPolicy(t),
+		Policy:   r.policy,
 		Dispatch: Dispatch{BaseURL: d.server.URL, Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", tokenFile(t, "projected-token")), HTTP: d.server.Client()},
 		Model: Model{
 			ID: testModel,

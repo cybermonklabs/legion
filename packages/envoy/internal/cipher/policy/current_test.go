@@ -89,7 +89,7 @@ func TestRecentNamesExpireAfterListLag(t *testing.T) {
 func TestAnchorsLastTheStoresOwnLag(t *testing.T) {
 	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
 	lagging := stale(t, store)  // still lists OLD_KEY as agent tier
-	lagging.lag = 6 * time.Hour // a store whose metadata may lag a write for hours, as Secret Manager's
+	lagging.Lag = 6 * time.Hour // the driver's chosen six-hour anchor window
 	loader := policytest.Loader(lagging)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -136,7 +136,7 @@ func TestARefreshStraddlingListLagStillRereadsTheName(t *testing.T) {
 
 	// The listing is fetched inside listLag of the rereads, and Load returns after it ran out.
 	now = reread.Add(listLag - time.Second)
-	lister.fetched = func() { now = reread.Add(listLag + time.Second) }
+	lister.Fetched = func() { now = reread.Add(listLag + time.Second) }
 	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 	// Deleted (from the console, say) while the next reload lists: its listing still shows OLD_KEY,
 	// and its own re-describe finds it gone.
 	now = reread.Add(listLag / 2)
-	lister.fetched = func() { store.Delete(policytest.ID("OLD_KEY")) }
+	lister.Fetched = func() { store.Delete(policytest.ID("OLD_KEY")) }
 	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestAReloadThatCatchesAChangeKeepsItForListLag(t *testing.T) {
 		t.Fatal("the reload whose own re-describe found OLD_KEY deleted still served it")
 	}
 
-	lister.fetched = nil
+	lister.Fetched = nil
 	now = reread.Add(listLag + time.Second)
 	if err := cur.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
@@ -281,7 +281,7 @@ func heldCurrent(t *testing.T) *policy.Current {
 		t.Fatal(err)
 	}
 	listing, release := make(chan struct{}), make(chan struct{})
-	lister.fetched = func() { close(listing); <-release }
+	lister.Fetched = func() { close(listing); <-release }
 	refreshed := make(chan error, 1)
 	go func() { refreshed <- cur.Refresh(context.Background()) }()
 	<-listing

@@ -2,6 +2,7 @@ package requests
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -32,7 +33,10 @@ func (r retagDuringRead) Read(ctx context.Context, source string, _ secretstore.
 // reading the store, and the type's long-lived credential is stored once the broker serves the
 // type, that release returns nothing the store holds: its values are discarded and the grant ends
 // for good, as a type change found before the read ends it. Each route to a grant is held to it: a
-// grant made at once, the same grant a later request reuses, and one a person approved.
+// grant made at once, the same grant a later request reuses, and one a person approved. The
+// reread commits a revision, so the release's fence finds the head moved and takes its catch-up
+// load, which reads the credential stored after the reread: a value the type's decoder reads,
+// carrying the canary, so the type stays served throughout and the race is the type change's.
 func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T) {
 	t.Parallel()
 	const canary = "refresh-token-canary-9f3c"
@@ -48,6 +52,15 @@ func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T)
 			// decode (policy.ReasonValueMalformed), and the race needs it served.
 			ordinary := policytest.TypeValue(policy.TypeGoogleLogin)
 			retag(t, machine, policytest.Secret("RACED_LOGIN", fixtureOperator, tier, ordinary))
+			var login map[string]string
+			if err := json.Unmarshal([]byte(ordinary), &login); err != nil {
+				t.Fatalf("decode the google-login fixture value: %v", err)
+			}
+			login["refresh_token"] = canary
+			stored, err := json.Marshal(login)
+			if err != nil {
+				t.Fatal(err)
+			}
 			minted := 0
 			machine.Minters = map[string]Minter{
 				policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
@@ -89,7 +102,7 @@ func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T)
 				if err := machine.Policy.Refresh(ctx); err != nil {
 					return err
 				}
-				store.Put(policytest.TypeSecret("RACED_LOGIN", fixtureOperator, tier, policy.TypeGoogleLogin, canary))
+				store.Put(policytest.TypeSecret("RACED_LOGIN", fixtureOperator, tier, policy.TypeGoogleLogin, string(stored)))
 				return nil
 			}}
 			release, err := machine.Values(t.Context(), grantID, enrollmentID, ReleaseCall{})

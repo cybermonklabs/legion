@@ -24,7 +24,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
@@ -882,8 +881,9 @@ func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, r
 //
 // The exchange is held between its lock and its commit by a share lock on oauth_access_tokens,
 // which lets its plain read of the subject token through and stops its insert of the new one. The
-// revoke is enroll.RevokeReusedCredential, the revoke that runs in a caller's transaction: it
-// takes the credential's row first and ends its tokens as enroll.Service.RevokeCredential does.
+// revoke is enroll.Service.RevokeReusedCredential, the revoke that runs in a caller's
+// transaction: it takes the credential's row first and ends its tokens as
+// enroll.Service.RevokeCredential does.
 func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	ctx := context.Background()
@@ -915,7 +915,7 @@ func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		pids <- tx.Conn().PgConn().PID()
-		if err := enroll.RevokeReusedCredential(ctx, tx, credential); err != nil {
+		if err := f.enrollments().RevokeReusedCredential(ctx, tx, credential); err != nil {
 			revoked <- err
 			return
 		}

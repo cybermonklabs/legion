@@ -197,7 +197,8 @@ func (a Store) listing(s awsSecret, keys *keyIdentifiers, opts secretstore.ReadO
 	tags := TagMap(s.tags)
 	ls := secretstore.Listing{
 		ID: aws.ToString(s.name), Source: aws.ToString(s.arn), Tags: tags,
-		OnKey: a.onKey(aws.ToString(s.kmsKeyID), keys), HasCurrentValue: version != "", Version: version,
+		KeyReference: aws.ToString(s.kmsKeyID),
+		OnKey:        a.onKey(aws.ToString(s.kmsKeyID), keys), HasCurrentValue: version != "", Version: version,
 		Created: aws.ToTime(s.created), Unfilled: unfilled(tags, s.versions),
 		LastChanged: aws.ToTime(s.lastChanged), Deleted: aws.ToTime(s.deleted),
 	}

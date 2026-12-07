@@ -2413,16 +2413,21 @@ project hides from the person the call names, `404 NOT_FOUND`, as for an id no r
 `503 PROJECT_ACCESS_UNAVAILABLE` where Dispatch does not answer. Those routes read no record for a
 caller the broker has not authenticated: one with no ServiceAccount token, or one it does not
 accept, is refused alike for every record id, so it learns nothing of which records exist.
-The page prints, for each profile a request asks for, its source and the hosts its kind lets its
-credential reach, and for each stored secret it asks for by its own name behind a kind, that
-name, its kind, the kind's hosts and the requests the kind allows. An approval is bound to what
-its page printed too: the page's forms carry the fingerprint of each profile, and of each such
-secret, it printed, and an approval is refused `403 PROFILE_CHANGED`, deciding nothing, when one
-it names has another fingerprint by then, as a profiles roll, a retag or an edit of the kind's
-`allow` between the page and the click leaves it. Opened again, the page prints the name as the
-broker now serves it, and its approval grants that. A person Dispatch calls a restricted member,
-who decides no secret request, is refused as one before that check, so their approval says nothing
-of a profile.
+The page prints each requested name's effective scope and grant lifetime from one policy snapshot.
+It includes profiles, unproxied OAuth scopes, and a bound kind's hosts and headers.
+Each form carries a signed `scope_digest` for every record it offers to decide.
+An approval or denial applies only if that digest still matches inside the decision's transaction.
+A changed scope leaves that record pending, writes no decision, grant or audit row, and answers
+with a `303` redirect naming `refused=<record>:SCOPE_CHANGED`.
+Open the request again to read its current scope before deciding.
+Each record has its own transaction, so an unchanged record in the same form can still commit.
+An edited digest, or a form with no `scope_digest`, which a page made by a broker that signs none carries, gets `403 PAGE_TOKEN_INVALID` and decides nothing.
+The judge binds its approval or denial to the scope it read before its model call in the same way.
+A restricted member is refused before the scope check discloses anything about a profile.
+Each decision also commits only under the policy revision the brokers last committed: a pod whose
+policy is behind loads it once and decides again, and one still behind answers
+`503 POLICY_STALE`, naming the records the form decided and the ones it did not
+([Operate](/legion/broker/operate/#the-revision-fence)).
 
 A broker that signs nobody in, `BROKER_SIGNIN=off`
 ([Operate](/legion/broker/operate/#a-broker-that-signs-nobody-in)), serves no such page, so no

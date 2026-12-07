@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // SweepRecoveredMessage is logged, at INFO, by Tick for one of its sweeps on the first run of that
@@ -126,7 +125,7 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	denied, deniedErr := s.Machine.denyUndecidable(ctx, now)
 	s.settle(ctx, sweepPendingRequests, errors.Join(err, deniedErr))
 	for _, ended := range []struct {
-		requests []store.EndedRequest
+		requests []endedRequest
 		state    string
 	}{{expired, "expired"}, {denied, "denied"}} {
 		for _, r := range ended.requests {

@@ -655,9 +655,9 @@ sign_in() { # <email> <label for this run's own directory>
 # page_of reads a record's approval page as the person SIGNED_IN_COOKIE signs in, and answers in
 # PAGE_FORM whether it offers a decision form for that record ("yes" or "no"), in PAGE_NOTE whether
 # it says the model judge decides it, and in PAGE_TOKEN_FIELDS the page's hidden token fields as a
-# urlencoded string, for a POST that reuses them. Those include each profile_digest field, "<record>
-# <name> <digest>" with its spaces sent as "+": an approval checks that each profile the page
-# printed is the one served now, and refuses one whose form carries none as PROFILE_CHANGED.
+# urlencoded string, for a POST that reuses them, including each scope_digest
+# field, "<record>=<digest>". A missing digest does not match the page MAC and
+# is refused with 403 PAGE_TOKEN_INVALID.
 page_of() { # <record id>
 	local body="$WORK_DIR/page-$1.html"
 	curl -sS -o "$body" -H "Cookie: $SIGNED_IN_COOKIE" "$AGENT_SECRETS_URL/approve/$1"
@@ -665,16 +665,41 @@ page_of() { # <record id>
 	if grep -q "name=\"record\" value=\"$1\"" "$body"; then PAGE_FORM=yes; fi
 	PAGE_NOTE=no
 	if grep -q 'The model judge is deciding this request, so nobody approves or denies it here' "$body"; then PAGE_NOTE=yes; fi
-	PAGE_TOKEN_FIELDS="$(grep -o 'name="\(printed\|token\|expires\|profile_digest\)" value="[^"]*"' "$body" |
-		sed 's/name="\([a-z_]*\)" value="\([^"]*\)"/\1=\2/; s/ /+/g' | paste -sd '&' -)"
+	PAGE_TOKEN_FIELDS="$(grep -o 'name="\(printed\|token\|expires\|scope_digest\)" value="[^"]*"' "$body" |
+		sed 's/name="\([a-z_]*\)" value="\([^"]*\)"/\1=\2/' | paste -sd '&' -)"
 }
 
 # post_decision POSTs one approve decision of a record from the broker's own origin, with the token
-# fields of a page the person was shown, and answers the HTTP status.
+# fields of a page the person was shown, and answers the HTTP status. A 503 that is the page's
+# POLICY_STALE answer - the broker process that served the POST is behind the committed policy
+# revision after its one catch-up load, and decided nothing more - answers "503 POLICY_STALE" and
+# appends the record to policy-stale, which fails the run naming it (policy_stale_decisions). The
+# decision is posted once and never again: a retry that a replica at the head answered would hide
+# the stale replica the run surfaced.
 post_decision() { # <record id> <token fields>
-	curl -sS -o "$WORK_DIR/decide.out" -w '%{http_code}' -X POST -H "Cookie: $SIGNED_IN_COOKIE" \
+	local code
+	code="$(curl -sS -o "$WORK_DIR/decide.out" -w '%{http_code}' -X POST -H "Cookie: $SIGNED_IN_COOKIE" \
 		-H "Origin: $AGENT_SECRETS_URL" -H 'Content-Type: application/x-www-form-urlencoded' \
-		--data "$2&record=$1&decision=approve" "$AGENT_SECRETS_URL/approve"
+		--data "$2&record=$1&decision=approve" "$AGENT_SECRETS_URL/approve")"
+	if [ "$code" = 503 ] && grep -q 'policy is behind the committed policy revision' "$WORK_DIR/decide.out"; then
+		printf '%s\n' "$1" >>"$WORK_DIR/policy-stale"
+		code="503 POLICY_STALE"
+	fi
+	printf '%s' "$code"
+}
+
+# policy_stale_decisions fails the run once for each decision the page answered 503 POLICY_STALE
+# (post_decision), naming its record. post_decision answers its status to a command substitution,
+# whose verdicts would not reach this shell, so it records each one in a file and the run reads
+# them here, before its report.
+policy_stale_decisions() {
+	local stale="$WORK_DIR/policy-stale" record
+	[ -f "$stale" ] || return 0
+	while IFS= read -r record; do
+		if [ -n "$record" ]; then
+			fail "the approval page answered the decision of record $record 503 POLICY_STALE: the broker process that served it is behind the committed policy revision, and the check posted it once and did not try again"
+		fi
+	done <"$stale"
 }
 
 # --- Forging a judged approval (k10c) ----------------------------------------------------------
@@ -1928,4 +1953,5 @@ k43) check_k43 ;;
 k8j) check_k8j ;;
 esac
 
+policy_stale_decisions
 report

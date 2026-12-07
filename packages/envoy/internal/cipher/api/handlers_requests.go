@@ -107,6 +107,24 @@ func writeProjectAccessUnavailable(w http.ResponseWriter, op string, err error) 
 	writeError(w, http.StatusServiceUnavailable, "PROJECT_ACCESS_UNAVAILABLE", projectAccessUnavailable)
 }
 
+// policyStale is the one sentence a caller reads for a 503 POLICY_STALE: the broker process it
+// reached could not use the committed policy revision, after the one catch-up load it may take,
+// so it decided, released and reread nothing. The error itself, which names revisions and digests,
+// goes to the broker's log alone (writePolicyStale). Another try reaches the same or another
+// process, which has the revision or loads it.
+const policyStale = "the broker's policy is behind the committed policy revision, so nothing was decided, released or reread; send it again shortly"
+
+// writePolicyStale answers err, a policy.ErrPolicyStale, 503 POLICY_STALE with policyStale, and
+// logs it at WARN under op, and reports whether it did: any other error is the caller's.
+func writePolicyStale(w http.ResponseWriter, op string, err error) bool {
+	if !errors.Is(err, policy.ErrPolicyStale) {
+		return false
+	}
+	slog.Warn("broker: "+op+": the policy is behind the committed revision", "error", err)
+	writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", policyStale)
+	return true
+}
+
 // createRequestBody is POST /v1/requests's exact shape: a signed request object plus one optional,
 // unsigned field, session_id (wake-only). The v8 "secrets"/"reason"/"issue" top-level fields are
 // gone — they now live inside the signed request object itself.
@@ -192,7 +210,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	} else {
 		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
 	}
-	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
+	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "create request", err) {
 		return
 	}
 	switch {
@@ -577,7 +595,7 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 	} else {
 		release, err = s.deps.Machine.Values(r.Context(), id, enrollmentID, call)
 	}
-	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
+	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "read grant values", err) {
 		return
 	}
 	switch {

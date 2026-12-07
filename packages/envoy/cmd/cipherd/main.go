@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -59,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -428,6 +428,8 @@ func main() {
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
 	loader := policyLoader(cfg, secretStore, profiles, registry, groupReader)
 	loader.ProjectChecks = projectAccess != nil
+	loader.Revisions = st
+	loader.Configuration = cfg.PolicyConfiguration
 	// The broker's identity providers (internal/cipher/identity/boot), one registry built from the
 	// settings each provider reads: the issuers whose key sets it reads, once each, the pod
 	// verifiers, the API's and the NATS auth service's caller verifiers, the RFC 8693 exchange's
@@ -546,11 +548,15 @@ func main() {
 
 	lease := time.Duration(cfg.LeaseSeconds) * cfg.TimeUnit()
 	exchangePolicy := identities.Registry.Policy()
-	enr := &enroll.Service{
+	// An enrollment's end cancels its pending requests through the requests package, the one
+	// writer of the credential-request tables (requests.PendingEnder); enroll.New refuses a
+	// Service with no such writer.
+	enr, err := enroll.New(enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Projects: projectAccess,
-	}
+	}, requests.PendingEnder{})
+	fatal(err)
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
 	// its approval mints authenticates through this chain as any other does.
@@ -566,7 +572,7 @@ func main() {
 	wireJudge(ctx, cfg, reqMachine, dispatch)
 	credentialLifetime := time.Duration(cfg.LauncherCredentialSeconds) * time.Second
 	oauthStore := oauthstore.New(st.Pool)
-	oauthStore.Reused = enroll.RevokeReusedCredential
+	oauthStore.Reused = enr.RevokeReusedCredential
 	// The approve capability's grants, which the proxy reads by a presented placeholder's hash
 	// and mints a token of this pod's key for (requests.MintedKind).
 	var approveSettings *oauth.ApproveSettings
@@ -600,7 +606,7 @@ func main() {
 	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
 	// and the sign-in are minted and recorded only for a type whose provider names one.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess))}
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess))}
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
 	// from what that client keeps in person_standing (projectClient.Keep, above) for when Dispatch
@@ -669,13 +675,17 @@ func main() {
 	} else {
 		slog.Info("Dispatch sign-in", "state", "off", "detail", "BROKER_DISPATCH_SIGNIN is off: every step of a Dispatch sign-in, its device request, approval, refresh and trade, is refused DISPATCH_SIGNIN_OFF")
 	}
-	mach := &machine.Service{
+	// A machine login's record is written through the requests package, the one writer of the
+	// credential-request tables (requests.RecordWriter); machine.New refuses a Service with no
+	// such writer.
+	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: current,
 		Audience: cfg.PublicURL, EdgeAudience: cfg.EdgeURL, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second,
 		PendingTTL: machineLoginPendingTTL, CredentialLifetime: credentialLifetime,
 		OAuth: provider, Replay: enr.Replay,
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
-	}
+	}, requests.RecordWriter{})
+	fatal(err)
 	// The approval page signs a person in with the broker's own client and returns them to
 	// BROKER_PUBLIC_URL as resolved above. A broker that signs nobody in (BROKER_SIGNIN=off)
 	// builds none, so api.Register mounts no route of it and every one is a 404, and the
@@ -1073,9 +1083,9 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions and revoke-dispatch-signins subcommands must not. All four
-// open the store here, so each subcommand reaches the same database and signs in to it the same
-// way as the server.
+// this, and the end-sessions, versions, revoke-dispatch-signins and policy-head subcommands must
+// not. All five open the store here, so each subcommand reaches the same database and signs in to
+// it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	mint, err := databaseSignIn(ctx, cfg)
 	if err != nil {
@@ -1742,6 +1752,9 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	groupReader.Start(serving)
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {
+		if errors.Is(err, policyrev.ErrHeadMoved) {
+			return nil, fmt.Errorf("broker: the policy head moved on all three initial loads; startup refused: %w", err)
+		}
 		return nil, err
 	}
 	firstReads, cancel := context.WithTimeout(serving, wait)
@@ -1849,11 +1862,12 @@ func logPodRegistrars(cfg config.Config, identities identityboot.Boot) {
 
 // serviceNames is every registered service, sorted and each once: BROKER_SERVICES' and
 // BROKER_VM_SERVICES'. The policy loader serves a secret whose owner tag names one of them as that
-// service's, and refuses any other owner that is not a person.
+// service's, and refuses any other owner that is not a person. It is the policy descriptor's
+// registered_services (config.Config.PolicyConfiguration), the set config.Load's one parse of the
+// policy settings resolved (config.LoadPolicyInputs), so the loader and `policy-config descriptor`
+// read one registry and cannot disagree.
 func serviceNames(cfg config.Config) []string {
-	names := slices.AppendSeq(slices.Collect(maps.Values(cfg.ServicesByAccount)), slices.Values(cfg.Identity.Services()))
-	slices.Sort(names)
-	return slices.Compact(names)
+	return cfg.PolicyConfiguration.RegisteredServices
 }
 
 // issuerKeys reads issuer's published signing keys: the source a token's own key is resolved
@@ -1978,9 +1992,11 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
-// endSessionsCommand and versionsCommand are two of the four subcommands the broker takes in
-// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand) and
-// `profiles check` (profilesCommand, profilescheck.go).
+// endSessionsCommand and versionsCommand are two of the seven subcommands the broker takes in
+// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand),
+// `profiles check` (profilesCommand, profilescheck.go), `approvals count` (approvalsCommand,
+// approvals.go), `policy-config` (policyConfigCommand, policyconfig.go) and `policy-head`
+// (policyHeadCommand, policyhead.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -1989,7 +2005,7 @@ const (
 // runSubcommand runs the subcommand args name and answers its exit code. It is every argument
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
 // refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
-// refused the same way, naming the one that replaced it. There are five names, so a switch still
+// refused the same way, naming the one that replaced it. There are eight names, so a switch still
 // reads as one thing (cmd/dispatch/subcommands.go keeps a table for its eleven).
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
@@ -2017,13 +2033,23 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return runProfilesCheck(args[2:], stdout, stderr)
+	case approvalsCommand:
+		if len(args) < 2 || args[1] != approvalsCountCommand {
+			fmt.Fprintln(stderr, approvalsCountUsage)
+			return 2
+		}
+		return runApprovalsCount(args[2:], stdout, stderr)
+	case policyConfigCommand:
+		return runPolicyConfig(args[1:], stdout, stderr)
+	case policyHeadCommand:
+		return runPolicyHead(ctx, args[1:], stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm)
 	return 2
 }
 

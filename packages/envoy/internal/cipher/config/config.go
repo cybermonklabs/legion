@@ -51,6 +51,10 @@ import (
 )
 
 type Config struct {
+	// PolicyConfiguration is the resolved static policy descriptor (policy.Configuration) of the
+	// one parse that set the fields it describes (LoadPolicyInputs). It holds no credential and
+	// no client.
+	PolicyConfiguration policy.Configuration
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -2469,34 +2473,29 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := databasePlaceholderNamed(getenv("BROKER_DATABASE_URL")); err != nil {
 		return Config{}, err
 	}
-	// The switch is read first, so off beside a sign-in setting is refused as that, before any
-	// refusal of the setting on its own (BROKER_SIGNIN_DEVICE_AUDIENCE's, below) could name a
-	// gap the operator never meant to fill.
-	signInOff, err := parseSignInSwitch(getenv)
+	// The policy settings are read first, in one parse the offline descriptor shares
+	// (LoadPolicyInputs), and the sign-in switch among them; off beside a sign-in setting is then
+	// refused as that, before any refusal of the setting on its own (BROKER_SIGNIN_DEVICE_AUDIENCE's,
+	// below) could name a gap the operator never meant to fill.
+	policyInputs, err := LoadPolicyInputs(getenv)
 	if err != nil {
 		return Config{}, err
 	}
-	gitHubAppFieldOff, err := parseGitHubAppField(getenv(gitHubAppFieldSetting))
-	if err != nil {
-		return Config{}, err
-	}
-	gitHubAppFieldRequesters, err := parseGitHubAppFieldRequesters(getenv(gitHubAppFieldRequestersSetting))
-	if err != nil {
-		return Config{}, err
-	}
-	gitHubAppFieldSecrets, err := parseGitHubAppFieldSecrets(getenv(gitHubAppFieldSecretsSetting))
-	if err != nil {
+	inputs := policyInputs.Configuration
+	if err := checkSignInOff(getenv, inputs.SignInOff); err != nil {
 		return Config{}, err
 	}
 	dispatchSignIn, err := parseDispatchSignIn(getenv(dispatchSignInSetting))
 	if err != nil {
 		return Config{}, err
 	}
-	uppercaseNamesOff, err := parseUppercaseNames(getenv(uppercaseNamesSetting))
-	if err != nil {
-		return Config{}, err
-	}
 	cfg := Config{
+		PolicyConfiguration:       inputs,
+		Secrets:                   policyInputs.Secrets,
+		ServicesByAccount:         policyInputs.ServicesByAccount,
+		ServiceLogins:             policyInputs.ServiceLogins,
+		ServiceEnrollers:          policyInputs.ServiceEnrollers,
+		ServiceAccountSecrets:     policyInputs.ServiceAccountSecrets,
 		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
 		MetricsListenAddr:         orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
 		DatabaseURL:               getenv("BROKER_DATABASE_URL"),
@@ -2525,17 +2524,17 @@ func Load(getenv func(string) string) (Config, error) {
 		JudgeModelAccount:         strings.TrimSpace(getenv(judgeModelAccountSetting)),
 		JudgeDispatchURL:          strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_URL")),
 		JudgeDispatchTokenFile:    strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_TOKEN_FILE")),
-		ProjectAccessURL:          strings.TrimRight(strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_URL")), "/"),
+		ProjectAccessURL:          policyInputs.ProjectAccessURL,
 		ProjectAccessTokenFile:    strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
 		AzureTokenFile:            orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
 		AzureLoginSecret:          getenv("BROKER_AZURE_LOGIN_SECRET"),
 		EnvoyURL:                  getenv("BROKER_ENVOY_URL"),
 		TrustedProxyHeader:        getenv("BROKER_TRUSTED_PROXY_HEADER"),
-		SignInOff:                 signInOff,
-		GitHubAppFieldOff:         gitHubAppFieldOff,
-		GitHubAppFieldRequesters:  gitHubAppFieldRequesters,
-		GitHubAppFieldSecrets:     gitHubAppFieldSecrets,
-		UppercaseNamesOff:         uppercaseNamesOff,
+		SignInOff:                 inputs.SignInOff,
+		GitHubAppFieldOff:         inputs.GitHubAppFieldOff,
+		GitHubAppFieldRequesters:  policyInputs.GitHubAppFieldRequesters,
+		GitHubAppFieldSecrets:     policyInputs.GitHubAppFieldSecrets,
+		UppercaseNamesOff:         inputs.UppercaseNamesOff,
 	}
 	// The local stack's test-only settings, the airlock's and the judge's: each is read
 	// whatever the rules file says, since the two minter bases are read with no airlock at all.
@@ -2572,31 +2571,8 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("BROKER_AZURE_LOGIN_SECRET: %w", err)
 		}
 	}
-	// The store comes from the registry; each store parses its own variables (ParseConfig, below)
-	// and every other store's are refused, so a deployment moved between stores cannot keep the
-	// old store's settings and silently mean nothing by them.
-	storeName := getenv("BROKER_SECRETS_STORE")
-	backend, err := lookupStore(orDefault(getenv("BROKER_SECRETS_STORE"), secretstore.DefaultName))
-	if err != nil {
-		if storeName == "" {
-			return Config{}, fmt.Errorf("BROKER_SECRETS_STORE is unset, and this build holds no %s store, the default", secretstore.DefaultName)
-		}
-		return Config{}, err
-	}
-	for _, other := range backends.All() {
-		if other.Name() == backend.Name() {
-			continue
-		}
-		for _, variable := range other.Variables() {
-			if getenv(variable) != "" {
-				return Config{}, fmt.Errorf("%s is not read with BROKER_SECRETS_STORE=%s; it is a variable of BROKER_SECRETS_STORE=%s", variable, backend.Name(), other.Name())
-			}
-		}
-	}
-	secretsPrefix := getenv("BROKER_SECRETS_PREFIX")
 	for _, req := range []struct{ name, value string }{
 		{"BROKER_DATABASE_URL", cfg.DatabaseURL}, {"BROKER_PUBLIC_URL", cfg.PublicURL},
-		{"BROKER_SECRETS_PREFIX", secretsPrefix},
 	} {
 		if err := requiredSetting(req.name, req.value); err != nil {
 			return Config{}, err
@@ -2745,7 +2721,8 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	// The project-access settings are both or neither, as the judge's are: a URL with no token to
 	// present would be refused at every call, and a token with nowhere to present it asks nothing,
-	// so either alone is a deployment that meant to turn the check on and did not.
+	// so either alone is a deployment that meant to turn the check on and did not. The URL's own
+	// form is the shared parse's (LoadPolicyInputs).
 	switch {
 	case cfg.ProjectAccessURL == "" && cfg.ProjectAccessTokenFile == "":
 		// No project-access check, which is every deployment with no private project.
@@ -2753,10 +2730,6 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.New("BROKER_PROJECT_ACCESS_URL is set and BROKER_PROJECT_ACCESS_TOKEN_FILE is not: the broker presents its own projected ServiceAccount token from that file on every call to Dispatch, so set both or neither")
 	case cfg.ProjectAccessURL == "":
 		return Config{}, errors.New("BROKER_PROJECT_ACCESS_TOKEN_FILE is set and BROKER_PROJECT_ACCESS_URL is not: that URL names the Dispatch the broker asks about projects, so set both or neither")
-	default:
-		if err := httpURLSetting("BROKER_PROJECT_ACCESS_URL", cfg.ProjectAccessURL); err != nil {
-			return Config{}, err
-		}
 	}
 	if raw := getenv("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL"); raw != "" {
 		if cfg.kubernetesServiceHost != "" {
@@ -2778,37 +2751,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.HoldRequiresDeadline && cfg.ProjectAccessURL == "" {
 		return Config{}, errors.New("BROKER_HOLD_REQUIRES_DEADLINE is true and BROKER_PROJECT_ACCESS_URL is not set: the deadline rules the hold of refused people, which a broker builds only when it has a Dispatch to ask, so with no URL it holds nobody; set BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, or unset BROKER_HOLD_REQUIRES_DEADLINE")
 	}
-	if cfg.Secrets, err = backend.ParseConfig(secretsPrefix, getenv); err != nil {
-		return Config{}, err
-	}
-	// The store reads BROKER_SECRETS_SECOND_PREFIX or refuses it (Backend.ParseConfig), so its
-	// answer is the one reading of the setting.
-	if err := secondPrefixRefusal(cfg.Secrets.Prefix(), cfg.Secrets.SecondPrefix()); err != nil {
-		return Config{}, err
-	}
-	services, err := parseServiceAccounts("BROKER_SERVICES", getenv("BROKER_SERVICES"))
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.ServicesByAccount = servicesByAccount(services)
-	logins, err := parseServiceAccounts("BROKER_SERVICE_LOGINS", getenv("BROKER_SERVICE_LOGINS"))
-	if err != nil {
-		return Config{}, err
-	}
-	// An account BROKER_SERVICES already binds may be listed here too, which is a pod of that
-	// service's own account logging the service in with its own projected token and enrolling
-	// itself (agent-secrets enroll --pod). What narrows such a login to one pod is
-	// enroll.Service.podUnderTokenLogin rather than this loader, as the ServiceLogins field
-	// doc says. An account BROKER_POD_OPERATORS maps is the exception: mappedAccountRefusal,
-	// below, refuses it.
-	cfg.ServiceLogins = servicesByAccount(logins)
-	if cfg.ServiceEnrollers, err = parseServiceEnrollers("BROKER_SERVICE_ENROLLERS", getenv("BROKER_SERVICE_ENROLLERS"), cfg.ServiceLogins, cfg.ServicesByAccount); err != nil {
-		return Config{}, err
-	}
 	if cfg.SessionAccountPairs, err = parseSessionAccountPairs("BROKER_SESSION_ACCOUNT_PAIRS", getenv("BROKER_SESSION_ACCOUNT_PAIRS")); err != nil {
-		return Config{}, err
-	}
-	if cfg.ServiceAccountSecrets, err = parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_SECRETS", getenv("BROKER_SERVICE_ACCOUNT_SECRETS")); err != nil {
 		return Config{}, err
 	}
 	// Optional, and held to its form when given: a value no call could be made to would boot and
@@ -2838,9 +2781,10 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	// Every identity provider's own settings, each read by its own package: the issuers, the
 	// audiences, the exchange's entries and the VM services (internal/cipher/identity/boot's
-	// Load). What is left here is the checks that span a provider's settings and the broker's
-	// own, each asked of the provider that owns the variable.
-	if cfg.Identity, err = boot.Load(getenv); err != nil {
+	// Load), the VM services' parse taken from the shared parse's (LoadPolicyInputs). What is left
+	// here is the checks that span a provider's settings and the broker's own, each asked of the
+	// provider that owns the variable.
+	if cfg.Identity, err = boot.LoadWithServiceBindings(getenv, policyInputs.ServiceBindings); err != nil {
 		return Config{}, err
 	}
 	if len(cfg.ServiceLogins) > 0 {
@@ -3026,17 +2970,26 @@ func Load(getenv func(string) string) (Config, error) {
 // exactly off one that signs nobody in, and any other value, a word a person would read as off
 // included, refuses naming the setting and the value, so a misspelled off never starts a broker
 // whose sign-in its operator thought was off, nor one whose sign-in they thought they had kept.
-// off refuses beside every setting signInOffRefuses lists that is set, naming each one: a
-// deployment that names a sign-in and turns sign-in off has said two things, and the broker
-// does not pick one for it. A setting holding only spaces counts as unset, as parseSignIn reads
-// it.
-func parseSignInSwitch(getenv func(string) string) (bool, error) {
-	switch value := getenv(signInSwitchSetting); value {
+// It reads the switch alone: the shared policy parse (LoadPolicyInputs) reads no sign-in client
+// setting, and checkSignInOff refuses off beside one, in Load.
+func parseSignInSwitch(value string) (bool, error) {
+	switch value {
 	case "":
 		return false, nil
 	case signInOffValue:
-	default:
-		return false, fmt.Errorf("%s must be %s or unset, got %q", signInSwitchSetting, signInOffValue, value)
+		return true, nil
+	}
+	return false, fmt.Errorf("%s must be %s or unset, got %q", signInSwitchSetting, signInOffValue, value)
+}
+
+// checkSignInOff refuses off beside every setting signInOffRefuses lists that is set, naming each
+// one: a deployment that names a sign-in and turns sign-in off has said two things, and the broker
+// does not pick one for it. A setting holding only spaces counts as unset, as parseSignIn reads
+// it. It is Load's, never the shared policy parse's, since the settings it reads include the
+// sign-in client's secret.
+func checkSignInOff(getenv func(string) string, off bool) error {
+	if !off {
+		return nil
 	}
 	var set []string
 	for _, setting := range signInOffRefuses {
@@ -3049,10 +3002,10 @@ func parseSignInSwitch(getenv func(string) string) (bool, error) {
 		if len(set) > 1 {
 			verb = "are"
 		}
-		return false, fmt.Errorf("%s=%s turns the broker's person sign-in off, and %s %s set: set %s=%s or the sign-in settings, not both",
+		return fmt.Errorf("%s=%s turns the broker's person sign-in off, and %s %s set: set %s=%s or the sign-in settings, not both",
 			signInSwitchSetting, signInOffValue, strings.Join(set, ", "), verb, signInSwitchSetting, signInOffValue)
 	}
-	return true, nil
+	return nil
 }
 
 // parseDispatchSignIn reads BROKER_DISPATCH_SIGNIN: unset or blank is off, exactly on is on, and
@@ -3135,14 +3088,23 @@ const (
 	uppercaseNamesOffValue = "off"
 )
 
+// uppercaseNamesDefault is this image's BROKER_UPPERCASE_NAMES when the setting is unset or "": on.
+// It is a variable only so that a test's build can give its image another default at link time
+// (-ldflags -X), as an image whose default changed would, and read that change in the policy
+// descriptor; no setting sets it.
+var uppercaseNamesDefault = uppercaseNamesOnValue
+
 // parseUppercaseNames reads BROKER_UPPERCASE_NAMES and answers whether the uppercase names are
-// off: unset or exactly on leaves them served, exactly off turns them off, and any other value
-// refuses the start naming the setting and the value. It trims no space, so a padded off is
-// refused rather than read: a misspelled off never leaves the uppercase names served, and a
-// misspelled on never refuses them.
+// off: unset is this image's default (uppercaseNamesDefault), exactly on leaves them served,
+// exactly off turns them off, and any other value refuses the start naming the setting and the
+// value. It trims no space, so a padded off is refused rather than read: a misspelled off never
+// leaves the uppercase names served, and a misspelled on never refuses them.
 func parseUppercaseNames(value string) (bool, error) {
+	if value == "" {
+		value = uppercaseNamesDefault
+	}
 	switch value {
-	case "", uppercaseNamesOnValue:
+	case uppercaseNamesOnValue:
 		return false, nil
 	case uppercaseNamesOffValue:
 		return true, nil

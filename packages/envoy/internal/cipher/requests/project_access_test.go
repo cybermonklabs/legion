@@ -156,6 +156,7 @@ func newProfiledProjectFixture(t *testing.T, file string, team projectaccesstest
 	loader := policytest.Loader(local, fixtureService)
 	loader.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, file, fixtureService)
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)

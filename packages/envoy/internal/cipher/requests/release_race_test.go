@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -230,7 +229,7 @@ func TestAReleaseInFlightLeavesItsPodToTakeItsClaimsHandOver(t *testing.T) {
 					t.Fatalf("pod B's release answered %d values, %v while its grant's writer held the row; want it to wait in its last check", early.values, early.err)
 				}
 			}
-			ended, err := (&enroll.Service{Store: m.Store}).EndLapsed(ctx)
+			ended, err := enrollments(t, m.Store).EndLapsed(ctx)
 			if err != nil || len(ended) != 1 || ended[0].ID != a || ended[0].Dormant || ended[0].HandedTo != b {
 				t.Fatalf("EndLapsed = %+v, %v; want pod A %s ended, not dormant, handed to pod B %s", ended, err, a, b)
 			}

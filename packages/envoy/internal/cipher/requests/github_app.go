@@ -48,11 +48,13 @@ const GitHubAppFieldAnsweredMessage = "broker: answered the github_app field of 
 
 // GitHubAppNarrowing is a github_app field as a released client sends it: the one account whose
 // installation it asks for, lowercased, the repositories of that account it names, sorted and each
-// once (nil for every repository the installation reaches), and whether it asks to read alone.
+// once (nil for every repository the installation reaches), and whether it asks to read alone. It
+// encodes as the field's own JSON, which is how a request.created detail names it
+// (newRequest.auditDetail).
 type GitHubAppNarrowing struct {
-	Owner        string
-	Repositories []string
-	ReadOnly     bool
+	Owner        string   `json:"owner"`
+	Repositories []string `json:"repositories"`
+	ReadOnly     bool     `json:"read_only"`
 }
 
 // target is the narrowing as a request's target, the form a profile's scope is cut by.

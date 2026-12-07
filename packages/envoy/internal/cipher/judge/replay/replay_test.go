@@ -88,7 +88,7 @@ func newBroker(t *testing.T, keys ...string) *broker {
 		secrets = append(secrets, policytest.Secret(name, owner, policy.TierHuman, "value-of-"+name))
 	}
 	local := memory.New(secrets...)
-	cur := policytest.Current(t, local)
+	cur := policytest.BoundCurrent(t, local, st)
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "signing-key")
 
@@ -197,7 +197,11 @@ func (b *broker) request(t *testing.T, name, reason string, lifetime int, at tim
 func (b *broker) decided(t *testing.T, name, reason string, lifetime int, at time.Time, approve bool) string {
 	t.Helper()
 	created, _ := b.request(t, name, reason, lifetime, at)
-	if _, err := b.machine.ApplyPageDecision(t.Context(), *created.RecordID, approve, b.page); err != nil {
+	_, digest, err := b.machine.RecordScope(t.Context(), *created.RecordID)
+	if err != nil {
+		t.Fatalf("read the scope of %s: %v", created.ID, err)
+	}
+	if _, err := b.machine.ApplyPageDecision(t.Context(), *created.RecordID, approve, b.page, digest); err != nil {
 		t.Fatalf("the owner's decision of %s: %v", created.ID, err)
 	}
 	return created.ID

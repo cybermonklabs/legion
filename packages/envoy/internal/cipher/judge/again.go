@@ -69,12 +69,12 @@ type Key struct {
 // with its judge seconds and its guidance as the key's two tags, so the judge-tag and lifetime
 // checks and the data the model is shown are the key's current facts. Its request machine
 // (againMachine) answers the policy, admin and withheld checks and the project check as passed,
-// as the broker answered them for each request it held for a person; the reads of Dispatch, the
-// model's input bound and the model are the production ones it is given. Its runs are on the wall
-// clock.
+// as the broker answered them for each request it held for a person, and the request's scope as
+// that one set; the reads of Dispatch, the model's input bound and the model are the production
+// ones it is given. Its runs are on the wall clock.
 func Again(key Key, model Model, dispatch Dispatch) *Runner {
 	set := policy.NewSet(map[string]policy.Secret{key.Name: {Name: key.Name, Judge: key.JudgeSeconds, Guidance: key.Guidance}})
-	return New(context.Background(), Options{Policy: fixedPolicy{set}, Dispatch: dispatch, Model: model, Requests: againMachine{}})
+	return New(context.Background(), Options{Policy: fixedPolicy{set}, Dispatch: dispatch, Model: model, Requests: againMachine{set}})
 }
 
 // fixedPolicy is a policy of one set that never moves.
@@ -82,12 +82,14 @@ type fixedPolicy struct{ set *policy.Set }
 
 func (f fixedPolicy) Get() *policy.Set { return f.set }
 
-// againMachine is the request machine of a Runner Again builds. It answers a run's three reads
+// againMachine is the request machine of a Runner Again builds. It answers a run's four reads
 // as the broker answered them for a request a person decided: the policy held the key for
 // approval, the key is no administrator's and is withheld from nobody, and the request is no
-// private project's; the request is pending, though Decide never asks. It refuses every write,
-// which Decide never makes: a request decided again writes nothing to the broker.
-type againMachine struct{}
+// private project's; the request is pending, though Decide never asks; and the request's scope is
+// set, the one its Runner's policy serves, with no digest, since no verdict of it is written. It
+// refuses every write, which Decide never makes: a request decided again writes nothing to the
+// broker.
+type againMachine struct{ set *policy.Set }
 
 // errWritesNothing is againMachine's answer to a write.
 var errWritesNothing = errors.New("judge: a request decided again outside the broker writes nothing")
@@ -104,7 +106,11 @@ func (againMachine) JudgeRequestState(context.Context, string) (string, error) {
 	return "pending", nil
 }
 
-func (againMachine) ApplyJudgeDecision(context.Context, string, string, map[string]any) (requests.Decision, error) {
+func (m againMachine) RecordScope(context.Context, string) (*policy.Set, string, error) {
+	return m.set, "", nil
+}
+
+func (againMachine) ApplyJudgeDecision(context.Context, string, string, map[string]any, string) (requests.Decision, error) {
 	return requests.Decision{}, errWritesNothing
 }
 
@@ -112,6 +118,6 @@ func (againMachine) LogJudged(context.Context, string, string, map[string]any) (
 	return requests.JudgedLog{}, errWritesNothing
 }
 
-func (againMachine) DenyJudged(context.Context, string, string, map[string]any, string) (requests.Decision, error) {
+func (againMachine) DenyJudged(context.Context, string, string, map[string]any, string, string) (requests.Decision, error) {
 	return requests.Decision{}, errWritesNothing
 }

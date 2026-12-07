@@ -36,6 +36,7 @@ func TestAGroupsSecretOfAPrivateProject(t *testing.T) {
 	directory.Set(approversGroup, insider, outsider)
 	loader := policytest.Loader(local, fixtureService)
 	loader.ProjectChecks, loader.Groups = true, directory
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
