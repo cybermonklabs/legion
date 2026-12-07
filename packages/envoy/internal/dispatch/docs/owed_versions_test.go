@@ -118,25 +118,12 @@ func owedVersionMarkdown() string {
 // it; the document owes nothing; and its rows equal the paid-first document's. Each variant logs
 // the blocks of each version and how long the payment's pass held the document owner's lock.
 //
-// The negative controls run from owedVersionsControlEnv on the same build (owedControl), each a
-// mutant the test builds of its own write, and each fails on a data assertion, never on a refusal
-// alone (owedControlFailures): unpaid, a write that pays nothing, fails on n's rows, n's indexed
-// version, n's blocks at the cut, n's history - for the variant that drops n's list, no text of
-// it recorded at n and no removal dated - and n+1's rows; paid-after, a payment made once n+1 has
-// committed, finds n no longer the document's latest version, so the reconciliation's pass pays
-// nothing of n, and fails on n's rows, n's history and n+1's rows; gone-on, a write that goes on
-// over a failed payment, fails at "a failed payment"; and unchecked, a write that skips the read
-// under its owner lock, fails at "a write between the payment and the lock" and at "live text
-// ahead and a write between the payment and the lock".
+// The negative controls run from owedVersionsControlEnv on the same build, each a mutant the test
+// builds of its own write (owedControl), and each must fail on a data assertion, never on a refusal
+// alone, at each of the words owedControlFailures names for it.
 //
-// Five more cases, each on a fresh document, hold the payment's rules (owedVersionRules): a
-// payment that fails refuses the write, which writes nothing; a version another write lands
-// between the payment and the write's transaction is paid at its own number before the write goes
-// on, or the write is refused after OwedIndexAttempts tries; live text ahead of version n, and an
-// element this build cannot read, let the write go on, with a log line naming the document,
-// version n and the reason; and a version another write lands between a payment that left n's
-// debt for live text ahead and the write's owner lock is paid at its own number before the write
-// goes on, since the debt the payment kept is n's alone.
+// Each case of owedVersionRules, on a fresh document, holds one of the payment's rules, which its
+// function's comment states.
 //
 // It runs beside the other tests: each case has a database and a document service of its own.
 // The cases run one after another, since each holds documents of more than 2,000 blocks.
@@ -938,7 +925,8 @@ type owedVersionRule struct {
 	require func(t *testing.T, rig *owedVersionsRig)
 }
 
-// owedVersionRules are the five cases of the payment's rules (TestAnOwedVersionKeeps...'s doc).
+// owedVersionRules are the cases of the payment's rules, each a subtest of
+// TestAnOwedVersionKeepsItsIndexWhenTheNextVersionIsWritten on a rig of its own.
 var owedVersionRules = []owedVersionRule{
 	{"a failed payment", requireAFailedPaymentRefusesTheWrite},
 	{"a write between the payment and the lock", requireAWriteBetweenThePaymentAndTheLockIsPaid},
@@ -950,6 +938,40 @@ var owedVersionRules = []owedVersionRule{
 // The next version these cases write: version n with version 1's paragraph edited.
 func owedNextMarkdown(run *owedVersionRun) string {
 	return strings.Replace(run.nMarkdown, owedFirst, owedFirstEdited, 1)
+}
+
+// moveLiveTextAhead moves run's live text past version n with an edit that writes no version
+// (ApplyOps in a joined write): the reconciliation, and so a payment, leaves n owed until a version
+// holds that text.
+func (rig *owedVersionsRig) moveLiveTextAhead(t *testing.T, run *owedVersionRun) {
+	t.Helper()
+	if err := joinedWrite(rig.service, func(ctx context.Context) error {
+		_, err := rig.service.ApplyOps(ctx, run.document, []model.EditOp{{Op: "insert", After: "end", Markdown: "Typing no version holds yet.\n"}}, owedWriter, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("move the live text of %s past version %d: %v", run.document, run.n, err)
+	}
+}
+
+// landing is the write a case lands between its write's payment and that write's first owner
+// lock (uploadVersionErr's landing): an upload of version n's markdown with a paragraph added, of
+// more blocks than the bound, so it owes its index. It sets *landed to the version it wrote.
+func (rig *owedVersionsRig) landing(t *testing.T, run *owedVersionRun, landed *int) func() {
+	return func() {
+		*landed, _ = rig.uploadVersion(t, run.document, run.name, run.nMarkdown+"\nA paragraph the write between the payment and the lock adds.\n")
+	}
+}
+
+// loggedLine is the first line the service logged that holds message and names document and
+// version, each as a field of its own, and false where it logged none.
+func (rig *owedVersionsRig) loggedLine(message, document string, version int) (string, bool) {
+	for line := range strings.Lines(rig.logs.Lines(message)) {
+		fields := strings.Fields(line)
+		if slices.Contains(fields, "artifact="+document) && slices.Contains(fields, "version="+strconv.Itoa(version)) {
+			return strings.TrimSpace(line), true
+		}
+	}
+	return "", false
 }
 
 // A payment that fails refuses the write, writing no new version: the pass that pays fails in its
@@ -988,9 +1010,7 @@ func requireAFailedPaymentRefusesTheWrite(t *testing.T, rig *owedVersionsRig) {
 func requireAWriteBetweenThePaymentAndTheLockIsPaid(t *testing.T, rig *owedVersionsRig) {
 	run := rig.writeOwedVersionN(t, "ov1-landed-write")
 	landed := 0
-	next, _, err := rig.uploadVersionErr(t, run.document, run.name, owedNextMarkdown(run), func() {
-		landed, _ = rig.uploadVersion(t, run.document, run.name, run.nMarkdown+"\nA paragraph the write between the payment and the lock adds.\n")
-	})
+	next, _, err := rig.uploadVersionErr(t, run.document, run.name, owedNextMarkdown(run), rig.landing(t, run, &landed))
 	if errors.Is(err, ErrBlockIndexOwed) {
 		t.Logf("a write between the payment and the lock: the write was refused after %d tries (%v), which the rule allows", OwedIndexAttempts, err)
 		return
@@ -1019,12 +1039,7 @@ func requireAWriteBetweenThePaymentAndTheLockIsPaid(t *testing.T, rig *owedVersi
 // document, version n and the reason.
 func requireLiveTextAheadLetsTheWriteGoOn(t *testing.T, rig *owedVersionsRig) {
 	run := rig.writeOwedVersionN(t, "ov1-live-ahead")
-	if err := joinedWrite(rig.service, func(ctx context.Context) error {
-		_, err := rig.service.ApplyOps(ctx, run.document, []model.EditOp{{Op: "insert", After: "end", Markdown: "Typing no version holds yet.\n"}}, owedWriter, nil)
-		return err
-	}); err != nil {
-		t.Fatalf("move the live text of %s past version %d: %v", run.document, run.n, err)
-	}
+	rig.moveLiveTextAhead(t, run)
 	next, _ := rig.editVersion(t, run.document, run.name, []model.EditOp{{Op: "replace", Find: owedFirst, With: owedFirstEdited}})
 	requireTheWriteWentOn(t, rig, "live text ahead of version n", run, next, "the document's live text is ahead of that version")
 }
@@ -1052,10 +1067,10 @@ func requireNewerContentLetsTheWriteGoOn(t *testing.T, rig *owedVersionsRig) {
 		t.Logf("%s: the write met the element's own refusal (%v), wrote nothing, and version %d is still the latest and owed", what, err, run.n)
 	}
 	const reason = "the document holds an element this build cannot read"
-	if lines := rig.logs.Lines(reason); !strings.Contains(lines, "artifact="+run.document) || !strings.Contains(lines, "version="+strconv.Itoa(run.n)) {
-		t.Errorf("%s: no log line says %q naming document %s and version %d; the lines holding it: %q", what, reason, run.document, run.n, lines)
+	if line, logged := rig.loggedLine(reason, run.document, run.n); !logged {
+		t.Errorf("%s: no log line says %q naming document %s and version %d; the lines holding it: %q", what, reason, run.document, run.n, rig.logs.Lines(reason))
 	} else {
-		t.Logf("%s: the payment was skipped, and the log says: %s", what, strings.TrimSpace(lines))
+		t.Logf("%s: the payment was skipped, and the log says: %s", what, line)
 	}
 }
 
@@ -1066,12 +1081,12 @@ func requireTheWriteWentOn(t *testing.T, rig *owedVersionsRig, what string, run 
 	if next != run.n+1 {
 		t.Errorf("%s: the write wrote version %d, want %d: it goes on over the debt", what, next, run.n+1)
 	}
-	lines := rig.logs.Lines(reason)
-	if !strings.Contains(lines, "artifact="+run.document) || !strings.Contains(lines, "version="+strconv.Itoa(run.n)) {
-		t.Errorf("%s: no log line says %q naming document %s and version %d; the lines holding it: %q", what, reason, run.document, run.n, lines)
+	line, logged := rig.loggedLine(reason, run.document, run.n)
+	if !logged {
+		t.Errorf("%s: no log line says %q naming document %s and version %d; the lines holding it: %q", what, reason, run.document, run.n, rig.logs.Lines(reason))
 		return
 	}
-	t.Logf("%s: the write went on, and the log says: %s", what, strings.TrimSpace(lines))
+	t.Logf("%s: the write went on, and the log says: %s", what, line)
 }
 
 // A version another write lands between a payment that left n's debt on purpose and the write's
@@ -1085,23 +1100,16 @@ func requireTheWriteWentOn(t *testing.T, rig *owedVersionsRig, what string, run 
 func requireAWriteAfterAKeptPaymentIsPaid(t *testing.T, rig *owedVersionsRig) {
 	const what = "live text ahead and a write between the payment and the lock"
 	run := rig.writeOwedVersionN(t, "ov1-kept-landed")
-	if err := joinedWrite(rig.service, func(ctx context.Context) error {
-		_, err := rig.service.ApplyOps(ctx, run.document, []model.EditOp{{Op: "insert", After: "end", Markdown: "Typing no version holds yet.\n"}}, owedWriter, nil)
-		return err
-	}); err != nil {
-		t.Fatalf("move the live text of %s past version %d: %v", run.document, run.n, err)
-	}
+	rig.moveLiveTextAhead(t, run)
 	landed := 0
-	next, paid, err := rig.uploadVersionErr(t, run.document, run.name, owedNextMarkdown(run), func() {
-		landed, _ = rig.uploadVersion(t, run.document, run.name, run.nMarkdown+"\nA paragraph the write between the payment and the lock adds.\n")
-	})
+	next, paid, err := rig.uploadVersionErr(t, run.document, run.name, owedNextMarkdown(run), rig.landing(t, run, &landed))
 	if err != nil {
 		t.Fatalf("%s: the write after the one that landed: %v", what, err)
 	}
 	const reason = "the document's live text is ahead of that version"
-	if lines := rig.logs.Lines(reason); !strings.Contains(lines, "artifact="+run.document) || !strings.Contains(lines, "version="+strconv.Itoa(run.n)) {
+	if _, logged := rig.loggedLine(reason, run.document, run.n); !logged {
 		t.Fatalf("%s: no log line says %q naming document %s and version %d, so no payment kept version %d's debt, and the case proves nothing; the lines holding it: %q",
-			what, reason, run.document, run.n, run.n, lines)
+			what, reason, run.document, run.n, run.n, rig.logs.Lines(reason))
 	}
 	if landed != run.n+1 {
 		t.Fatalf("%s: the write between the payment and the lock wrote version %d, want %d: the case proves nothing", what, landed, run.n+1)
@@ -1131,6 +1139,46 @@ func indexedVersionsOf(t *testing.T, rig *owedVersionsRig, document string) []in
 		t.Fatalf("read the indexed versions of %s: %v", document, err)
 	}
 	return indexed
+}
+
+// The debt a write's payment kept is one document's: the read under the owner's lock of another
+// document that owes its index at the same version number answers owed (OwesBlockIndex), as it
+// must for an upload whose try finds, under its name, another document than the one its payment
+// kept. The case writes document b's version n of more than the bound's blocks, which owes its
+// index, and reads b under its owner's lock twice: with the debt of another document, a, at version
+// n kept, which must answer owed, and with b's own debt at n kept, which must answer not owed.
+func TestADebtKeptOfOneDocumentKeepsNoneOfAnother(t *testing.T) {
+	t.Parallel()
+	rig := newOwedVersionsRig(t, owedControlNone)
+	elsewhere := writeDocumentThroughTheRequestPath(t, rig.service, rig.database, "ov1-kept-elsewhere", owedFirst+"\n")
+	run := rig.writeOwedVersionN(t, "ov1-owed-here")
+	ctx := context.Background()
+	tx, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of %s: %v", run.document, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := lockArtifactOwner(ctx, tx, run.document); err != nil {
+		t.Fatalf("take the owner of %s: %v", run.document, err)
+	}
+	for _, read := range []struct {
+		what string
+		kept KeptDebt
+		want bool
+	}{
+		{"another document's debt at the same version kept", KeptDebt{artifactID: elsewhere, version: run.n}, true},
+		{"the document's own debt at that version kept", KeptDebt{artifactID: run.document, version: run.n}, false},
+	} {
+		owes, err := rig.service.OwesBlockIndex(ctx, tx, run.document, read.kept)
+		if err != nil {
+			t.Fatalf("%s: read under the owner lock whether %s owes its block index: %v", read.what, run.document, err)
+		}
+		if owes != read.want {
+			t.Errorf("%s: the read of %s, which owes version %d's index, answered owed %t, want %t", read.what, run.document, run.n, owes, read.want)
+		} else {
+			t.Logf("%s: the read of %s, which owes version %d's index, answered owed %t", read.what, run.document, run.n, owes)
+		}
+	}
 }
 
 // A failed first read of whether the document owes an index is a failed payment. It refuses the

@@ -699,7 +699,7 @@ func (rig *owedRig) landBeforeTries(t *testing.T, tries int) func() (int, []owed
 	var landing bool
 	var ran int
 	var landed []owedLanding
-	if err := rig.documents.BeforeOwedVersionTryForTest(func(string) {
+	if err := rig.documents.BeforeOwedVersionTryForTest(func() {
 		mu.Lock()
 		if landing {
 			mu.Unlock()
@@ -808,62 +808,53 @@ func TestAWriteOverAnOwedDocumentWhoseLiveTextIsAheadGoesOnAndLogsTheSkip(t *tes
 }
 
 // A write pays a version that another write lands between its payment and its owner lock, at that
-// version's own number, and then writes, in two tries, through each route that pays first. The
-// first try's payment pays version 2, and the hook the document service runs before each try
-// (landBeforeTries) then uploads version 3, of more blocks than the bound, which owes its own index
-// before the first try's transaction opens. That try reads the debt under its owner lock and rolls
-// back without answering, and the second try pays version 3 and writes version 4. The count of
-// tries is read from the document service's lines: one try rolled back, and no refusal. A try that
-// read no debt under its lock after a payment that kept none writes version 4 over version 3's debt
-// in one try: it fails at "the landed version" and at "the tries".
+// version's own number, and then writes, in two tries, through each route that pays first: after a
+// payment that paid version 2, and after one that left version 2's debt on purpose, the live text
+// being ahead of it, and handed the try that debt as the one it kept, which is version 2's alone.
+// Once the first try's payment is made, the hook the document service runs before each try
+// (landBeforeTries) uploads version 3, of more blocks than the bound, which owes its own index
+// before the first try's transaction opens. That try reads the debt under its owner lock, which is
+// not one kept, and rolls back without answering, and the second try pays version 3 and writes
+// version 4. The count of tries is read from the document service's lines: one try rolled back,
+// and no refusal. A try that read no debt under its lock after a payment that kept none, or that
+// skipped its read because its payment kept a debt, writes version 4 over version 3's debt in one
+// try: it fails at "the landed version" and at "the tries".
 func TestAWritePaysAVersionThatLandsBetweenItsPaymentAndItsLockBeforeItWrites(t *testing.T) {
 	t.Parallel()
-	for _, tc := range owedVersionWrites {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newOwedRig(t, "LAND")
-			document := uploadOwedVersionTwo(t, rig.handler, rig.database, rig.owner)
-			passes := rig.recordPasses(t, document)
-			landings := rig.landBeforeTries(t, 1)
+	for _, payment := range []struct {
+		name string
+		// liveAhead moves the live text past version 2 before the write, so its payment keeps
+		// version 2's debt.
+		liveAhead bool
+		// paid is the versions the write's payments pay.
+		paid []int
+	}{
+		{name: "after a payment that paid version 2", paid: []int{2, 3}},
+		{name: "after a payment that kept version 2's debt", liveAhead: true, paid: []int{3}},
+	} {
+		t.Run(payment.name, func(t *testing.T) {
+			for _, tc := range owedVersionWrites {
+				t.Run(tc.name, func(t *testing.T) {
+					rig := newOwedRig(t, "LAND")
+					document := uploadOwedVersionTwo(t, rig.handler, rig.database, rig.owner)
+					if payment.liveAhead {
+						rig.moveLiveTextAhead(t, document)
+					}
+					passes := rig.recordPasses(t, document)
+					landings := rig.landBeforeTries(t, 1)
 
-			target, body := unguarded(tc.request(t, rig.handler, rig.owner, document))
-			answer := dispatchRequest(t, rig.handler, http.MethodPost, target, body, "alice")
-			_, landed := landings()
-			if landedOn := requireLandings(t, landed, 3); landedOn != document {
-				t.Fatalf("the landing wrote document %s, want %s: the case proves nothing", landedOn, document)
+					target, body := unguarded(tc.request(t, rig.handler, rig.owner, document))
+					answer := dispatchRequest(t, rig.handler, http.MethodPost, target, body, "alice")
+					if payment.liveAhead {
+						rig.requireTheKeptPayment(t, document, 2)
+					}
+					_, landed := landings()
+					if landedOn := requireLandings(t, landed, 3); landedOn != document {
+						t.Fatalf("the landing wrote document %s, want %s: the case proves nothing", landedOn, document)
+					}
+					requireAPaidLandingAndTheWrite(t, rig, tc, document, answer, passes(), payment.paid)
+				})
 			}
-			requireAPaidLandingAndTheWrite(t, rig, tc, document, answer, passes(), []int{2, 3})
-		})
-	}
-}
-
-// A write pays a version that another write lands between a payment that left version 2's debt on
-// purpose and the write's owner lock, at that version's own number, and then writes, through each
-// route that pays first: the debt the payment kept is version 2's alone. The live text is ahead of
-// version 2, so the first try's payment leaves its debt, as the reconciliation does, and hands the
-// try that debt as the one it kept; then the hook the document service runs before each try
-// (landBeforeTries) uploads version 3 over version 2's kept debt, of more blocks than the bound,
-// which owes its own index. The try's read under its owner lock finds version 3's debt, which is
-// not the one kept, so it rolls back, and the second try pays version 3 and writes version 4. A try
-// that skipped its read because its payment kept a debt writes version 4 over version 3's in one
-// try: it fails at "the landed version" and at "the tries".
-func TestAWritePaysAVersionThatLandsAfterAKeptPaymentBeforeItWrites(t *testing.T) {
-	t.Parallel()
-	for _, tc := range owedVersionWrites {
-		t.Run(tc.name, func(t *testing.T) {
-			rig := newOwedRig(t, "KEPT")
-			document := uploadOwedVersionTwo(t, rig.handler, rig.database, rig.owner)
-			rig.moveLiveTextAhead(t, document)
-			passes := rig.recordPasses(t, document)
-			landings := rig.landBeforeTries(t, 1)
-
-			target, body := unguarded(tc.request(t, rig.handler, rig.owner, document))
-			answer := dispatchRequest(t, rig.handler, http.MethodPost, target, body, "alice")
-			rig.requireTheKeptPayment(t, document, 2)
-			_, landed := landings()
-			if landedOn := requireLandings(t, landed, 3); landedOn != document {
-				t.Fatalf("the landing wrote document %s, want %s: the case proves nothing", landedOn, document)
-			}
-			requireAPaidLandingAndTheWrite(t, rig, tc, document, answer, passes(), []int{3})
 		})
 	}
 }

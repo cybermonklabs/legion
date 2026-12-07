@@ -37,9 +37,9 @@ const (
 	// connection: the pool refuses the payment's first read there (store.ErrNestedAcquire), and
 	// the write answers that refusal as a payment that failed.
 	FaultPaidInside OwedVersionFault = "paid-inside"
-	// FaultGoneOn lets the document's version write go on over a payment that failed, as though
-	// the pass had left the debt on purpose: with FaultFailedPayment, the write writes its version
-	// and answers success.
+	// FaultGoneOn lets the document's version write go on over a pass that failed to pay its debt
+	// (payOwedVersion), as though the pass had left the debt on purpose: with FaultFailedPayment,
+	// the write writes its version and answers success.
 	FaultGoneOn OwedVersionFault = "gone-on"
 )
 
@@ -70,7 +70,7 @@ type OwedIndexPass struct {
 // it.
 type owedVersionHooks struct {
 	pass      func(OwedIndexPass)
-	beforeTry func(artifactID string)
+	beforeTry func()
 	faults    map[string][]OwedVersionFault
 }
 
@@ -157,12 +157,11 @@ func (h *testHooks) owedIndexPassHook() func(OwedIndexPass) {
 }
 
 // BeforeOwedVersionTryForTest sets the hook a version write runs before each try of its
-// transaction (WriteAfterPayingOwedBlockIndex), once that try's payment is made and before the try
-// begins, with the document the try paid, empty for a try that paid none. What the hook commits
-// lands between the try's payment and its owner lock. The hook runs on the write's own goroutine,
-// for every write run through WriteAfterPayingOwedBlockIndex, those the hook makes itself
-// included; nil clears it.
-func (s *Service) BeforeOwedVersionTryForTest(hook func(artifactID string)) error {
+// transaction (WriteAfterPayingOwedBlockIndex), once that try's payment, if any, is made and
+// before the try begins. What the hook commits lands between the try's payment and its owner lock.
+// The hook runs on the write's own goroutine, for every write run through
+// WriteAfterPayingOwedBlockIndex, those the hook makes itself included; nil clears it.
+func (s *Service) BeforeOwedVersionTryForTest(hook func()) error {
 	h := s.hooks
 	if h == nil {
 		return ErrTestHooksOff
@@ -173,9 +172,9 @@ func (s *Service) BeforeOwedVersionTryForTest(hook func(artifactID string)) erro
 	return nil
 }
 
-// beforeOwedVersionTry runs the hook BeforeOwedVersionTryForTest set with artifactID, outside mu,
-// and does nothing where hooks are off or none is set.
-func (h *testHooks) beforeOwedVersionTry(artifactID string) {
+// beforeOwedVersionTry runs the hook BeforeOwedVersionTryForTest set, outside mu, and does nothing
+// where hooks are off or none is set.
+func (h *testHooks) beforeOwedVersionTry() {
 	if h == nil {
 		return
 	}
@@ -183,6 +182,6 @@ func (h *testHooks) beforeOwedVersionTry(artifactID string) {
 	hook := h.owedVersions.beforeTry
 	h.mu.Unlock()
 	if hook != nil {
-		hook(artifactID)
+		hook()
 	}
 }

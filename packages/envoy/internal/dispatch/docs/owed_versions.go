@@ -20,8 +20,8 @@ const OwedIndexAttempts = 3
 // reconciliation leaves it (WriteAfterPayingOwedBlockIndex): the document and its version whose
 // index the pass left owed. The zero KeptDebt keeps none.
 type KeptDebt struct {
-	ArtifactID string
-	Version    int
+	artifactID string
+	version    int
 }
 
 // ErrBlockIndexOwed refuses a version write whose document's latest version still owes its block
@@ -116,14 +116,10 @@ func (s *Service) WriteAfterPayingOwedBlockIndex(ctx context.Context, artifactID
 		if document != "" {
 			var err error
 			if kept, err = s.payOwedBlockIndex(ctx, document); err != nil {
-				var failed *BlockIndexOwedError
-				if ctx.Err() != nil || !s.hooks.owedVersionFaulted(document, FaultGoneOn) || !errors.As(err, &failed) {
-					return err
-				}
-				kept = KeptDebt{ArtifactID: document, Version: failed.Version}
+				return err
 			}
 		}
-		s.hooks.beforeOwedVersionTry(document)
+		s.hooks.beforeOwedVersionTry()
 		owed := write(kept)
 		if owed == "" {
 			return nil
@@ -154,7 +150,7 @@ func (s *Service) OwesBlockIndex(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err != nil || !owed {
 		return false, err
 	}
-	return KeptDebt{ArtifactID: document.id, Version: document.version} != kept, nil
+	return KeptDebt{artifactID: document.id, version: document.version} != kept, nil
 }
 
 // payOwedBlockIndex is the payment WriteAfterPayingOwedBlockIndex makes before each try that has
@@ -180,7 +176,7 @@ func (s *Service) payOwedBlockIndex(ctx context.Context, artifactID string) (Kep
 	if err != nil || !kept {
 		return KeptDebt{}, err
 	}
-	return KeptDebt{ArtifactID: document.id, Version: document.version}, nil
+	return KeptDebt{artifactID: document.id, version: document.version}, nil
 }
 
 // owedVersionStatement reads the latest markdown version of document $1 while the document owes
@@ -219,7 +215,8 @@ func (s *Service) owedVersionIn(ctx context.Context, q Queryer, artifactID strin
 // reconciliation's pass (indexOwedDocument), and logs what it did: the version paid and how long
 // the payment took, or a document the pass leaves owed and why. kept says the pass left the debt
 // as the reconciliation leaves it: the live text ahead of the version, or an element this build
-// cannot read. A pass that fails answers a BlockIndexOwedError, and ctx's end its error.
+// cannot read. A pass that fails answers a BlockIndexOwedError, or kept where FaultGoneOn is armed
+// for the document, and ctx's end answers its error.
 func (s *Service) payOwedVersion(ctx context.Context, document owedDocument) (kept bool, err error) {
 	started := time.Now()
 	// Outside the commit step a keyed request's context carries (store.WithoutBeforeCommit): the
@@ -237,6 +234,9 @@ func (s *Service) payOwedVersion(ctx context.Context, document owedDocument) (ke
 	case err != nil:
 		s.log().Error("dispatch: a version write could not pay the block index an earlier version owes",
 			"artifact", document.id, "version", document.version, "error", err)
+		if s.hooks.owedVersionFaulted(document.id, FaultGoneOn) {
+			return true, nil
+		}
 		return false, &BlockIndexOwedError{ArtifactID: document.id, Version: document.version, Cause: err}
 	case liveAhead:
 		s.log().Info("dispatch: a version write goes on over the block index an earlier version owes: the document's live text is ahead of that version",

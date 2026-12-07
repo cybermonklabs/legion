@@ -872,11 +872,7 @@ func (s *server) storeAfterPayingOwedIndex(
 }
 
 // storeArtifact is one try of an upload's transaction, from its begin to its answer: the write
-// docs.Service.WriteAfterPayingOwedBlockIndex runs. Where it finds, under the owner's lock, a
-// document that exists, is not retired and is not converted here from a file, it reads before it
-// writes anything whether that document owes a block index other than the one kept
-// (docs.Service.OwesBlockIndex), and where it does, it rolls back with no answer written and owed
-// is the document's id. Every other try answers the request, and owed is empty.
+// docs.Service.WriteAfterPayingOwedBlockIndex runs.
 func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1086,10 +1082,9 @@ func (s *server) storeArtifact(
 			return
 		}
 	}
-	// Under the owner's lock and before it writes anything, the try reads whether the document it
-	// found owes a block index other than the one its payment kept: the document found here,
-	// whatever the lookup before the transaction found, since another upload may have created it
-	// or written its version since.
+	// The debt read under the owner's lock is that of the document found here, whatever the lookup
+	// before the transaction found, since another upload may have created it or written its
+	// version since.
 	if kind == "doc" && !created && !converted {
 		owes, err := s.deps.Docs.OwesBlockIndex(r.Context(), tx, artifact.ID, kept)
 		if err != nil {
@@ -2151,9 +2146,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if _, held := specWriterDocumentName(artifact); held {
 		writer = s.specWriterOf(r, actor)
 	}
-	// Pay any owed block index before each try of the edit's transaction
-	// (docs.Service.WriteAfterPayingOwedBlockIndex; the edit's transaction holds the owner's lock
-	// from requireOpenOwnerStatus on, where a nested payment hits store.ErrNestedAcquire).
+	// The edit's transaction runs through docs.Service.WriteAfterPayingOwedBlockIndex.
 	if err := s.deps.Docs.WriteAfterPayingOwedBlockIndex(r.Context(), artifact.ID, func(kept docs.KeptDebt) string {
 		return s.applyEditsInTransaction(w, r, input, actor, personScoped, artifact, writer, release, kept)
 	}); err != nil {
