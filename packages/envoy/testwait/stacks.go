@@ -26,6 +26,9 @@ var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 // wait reads, and EndDescription says what its end means (the test deadline less a caller's spare,
 // for example).
 type Wait struct {
+	// What is what the wait waited for. A wait that reached its end records it, for a later
+	// collateral line to name; a spent wait records nothing and prints no What (its own failure
+	// line names what it waited for), so a caller whose wait is always spent leaves What empty.
 	What           string
 	Began, End     time.Time
 	EndDescription string
@@ -73,11 +76,10 @@ func Diagnostics(t testing.TB, wait Wait) string {
 		gaveUp = time.Now()
 	}
 	duration := gaveUp.Sub(wait.Began)
-	wait.What = oneLine.Replace(wait.What)
 	if !wait.Spent {
 		binary.Lock()
 		if binary.longest == nil || duration > binary.longest.duration {
-			binary.longest = &waited{test: t.Name(), what: wait.What, duration: duration}
+			binary.longest = &waited{test: t.Name(), what: oneLine.Replace(wait.What), duration: duration}
 		}
 		binary.Unlock()
 		when := wait.When

@@ -37,7 +37,7 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 		deadline, _ := t.Deadline()
 		text := err.Error()
 		_, _ = os.Stderr.WriteString(text + "\n")
-		fail(t, text, shared.Wait{What: "the span testwait.Remaining gives", Began: started, End: deadline.Add(-spare), Spent: true, EndDescription: "the test binary's deadline less " + spare.String()})
+		fail(t, text, shared.Wait{Began: started, End: deadline.Add(-spare), Spent: true, EndDescription: "the test binary's deadline less " + spare.String()})
 	}
 	return left
 }
