@@ -445,8 +445,10 @@ func derefString(v *string) any {
 // holds, as the latest version's text, and must not hold the document owed for ever either: no read
 // of it will ever be that version's text, so a pass that waits for one keeps it in the backlog that
 // every tick and the census report (owed_documents, oldest_owed_at) and reads it again on every
-// tick. After three ticks the document is no longer listed owed and the tick counts no debt, no new
-// version was written, and no block row holds the typing.
+// tick. After three ticks the document is no longer listed owed, neither the tick nor the census's
+// backlog reader (refs.OwedBlockIndexDebts) counts a debt, no new version was written, and no block
+// row holds the typing. The test reads that the census's mark was written, and not that the
+// document is listed, since a build may leave a retired document out of its listing.
 func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -492,16 +494,21 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, []string{document}, service.markingRule); err != nil {
 		t.Fatalf("mark the document owed a block index: %v", err)
 	}
-	if !listed(t, service, document) {
-		t.Fatalf("the census's mark left %s unlisted: this test proves nothing", document)
+	var marked bool
+	if err := database.Pool.QueryRow(ctx, `select store_owed_at is not null from document_block_versions where artifact_id = $1`, document).Scan(&marked); err != nil || !marked {
+		t.Fatalf("the census's mark left %s with no owed mark (%v): this test proves nothing", document, err)
 	}
 	var tick BlockIndexTick
 	for range 3 {
 		tick = reconcileBlockIndex(t, service, "")
 	}
-	if listed(t, service, document) || tick.OwedDocuments != 0 {
-		t.Errorf("after three ticks the retired document is still owed a block index (listed: %v, the tick's owed_documents=%d, live_ahead=%d): no read of it is its latest version's text, so it stays in the backlog for ever",
-			listed(t, service, document), tick.OwedDocuments, tick.LiveAhead)
+	var debts int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from (`+refs.OwedBlockIndexDebts+`) owed`, service.markingRule).Scan(&debts); err != nil {
+		t.Fatalf("read the census's backlog: %v", err)
+	}
+	if listed(t, service, document) || tick.OwedDocuments != 0 || debts != 0 {
+		t.Errorf("after three ticks the retired document is still owed a block index (listed: %v, the tick's owed_documents=%d, live_ahead=%d, the census's debts=%d): no read of it is its latest version's text, so it stays in the backlog for ever",
+			listed(t, service, document), tick.OwedDocuments, tick.LiveAhead, debts)
 	}
 	if got := versions(); got != 1 {
 		t.Errorf("the block index left %d versions, want the 1 the document held", got)
