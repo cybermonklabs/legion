@@ -77,7 +77,15 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   let model: string | undefined
   /** Preserve rollout order even when two rows share a timestamp or a timestamp moves back. */
   let allocated = 0
-  let paths: readonly unknown[] = []
+  /** Every directory and workspace root the session has named, in the order first named: a path
+   *  stays hidden after the session leaves it, as Claude Code's live view keeps a changed
+   *  directory's old value. */
+  const paths: string[] = []
+  const learn = (values: readonly unknown[]): void => {
+    for (const value of values) {
+      if (typeof value === "string" && !paths.includes(value)) paths.push(value)
+    }
+  }
   const expected: { key: string; dispatchMessageId: string }[] = []
   const toolNames = new Map<string, string>()
   /** A person's message with an item shaped as Codex's note for a local file, and every event
@@ -106,6 +114,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return entry?.dispatchMessageId
   }
   const recordEvent = (event: Extract<CodexTranscriptEvent, { kind: "event" }>): void => {
+    // A turn's context items name its paths before its `turn_context` does.
+    if (event.paths !== undefined) learn(event.paths)
     record({
       id: event.id,
       origin: event.origin,
@@ -151,7 +161,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const apply = (event: CodexTranscriptEvent): void => {
     switch (event.kind) {
       case "paths":
-        paths = event.values
+        learn(event.values)
         return
       case "event":
         recordEvent(event)
@@ -288,7 +298,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       expected.length = 0
       toolNames.clear()
       allocated = 0
-      paths = []
+      paths.length = 0
       held = undefined
       order = 0
       publishSettings()

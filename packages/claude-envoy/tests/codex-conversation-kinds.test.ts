@@ -7,8 +7,11 @@ import {
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  legacyDispatchIssueSubject,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import { storedText } from "@legion/envoy-client/delivery-ledger"
 import { until } from "@legion/test-fixtures/wait"
 import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { inboxContext } from "../src/codex/codex-inbox"
@@ -154,6 +157,14 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   ],
   "agent-message": [
     { origin: "Codex agent message from tester", text: "Agent message about [local path]." },
+  ],
+  // A turn that moves to a new directory names it in its environment item before its
+  // turn_context (core/src/session/mod.rs:4340-4355).
+  "dispatch-environment": [
+    {
+      origin: "Codex environment",
+      text: '<environment_context>\n  <cwd>[local path]</cwd>\n  <shell>bash</shell>\n  <current_date>2026-11-13</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem><workspace_roots><root>[local path]</root><root>[local path]</root></workspace_roots><permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile></filesystem>\n</environment_context>',
+    },
   ],
   "idle-dispatch": [{ role: "user", text: "Idle Dispatch words", dispatch: "dispatch-idle" }],
   fc_20: [{ role: "assistant", tool: "exec_command", call: "call_20" }],
@@ -514,7 +525,8 @@ test.each(legacyContexts)(
         role: "user",
         parts: [
           { type: "text", text: `${origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-          { type: "text", text: words },
+          // The directory an AGENTS.md heading names is a local path (`contextPaths`).
+          { type: "text", text: words.replaceAll("/repo", "[local path]") },
         ],
       },
     })
@@ -578,7 +590,7 @@ test("shows each item of an older rollout's unannotated user context message tha
       role: "user",
       parts: [
         { type: "text", text: `Codex AGENTS.md instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-        { type: "text", text: agents },
+        { type: "text", text: agents.replace("/repo", "[local path]") },
       ],
     },
   })
@@ -588,7 +600,7 @@ test("shows each item of an older rollout's unannotated user context message tha
       role: "user",
       parts: [
         { type: "text", text: `Codex environment${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-        { type: "text", text: environment },
+        { type: "text", text: environment.replace("/repo", "[local path]") },
       ],
     },
   })
@@ -784,7 +796,7 @@ test("drops a hook Send's expected tag rather than tagging a later identical ter
   expect(messages.map((message) => message.dispatchMessageId)).toEqual(["hook-send", undefined])
 })
 
-test("replaces the known local paths when a newer turn changes them, without changing cards or terminal words", async () => {
+test("keeps hiding every local path the session has had once a newer turn changes them, without changing cards or terminal words", async () => {
   const frames = await rowsFor([
     { type: "session_meta", payload: { cwd: "/home/first" } },
     {
@@ -840,13 +852,92 @@ test("replaces the known local paths when a newer turn changes them, without cha
     ],
     [
       { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-      { type: "text", text: "/home/first [local path] [local path]" },
+      { type: "text", text: "[local path] [local path] [local path]" },
     ],
     [
       { type: "text", text: `Envoy message${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
       { type: "text", text: "From /home/second" },
     ],
     [{ type: "text", text: "From /home/second" }],
+  ])
+})
+
+/** An environment item as Codex 0.154.0 renders it, with `cwd` and `roots` as Codex writes them
+ *  escaped for XML (core/src/context/world_state/environment.rs:250-319,
+ *  core/src/context/environment_context.rs:59-67). */
+const environmentContext = (cwd: string, roots: readonly string[]): string =>
+  `<environment_context>\n  <cwd>${cwd}</cwd>\n  <shell>bash</shell>\n  <filesystem><workspace_roots>${roots.map((root) => `<root>${root}</root>`).join("")}</workspace_roots></filesystem>\n</environment_context>`
+
+/** A user message of Codex's context, one item per `[kind, words]`. */
+function userContext(id: string, items: readonly (readonly [string, string])[]): object {
+  return {
+    type: "response_item",
+    payload: {
+      type: "message",
+      id,
+      role: "user",
+      content: items.map(([, text]) => ({ type: "input_text", text })),
+      internal_chat_message_metadata_passthrough: {
+        content_item_kinds: items.map(([kind]) => kind),
+      },
+    },
+  }
+}
+
+// Codex 0.154.0 records a turn's context items before its turn_context
+// (core/src/session/mod.rs:4340-4355), so they are the first to name a root or a new directory.
+test("hides the paths a turn's own context items name before its turn_context names them", async () => {
+  const frames = await rowsFor([
+    { type: "session_meta", payload: { cwd: "/home/first" } },
+    // Only this item and the turn_context after it name the second root.
+    userContext("first-context", [
+      [
+        "environments.environment_context",
+        environmentContext("/home/first", ["/home/first", "/home/o&apos;brien"]),
+      ],
+    ]),
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "first-apps",
+        role: "developer",
+        content: [{ type: "input_text", text: "Apps can read /home/o'brien." }],
+        internal_chat_message_metadata_passthrough: { content_item_kinds: ["apps.instructions"] },
+      },
+    },
+    {
+      type: "turn_context",
+      payload: { cwd: "/home/first", workspace_roots: ["/home/first", "/home/o'brien"] },
+    },
+    // The next turn moves to a directory that its AGENTS.md and environment items name first.
+    userContext("second-context", [
+      [
+        "agents_md.instructions",
+        "# AGENTS.md instructions for /home/second\n\n<INSTRUCTIONS>\nguide\n</INSTRUCTIONS>",
+      ],
+      [
+        "environments.environment_context",
+        environmentContext("/home/second", ["/home/second", "/home/second-extra"]),
+      ],
+    ]),
+    {
+      type: "turn_context",
+      payload: { cwd: "/home/second", workspace_roots: ["/home/second", "/home/second-extra"] },
+    },
+  ])
+  const hidden = environmentContext("[local path]", ["[local path]", "[local path]"])
+  expect(shownRows(frames).map((row) => [row.id, row.parts[1]])).toEqual([
+    ["e:first-context", { type: "text", text: hidden }],
+    ["e:first-apps", { type: "text", text: "Apps can read [local path]." }],
+    [
+      "e:second-context:0",
+      {
+        type: "text",
+        text: "# AGENTS.md instructions for [local path]\n\n<INSTRUCTIONS>\nguide\n</INSTRUCTIONS>",
+      },
+    ],
+    ["e:second-context:1", { type: "text", text: hidden }],
   ])
 })
 
@@ -1131,5 +1222,144 @@ test("shows the other rows of a message whose turn ends with no UserMessage, and
       parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
     },
     { id: "next-note", parts: [{ type: "text", text: "And this one." }] },
+  ])
+})
+
+/** A completed UserMessage of `words`, as Codex records what was typed or queued. */
+function userMessage(id: string, words: string): object {
+  return {
+    type: "event_msg",
+    payload: { type: "item_completed", item: { type: "UserMessage", id, content: [typed(words)] } },
+  }
+}
+
+const ENVOY_CARD = "envoy:\n  from: alice\n  message: deploy failed"
+
+test("shows a person's message that only starts with an Envoy card block as their own row, with all of its words", async () => {
+  const words = `${ENVOY_CARD}\n\nWhat should we do?`
+  const frames = await rowsFor([userMessage("card-then-words", words)])
+  expect(shownRows(frames)).toEqual([
+    { id: "card-then-words", parts: [{ type: "text", text: words }] },
+  ])
+})
+
+/** The card `renderInbound` writes for a person's edit of a document with the diff `diff`. */
+function editCard(diff: string, cut: boolean): string {
+  return renderInbound(
+    JSON.stringify({
+      event_id: "edit-event",
+      source: "dispatch",
+      source_event_id: "1",
+      topic: legacyDispatchIssueSubject("ACME-1", ">"),
+      dedupe_key: "dispatch.ACME-1.1",
+      issued_at: 1,
+      payload_summary: "Dispatch update",
+      trace_id: "trace-edit",
+      payload: JSON.stringify({
+        id: 1,
+        issue_key: "ACME-1",
+        seq: 7,
+        type: "artifact.human_edited",
+        actor: { kind: "user", id: "person@example.com" },
+        notify: true,
+        created_at: "2026-11-14T00:00:00Z",
+        payload: {
+          artifact_id: "artifact-1",
+          name: "spec.md",
+          from_version: 4,
+          to_version: 7,
+          editors: ["person@example.com"],
+          diff,
+          diff_truncated: cut,
+        },
+      }),
+    }),
+    SESSION,
+  ).content
+}
+
+const DIFF =
+  "--- previous\n+++ current\n@@ -1 +1 @@\n-The export runs at 02:00.\n+It runs at 04:00.\n"
+const STORED_AT = "2026-11-22T13:00:00Z"
+
+// Each ending is one the writers put after a card's TOON block: `renderInbound`'s diff of a
+// person's edit, `storedText`'s line, and Oh My Pi's line for each picture. A Dispatch card shows
+// whole; an Envoy message shows its sender's words.
+const cardEndings = [
+  ["a person's edit's diff", editCard(DIFF, false), `${DIFF}\`\`\``, "whole"],
+  ["a diff Dispatch cut", editCard(DIFF, true), "```\n(diff cut at 4,096 bytes)", "whole"],
+  ["the cut note alone", editCard("", true), "\n\n(diff cut at 4,096 bytes)", "whole"],
+  [
+    "the line of a card stored while the session was away",
+    storedText(ENVOY_CARD, STORED_AT),
+    `\nPublished at ${STORED_AT} while this session's connection was down.`,
+    "deploy failed",
+  ],
+  [
+    "a line for each picture",
+    `${ENVOY_CARD}\n[picture: image/png]\n[picture: image/jpeg]`,
+    "\n[picture: image/png]\n[picture: image/jpeg]",
+    "deploy failed",
+  ],
+  [
+    "each of them, in the order they are written",
+    `${storedText(editCard(DIFF, true), STORED_AT)}\n[picture: image/png]`,
+    "connection was down.\n[picture: image/png]",
+    "whole",
+  ],
+] as const
+test.each(cardEndings)(
+  "shows a whole Envoy card block that ends with %s as the Envoy row",
+  async (_label, words, ending, shown) => {
+    expect(words.startsWith("envoy:\n")).toBe(true)
+    expect(words.endsWith(ending)).toBe(true)
+    const frames = await rowsFor([userMessage("whole-card", words)])
+    expect(shownRows(frames)).toEqual([
+      {
+        id: "e:whole-card",
+        parts: [
+          { type: "text", text: expect.stringMatching(/^Envoy message/) },
+          { type: "text", text: shown === "whole" ? words : shown },
+        ],
+      },
+    ])
+  },
+)
+
+// The hook's context cuts its messages apart at each blank line before `envoy:` and an indented
+// line (`readInboxContext`), which a person's own words can hold.
+test("gives a person's message the hook delivered back the words its context cut off as no whole card", async () => {
+  const words = `Look at this:\n\n${ENVOY_CARD}\n\nWhat should we do?`
+  const wrapper = inboxContext([
+    { content: words, dispatchMessageId: "hook-send" },
+    { content: "envoy:\n  from: bob\n  message: on it" },
+  ])
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "wrapper",
+        role: "developer",
+        content: [{ type: "input_text", text: wrapper }],
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: ["hooks.additional_context"],
+        },
+      },
+    },
+  ])
+  const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  expect(
+    messages.map(({ dispatchMessageId, id, parts }) => ({ dispatchMessageId, id, parts })),
+  ).toEqual([
+    { dispatchMessageId: "hook-send", id: "wrapper:0", parts: [{ type: "text", text: words }] },
+    {
+      dispatchMessageId: undefined,
+      id: "e:wrapper:2",
+      parts: [
+        { type: "text", text: `Envoy message from bob${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: "on it" },
+      ],
+    },
   ])
 })

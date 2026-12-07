@@ -3,8 +3,9 @@ import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
 import { PICTURE_PLACEHOLDER } from "@legion/contracts"
+import { STORED_WHILE_AWAY_SUFFIX } from "@legion/envoy-client/delivery-ledger"
 import { envoyCardEvent } from "../envoy-card-event"
-import { readInboxContext } from "./codex-inbox"
+import { type CodexInboxItem, readInboxContext } from "./codex-inbox"
 import { threadIdShape } from "./codex-thread-id"
 
 /**
@@ -14,11 +15,12 @@ import { threadIdShape } from "./codex-thread-id"
  * rollout-<time>-<session id>.jsonl`; every hook is handed its path as `transcript_path`). Each
  * line is `{timestamp, ordinal?, type, payload}`. Model-facing response items, inter-agent
  * messages and compaction summaries become conversation rows, including runtime instructions
- * and hook deliveries. A person's turn comes from a completed UserMessage that is neither an Envoy
- * card nor a realtime delegation, or from a Dispatch message the plugin's hook delivered. Codex's
- * own note for a local picture or sound it could not attach is an item of the person's message,
- * which that UserMessage tells apart (`attachmentNote`). Turn boundaries and settings update
- * session state; bookkeeping and the system prompt never become rows.
+ * and hook deliveries. A person's turn comes from a completed UserMessage that is neither a whole
+ * Envoy card block (`wholeCard`) nor a realtime delegation, or from a Dispatch message the
+ * plugin's hook delivered. Codex's own note for a local picture or sound it could not attach is an
+ * item of the person's message, which that UserMessage tells apart (`attachmentNote`). Turn
+ * boundaries and settings update session state; bookkeeping and the system prompt never become
+ * rows.
  * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0.
  */
 export type CodexTranscriptEvent =
@@ -58,6 +60,9 @@ export type CodexTranscriptEvent =
       readonly origin: string
       readonly content?: string
       readonly card?: true
+      /** The local paths this row's message names (`contextPaths`), which the host hides from
+       *  this row on, as it hides the paths of a `paths` event. */
+      readonly paths?: readonly string[]
       readonly at: number
     }
   | { readonly kind: "assistant"; readonly id: string; readonly text: string; readonly at: number }
@@ -226,19 +231,79 @@ function isRealtimeDelegation(words: string): boolean {
   return trimmed.startsWith("<realtime_delegation>") && trimmed.endsWith("</realtime_delegation>")
 }
 
+/** An Envoy card as its row shows it (`envoyCardEvent`). */
+interface EnvoyCard {
+  readonly origin: string
+  readonly content: string | undefined
+}
+
+/** The cut note a person's edit's diff ends with where it was cut (`HUMAN_EDIT_DIFF_CUT_NOTE`,
+ *  envoy-client/src/human-edit.ts:21), as a pattern. */
+const DIFF_CUT_NOTE = "\\(diff cut at 4,096 bytes\\)"
+/** How the line `storedText` adds ends, as a pattern. */
+const STORED_LINE_END = STORED_WHILE_AWAY_SUFFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/**
+ * One whole Envoy card block: the card's TOON block, its `envoy:` line and every indented line
+ * after it (`readInboundCard`), then nothing but the lines the writers end a card's text with, in
+ * the order they write them:
+ * - a person's edit's diff after a blank line (`renderInbound`, envoy-client/src/delivery.ts:1810):
+ *   a fenced `diff` block, then the cut note where the diff was cut, or the cut note alone
+ *   (`humanEditDiffBlock`, envoy-client/src/human-edit.ts:37-58);
+ * - the line a card stored while the session was away ends with (`storedText`,
+ *   envoy-client/src/delivery-ledger.ts:503-505);
+ * - one line for each picture the card carries (pi-envoy/extensions/envoy-message-renderer.ts:61).
+ * The Codex host writes only the diff: it hands Codex `renderInbound`'s text as it is (the channel
+ * delivery's `notification`, which this host's `notifier` delivers).
+ */
+const WHOLE_CARD = new RegExp(
+  [
+    "^envoy:(?:\\n  [^\\n]*)*",
+    `(?:\\n\\n(?:${DIFF_CUT_NOTE}|(\`{3,})diff\\n[\\s\\S]*?\\n\\1(?:\\n${DIFF_CUT_NOTE})?))?`,
+    `(?:\\nPublished at [^\\n]+ ${STORED_LINE_END})?`,
+    "(?:\\n\\[picture: [^\\]\\n]+\\])*$",
+  ].join(""),
+)
+
+/** The Envoy card that `words` are, where they are one whole card block (`WHOLE_CARD`). Words that
+ *  only start with a card block are a person's own, all of them: a card a person pasted above
+ *  their question is their message. */
+function wholeCard(words: string): EnvoyCard | undefined {
+  return WHOLE_CARD.test(words) ? envoyCardEvent(words) : undefined
+}
+
 /** The Envoy card `card` that the words `words` hold, as the row it becomes. */
-function cardEvent(
-  card: { readonly origin: string; readonly content: string | undefined },
-  words: string,
-  id: string,
-  at: number,
-): CodexTranscriptEvent {
+function cardEvent(card: EnvoyCard, words: string, id: string, at: number): CodexTranscriptEvent {
   return { at, card: true, content: card.content ?? words, id, kind: "event", origin: card.origin }
 }
 
-/** Each message of a hook's context as its row, or undefined where `words` is no hook context. */
+/** Each message of a hook's context as its row, or undefined where `words` is no hook context.
+ *  The context is cut into its messages at each blank line before a person's message or an Envoy
+ *  card (`readInboxContext`), and a person's own words can hold such a line: a piece cut from
+ *  their message that is no whole card block goes back to it, so that their row holds all of
+ *  their words. A whole card block in their words still reads as a card. */
 function inboxEvents(words: string, id: string, at: number): CodexTranscriptEvent[] | undefined {
-  return readInboxContext(words)?.map((item, index): CodexTranscriptEvent => {
+  const items = readInboxContext(words)
+  if (items === undefined) return undefined
+  const messages: {
+    readonly index: number
+    item: CodexInboxItem
+    readonly card: EnvoyCard | undefined
+  }[] = []
+  for (const [index, item] of items.entries()) {
+    const card = item.dispatchMessageId === undefined ? wholeCard(item.content) : undefined
+    const previous = messages.at(-1)
+    if (
+      card === undefined &&
+      item.dispatchMessageId === undefined &&
+      previous?.item.dispatchMessageId !== undefined
+    ) {
+      previous.item = { ...previous.item, content: `${previous.item.content}\n\n${item.content}` }
+    } else {
+      messages.push({ card, index, item })
+    }
+  }
+  return messages.map(({ card, index, item }): CodexTranscriptEvent => {
     const itemId = `${id}:${index}`
     if (item.dispatchMessageId !== undefined) {
       return {
@@ -249,7 +314,6 @@ function inboxEvents(words: string, id: string, at: number): CodexTranscriptEven
         text: item.content,
       }
     }
-    const card = envoyCardEvent(item.content)
     return card === undefined
       ? { at, content: item.content, id: itemId, kind: "event", origin: "Codex hook" }
       : cardEvent(card, item.content, itemId, at)
@@ -382,6 +446,47 @@ function userInput(content: unknown): { texts: string[]; attachments: CodexLocal
   return { attachments, texts }
 }
 
+/** What Codex writes for `&`, `<`, `>`, `"` and `'` in a value it puts in an XML element
+ *  (`push_xml_escaped_text`, core/src/context/environment_context.rs:199-210). */
+const XML_ESCAPES: Readonly<Record<string, string>> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'",
+}
+
+/**
+ * The local paths a user context item of `origin` names, which its message hides before its
+ * turn's `turn_context` names them: Codex records a turn's context items before its
+ * `turn_context` (core/src/session/mod.rs:4340-4355), so a directory a turn changes to, or a
+ * workspace root that only the environment item and that `turn_context` name, is named here first.
+ * - An environment item names each environment's directory as `<cwd>`
+ *   (core/src/context/world_state/environment.rs:315-319) and the primary one's workspace roots as
+ *   the `<root>` items of `<workspace_roots>` (core/src/context/environment_context.rs:59-67),
+ *   each escaped for XML, so each is hidden both as Codex wrote it and as the path itself.
+ * - An AGENTS.md item names its directory in its heading, `# AGENTS.md instructions for <dir>`
+ *   (core/src/context/user_instructions.rs:27-33).
+ */
+function contextPaths(origin: string, words: string): string[] {
+  if (origin === "Codex AGENTS.md instructions") {
+    const directory = /^# AGENTS\.md instructions for (.+)/.exec(words.trimStart())?.[1]
+    return directory === undefined ? [] : [directory]
+  }
+  if (origin !== "Codex environment") return []
+  const written = [...words.matchAll(/<cwd>([^<]*)<\/cwd>/g)]
+  for (const [, roots = ""] of words.matchAll(/<workspace_roots>([\s\S]*?)<\/workspace_roots>/g)) {
+    written.push(...roots.matchAll(/<root>([^<]*)<\/root>/g))
+  }
+  return written.flatMap(([, path = ""]) => {
+    const plain = path.replace(
+      /&(?:amp|lt|gt|quot|apos);/g,
+      (entity) => XML_ESCAPES[entity] ?? entity,
+    )
+    return path === "" ? [] : plain === path ? [path] : [path, plain]
+  })
+}
+
 /** A developer or user message's rows: one per content item, in the message's order, each judged
  *  by its own kind. Codex writes one kind per item (core/src/context_manager/updates.rs:12-30) and
  *  puts several items in one message: a full context render writes most of its developer items as
@@ -399,7 +504,8 @@ function userInput(content: unknown): { texts: string[]; attachments: CodexLocal
  *  - An item that holds a prompt shows only its heading.
  *  - A developer item is a hook's context or Codex instructions, split into the plugin's inbox
  *    messages where it holds them. A user item is named by its kind, or, where Codex wrote none or
- *    `unknown` (a hook prompt in 0.154.0), by Codex's own text matchers.
+ *    `unknown` (a hook prompt in 0.154.0), by Codex's own text matchers. Every row of a message
+ *    carries the local paths its user items name (`contextPaths`).
  *  A message of one item keeps the message's id; a bundle's item is `<id>:<its place>`. */
 function contextEvents(
   role: "developer" | "user",
@@ -410,6 +516,7 @@ function contextEvents(
 ): CodexTranscriptEvent[] {
   const items: readonly unknown[] =
     typeof content === "string" ? [{ text: content }] : Array.isArray(content) ? content : []
+  const named: string[] = []
   const shown = items.flatMap((item, index): (CodexTranscriptEvent | CodexNoteCandidate)[] => {
     const kind = kinds?.[index]
     const words = text(record(item)?.["text"])
@@ -436,10 +543,16 @@ function contextEvents(
     }
     const origin =
       kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
-    return origin === undefined ? [] : [{ at, content: words, id: itemId, kind: "event", origin }]
+    if (origin === undefined) return []
+    named.push(...contextPaths(origin, words))
+    return [{ at, content: words, id: itemId, kind: "event", origin }]
   })
-  const rows = shown.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
-  return rows.length === shown.length ? rows : [{ at, items: shown, kind: "attachment-notes" }]
+  const carried =
+    named.length === 0
+      ? shown
+      : shown.map((item) => (item.kind === "event" ? { ...item, paths: named } : item))
+  const rows = carried.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
+  return rows.length === carried.length ? rows : [{ at, items: carried, kind: "attachment-notes" }]
 }
 
 export function transcriptEvents(raw: string, now: number = Date.now()): CodexTranscriptEvent[] {
@@ -485,7 +598,7 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
             { at, content: words, id: itemId, kind: "event", origin: "Codex realtime delegation" },
           ]
         }
-        const card = envoyCardEvent(words)
+        const card = wholeCard(words)
         return card === undefined
           ? [{ at, id: itemId, kind: "user", text: words, ...userInput(item["content"]) }]
           : [cardEvent(card, words, itemId, at)]

@@ -190,7 +190,6 @@ const INBOX_CONTEXT_HEADER =
 /** How a person's own message starts, before its Dispatch message id. */
 const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
 
-/** `DISPATCH_ITEM_PREFIX` as a pattern that matches only itself. */
 const DISPATCH_ITEM_PATTERN = DISPATCH_ITEM_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 /** Where one message of the context ends: a blank line before a person's message or an Envoy

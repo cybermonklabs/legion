@@ -307,13 +307,20 @@ export type TranscriptMessage = KeyedMessage & {
 };
 
 export interface TranscriptSend {
-  /** The session takes this Send as its own turn (`takesTurn`), and no turn has given it a
-   *  stream position yet. The wait ends without a turn when the Send's stored message shows that
-   *  none will come: this session's reply `MOVED_ACCEPTED_SEND_REPLY` on its accepted attempt
-   *  (its relay closed before the host took the message), or a Stop's withdrawal of its latest
-   *  attempt to this session. A Send that the session never takes and that shows neither, or
-   *  that has no stored or posted message to show them (a held Send no read has bound, or an
-   *  acknowledged one), waits on. */
+  /** The session takes this Send as its own turn (`takesTurn`), and the read holds no turn for
+   *  it. The placement ends the wait for a Send it saw take its turn, by the turn position it kept
+   *  (`placeSendRows`, `PlacedTranscript.taken`). The wait ends without a turn when the Send's
+   *  stored message shows that none will come: this session's reply `MOVED_ACCEPTED_SEND_REPLY` on
+   *  its accepted attempt (its relay closed before the host took the message), or a Stop's
+   *  withdrawal of its latest attempt to this session. A Send that the session never takes and
+   *  that shows neither, or that has no stored or posted message to show them (a held Send no read
+   *  has bound, or an acknowledged one), waits on. After a page reload the view keeps no taken
+   *  position for a restored Send, and its stored message's acceptance (`accepted_as`) proves no
+   *  take, since the session accepts a message before its host takes it
+   *  (`packages/pi-shared/src/accept-user-turn.ts`, and
+   *  `packages/claude-envoy/src/envoy-channel-server.ts` posts `MOVED_ACCEPTED_SEND_REPLY` when
+   *  the relay closes between the two), so a restored Send whose turn the replay no longer holds
+   *  waits until it leaves the view. */
   readonly awaitsTurn?: true;
   readonly message: TranscriptMessage;
   readonly restored?: true;
