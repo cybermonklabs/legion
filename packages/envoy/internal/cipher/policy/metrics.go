@@ -60,14 +60,14 @@ func NewUnservableSecrets(r *metrics.Registry, c *Current) {
 
 // NewPolicyGauges registers the two policy gauges on r, read from c at each scrape:
 // broker_policy_revision, the revision c has adopted, and broker_policy_age_seconds, the age of
-// the shared full-validation observation of that revision (policyAge). It is registered beside
-// NewUnservableSecrets, on the Current NewCurrent answered.
+// the shared full-validation observation of that revision while it is the head's (policyAge). It
+// is registered beside NewUnservableSecrets, on the Current NewCurrent answered.
 func NewPolicyGauges(r *metrics.Registry, c *Current) {
 	r.NewGaugeFunc("broker_policy_revision", "The complete policy revision this process has adopted; zero means none.", func() int64 {
 		return c.Get().Head.Revision
 	})
 	r.NewFloatGaugeFunc("broker_policy_age_seconds",
-		"Seconds since the listing start of the shared full-validation observation of the policy revision this process has adopted; NaN when no observation of that revision exists or the head could not be read.",
+		"Seconds since the listing start of the shared full-validation observation of the policy revision this process has adopted, while that revision is the head's; NaN when the head is another revision, when no observation of the head's revision exists, or when the head could not be read.",
 		c.policyAge)
 }
 
@@ -77,11 +77,12 @@ const policyAgeRead = 2 * time.Second
 
 // policyAge is broker_policy_age_seconds at one scrape: how long ago, by c's clock, the shared
 // full-validation observation began its listing (policyrev.Head.ValidatedAt), read from the head
-// at the scrape within policyAgeRead, where that observation is of the revision c has adopted
-// (Set.Head). NaN, never a fresh zero, where freshness is unknown: an unbound Current, a process
-// that has adopted no revision, an observation of another revision (a partial reread's new
-// revision before its first full validation, or a head this process has not caught up with), and
-// a read that failed. Approvals and releases refuse at 600 seconds of this age (requests'
+// at the scrape within policyAgeRead, where the head is the revision c has adopted (Set.Head) and
+// that observation is of it. NaN, never a fresh zero, where freshness is unknown: an unbound
+// Current, a process that has adopted no revision, a head of another revision (one this process
+// has not caught up with, whatever revision its observation is of), an observation of another
+// revision than the head's (a partial reread's new revision before its first full validation),
+// and a read that failed. Approvals and releases refuse at 600 seconds of this age (requests'
 // PolicyAgeLimit), read on their own clock in their own fence.
 func (c *Current) policyAge() float64 {
 	adopted := c.Get().Head.Revision
@@ -91,7 +92,7 @@ func (c *Current) policyAge() float64 {
 	ctx, cancel := context.WithTimeout(context.Background(), policyAgeRead)
 	defer cancel()
 	head, err := c.loader.Revisions.PolicyIdentity(ctx)
-	if err != nil || head.ValidatedRevision != adopted {
+	if err != nil || head.Revision != adopted || head.ValidatedRevision != adopted {
 		return math.NaN()
 	}
 	return c.now().Sub(head.ValidatedAt).Seconds()

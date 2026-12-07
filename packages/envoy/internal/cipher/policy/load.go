@@ -475,9 +475,7 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 			versions[secret.Name] = ls.Version
 		}
 	}
-	set := setOf(l.Profiles, served, refused, pending, versions)
-	set.observed = observed
-	return set, nil
+	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), nil
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the

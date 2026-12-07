@@ -1079,7 +1079,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// The head first, for share, held until this commits: the request decides, and writes, only
 	// under the committed head it captured its set from (beginFenced, fence). Create is exempt from
 	// the age bound alone.
-	tx, err := m.beginFenced(ctx, set, false, pgx.TxOptions{})
+	tx, err := m.beginFenced(ctx, set, false)
 	if err != nil {
 		return Request{}, err
 	}
@@ -2813,7 +2813,10 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 			deciderRestricted, deciderUnread = m.restrictedPerson(reads, record.CanonicalLogin(who.login))
 		}
 	}
-	tx, err := m.Store.Pool.Begin(ctx)
+	// READ COMMITTED whatever the pool's default: the second read below and the fence each take a
+	// snapshot of their own, so the fence's share lock, which a revision's commit makes wait, reads
+	// the head that commit left, where REPEATABLE READ would fail the lock with SQLSTATE 40001.
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Decision{}, false, err
 	}

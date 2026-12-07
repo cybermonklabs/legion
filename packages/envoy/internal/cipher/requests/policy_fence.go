@@ -126,10 +126,13 @@ type fencedEnd struct {
 	detail                           auditDetail
 }
 
-// beginFenced begins a transaction with opts and fences it against set (fence), answering the
-// fence's refusal, with the transaction rolled back, when set is not the head's.
-func (m *Machine) beginFenced(ctx context.Context, set *policy.Set, aged bool, opts pgx.TxOptions) (*fencedTx, error) {
-	tx, err := m.Store.Pool.BeginTx(ctx, opts)
+// beginFenced begins a READ COMMITTED transaction, whatever the pool's default, and fences it
+// against set (fence), answering the fence's refusal, with the transaction rolled back, when set
+// is not the head's. The fence's share lock waits for a revision's commit, which updates the head
+// row; READ COMMITTED reads the head that commit left, where REPEATABLE READ would fail the lock
+// with SQLSTATE 40001. The transaction's later locks read the same way.
+func (m *Machine) beginFenced(ctx context.Context, set *policy.Set, aged bool) (*fencedTx, error) {
+	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +213,7 @@ func (m *Machine) endGrant(ctx context.Context, tx *fencedTx, grantID string, re
 // an end that rests on none: past their bound at the end (factsHeld) it writes nothing and answers
 // ErrProjectAccessUnavailable.
 func (m *Machine) endFenced(ctx context.Context, set *policy.Set, facts projectFacts, grantID string, reason error) error {
-	tx, err := m.beginFenced(ctx, set, false, pgx.TxOptions{})
+	tx, err := m.beginFenced(ctx, set, false)
 	if err != nil {
 		return err
 	}

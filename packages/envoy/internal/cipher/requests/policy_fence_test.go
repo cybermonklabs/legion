@@ -1086,3 +1086,129 @@ func TestAMissPathRereadThatFindsThePolicyStaleRefusesCreate(t *testing.T) {
 		t.Fatalf("the stale reread was logged as a failed store read: %v", lines)
 	}
 }
+
+// TestOperationsBehindOneRevisionTakeOneCatchUpLoad: three releases of one grant on the replica
+// behind the head each capture the set the replica publishes and then wait at their fenced
+// transaction's head read, behind a transaction of the test's that holds the head for update,
+// until all three wait there; the head is then let go unchanged. Each fence finds the head ahead of
+// the set its release captured, and each release takes its catch-up (policy.Current.CatchUp), the
+// three queued on the policy's writer lock: the first loads and publishes the head, validated at
+// its revision, and the two after it find that head published and load nothing. The replica lists
+// the store once, and each release answers the value under the head.
+func TestOperationsBehindOneRevisionTakeOneCatchUpLoad(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	s := newBehindScene(t, m, "")
+	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
+	head := moveHead(t, m, s.ahead, func() { unrelated(s.local, "ANOTHER_KEY") })
+	if m.Policy.Get().Head.Revision == head.Revision {
+		t.Fatalf("the replica already publishes revision %d; want it behind", head.Revision)
+	}
+	// The holder and the watcher each take a connection of their own, outside the pool the
+	// releases draw on, so the three waiting transactions leave that pool a connection for the
+	// releases' other reads.
+	connect := func() *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.ConnectConfig(t.Context(), m.Store.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(func() { conn.Close(context.Background()) })
+		return conn
+	}
+	watch := connect()
+	holder, err := connect().Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the head's holder: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `select 1 from policy_head where singleton for update`); err != nil {
+		t.Fatalf("hold the policy head: %v", err)
+	}
+	const releases = 3
+	lists := s.view.ListCount.Load()
+	answers := make([]<-chan callAnswer[Release], releases)
+	for i := range answers {
+		answers[i] = onItsOwn(func() (Release, error) { return m.Values(t.Context(), grantID, enr, ReleaseCall{}) })
+	}
+	storetest.AwaitLockWaiters(t, watch, holder, releases)
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatalf("let the head go: %v", err)
+	}
+	for i, answered := range answers {
+		got := testwait.Receive(t, fmt.Sprintf("release %d of %d", i+1, releases), answered)
+		if got.err != nil || got.value.Values["AUTO_TOKEN"] != "auto-v1" {
+			t.Fatalf("release %d of %d = %+v, %v; want AUTO_TOKEN released", i+1, releases, got.value, got.err)
+		}
+	}
+	if got := s.view.ListCount.Load() - lists; got != 1 {
+		t.Fatalf("the replica listed the store %d times for %d releases behind one revision; want one catch-up load", got, releases)
+	}
+	if got := m.Policy.Get().Head.Revision; got != head.Revision {
+		t.Fatalf("the replica publishes revision %d after its catch-up; want the head's %d", got, head.Revision)
+	}
+}
+
+// TestAFenceBehindACommitReadsTheHeadItLeft: every fenced transaction reads the head as READ
+// COMMITTED reads it, whatever the pool's default, so a fence that waits behind another pod's
+// commit reads the head that commit left. Each row's machine runs on a pool whose transactions
+// begin at REPEATABLE READ unless they name a level (storetest.RepeatableReadByDefault). A
+// transaction of the test's holds the head for update and stamps a later validation of the head's
+// revision, as another pod's full load that finds no change commits one
+// (store.CommitPolicyRevision), and commits once the row's fenced transaction waits on it. A
+// person's approval (the decision's transaction), Create's automatic grant and a release (each
+// through beginFenced) then answer as they would with nothing in their way. A transaction at the
+// pool's default would fail its head read with SQLSTATE 40001 once that commit landed.
+func TestAFenceBehindACommitReadsTheHeadItLeft(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, want string }{{"person_approval", "granted"}, {"create_grant", "granted"}, {"values", "auto-v1"}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, key, approver := newFixture(t)
+			var act func() (string, error)
+			switch row.name {
+			case "person_approval":
+				req := askDeel(t, m, enr, key)
+				act = func() (string, error) {
+					dec, err := m.ApplyDecision(t.Context(), *req.RecordID, true, approver)
+					return dec.State, err
+				}
+			case "create_grant":
+				compact := signRequest(t, m, key, "read it", "AUTO_TOKEN")
+				act = func() (string, error) {
+					req, err := m.Create(t.Context(), enr, compact, "")
+					return req.State, err
+				}
+			case "values":
+				_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
+				act = func() (string, error) {
+					release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
+					return release.Values["AUTO_TOKEN"], err
+				}
+			}
+			serverDefault := m.Store.Pool
+			m.Store.Pool = storetest.RepeatableReadByDefault(t, m.Store)
+			t.Cleanup(func() { m.Store.Pool = serverDefault })
+			holder, err := serverDefault.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the other pod's commit: %v", err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			if _, err := holder.Exec(t.Context(), `select 1 from policy_head where singleton for update`); err != nil {
+				t.Fatalf("hold the policy head: %v", err)
+			}
+			if _, err := holder.Exec(t.Context(), `update policy_head set validated_at = validated_at + interval '1 second' where singleton`); err != nil {
+				t.Fatalf("stamp the head's validation: %v", err)
+			}
+			answered := onItsOwn(act)
+			storetest.AwaitLockWaiters(t, serverDefault, holder, 1)
+			if err := holder.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the other pod's validation: %v", err)
+			}
+			got := testwait.Receive(t, "the "+row.name+" behind the other pod's commit", answered)
+			if got.err != nil || got.value != row.want {
+				t.Fatalf("the %s behind the other pod's commit answered %q, %v; want %q", row.name, got.value, got.err, row.want)
+			}
+		})
+	}
+}

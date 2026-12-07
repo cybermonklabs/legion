@@ -441,7 +441,7 @@ func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner
 	if err != nil {
 		return grantRelease{}, err
 	}
-	tx, err := m.beginFenced(ctx, set, true, pgx.TxOptions{})
+	tx, err := m.beginFenced(ctx, set, true)
 	if err != nil {
 		return grantRelease{}, err
 	}
@@ -1901,7 +1901,7 @@ func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted 
 			chains[match.grantID] = c
 		}
 	}
-	tx, err := m.beginFenced(ctx, set, false, pgx.TxOptions{})
+	tx, err := m.beginFenced(ctx, set, false)
 	if err != nil {
 		return Request{}, false, err
 	}

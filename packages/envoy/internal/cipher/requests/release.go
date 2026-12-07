@@ -461,9 +461,10 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 		detail[field.key] = field.value
 		attrs = append(attrs, field.key, field.value)
 	}
-	// READ COMMITTED whatever the pool's default: the read after the lock must see what a writer
-	// the lock waited for committed, where REPEATABLE READ would fail the lock itself with 40001.
-	tx, err := m.beginFenced(ctx, checked.set, true, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	// READ COMMITTED, as beginFenced begins every fenced transaction whatever the pool's default: the
+	// read after the grant's lock must see what a writer the lock waited for committed, where
+	// REPEATABLE READ would fail the lock itself with 40001.
+	tx, err := m.beginFenced(ctx, checked.set, true)
 	if err != nil {
 		return err
 	}

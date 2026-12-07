@@ -307,7 +307,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		}
 	}
 	if len(describes) != 0 {
-		set = c.rebuild(set)
+		set = setOf(c.loader.Profiles, set)
 	}
 	if c.loader.Revisions != nil {
 		set.Head, err = c.commit(ctx, set, head.Revision, now)
@@ -367,12 +367,15 @@ func catchUpBudget(ctx context.Context) *atomic.Bool {
 // first, and answers ErrPolicyStale, listing nothing, where no load of this process can reach it:
 // a head of a higher profile generation, or of this generation with another profile-file or
 // configuration digest, which this process's immutable profile file and configuration neither
-// commit over nor adopt. Otherwise it is Refresh from that head: the full load commits over it, or
-// confirms and validates it, publishes the set, and reads the values that set calls for. A load
-// whose start head moved meanwhile (policyrev.ErrHeadMoved), and one that failed, answer
-// ErrPolicyStale wrapping that error, since the operation still cannot use the head; a ctx that
-// ended answers its own error. It writes no LoadFailedMessage line: the operation's refusal
-// reports it. An unbound Current has no head to reach and answers ErrPolicyStale.
+// commit over nor adopt. A head this process already publishes, validated at its revision, is one
+// another operation's catch-up, queued ahead of this one on the writer lock, has loaded: CatchUp
+// answers nil, listing nothing, and the operation runs again under the published set, fencing it
+// again. Otherwise it is Refresh from that head: the full load commits over it, or confirms and
+// validates it, publishes the set, and reads the values that set calls for. A load whose start head
+// moved meanwhile (policyrev.ErrHeadMoved), and one that failed, answer ErrPolicyStale wrapping
+// that error, since the operation still cannot use the head; a ctx that ended answers its own
+// error. It writes no LoadFailedMessage line: the operation's refusal reports it. An unbound
+// Current has no head to reach and answers ErrPolicyStale.
 func (c *Current) CatchUp(ctx context.Context) error {
 	if !catchUpBudget(ctx).CompareAndSwap(false, true) {
 		return fmt.Errorf("%w: this operation has already taken its one catch-up load", ErrPolicyStale)
@@ -395,7 +398,7 @@ func (c *Current) CatchUp(ctx context.Context) error {
 }
 
 // catchUp is CatchUp's load under the writer lock: the head, whether this process can reach it
-// (reaches), and the full load from it.
+// (reaches), whether it already publishes it validated, and otherwise the full load from it.
 func (c *Current) catchUp(ctx context.Context) ([]valueRead, bool, error) {
 	if err := c.lock(ctx); err != nil {
 		return nil, false, err
@@ -409,6 +412,9 @@ func (c *Current) catchUp(ctx context.Context) ([]valueRead, bool, error) {
 		return nil, false, fmt.Errorf("%w: the head's profile generation %d (file %s, configuration %s) is one this process, at generation %d (file %s, configuration %s), cannot reach",
 			ErrPolicyStale, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest,
 			c.loader.Profiles.Generation(), c.loader.Profiles.FileDigest(), c.configurationDigest)
+	}
+	if c.base.Head.Revision == head.Revision && head.ValidatedRevision == head.Revision {
+		return nil, false, nil
 	}
 	return c.reloadFrom(ctx, head)
 }
@@ -661,9 +667,11 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 	if changed {
 		recent = maps.Clone(c.recent)
 		recent[name] = c.now()
-		set = &Set{Secrets: maps.Clone(c.base.Secrets), Refused: maps.Clone(c.base.Refused), Pending: maps.Clone(c.base.Pending), versions: maps.Clone(c.base.versions), observed: maps.Clone(c.base.observed), Head: c.base.Head}
-		merge(set, name, id, lk)
-		set = c.rebuild(set)
+		merged := *c.base
+		merged.Secrets, merged.Refused, merged.Pending = maps.Clone(c.base.Secrets), maps.Clone(c.base.Refused), maps.Clone(c.base.Pending)
+		merged.versions, merged.observed = maps.Clone(c.base.versions), maps.Clone(c.base.observed)
+		merge(&merged, name, id, lk)
+		set = setOf(c.loader.Profiles, &merged)
 	}
 	// stale keeps the reread's anchor and answers err, a refusal that leaves the published set
 	// as it was.
@@ -1030,8 +1038,9 @@ func (c *Current) withhold() *Set {
 		refused[c.storeID(name)] = Refusal{Reason: ReasonValueMalformed, Owner: secret.Owner, Detail: state.why, SupersededBy: secret.SupersededBy}
 	}
 	if served != nil {
-		set = setOf(c.loader.Profiles, served, refused, c.base.Pending, c.base.versions)
-		set.observed, set.Head = c.base.observed, c.base.Head
+		withheld := *c.base
+		withheld.Secrets, withheld.Refused = served, refused
+		set = setOf(c.loader.Profiles, &withheld)
 	}
 	return c.loader.Profiles.apply(set, c.loader.Prefix, c.loader.UppercaseNamesOff)
 }

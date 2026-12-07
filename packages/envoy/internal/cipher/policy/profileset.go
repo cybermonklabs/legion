@@ -166,9 +166,10 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 			byName[name] = refusal
 		}
 	}
-	next := setOf(derived, served, refused, set.Pending, versions)
+	applied := *set
+	applied.Secrets, applied.Refused, applied.versions = served, refused, versions
+	next := setOf(derived, &applied)
 	next.profiles, next.profileRefused, next.redundantProxy = derived, byName, redundant
-	next.observed, next.Head = set.observed, set.Head
 	return next
 }
 

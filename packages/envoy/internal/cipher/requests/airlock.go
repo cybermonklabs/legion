@@ -796,7 +796,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 		return nil, err
 	}
 	if restricted {
-		tx, err := m.beginFenced(ctx, set, false, pgx.TxOptions{})
+		tx, err := m.beginFenced(ctx, set, false)
 		if err != nil {
 			return nil, err
 		}

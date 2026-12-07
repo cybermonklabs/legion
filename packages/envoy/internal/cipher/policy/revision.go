@@ -152,11 +152,3 @@ func (c *Current) commit(ctx context.Context, set *Set, base int64, start time.T
 	candidate.Base, candidate.Full, candidate.Started = base, true, start
 	return c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
 }
-
-// rebuild recomputes the old Version and rules after a single-name merge while retaining raw
-// source observations and the committed head. It never substitutes a value-read refusal.
-func (c *Current) rebuild(set *Set) *Set {
-	next := setOf(c.loader.Profiles, set.Secrets, set.Refused, set.Pending, set.versions)
-	next.observed, next.Head = set.observed, set.Head
-	return next
-}

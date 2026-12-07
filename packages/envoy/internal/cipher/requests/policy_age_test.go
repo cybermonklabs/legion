@@ -591,8 +591,10 @@ func policyAgeSample(t *testing.T, registry *metrics.Registry) string {
 // shared full-validation observation of the revision the pod has adopted: 0 at its load, 599 and
 // 600 as the clock moves, where an approval then refuses. Where no matching observation exists it
 // is NaN, never a fresh zero: after the pod's partial reread committed a revision with no full
-// validation, after another pod committed a revision this pod has not adopted, and on a pod whose
-// policy is bound to no revision store. A full load brings back its age.
+// validation; after another pod's partial reread committed a revision this pod has not adopted,
+// which leaves the head's validation at this pod's revision; after another pod's full load
+// committed one; and on a pod whose policy is bound to no revision store. A full load brings back
+// its age.
 func TestThePolicyAgeIsExported(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -628,8 +630,16 @@ func TestThePolicyAgeIsExported(t *testing.T) {
 		t.Fatalf("the full load: %v", err)
 	}
 	want(t, "after a full load", "0")
-	fake.Advance(time.Minute)
 	other := policytest.Bound(t, fenceLoader(t, local, ""), m.Store, fake)
+	local.Put(retagged(t, local, "ALICE_KEY", policy.TagGuidance, "read the books"))
+	if _, err := other.RefreshOne(t.Context(), "ALICE_KEY"); err != nil {
+		t.Fatalf("the other pod's RefreshOne(ALICE_KEY): %v", err)
+	}
+	if head, adopted := headOf(t, m), m.Policy.Get().Head.Revision; head.Revision == adopted || head.ValidatedRevision != adopted {
+		t.Fatalf("the head after the other pod's partial reread = %+v; want a revision past this pod's %d, validated at this pod's", head, adopted)
+	}
+	want(t, "behind another pod's partial reread", "NaN")
+	fake.Advance(time.Minute)
 	unrelated(local, "ANOTHER_KEY")
 	if err := other.Refresh(t.Context()); err != nil {
 		t.Fatalf("the other pod's full load: %v", err)
