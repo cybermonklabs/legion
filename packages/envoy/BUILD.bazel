@@ -839,6 +839,7 @@ go_srcs(
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/infra/core:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
     ],
     deps = [
         "//packages/envoy/cmd/dispatch",
