@@ -3,7 +3,8 @@ name: CI job envoy-go-race
 # The steps of `.github/workflows/ci.yaml#envoy-go-race` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so no job here carries an `if:` of its own:
-# the steps' `if:`s run the forced-order steps in the last leg alone (`matrix.leg == 6`).
+# the steps' `if:`s run the store's restore test's PostgreSQL client install in leg 5 alone
+# (`matrix.leg == 5`) and the forced-order steps in the last leg alone (`matrix.leg == 6`).
 #
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
@@ -53,7 +54,8 @@ jobs:
         leg: [1, 2, 3, 4, 5, 6]
     # The step's -timeout 30m must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the leg's race
-    # binaries, then the step's own 30 minutes, which is 36. In the last leg each of the three
+    # binaries, then the step's own 30 minutes, which is 36, and 41 in leg 5 with its PostgreSQL
+    # client install's own 5. In the last leg each of the three
     # forced-order steps then compiles a hooked nats-server and the packages above it under the
     # detector again, up to 5 minutes, and runs under forced-order.sh's -timeout of 10 minutes, 15
     # each, so 81. The first two of them also compile cmd/listener, the heaviest package of the
@@ -126,6 +128,53 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Wrap the service's Postgres clients for restore tests
         run: .github/scripts/pg-client-from-service.sh "${{ job.services.postgres.id }}" "$DISPATCH_TEST_PG_BIN"
+      # internal/dispatch/store's TestADumpTakenBetweenC1AndC2RestoresInParallel dumps a database
+      # of the service into a file with pg_dump -Fc and restores that file with pg_restore --jobs=4,
+      # which must seek it, so it never runs the wrappers the step above writes, which run the
+      # service container's own clients, where no file of the runner exists; it fails where neither
+      # PATH nor a /usr/lib/postgresql/<major>/bin directory gives both of the service's major or
+      # later, since pg_dump N dumps servers up to N (packages/envoy/deploy/scripts/autodeploy.sh).
+      # The service is PostgreSQL 18 (the pgvector row of .github/ci-images.yaml), and the runner
+      # image's own client is older, which PATH's /usr/bin/pg_dump, postgresql-common's
+      # pg_wrapper, runs even once postgresql-client-18 is installed. So this installs
+      # postgresql-client-18 from apt.postgresql.org as envoy-go-race-api's leg 2 step does
+      # (.github/workflows/ci-job-envoy-go-race-api.yaml): it holds apt.postgresql.org's signing key
+      # to the SHA-256 the worker image pins, read from
+      # `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index
+      # that key signs, and writes the source list itself. The test takes the two from
+      # /usr/lib/postgresql/18/bin where PATH's are older (requireRestoreClients), so the check
+      # that the pg_dump and pg_restore there each print 18 is the step's verdict that the test
+      # runs those; the step sets nothing a later step inherits. It runs in leg 5 alone, the leg
+      # whose group of .github/go-legs/packages/envoy/internal/dispatch/store.yaml holds the test
+      # (`.github/scripts/ci_job_reads.py#RACE_STORE_RESTORE_LEG` holds the two to each other), and
+      # its 5-minute bound holds the key's fetch, the update and the install.
+      - name: Install the PostgreSQL 18 client (the store's restore test)
+        if: matrix.leg == 5
+        timeout-minutes: 5
+        run: |
+          dockerfile=packages/daemon/docker/worker.Dockerfile
+          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
+          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 /etc/apt/keyrings
+          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
+            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
+            exit 1
+          fi
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-18
+          for tool in pg_dump pg_restore; do
+            version=$("/usr/lib/postgresql/18/bin/$tool" --version)
+            echo "$version"
+            if ! [[ $version =~ \(PostgreSQL\)\ 18\. ]]; then
+              echo "::error::/usr/lib/postgresql/18/bin/$tool is '$version', not 18, the major of the service the store's restore test dumps" >&2
+              exit 1
+            fi
+          done
       # The store package's tests run eight at once (storeTestParallelism, store_test.go), each with
       # a database and pools of its own, beside the step's other packages, so this samples the
       # service's client connections every 2 s while the next step runs and the step after it prints

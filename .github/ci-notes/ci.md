@@ -3799,7 +3799,8 @@ to one area's code can run that area's legs:
   credentials and the test NATS servers, Dispatch's delivery with the NATS auth service and the
   sign-in code flow, and the
   Dispatch store's tests in two more, a group each
-  (`.github/go-legs/packages/envoy/internal/dispatch/store.yaml`), the last of which also runs the
+  (`.github/go-legs/packages/envoy/internal/dispatch/store.yaml`), the first of which also installs
+  the PostgreSQL 18 client the store's restore test runs and the last of which also runs the
   forced-order steps.
 
 envoy-go-alone runs the rows whose assertion is a bound on how long something takes, on a runner

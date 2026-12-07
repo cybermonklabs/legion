@@ -501,16 +501,8 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	return nil, tx.Commit(ctx)
 }
 
-// RegisterStatement is the write of a process's registration that admit runs: it inserts the
-// process's server_processes row, or stamps the heartbeat of the row already there, and in the
-// same statement, fed by that row, inserts the process's server_process_block_spans row where it
-// is not there already. Its twelve parameters, in order: $1 the process's instance id; $2 to $8
-// its Instance's Commit, DashboardBuild, SigningKeys, SchemaVersion, SchemaCreatable,
-// EmbedderIdentity and FileStore; and $9 to $12 its owner_lock_protocol, legion_state_intake,
-// keyword_spec_vectors and excerpts_owed_by_document, which no Instance carries and which admit
-// gives as this build's store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors and
-// ExcerptsOwedByDocument. textversionstest.HoldSpecVectors writes a row with it too, so that row
-// is this build's registration but for the arguments it gives.
+// RegisterStatement is the write of a process's registration that admit runs. Its parameters are
+// the inserted columns of server_processes, in the order the statement lists them.
 const RegisterStatement = `
 	with registered as (
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
@@ -760,12 +752,10 @@ func (r *Registration) Deregister(ctx context.Context) error {
 	return nil
 }
 
-// DeregisterStatement deletes the rows of the process whose instance id is $1, its one parameter:
-// its server_processes row and then, through the returning CTE, its server_process_block_spans
-// row, in one statement and so one transaction. It takes server_processes before the registration
-// table, the order RegisterStatement writes them in and pruneStatement deletes them in, so that no
-// two of these statements wait on each other's rows in a cycle. Deregister runs it, and so does
-// the release of textversionstest.HoldSpecVectors.
+// DeregisterStatement is the delete of a process's registration, whose instance id is $1. It takes
+// server_processes before the registration table, the order RegisterStatement writes them in and
+// pruneStatement deletes them in, so that no two of these statements wait on each other's rows in
+// a cycle.
 const DeregisterStatement = `
 	with removed as (
 		delete from server_processes where instance = $1

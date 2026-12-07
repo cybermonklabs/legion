@@ -3570,20 +3570,19 @@ The first, C1 (`block_texts_contract_1_drained.sql`), adds three validated const
 
 - `document_block_spans_copy_every_process_registered`, `check (block_texts_contract_unregistered_processes() = 0)` on the copy's one row, refuses while any row of `server_processes`, live or not yet pruned, has no `server_process_block_spans` row: a process of an earlier release.
   C1 creates that function, which counts those rows, sets no setting and reads no catalog.
-  This guard runs once, as C1 commits: C1 adds the constraint, which Postgres checks as it adds it, and then drops it again with its function in the same migration.
-  Postgres checks a row's constraint again only when the row is written, which the copy no longer does once it has ended, so the standing constraint gave nothing more, and no fence stands on `server_processes` after C1.
-  Nothing C1 leaves reads another table, so a dump taken between C1 and C2 restores, under `pg_restore --jobs`, whatever order the restore loads the tables in (`TestADumpTakenBetweenC1AndC2RestoresInParallel`).
+  This guard runs once, as C1 adds it: Postgres checks the constraint while C1's `add constraint` runs, over the `server_processes` rows C1's snapshot holds, so a process that registers after that statement is not counted, and C1 then drops the constraint again with its function in the same migration.
+  C1 drops them because a dump taken between C1 and C2 must restore: nothing C1 leaves reads another table, so the dump restores, under `pg_restore --jobs`, whatever order the restore loads the tables in (`TestADumpTakenBetweenC1AndC2RestoresInParallel`).
+  No fence stands on `server_processes` after C1.
 
 C1 alters no table that every page reads.
 A process of a release before this one can therefore still register between C1's commit and C2's.
 From C1's commit on, that process's legacy write fails at `document_block_spans_owed_drained`, and once C2 has committed, each of its reads and writes of a block text fails, since `document_block_texts` is gone.
 That window is accepted, as is a rollback past two releases, to a release before this one, which fails the same way.
-The second release removes the old table once no process serves it, and the guard holds that when C1 commits; a standing fence after it would guard only against a build from before this change that starts after the contract, which is such a rollback, and the two-release rule does not support it.
+The second release removes the old table once no process serves it, and the guard checks that as C1 adds it; a standing fence after it would guard only against a build from before this change that starts after the contract, which is such a rollback, and the two-release rule does not support it.
 
 Its census (`block_texts_contract_1_drained.census.sql`) counts the owed documents, plus `1` unless the copy row has `copied_at` and `verified_at` set, plus the rows of `server_processes`, live or not, with no `server_process_block_spans` row, which it counts itself since the function does not exist before C1; so the pre-deploy census refuses the deploy until all three hold.
 Boot applies a migration without its census, so on a database restored from a backup taken before the copy ended, C1 fails the boot, naming its constraint, until this release has run the copy there.
 The second, C2 (`block_texts_contract_2_drop.sql`), replaces `write_legacy_block_texts` with an empty body and `document_block_history` with a view over `document_block_spans` alone with the same columns, and drops `document_block_texts` with its triggers, `owe_block_texts_copy()`, `document_block_spans_owed` and `document_block_spans_copy`; each of its statements is catalog-only, so the census exempts it from the table limit however large `document_block_texts` is, run alone or after C1 (`TestTheBlockSpansMigrationsAreExemptFromTheTableLimit`).
-C2 checks no process and drops neither the guard nor its function, which C1 dropped.
 
 A process of an earlier release reads `document_block_texts` by name, so the pull request that carries C1 and C2 merges only once three reads, made after this release serves, hold:
 

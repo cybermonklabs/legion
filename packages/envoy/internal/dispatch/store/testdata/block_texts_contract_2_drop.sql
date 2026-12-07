@@ -1,7 +1,6 @@
 -- Contract migration C2 (for the follow-up drop release): catalog-only replacement of the legacy
 -- write helper and history view onto document_block_spans alone, followed by dropping the old
--- table and copy bookkeeping tables with RESTRICT. It checks no process: C1's guard ran once, as
--- C1 committed, and C1 dropped it again with its function.
+-- table and copy bookkeeping tables with RESTRICT.
 
 create or replace function write_legacy_block_texts(uuid, integer, text[], text[])
 returns void language plpgsql as $$

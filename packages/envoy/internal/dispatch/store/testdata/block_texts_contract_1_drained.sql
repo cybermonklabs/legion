@@ -4,17 +4,17 @@
 -- a process of a build that writes document_block_spans registers beside it. C1 alters no table
 -- that every page reads.
 --
--- A guard checks that last precondition once, as C1 commits:
+-- A guard checks that last precondition once, as C1 adds it:
 -- block_texts_contract_unregistered_processes() counts the server_processes rows with no
 -- registration row, and the validated check document_block_spans_copy_every_process_registered on
--- the copy's one row requires the count to be 0. C1 then drops the check and the function again,
--- so nothing C1 leaves in the schema reads another table, and a restore of a dump taken between C1
--- and C2 loads the copy's row whatever order it loads the tables in. A check of a row is checked
--- again only when the row is written, which the copy does only while it sweeps, verifies or copies
--- an owed document, and none of these runs once C1 has committed, so the standing check gave
--- nothing more. Nothing fences server_processes after C1: a process of an earlier build can still
--- register until C2 drops the old tables. After C1, that build's legacy write of
--- document_block_texts fails at document_block_spans_owed_drained, through its trigger's insert.
+-- the copy's one row requires the count to be 0. Postgres runs the check while ADD CONSTRAINT
+-- runs, over the server_processes rows C1's snapshot holds, so a process that registers after
+-- that statement is not counted. C1 then drops the check and the function again, since a dump
+-- taken between C1 and C2 must restore: nothing C1 leaves in the schema reads another table, so a
+-- restore loads the copy's row whatever order it loads the tables in. Nothing fences
+-- server_processes after C1: a process of an earlier build can still register until C2 drops the
+-- old tables. After C1, that build's legacy write of document_block_texts fails at
+-- document_block_spans_owed_drained, through its trigger's insert.
 --
 -- The function names each table with its schema, since a check runs under its caller's
 -- search_path.

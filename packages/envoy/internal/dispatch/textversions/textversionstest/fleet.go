@@ -24,15 +24,9 @@ const holdSigningKey = "spec-vector-hold"
 // with: the pass narrows no issue version while a process of a build that reads no narrowed
 // version is in the fleet (processes.EarlierKeywordSpecVectors), and the fill writes every
 // version whole in any case. It registers a process with processes.RegisterStatement, the
-// statement processes.Register's admission runs, so it writes the server_processes row and its
-// server_process_block_spans row as this build does, with every argument the admission gives but
-// keyword_spec_vectors: a new instance id, no commit and no dashboard build, holdSigningKey, this
-// build's document schema numbers (pmdoc.SchemaVersion, pmdoc.SchemaCreatable), no embedder, no
-// bucket, this build's owner lock protocol (store.OwnerLockProtocol), Legion state intake
-// (processes.LegionStateIntake) and reading of the excerpts a document owes
-// (processes.ExcerptsOwedByDocument), and keyword_spec_vectors 0. So its row differs from this
-// build's registration only in keyword_spec_vectors: a row at 0 in the fleet columns reads as a
-// build before them, which holds every document read-only (processes.Process.PredatesFleetColumns).
+// statement processes.Register's admission runs, with keyword_spec_vectors 0, so its row differs
+// from this build's registration only there: a row at 0 in the fleet columns reads as a build
+// before them, which holds every document read-only (processes.Process.PredatesFleetColumns).
 // The row's heartbeat is its insert's now(), which the fleet read counts for
 // store.OwnerLockLegacyWindow, longer than any test.
 //

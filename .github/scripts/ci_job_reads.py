@@ -2048,55 +2048,72 @@ RACE_API_SCRIPT = legs_script(ENVOY, RACE_API.job,
                               "scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL "
                               f"--var BROKER_TEST_DATABASE_URL --race --timeout {RACE_API.timeout}")
 
-# The API's restore test,
-# `packages/envoy/internal/dispatch/api/search_text_versions_rule_test.go#TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce`,
-# dumps a database of the service with pg_dump and restores it with pg_restore, the two PATH gives
-# where both are of the service's major or later, else the two of the newest
-# /usr/lib/postgresql/<major>/bin that are, and fails where neither gives both. The legs job's step
-# RACE_API_CLIENT_STEP installs a client of the service's major in one leg alone,
-# RACE_API_RESTORE_LEG (its `if: matrix.leg == 2`), the leg whose group of the package's tests
-# (.github/go-legs/packages/envoy/internal/dispatch/api.yaml) names the test. The three are held to
+
+# A restore test that dumps a database of the service with pg_dump into a file and restores that
+# file with pg_restore runs the two PATH gives where both are of the service's major or later, else
+# the two of the newest /usr/lib/postgresql/<major>/bin that are, and fails where neither gives
+# both; it never runs the wrappers PG_CLIENT_STEP writes, which run the service container's own
+# client, where no file of the runner exists. A step of its legs job installs a client of the
+# service's major in one leg alone (its `if: matrix.leg == <leg>`), the leg whose group of the
+# package's tests (.github/go-legs/<module>/<package>.yaml) names the test. The three are held to
 # each other here rather than by a reader noticing: a rebalance that moved the test to another
 # group, a rename that left its old name in the group (go_legs.py then places the new name by its
 # hash, with a warning alone), or the step moved to another leg would each run the test in a leg
 # with no such client, where it fails.
+def hold_restore_leg(what, names, job, legs_job, package, test, leg, step):
+    """Refuse a `test` of envoy's `package` that the group leg `leg` of `job`'s legs runs does not
+    name, or that no file of the package declares as a test in the build the legs' runner
+    (ubuntu-24.04-arm, arm64) compiles with no -tags, as the legs' go test passes none
+    (declared_tests); and refuse a `step` that is not one step of the legs job `legs_job` whose
+    `if:` names that leg alone. `what` names the test in the refusal, and `names` is the prefix of
+    the constants here that hold the test and its leg (`<names>_RESTORE_TEST`,
+    `<names>_RESTORE_LEG`), which the refusal names."""
+    groups = [p.group for p in go_legs.places(ENVOY_LEGS)[0]
+              if p.job == job and str(p.leg) == str(leg) and p.package == package]
+    named = sorted(group for group, tests in go_legs.read_groups(ENVOY, package).items() if test in tests)
+    problems = []
+    if len(groups) != 1 or named != groups:
+        problems.append(f"leg {leg} of {job} in {GO_LEGS} runs group(s) {groups} of {package}, "
+                        f"and {go_legs.groups_path(ENVOY, package)} names {test} in group(s) {named}: put the "
+                        f"test in the one group that leg runs, or move {names}_RESTORE_LEG and the step's `if:` to the leg "
+                        f"whose group holds it")
+    files = declared_tests(ENVOY, [f"{ENVOY}/{package}"], [test], (ARM64,))
+    if not any(test in tests for tests in files.values()):
+        problems.append(f"no file of {ENVOY}/{package} that the legs' linux/arm64 build compiles declares "
+                        f"{test} as a test: follow the rename in {names}_RESTORE_TEST and in the group")
+    workflow = job_file(job)
+    steps = (((load_repository_yaml(REPO / workflow) or {}).get("jobs") or {}).get(legs_job) or {}).get("steps") or []
+    conditions = [str(s.get("if", "")) for s in steps if isinstance(s, dict) and s.get("name") == step]
+    if conditions != [f"matrix.leg == {leg}"]:
+        problems.append(f"{workflow}'s job {legs_job} holds the step \"{step}\" with the "
+                        f"conditions {conditions}, and the restore test runs in leg {leg} alone: give the "
+                        f"job one such step, with `if: matrix.leg == {leg}`")
+    if problems:
+        raise ValueError(f"{what} and the step that installs its PostgreSQL client: {'; '.join(problems)}")
+
+
+# The API's restore test,
+# `packages/envoy/internal/dispatch/api/search_text_versions_rule_test.go#TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce`,
+# finds its two as requireR3RestoreTools does; RACE_API_CLIENT_STEP installs the client in leg
+# RACE_API_RESTORE_LEG of the API's legs, whose group of
+# .github/go-legs/packages/envoy/internal/dispatch/api.yaml names the test.
 RACE_API_RESTORE_TEST = "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce"
 RACE_API_RESTORE_LEG = 2
 RACE_API_CLIENT_STEP = "Install the PostgreSQL 18 client (the API's restore test)"
+hold_restore_leg("the API's restore test", "RACE_API", RACE_API.job, RACE_API_LEGS_JOB, RACE_API.packages[0].name,
+                 RACE_API_RESTORE_TEST, RACE_API_RESTORE_LEG, RACE_API_CLIENT_STEP)
 
-
-def hold_race_api_restore_leg():
-    """Refuse a RACE_API_RESTORE_TEST that the group leg RACE_API_RESTORE_LEG of the API's legs runs
-    does not name, or that no file of the package declares as a test in the build the legs' runner
-    (ubuntu-24.04-arm, arm64) compiles with no -tags, as the legs' go test passes none
-    (declared_tests); and refuse a RACE_API_CLIENT_STEP that is not one step of the legs job whose
-    `if:` names that leg alone."""
-    package = RACE_API.packages[0].name
-    groups = [p.group for p in go_legs.places(ENVOY_LEGS)[0]
-              if p.job == RACE_API.job and str(p.leg) == str(RACE_API_RESTORE_LEG) and p.package == package]
-    named = sorted(group for group, names in go_legs.read_groups(ENVOY, package).items() if RACE_API_RESTORE_TEST in names)
-    problems = []
-    if len(groups) != 1 or named != groups:
-        problems.append(f"leg {RACE_API_RESTORE_LEG} of {RACE_API.job} in {GO_LEGS} runs group(s) {groups} of {package}, "
-                        f"and {go_legs.groups_path(ENVOY, package)} names {RACE_API_RESTORE_TEST} in group(s) {named}: put the "
-                        f"test in the one group that leg runs, or move RACE_API_RESTORE_LEG and the step's `if:` to the leg "
-                        f"whose group holds it")
-    files = declared_tests(ENVOY, [f"{ENVOY}/{package}"], [RACE_API_RESTORE_TEST], (ARM64,))
-    if not any(RACE_API_RESTORE_TEST in names for names in files.values()):
-        problems.append(f"no file of {ENVOY}/{package} that the legs' linux/arm64 build compiles declares "
-                        f"{RACE_API_RESTORE_TEST} as a test: follow the rename in RACE_API_RESTORE_TEST and in the group")
-    workflow = job_file(RACE_API.job)
-    steps = (((load_repository_yaml(REPO / workflow) or {}).get("jobs") or {}).get(RACE_API_LEGS_JOB) or {}).get("steps") or []
-    conditions = [str(step.get("if", "")) for step in steps if isinstance(step, dict) and step.get("name") == RACE_API_CLIENT_STEP]
-    if conditions != [f"matrix.leg == {RACE_API_RESTORE_LEG}"]:
-        problems.append(f"{workflow}'s job {RACE_API_LEGS_JOB} holds the step \"{RACE_API_CLIENT_STEP}\" with the "
-                        f"conditions {conditions}, and the restore test runs in leg {RACE_API_RESTORE_LEG} alone: give the "
-                        f"job one such step, with `if: matrix.leg == {RACE_API_RESTORE_LEG}`")
-    if problems:
-        raise ValueError(f"the API's restore test and the step that installs its PostgreSQL client: {'; '.join(problems)}")
-
-
-hold_race_api_restore_leg()
+# The store's restore test,
+# `packages/envoy/internal/dispatch/store/block_spans_migrations_test.go#TestADumpTakenBetweenC1AndC2RestoresInParallel`,
+# finds its two as requireRestoreClients does; RACE_STORE_CLIENT_STEP installs the client in leg
+# RACE_STORE_RESTORE_LEG of envoy-go-race's legs, whose group of
+# .github/go-legs/packages/envoy/internal/dispatch/store.yaml names the test.
+RACE_STORE_PACKAGE = "internal/dispatch/store"
+RACE_STORE_RESTORE_TEST = "TestADumpTakenBetweenC1AndC2RestoresInParallel"
+RACE_STORE_RESTORE_LEG = 5
+RACE_STORE_CLIENT_STEP = "Install the PostgreSQL 18 client (the store's restore test)"
+hold_restore_leg("the store's restore test", "RACE_STORE", ENVOY_RACE_JOB, ENVOY_RACE_LEGS_JOB, RACE_STORE_PACKAGE,
+                 RACE_STORE_RESTORE_TEST, RACE_STORE_RESTORE_LEG, RACE_STORE_CLIENT_STEP)
 
 
 # ---------------------------------------------------------------- the web app's display fixture
