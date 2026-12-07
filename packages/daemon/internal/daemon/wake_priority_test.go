@@ -352,7 +352,7 @@ func TestALegacyCatchUpDoesNotInventTurnMetadata(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	logs := &syncBuffer{}
-	runner := &outbox{project: "legion", supervisor: sup, log: slog.New(slog.NewJSONHandler(logs, nil))}
+	runner := &outbox{project: "legion", supervisor: sup, log: slog.New(slog.NewJSONHandler(logs, nil)), now: func() time.Time { return wakeOrigin }}
 	turns := 3
 	runner.wakeRan(record.OutboxRow{Issue: "LEGION-1"}, record.Notice{PacedAt: wakeOrigin, PacedFrom: wakeOrigin.Add(-time.Minute), PacedTurns: &turns})
 	lines := wakeLines(t, logs.String())
