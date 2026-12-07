@@ -26,6 +26,9 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+The editor marks the words each person types with their authorship (`proofAuthored`), which the document's Yjs state stores and the editor draws as `<span data-proof="authored" data-by="human:<login>">`; the server's Markdown writes no such span.
+A block's Markdown marker typed on an empty line (`## `, three backticks and a space, `> `) turns the line into that block and marks nothing: the authorship of the text around it stays as it was, and the text the person then types into the block is theirs.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
