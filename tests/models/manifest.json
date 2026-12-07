@@ -19,7 +19,8 @@
           "name": "replay",
           "module": "packages/envoy",
           "package": "./modelreplay/fixturelock",
-          "run": "^TestTheLockAgreesWithTheFixtureModel$"
+          "run": "^TestTheLockAgreesWithTheFixtureModel$",
+          "tags": ["testhooks"]
         }
       ],
       "faults": [
@@ -86,7 +87,8 @@
           "module": "packages/envoy",
           "package": "./internal/cipher/proxyrules",
           "run": "^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$",
-          "fuzz": "FuzzAirlock"
+          "fuzz": "FuzzAirlock",
+          "tags": ["testhooks"]
         }
       ],
       "faults": [
