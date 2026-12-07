@@ -1,5 +1,5 @@
 {
-  "about": "The approval reader inventory: packages/contracts/src/approval-readers.test.ts says what each field holds and which tests read it.",
+  "about": "The approval reader inventory: the comment at the top of packages/contracts/src/approval-readers.test.ts describes each member of this file and says which tests read it.",
   "readers": [
     {
       "id": "G1",
@@ -721,7 +721,6 @@
     "pi-shared/src",
     "claude-envoy/src"
   ],
-  "daemon_sources": ["daemon/internal", "daemon/cmd"],
   "other_approvals": {
     "daemon/internal/intake/decode.go": "an ask's approval request (askPayload), beside D3's decoder",
     "daemon/internal/record/close_wait.go": "a check's approval (CheckApproval), no document's"

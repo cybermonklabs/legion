@@ -20,12 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// approvalReaderFixtures holds, from this package's directory, the answers of this build's real
-// routes about a document's review, its approval and the artifact.approved payload, which the
-// replay tests of the approval reader inventory (packages/contracts/src/approval-readers.test.ts)
-// read; the README.md of that directory names each replay and the files it reads.
-// TestTheApprovalReaderFixturesAreThisBuildsAnswers writes them under -update (updateFixtures)
-// and otherwise requires each to be this build's answer.
+// approvalReaderFixtures is packages/contracts/fixtures/approval-readers, from this package's
+// directory. Its README.md names each replay and the files it reads.
 var approvalReaderFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "approval-readers")
 
 // The values two runs of the same writes answer apart, which the fixtures hold normalized:

@@ -8,27 +8,34 @@ import * as contract from "./dispatch-api";
 /**
  * The approval reader inventory: every reader and writer, deployed or exported, of a document's
  * review, its approval and the `artifact.approved` and `artifact.changes_requested` payload, with
- * the way each one parses what Dispatch sends it. Its entries are in
- * `packages/contracts/testdata/approval-readers.json`, which the scans of the deployed sources read
- * too.
+ * the way each one parses what Dispatch sends it. It is
+ * `packages/contracts/testdata/approval-readers.json`, whose `about` points here. This comment
+ * describes each of its other members, every path in them relative to `packages/`:
  *
- * The ids are the inventory's: G for Dispatch's own Go shapes, writers and wrappers, D for the
- * Legion daemon's reads, C for this package's contracts and the published OpenAPI documents, T for
- * the deployed TypeScript readers. Each entry names what it reads (`reads`), the source it
- * describes (`anchors`), how it parses (`mode`), the tests in this tree that hold the entry
- * (`held`), and the tests the change that alters its shape adds (`later`, named so that change
- * knows what it owes). The tests read an entry's `id` and its `anchors`, and `REPLAYS` below holds
- * each contract parser's replays under the id of its entry. `reads`, `mode`, `held` and `later`
- * are the inventory's record: no test reads them.
+ * - `readers`: the entries. The ids are the inventory's: G for Dispatch's own Go shapes, writers
+ *   and wrappers, D for the Legion daemon's reads, C for this package's contracts and the
+ *   published OpenAPI documents, T for the deployed TypeScript readers. Each entry names what it
+ *   reads (`reads`), the source it describes (`anchors`, each `[file, text]`: the file and the
+ *   text it cites there), how it parses (`mode`), the tests in this tree that hold the entry
+ *   (`held`, each `[file, name]`), and the tests the change that alters its shape adds (`later`,
+ *   named so that change knows what it owes). The tests read an entry's `id` and its `anchors`,
+ *   and `REPLAYS` below holds each contract parser's replays under the id of its entry. `reads`,
+ *   `mode`, `held` and `later` are the inventory's record: no test reads them.
+ * - `shape_parsers`: each exported contract schema that reaches the three shapes: the approval,
+ *   the artifact that nests it, the version, or a field of the review payload or of the version.
+ *   A test below holds it to this package's exports, and the deployed scans look for these names.
+ * - `deployed_sources`: the deployed TypeScript trees. The tests of the package that holds a tree
+ *   scan it (`deployedApprovalReaders` in `packages/envoy-client/test/approval-readers.ts`).
+ * - `other_approvals`: the daemon files that decode a JSON member named approval of a shape that
+ *   is no document's approval, each with what it is. The daemon's scan takes each as known.
  *
  * Two kinds of test keep it whole. A source read guards completeness: a new exported parser that
  * reaches these shapes, and a new route or wrapper of either OpenAPI document that answers them,
  * each fail here until the inventory names them. A deployed file that starts parsing the shapes
- * with a contract schema fails the scan its own package's tests run until an entry anchors it
- * (`deployedApprovalReaders` in `packages/envoy-client/test/approval-readers.ts`, over the trees
- * of `deployed_sources`), and so does a daemon file that starts decoding a JSON member named
- * approval (`TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory` in
- * `packages/daemon/internal/dispatch`, over the trees of `daemon_sources`). Real parser replay
+ * with a contract schema fails the scan its own package's tests run until an entry anchors it, and
+ * so does a daemon file that starts decoding a JSON member named approval
+ * (`TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory` in
+ * `packages/daemon/internal/dispatch`, over the daemon trees that test names). Real parser replay
  * proves each parse mode: the captured answers under `fixtures/approval-readers` are what this
  * build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
@@ -64,37 +71,13 @@ function source(file: string): string {
   return readFileSync(path.join(PACKAGES, file), "utf8");
 }
 
-/** How a reader takes a member it does not declare. */
-type Mode =
-  | "go typed"
-  | "go json tolerant"
-  | "go frame schema"
-  | "ts json"
-  | "zod strict"
-  | "zod strip"
-  | "zod loose"
-  | "zod passthrough"
-  | "types only"
-  | "json schema open"
-  | "json schema closed";
-
-/** One entry of the inventory, as `testdata/approval-readers.json` holds it. */
+/** What the tests read of an entry. */
 interface Reader {
   readonly id: string;
-  readonly reads: string;
-  /** `[file, text]`: the source the entry describes, by its file, relative to `packages/`, and
-   *  the text it cites there. */
   readonly anchors: readonly (readonly [string, string])[];
-  readonly mode: Mode;
-  /** `[file, name]`: the tests in this tree that hold the entry, each by its file and its name. */
-  readonly held: readonly (readonly [string, string])[];
-  /** Tests the change that alters the entry's shape adds. */
-  readonly later: readonly string[];
 }
 
-/** The inventory's entries and each exported contract schema that reaches the three shapes: the
- *  approval, the artifact that nests it, the version, or a field of the review payload or of the
- *  version. */
+/** What the tests read of the inventory. */
 const INVENTORY = JSON.parse(source("contracts/testdata/approval-readers.json")) as {
   readonly readers: readonly Reader[];
   readonly shape_parsers: readonly string[];
@@ -203,8 +186,8 @@ const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
  * each route's answer into both documents; `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites`
  * and envoy-go-build's `go run ./cmd/dispatch openapi --check` fail while a committed document is
  * not what the route table writes; and G15's own test fails while a committed document lacks one
- * of these routes or answers its 201 with anything but the review this build writes. G15's
- * anchors in `testdata/approval-readers.json` cite the same five routes in the same documents.
+ * of these routes or answers its 201 with anything but the review this build writes, or while
+ * G15's anchors are not these routes in their documents.
  */
 const REVIEW_ROUTES = [
   ["v1", "/api/v1/artifacts/{id}/reviews"],
@@ -548,6 +531,9 @@ function reviewRouteProblems(documents: Record<keyof typeof DOCUMENT_FILES, unkn
 describe("the review routes' answers, as the route table generates them (G15)", () => {
   test("each review route answers the review in both generated documents", () => {
     expect(reviewRouteProblems({ v1: V1, v2: V2 })).toEqual([]);
+    expect(READERS.find((reader) => reader.id === "G15")?.anchors).toEqual(
+      REVIEW_ROUTES.map(([version, route]) => [DOCUMENT_FILES[version], `"${route}"`] as const)
+    );
   });
 
   // The negative control: copies of the committed documents, each with a change the route table

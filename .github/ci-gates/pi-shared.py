@@ -3,9 +3,6 @@ GATE = gate("pi_shared", "pi-shared", reads=reads(
     ("packages/pi-shared/**", f"{at('pi-shared', 'Typecheck pi-shared')} and test in packages/pi-shared"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     ("packages/envoy-client/test/fake-dispatch.ts", "`packages/pi-shared/src/handoff-record.test.ts#fakeLatestHandoff`, imported from @legion/envoy-client/test/fake-dispatch"),
-    ("packages/contracts/testdata/approval-readers.json", "`packages/envoy-client/test/approval-readers.ts#deployedApprovalReaders` reads the approval reader inventory for "
-                                                          "`packages/pi-shared/src/approval-readers.test.ts#every deployed pi-shared file that parses the approval shapes is an inventory entry's`, "
-                                                          "which scans pi-shared/src"),
     (CONTRACTS_SRC, "pi-shared and envoy-client import @legion/contracts (contracts exports.bun -> src)"),
     (TEST_FIXTURES_SRC, "packages/pi-shared's src and test suites import @legion/test-fixtures"),
     (f"{FIX}/daemon-api/**", "`packages/pi-shared/src/daemon-client.test.ts#daemonFixture`, `packages/pi-shared/src/legion-claim-core.test.ts#daemonFixture`, `packages/pi-shared/src/legion-phase-ops.test.ts#daemonFixture`; "
@@ -22,6 +19,7 @@ GATE = gate("pi_shared", "pi-shared", reads=reads(
      "`packages/pi-shared/src/git-lock.test.ts#daemonNote` reads it and holds git-lock.ts's copy to it"),
 ) + envoy_client_dep("packages/pi-shared/tsconfig.json paths @legion/envoy-client/errors; src imports "
                      "@legion/envoy-client/* (exports.bun -> src)")
+  + approval_inventory_scan("`packages/pi-shared/src/approval-readers.test.ts#every deployed pi-shared file that parses the approval shapes is an inventory entry's`")
   + dispatch_api_types(at("pi-shared", "Typecheck pi-shared"))
   + install_jj("pi-shared") + bun_job("pi-shared") + bun_test_run("pi-shared", "Test pi-shared"))
 GATE = with_reads(GATE, [

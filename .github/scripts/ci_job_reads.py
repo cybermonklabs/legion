@@ -561,6 +561,18 @@ def envoy_client_dep(why):
     )
 
 
+def approval_inventory_scan(scan_test):
+    """The read of a gate whose job runs scan_test, one package's scan of the approval reader
+    inventory. scan_test calls `packages/envoy-client/test/approval-readers.ts#deployedApprovalReaders`,
+    which reads the inventory and scans each tree of that package that the inventory's
+    deployed_sources lists. This is one place rather than one entry per gate, as envoy_client_dep
+    is, and it names no tree: the inventory holds that list."""
+    return reads(
+        ("packages/contracts/testdata/approval-readers.json",
+         f"`packages/envoy-client/test/approval-readers.ts#deployedApprovalReaders` reads the approval reader inventory for {scan_test}"),
+    )
+
+
 # What packages/claude-envoy/scripts/verify-build.sh and the scripts/build.ts it runs read, which
 # is every file the published plugin is built from: the claude-envoy gate, and the tooling-checks
 # gate, for two of that job's steps - verify-build, which runs the same command release.yaml's

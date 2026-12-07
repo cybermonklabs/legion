@@ -48,7 +48,8 @@ function holding(id: string, held: OpenApiDocument): Version {
   return { id, document: held, ajv };
 }
 
-/** The /api/v1 document, which every helper here writes and checks answers by. */
+/** The /api/v1 document, which every helper here but `answerErrors` writes and checks answers by;
+ *  `answerErrors` chooses its document by the route (`versionOf`). */
 const V1 = holding("dispatch", document);
 
 let v2: Version | undefined;

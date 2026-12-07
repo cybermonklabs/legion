@@ -53,25 +53,14 @@ Each route file is one JSON object of the answers by scenario, in the order the 
 
 ## What the capture normalizes
 
-Only values that two runs of the same writes answer apart are replaced, each by a value of its own
-kind, so every reader still parses it:
-
-- each UUID by `00000000-0000-4000-8000-<n>`, `n` its order of first appearance across the
-  capture, 12 digits;
-- each RFC 3339 time by `2000-01-01T00:00:00Z` plus `n` seconds, `n` the rank of its instant, so
-  equal instants stay equal and order is kept;
-- each event id, the number of an `"id"` member (an event's id) or of an `"opened_event_id"`
-  member (the id of the event that opened an ask), by its rank among the event ids the capture's
-  answers hold, from 1, so one event's id has one placeholder whichever member names it;
-- each number of a `"seq"` member (an event's and an approval's sequence) by its rank among the
-  sequences, from 1.
+The capture replaces each value that two runs of the same writes answer apart with a value of its
+own kind. `readerNormalizer` and the patterns above it in
+`packages/envoy/internal/dispatch/api/approval_reader_fixtures_test.go` state which values and what
+replaces each.
 
 `events.json` holds six events of the issue's log, so an event id elsewhere, such as the
 `opened_event_id` of the open approval request in `write-answers.json`, may name an event that file
 does not hold.
-
-Every other byte is the route's, re-indented by `json.Indent`. The content hashes, versions,
-actors, reasons and keys are not normalized.
 
 `daemon-approval-reads.json` normalizes nothing: it holds, by the scenario of `v1-artifact.json`,
 the request the daemon's client sent (method, path, query, headers and body size, the test's own

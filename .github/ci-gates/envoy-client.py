@@ -26,9 +26,6 @@ GATE = gate("envoy_client", "envoy-client", reads=reads(
                                                    "which reads them as the answers the keyed writes take"),
     *[(f"{FIX}/approval-readers/{name}", f"{APPROVAL_CAPTURED} for {APPROVAL_DOCUMENTS}")
       for name in ("v1-artifact-trees.json", "v1-reviews.json", "v2-artifact.json", "v2-reviews.json")],
-    ("packages/contracts/testdata/approval-readers.json", "`packages/envoy-client/test/approval-readers.ts#deployedApprovalReaders` reads the approval reader inventory for "
-                                                          "`packages/envoy-client/src/__tests__/approval-readers.test.ts#every deployed envoy-client file that parses the approval shapes is an entry's`, "
-                                                          "which scans envoy-client/src"),
     (f"{FIX}/session-grant.json", "`packages/envoy-client/test/nats-server.ts#sessionGrantFixture` imports it for sessionGrantConfig, which src/__tests__/session-reply-grant.test.ts runs"),
     (f"{FIX}/dispatch-frame-property.json", "`packages/envoy-client/src/__tests__/dispatch-frame-property.test.ts#fixture` reads it: renders the generated frames packages/envoy's TestEdgeFrameVerdictOnGeneratedDispatchFrames records"),
     (f"{FIX}/dispatch-frame-verdicts.json", "`packages/envoy-client/src/__tests__/dispatch-payload-reader.test.ts#verdicts` reads it: renders every payload of readDispatchPayload's verdicts, which packages/envoy's TestDispatchPayloadIsEventAgreesWithTheHostsReading reads too"),
@@ -38,5 +35,6 @@ GATE = gate("envoy_client", "envoy-client", reads=reads(
     (TEST_FIXTURES_SRC, "packages/envoy-client/src/__tests__ import @legion/test-fixtures"),
     ("docs/site/src/content/docs/dispatch/for-agents.md", "`packages/envoy-client/src/__tests__/plans-command.test.ts#the guide for agents' Plans row states the contract's scale` and `packages/envoy-client/src/__tests__/plans-command.test.ts#REPO_ROOT` reads it: the guide for agents' Plans row, held to the contract's rating scale"),
     (f"{ENVOY}/internal/bus/testdata/private-stream-subjects.json", "`packages/envoy-client/src/__tests__/stream-topics.test.ts#a topic reaching a private stream subject is the listener's rule, case for case` and `packages/envoy-client/src/__tests__/stream-topics.test.ts#SHARED_CASES` reads the listener's own cases by relative path, which packages/envoy/internal/bus's TestReachesPrivateStreamSubjectBoundsInterests reads too"),
-) + dispatch_api_types(at("envoy-client", "Typecheck Envoy client")) + bun_job("envoy-client")
+) + approval_inventory_scan("`packages/envoy-client/src/__tests__/approval-readers.test.ts#every deployed envoy-client file that parses the approval shapes is an entry's`")
+  + dispatch_api_types(at("envoy-client", "Typecheck Envoy client")) + bun_job("envoy-client")
   + bun_test_run("envoy-client", "Test Envoy client"))

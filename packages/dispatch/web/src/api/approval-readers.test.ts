@@ -76,9 +76,6 @@ test("baseline web client reads own and carried approvals", async () => {
   }
 });
 
-// The approval reader inventory's completeness scan of this package's deployed sources
-// (`deployedApprovalReaders`): each file of dispatch/web/src that names a contract parser of the
-// three shapes is an entry's anchor.
 test("every deployed web file that parses the approval shapes is an inventory entry's", () => {
   expect(deployedApprovalReaders("dispatch").unregistered).toEqual([]);
 });

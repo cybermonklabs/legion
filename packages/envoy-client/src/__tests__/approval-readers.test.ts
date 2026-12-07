@@ -73,14 +73,12 @@ describe("the approval reader inventory's client reads (T5)", () => {
   });
 });
 
-// The inventory's completeness scan of this package's deployed sources (`deployedApprovalReaders`):
-// each file of envoy-client/src that names a contract parser of the three shapes is an entry's
-// anchor. delivery.ts, T8's renderer, is among the files the scan finds, so a scan that recognizes
-// no parser fails here too.
 describe("the approval reader inventory's scan of envoy-client", () => {
   test("every deployed envoy-client file that parses the approval shapes is an entry's", () => {
     const { readers, unregistered } = deployedApprovalReaders("envoy-client");
     expect(unregistered).toEqual([]);
+    // delivery.ts, T8's renderer, is among the files the scan finds, so a scan that recognizes no
+    // parser fails here too.
     expect(readers).toContain("envoy-client/src/delivery.ts");
   });
 });

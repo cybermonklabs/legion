@@ -3,9 +3,9 @@ package dispatch
 //ci:reads packages/contracts/fixtures/approval-readers/v1-artifact.json approvalReaderAnswers reads the answers Dispatch's route gave for TestBaselineApprovalReadReplaysTheCapturedAnswers
 //ci:reads packages/contracts/fixtures/approval-readers/v1-reviews.json approvalReaderAnswers reads the review lists Dispatch's route gave for TestBaselineReviewsAcceptCarryProvenance
 //ci:reads packages/contracts/fixtures/approval-readers/daemon-approval-reads.json TestBaselineApprovalReadReplaysTheCapturedAnswers holds it to this client's request and decode (testgolden.Check)
-//ci:reads packages/contracts/testdata/approval-readers.json TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory reads the inventory's anchors, daemon trees and other approvals (approvalInventoryFile)
-//ci:reads packages/daemon/internal/**/*.go !**/*_test.go !**/testdata/** TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans each Go file of the inventory's daemon trees but the tests and the test data
-//ci:reads packages/daemon/cmd/**/*.go !**/*_test.go !**/testdata/** TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans each Go file of the inventory's daemon trees but the tests and the test data
+//ci:reads packages/contracts/testdata/approval-readers.json TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory reads the inventory's anchors and other approvals (approvalInventoryFile)
+//ci:reads packages/daemon/internal/**/*.go !**/*_test.go !**/testdata/** TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans each Go file of approvalScanInternal but the tests and the test data
+//ci:reads packages/daemon/cmd/**/*.go !**/*_test.go !**/testdata/** TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans each Go file of approvalScanCmd but the tests and the test data
 
 import (
 	"bytes"
@@ -27,6 +27,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
+)
+
+// The daemon's trees that TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory scans, each
+// relative to packages/. The //ci:reads lines at the top of this file declare the same two trees,
+// so a change under either starts the job that runs the scan.
+const (
+	approvalScanInternal = "daemon/internal"
+	approvalScanCmd      = "daemon/cmd"
 )
 
 // updateApprovalReads makes TestBaselineApprovalReadReplaysTheCapturedAnswers write
@@ -362,29 +370,26 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 }
 
 // approvalInventoryFile is packages/contracts/testdata/approval-readers.json from this package: the
-// approval reader inventory, whose entries packages/contracts/src/approval-readers.test.ts
+// approval reader inventory, whose members packages/contracts/src/approval-readers.test.ts
 // describes.
 var approvalInventoryFile = filepath.Join("..", "..", "..", "contracts", "testdata", "approval-readers.json")
 
-// approvalInventory is what the daemon's scan reads of the inventory, each path relative to
-// packages/: each entry's anchors, `[file, text]`, the daemon's trees the scan reads, and the
-// files that decode a JSON member named approval of a shape that is no document's approval, each
-// with what it is.
+// approvalInventory is what the daemon's scan reads of the inventory: each entry's anchors and
+// the other approvals.
 type approvalInventory struct {
 	Readers []struct {
 		Anchors [][]string `json:"anchors"`
 	} `json:"readers"`
-	DaemonSources  []string          `json:"daemon_sources"`
 	OtherApprovals map[string]string `json:"other_approvals"`
 }
 
-// The approval reader inventory's completeness scan of the daemon: every Go file under the
-// inventory's daemon trees (daemon_sources), but a test file and anything under a __tests__, test
-// or testdata directory, that decodes a JSON member named approval is an entry's anchor or one of
-// the inventory's other approvals (an ask's approval request, a check's approval). So a daemon
-// file that starts decoding a document's approval fails here until an entry of the inventory
-// names it. wire.go, D1's and D2's decoder, is among the files it finds, so a scan that
-// recognizes no decoder fails too.
+// The approval reader inventory's completeness scan of the daemon: every Go file under
+// approvalScanInternal and approvalScanCmd, but a test file and anything under a testdata
+// directory, that decodes a JSON member named approval is an entry's anchor or one of the
+// inventory's other approvals (an ask's approval request, a check's approval). So a daemon file
+// that starts decoding a document's approval fails here until an entry of the inventory names it.
+// wire.go, D1's and D2's decoder, is among the files it finds, so a scan that recognizes no
+// decoder fails too.
 func TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(approvalInventoryFile)
@@ -395,15 +400,10 @@ func TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory(t *testing.T) {
 	if err := json.Unmarshal(data, &inventory); err != nil {
 		t.Fatalf("decode the inventory: %v", err)
 	}
-	if len(inventory.DaemonSources) == 0 {
-		t.Fatalf("the inventory names no daemon tree to scan")
-	}
 	known := map[string]bool{}
 	for _, reader := range inventory.Readers {
 		for _, anchor := range reader.Anchors {
-			if len(anchor) > 0 {
-				known[anchor[0]] = true
-			}
+			known[anchor[0]] = true
 		}
 	}
 	for file := range inventory.OtherApprovals {
@@ -412,13 +412,13 @@ func TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory(t *testing.T) {
 	packages := filepath.Join("..", "..", "..")
 	decodesApproval := regexp.MustCompile(`json:"approval[",]`)
 	var found, unknown []string
-	for _, root := range inventory.DaemonSources {
+	for _, root := range []string{approvalScanInternal, approvalScanCmd} {
 		err := filepath.WalkDir(filepath.Join(packages, filepath.FromSlash(root)), func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if entry.IsDir() {
-				if name := entry.Name(); name == "__tests__" || name == "test" || name == "testdata" {
+				if entry.Name() == "testdata" {
 					return filepath.SkipDir
 				}
 				return nil

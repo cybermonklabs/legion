@@ -29,8 +29,8 @@ export const ADDED = {
   a_member_no_release_names: { nested: [1, "two", null] },
 };
 
-/** What the scan reads of the inventory: each entry's anchors, the exported contract parsers of
- *  the three shapes, and the deployed TypeScript trees, each path relative to `packages/`. */
+/** What the scan reads of the inventory, whose members
+ *  `packages/contracts/src/approval-readers.test.ts` describes. */
 interface Inventory {
   readonly readers: readonly { readonly anchors: readonly (readonly [string, string])[] }[];
   readonly shape_parsers: readonly string[];

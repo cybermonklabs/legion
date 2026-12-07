@@ -47,9 +47,6 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                                         "pattern cleanDetail runs to recheck's verdict"),
     ("packages/envoy-client/test/approval-readers.ts", "`packages/pi-legion/src/approval-readers.test.ts#deployedApprovalReaders` imports "
                                                        "it from @legion/envoy-client/test/approval-readers"),
-    ("packages/contracts/testdata/approval-readers.json", "`packages/envoy-client/test/approval-readers.ts#deployedApprovalReaders` reads the approval reader inventory for "
-                                                          "`packages/pi-legion/src/approval-readers.test.ts#every deployed pi-legion file that parses the approval shapes is an inventory entry's`, "
-                                                          "which scans pi-legion/extensions and pi-legion/src"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
     (TEST_FIXTURES_SRC, "packages/pi-legion's extensions, src and scripts/skill-scenarios tests import @legion/test-fixtures; `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#fileLimit` imports its row-clock, and the temporary-directories fixture runs its remove-trees.ts as a process of its own"),
@@ -85,6 +82,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     ("packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "`packages/pi-legion/scripts/skill-scenarios/label-texts.sh#compile` runs go test -c of three daemon packages"),
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")
+  + approval_inventory_scan("`packages/pi-legion/src/approval-readers.test.ts#every deployed pi-legion file that parses the approval shapes is an inventory entry's`")
   + install_jj("pi-legion") + install_omp("pi-legion") + setup_go("pi-legion", f"{DAEMON}/go.mod")
   + bun_job("pi-legion") + bun_test_run("pi-legion", "Test pi-legion"))
 GATE = with_reads(GATE, [

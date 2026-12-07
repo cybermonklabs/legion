@@ -52,9 +52,6 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
      f"`packages/dispatch/web/src/api/approval-readers.test.ts#reviewLists` imports it, which {DISPATCH_UI_TYPECHECK} compiles and {at('dispatch-ui', 'Test dispatch dashboard')} runs"),
     (f"{FIX}/approval-readers/write-answers.json",
      f"`packages/dispatch/web/src/api/approval-readers.test.ts#writeAnswers` imports it, which {DISPATCH_UI_TYPECHECK} compiles and {at('dispatch-ui', 'Test dispatch dashboard')} runs"),
-    ("packages/contracts/testdata/approval-readers.json",
-     "`packages/envoy-client/test/approval-readers.ts#deployedApprovalReaders` reads the approval reader inventory for "
-     f"`packages/dispatch/web/src/api/approval-readers.test.ts#every deployed web file that parses the approval shapes is an inventory entry's`, which {at('dispatch-ui', 'Test dispatch dashboard')} runs over dispatch/web/src"),
     (f"{ENVOY}/internal/dispatch/pmdoc/schema/**", "`packages/dispatch/web/src/features/doc/schema.ts#manifest`, `packages/dispatch/web/src/features/refs/markdown-engine.test.ts#manifest` and `packages/dispatch/web/src/features/doc/ProofDocument.admission.test.tsx#manifest` import blocks.json, and `packages/proof-editor/tests/manifest-schema.test.ts#manifest`, `packages/proof-editor/tests/block-schema-fixture.ts#serverBlockSchema` and `packages/proof-editor/tests/nested-directive.test.ts#serverBlockSchema` read it; `packages/proof-editor/tests/ask-concurrent-edit.test.ts#serverBlockNodeTypes` reads block-node-types.json of the same directory"),
     (f"{ENVOY}/internal/dispatch/pmdoc/testdata/fixtures.json", "read by `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#pmdocFixtures` and `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#TABLE_PATH`, the second the new URL of its path, for the three suites this job runs over the one table: features/refs/fixture-table-readings.test.ts, markdown-engine.test.ts and markdown-surfaces.test.tsx; "
      f"and by `packages/proof-editor/tests/live-headless-parity.test.ts#fixtures` at a new URL, the live editor's `setMarkdown` held to each reading of the table, which {at('dispatch-ui', 'Test proof editor')} runs"),
@@ -116,6 +113,8 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                      "above import, and `packages/dispatch/e2e/read-token-live.ts#brokerCredential` imports "
                      "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
                      "(check-ts-filters.sh measures it)")
+  + approval_inventory_scan("`packages/dispatch/web/src/api/approval-readers.test.ts#every deployed web file that parses the approval shapes is an inventory entry's`, "
+                            f"which {at('dispatch-ui', 'Test dispatch dashboard')} runs")
   + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
   + biome(f"{at('dispatch-ui', 'Check proof editor copies')} formats both sides of each copy with Biome")
   + bun_test_run("dispatch-ui", "Test dispatch dashboard"))
