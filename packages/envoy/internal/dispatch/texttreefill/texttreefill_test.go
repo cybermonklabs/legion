@@ -190,10 +190,10 @@ type nodeModelText struct{ kind, field, text string }
 
 // seedNodeModelTexts writes one row of graph_nodes of each node-model kind that holds a stored
 // text - a risk, a constraint of each of its two shapes, a lens, a run of the command bar and a
-// lens kind, each holding its texts in its row's attributes, and a finding of the lens, whose text
-// is its `text` tuple - by direct SQL and not through a write path, which is what a text written
-// before its write stored its tree is. Each text is distinct, so each has a row of its own in the
-// table.
+// lens kind, each holding its texts in its row's attributes, and a finding of the lens, placed
+// under it by its part_of tuple as the finding write places one, whose text is its `text` tuple -
+// by direct SQL and not through a write path, which is what a text written before its write stored
+// its tree is. Each text is distinct, so each has a row of its own in the table.
 func seedNodeModelTexts(t *testing.T, database *store.Store) []nodeModelText {
 	t.Helper()
 	ctx := context.Background()
@@ -247,11 +247,16 @@ func seedNodeModelTexts(t *testing.T, database *store.Store) []nodeModelText {
 	`, refs.BlockNodeKind, id, author); err != nil {
 		t.Fatalf("seed the finding %s: %v", id, err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ($1, $2, $3, $4, $5, now() - interval '1 minute', $6::jsonb, 0)
-	`, refs.BlockNodeKind, id, graphstore.AttributeText, graphstore.KindValue, finding.text, author); err != nil {
-		t.Fatalf("seed the text of the finding %s: %v", id, err)
+	for _, tuple := range []struct{ kind, toKind, toID string }{
+		{graphstore.TuplePartOf, kindLens, lens},
+		{graphstore.AttributeText, graphstore.KindValue, finding.text},
+	} {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ($1, $2, $3, $4, $5, now() - interval '1 minute', $6::jsonb, 0)
+		`, refs.BlockNodeKind, id, tuple.kind, tuple.toKind, tuple.toID, author); err != nil {
+			t.Fatalf("seed the %s tuple of the finding %s: %v", tuple.kind, id, err)
+		}
 	}
 	return append(texts, finding)
 }

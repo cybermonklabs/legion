@@ -108,8 +108,9 @@ var fillBatch = 1000
 // texts are read in the latest mode: a risk, a constraint, a lens, a run of the command bar (an
 // interaction) and a lens kind, each holding its texts in its row's attributes
 // (nodeTextAttributes; api/reasoning_routes.go, api/constraint_routes.go, api/going.go, and the
-// lens catalogue's migrations and graphstore.AddLensKind), and a finding of a lens, whose text is
-// the newest value of its `text` tuple (findingText; api/reasoning_routes.go).
+// lens catalogue's migrations and graphstore.AddLensKind), and a finding of a lens, found from its
+// lens through its part_of tuple, whose text is the newest value of its `text` tuple
+// (findingTextHeld, findingText; api/reasoning_routes.go).
 const (
 	kindComment     = "comment"
 	kindMessage     = "message"
@@ -166,10 +167,24 @@ const findingText = `(select case when said.asserted then said.to_id end
 		 order by said.seq desc
 		 limit 1)`
 
-// findingTextHeld is the SQL test that the graph_nodes row node is a finding of a lens - a block
-// node whose id names its lens (graphstore.FindingIDSQL) - whose text holds something.
-var findingTextHeld = `node.kind = '` + refs.BlockNodeKind + `' and ` + graphstore.FindingIDSQL("node.id") +
-	` and ` + findingText + ` <> ''`
+// findingTextHeld is the SQL test that the graph_nodes row node is a finding of a lens whose text
+// holds something. The findings are found from the lenses, through the part_of tuple the finding
+// write states from each finding's block node to its lens (api's writeReasoningNodes), which
+// graph_tuples_as_of_in reads by its far end - the index of a node's inbound tuples, partial on
+// the `to_kind <> 'value'` the lookup repeats: graph_nodes has no index that a test of a block's
+// id prefix (graphstore.FindingIDSQL) could use under the database's collation, so that test
+// alone would walk every block node, the documents' blocks among them, on each of a batch's two
+// statements. Every such tuple, standing or retracted, names a finding the write placed, and the
+// list holds each finding once however many it holds (in), so the rows are those the test of the
+// id names; that test stays, as a guard over the rows the lookup found.
+var findingTextHeld = `node.kind = '` + refs.BlockNodeKind + `' and node.id in (
+			select placed.from_id
+			  from graph_nodes lens
+			  join graph_tuples placed on placed.to_kind = '` + graphstore.KindLens + `' and placed.to_id = lens.id
+			   and placed.kind = '` + graphstore.TuplePartOf + `' and placed.from_kind = '` + refs.BlockNodeKind + `'
+			   and placed.to_kind <> '` + graphstore.KindValue + `'
+			 where lens.kind = '` + graphstore.KindLens + `'
+		) and ` + graphstore.FindingIDSQL("node.id") + ` and ` + findingText + ` <> ''`
 
 // nodeRows is storedTexts' rows of graph_nodes that held tests true of, as the kind of row kind
 // names, each keyed by its id and dated by its made_at, the moment its row was first written.
