@@ -90,6 +90,8 @@ async function moveToParagraph(source: Locator, target: Locator) {
   await source.dragTo(target);
 }
 
+// The row that calls this must listen for the file chooser before its page loads (the GIF row
+// says why): the wait below, made beside the press, can otherwise miss the chooser.
 async function pickFile(page: Page, after: string, file: DocumentFile, touch = false) {
   await placeCaret(page, "after", after);
   await page.keyboard.press("Enter");
