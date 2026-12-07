@@ -24,7 +24,7 @@ The package doc of `tools/bazelci/cmd/bazel-shards` says what each field is.
 `tools/bazelci/configurations` is the one reader and schema for both `bazel-shards` and `bazel-tags`.
 `plan` queries each nonempty configuration and places each architecture's shard labels over that architecture's shard entries by their cold seconds, longest first (#the-plan-places-each-shard-label-by-its-cold-seconds); each browser configuration goes whole to its browser job, and the lint configurations to the lint job.
 No step reads what the change touched.
-Merge groups, full dispatches and schedules request every required target, while ordinary pull requests omit the sixteen held-back slow suites unless a lane enables one (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+Merge groups, full dispatches and schedules request every required target, while ordinary pull requests omit the sixteen held-back slow suites unless a lane enables one, and no pull request's plan, an approved one's included, requests the worker image's targets (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 `--event-name` and `--event-path` carry only that membership policy; each requested target keeps its configuration's flags, tagged filter and environment in every event, so its cache key does not change with the policy.
 The base script runs first, and its answer reaches the plan as `--base` (#the-commit-a-change-is-measured-against).
 The changes job also classifies the move-registry check as `merged-range` for a merge group and for a dispatch of main, and `head` for every other run, and passes that normalized value as `--registry-mode`.
@@ -126,7 +126,7 @@ At five arm64 entries, `arm64-1` with its 2.64 ends at 51.7 and `arm64-4` with i
 
 ## A lane label turns on one slow suite on a pull request
 
-An ordinary `pull_request` run requests all configured targets except the held-back suites below.
+An ordinary `pull_request` run requests all configured targets except the held-back suites below and the worker image's pattern set.
 `.github/ci/configurations.json` maps each source job (the part before `/` in a pattern set's `from`) to its existing lane suffix.
 The plan leaves that job's pattern sets out before querying unless the event carries its `lane:<suffix>` label.
 Shared labels still requested by a fast pattern set remain in the plan, once per configuration.
@@ -155,9 +155,15 @@ A lane adds exactly its suite's held-back labels, not the other suites.
 Labels are read without regard to case from the run's event, at the next push or reopen; adding a label alone starts no run.
 An unknown label, `full-ci` included, enables nothing.
 The target planner uses neither changed paths nor prior workflow verdicts.
-Merge groups, `workflow_dispatch` runs (including the full scratch cache drills) and main's scheduled audit request all configured targets.
+Merge groups, `workflow_dispatch` runs (including the full scratch cache drills) and main's scheduled audit request all configured targets; a formal-models-deep dispatch requests none (#a-dispatch-can-run-the-formal-models-at-deep-depth).
 A pull request's matrices have the same entries as every other run's: six x86-64 shards, five arm64 shards, four browser entries and one lint entry.
 `dispatch-browser-pr` is no held-back suite, so an ordinary pull request's browser matrix holds the `embedder` entry.
+
+The worker image's pattern set `worker-image/worker-image` (the image target `//packages/daemon:worker_image` and the step files `//.github/ci/jobs:worker-image_steps`, in the configuration `x86-64-worker-image`) is no held-back suite and has no lane.
+The plan of a `pull_request` run leaves it out whatever the run's labels, and so does the plan of a trusted approval, which requests every held-back suite (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+A check request cannot add it either: the plan's rule for it reads no lane.
+Merge groups, `workflow_dispatch` runs, main's scheduled audit and a local plan with no event request it with every other configured target.
+.github/ci-notes/ci-job-worker-image.md#why-no-pull-requests-plan-requests-the-images-targets says why.
 
 The issue-check request integration belongs at `bazel-shards`' `runPolicy.lanes`, before `plan` filters pattern sets by `held_back_suites`.
 This checkout has no head-pinned request consumer or request inputs in `ci.yaml`; it does not invent an unpinned suite input.
@@ -170,7 +176,7 @@ Removing lane labels or restricting a manual branch run to one requested job is 
 The label is size metadata, not a lane: an ordinary push carrying `large-pr` still holds back the sixteen suites.
 `large-pr-lanes.yaml` runs only for an approval of a non-draft `large-pr` by an OWNER, MEMBER, COLLABORATOR or installed review App (`user.type == 'Bot'`).
 Its `lead` job follows the earliest open or passing approval run at that head, or calls `ci.yaml` when none exists.
-The called workflow keeps the `pull_request_review` event, which `bazel-shards` validates against the same trust gate before requesting all configured targets.
+The called workflow keeps the `pull_request_review` event, which `bazel-shards` validates against the same trust gate before requesting every configured target but the worker image's (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 The approval caller passes only LEGION_CACHE_BUCKET, LEGION_CACHE_REGION and LEGION_CACHE_READER_ROLE explicitly, with `id-token: write`; it inherits no secrets and passes no writer role.
 No ordinary review, untrusted approval or manual approval flag enables that policy.
 The independent job named `ci-ok` holds the queue from run creation and concludes as `approval / ci-ok`, or as the earlier run it follows; `.github/scripts/large-pr-lanes.sh` retains the head-specific lead/hold protocol.
@@ -378,7 +384,7 @@ The browser jobs run on x86-64, since the browser targets run Playwright's brows
 
 ## Why the router runs on these events and no others
 
-No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests. No `branches:`
+No `paths:`: every change starts this workflow, and run policy alone holds back the sixteen slow suites on ordinary pull requests and leaves the worker image's targets out of every pull request's plan. No `branches:`
 on pull_request: a pull request on any base is tested. No `edited`: a title or body edit starts
 no run (pr-title.yaml checks those). No `ready_for_review`: a draft's run already runs every job
 at its head, and marking the draft ready changes no input of that run. No
@@ -401,7 +407,7 @@ naming the release before that one as the two-build tests' previous build
 `schedule` starts one run a day at main's tip in the daily audit mode
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and a
 dispatch whose `audit` input is true runs in that mode too.
-`large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting all configured targets.
+`large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting every configured target but the worker image's (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 Its three inputs, `migration-base`, `two-builds-previous` and `audit`, remain dispatch inputs.
 
 ## The daily run: every job a merge group can run, at main's tip
@@ -1638,8 +1644,11 @@ adds no test, so no run takes an empty filter, which would run every test.
 ## The formal models and the code they cover
 
 Every run but a formal-models-deep dispatch (#a-dispatch-can-run-the-formal-models-at-deep-depth)
-requests the formal models' targets, as it requests every other required target, and the remote
-cache decides which run again. They are the pattern sets `formal-models/<unit>` of the
+requests the formal models' targets, which are no held-back suite, as it requests every other
+required target but two kinds: the held-back suites an ordinary pull request's lanes do not
+enable, and the worker image's set on any pull request's run, an approval's included
+(#a-lane-label-turns-on-one-slow-suite-on-a-pull-request); the remote cache decides which run
+again. They are the pattern sets `formal-models/<unit>` of the
 configuration `arm64-formal-models` (.github/ci/configurations.json), each a step of the
 formal-models job that ran on main:
 - `formal-models/formal-models`: `//tests/models:validate_test`, `models validate`, and

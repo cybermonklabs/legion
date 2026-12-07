@@ -96,7 +96,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	base := flags.String("base", "", "the base of the base-reading checks: the commit .github/scripts/edited-migrations-base.sh printed in the changes job")
 	registryMode := flags.String("registry-mode", "", "head, or merged-range for a merge group and a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
 	previous := flags.String("two-builds-previous", "", "a dispatch's two-builds-previous: the commit or tag the two-build tests take as the previous build")
-	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back slow suites, trusted large-PR approvals and full runs include them, and a formal-models-deep workflow_dispatch requests none")
+	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back slow suites, a trusted large-PR approval includes them, neither requests the worker image, full runs request every target, and a formal-models-deep workflow_dispatch requests none")
 	eventPath := flags.String("event-path", "", "the GitHub event payload, required for pull_request and pull_request_review, and read for a workflow_dispatch's formal-models-deep")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command the queries run")
@@ -235,12 +235,18 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		for n, set := range c.PatternSets {
 			job, _, _ := strings.Cut(set.From, "/")
 			lane := file.HeldBackSuites[job]
-			if opts.policy.pullRequest && lane != "" && !opts.policy.lanes[lane] {
+			workerImage := opts.policy.pullRequest && set.From == workerImageSet
+			heldBack := opts.policy.holdBack && lane != "" && !opts.policy.lanes[lane]
+			if workerImage || heldBack {
 				if !filtered {
 					selected.PatternSets = slices.Clone(c.PatternSets[:n])
 					filtered = true
 				}
-				fmt.Fprintf(log, "bazel-shards: %s (%s) held back; lane:%s enables it on a pull request\n", set.From, c.Name, lane)
+				if workerImage {
+					fmt.Fprintf(log, "bazel-shards: %s (%s) left out: no pull request's plan requests the worker image, whatever its labels or approval\n", set.From, c.Name)
+				} else {
+					fmt.Fprintf(log, "bazel-shards: %s (%s) held back; lane:%s enables it on a pull request\n", set.From, c.Name, lane)
+				}
 			} else if filtered {
 				selected.PatternSets = append(selected.PatternSets, set)
 			}

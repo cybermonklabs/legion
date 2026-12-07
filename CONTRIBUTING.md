@@ -9,8 +9,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `main` takes squash merges through GitHub's merge queue, and the title becomes the commit's subject.
 
 - Every merge-group run requests every required target, including build-only targets.
-  An ordinary pull-request run requests the configured targets except the sixteen held-back slow suites.
-  A `lane:<suite>` label enables that suite's held-back targets; a trusted approval of a large pull request requests them all.
+  An ordinary pull-request run requests the configured targets except the sixteen held-back slow suites and the worker image's targets.
+  A `lane:<suite>` label enables that suite's held-back targets; a trusted approval of a large pull request requests every held-back suite.
+  No label, lane or approval adds the worker image's targets to a pull request's run; a merge group requests them.
   The remote cache decides which requested targets run, with the same flags and keys in each event.
   `.github/ci-notes/ci.md` lists the lanes, their request rules and the cache contract.
 

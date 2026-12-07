@@ -68,26 +68,30 @@ on:
         type: string
         required: false
         default: ""
-  # Pull requests: no workflow of this repository calls this file on a pull request; CI checks the
-  # image's build as //packages/daemon:worker_image, the same build with no output. A pull-request
-  # call would build the head and publish :sha-<short> only, which a pin never accepts
-  # (docs/kubernetes.md, "Pin by digest, never by tag"). The build's final `legion probe-image`
-  # runs the image's own `legion`, both Oh My Pi plugins and the Claude lane, so an image that
-  # breaks any of them fails its build. .github/scripts/check-image-trigger-paths.sh fails the
-  # build when its inputs miss a file the image build reads, or match one it does not read.
+  # Pull requests: no workflow of this repository calls this file on a pull request. CI checks the
+  # image's build as //packages/daemon:worker_image, the same build with no output, in a shard job
+  # of a run of ci.yaml whose plan requests it: a merge group's, the daily run's or a full
+  # dispatch's, and no pull request's
+  # (.github/ci-notes/ci-job-worker-image.md#why-no-pull-requests-plan-requests-the-images-targets).
+  # The build's final `legion probe-image` runs the image's own `legion`, both Oh My Pi plugins and
+  # the Claude lane, so an image that breaks any of them fails its build.
+  # .github/scripts/check-image-trigger-paths.sh fails the build when its inputs miss a file the
+  # image build reads, or match one it does not read.
 
 # This workflow has no pull_request trigger of its own, and of this repository's workflows only
-# release.yaml calls it. The legion version tag and the release note, which needs
-# `contents: write`, run in release.yaml's own `worker_image_release` job, and the attestation's
-# `id-token` and `attestations: write` belong to the `attest` job below alone, which a call whose
-# ci-ok-changes selects as a pull request skips. A pull-request call would run its own head's copy
-# of this file, so one that drops that `if:` would get those scopes too; its attestation would
-# still be refused, because its certificate would name `refs/pull/<n>/merge`, never
-# `refs/heads/main` (docs/kubernetes.md, "Pin by digest, never by tag").
+# release.yaml calls it; e2e.yaml's head-worker-image job dispatches it on a branch. The legion
+# version tag and the release note, which needs `contents: write`, run in release.yaml's own
+# `worker_image_release` job, and the attestation's `id-token` and `attestations: write` belong to
+# the `attest` job below alone, which release.yaml's build-only call skips (skip_attest). A
+# dispatch of a branch runs that branch's copy of this file and attests its build too; the
+# verify command refuses that attestation, because its certificate names `refs/heads/<branch>`,
+# never `refs/heads/main` (docs/kubernetes.md, "Pin by digest, never by tag").
 #
-# `actions: read` and `checks: write` are the scopes of the build's ci-ok report, which runs only on
-# a call whose ci-ok-changes selects as a pull request (its pull_request output); release.yaml's
-# calls grant them too, since GitHub refuses a caller that grants less than this block declares.
+# `actions: read` and `checks: write` are the scopes of the build's ci-ok report, whose steps run
+# only on a call that passes a ci-ok-changes payload whose pull_request output is true. No caller
+# passes one: release.yaml's calls pass none, and a dispatch has no such input. release.yaml's
+# calls grant the two scopes anyway, since GitHub refuses a caller that grants less than this
+# block declares.
 permissions:
   contents: read
   packages: write # ghcr.io push
@@ -111,9 +115,10 @@ jobs:
     timeout-minutes: 30
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
-    # A pull-request call would share one group per PR number and cancel an older head's build.
-    # Other events key on github.sha, not github.ref, so a pending run of one main commit never
-    # drops another commit's.
+    # The group's pull_request term, one group per PR number that cancels an older head's build,
+    # serves a pull-request call, which no caller makes. Every run keys on github.sha, not
+    # github.ref: release.yaml's calls run on `push` or `workflow_dispatch`, and a dispatch of this
+    # file is `workflow_dispatch`, so a pending run of one main commit never drops another commit's.
     # They never cancel: in a call from release.yaml the caller's `github.event_name` is (`push` or
     # `workflow_dispatch`, never `pull_request`), so no main commit is left without an image to pin.
     # Of a release run's two calls only the build-only one's build enters this group: the
@@ -127,12 +132,13 @@ jobs:
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The commit that is built and that the sha- tag names: the PR head for a pull-request call
-      # (github.sha would be the ephemeral merge commit there); the triggering commit for
-      # release.yaml's call and workflow_dispatch.
+      # The commit that is built and that the sha- tag names: the triggering commit, github.sha,
+      # for release.yaml's calls and a dispatch, which are this file's only runs. The pull-request
+      # head term serves a pull-request call, which no caller makes (github.sha would be the
+      # ephemeral merge commit there).
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-      # The optional ci-ok-changes input lists this unit. release.yaml's calls pass none,
-      # so they list no unit.
+      # A ci-ok-changes payload that lists this unit runs the image target's steps below. No caller
+      # passes one: release.yaml's calls pass none, and a dispatch has no such input.
       BAZEL_UNIT: worker-image/worker-image
       BAZEL_TARGETS: >-
         //packages/daemon:worker_image
@@ -199,13 +205,14 @@ jobs:
       # checkout above is one commit deep, and the order needs the built commit's history back to
       # main's first-parent line and main's own, so this fetches both, with no blob: the script
       # reads commits and trees alone. On main the built commit is main's, so the stamp is the
-      # order every later build of main extends; a pull request's head is stamped as the branch
-      # holds it, and no production project runs such an image.
-      # On a pull request this workflow is the merge ref's while the checkout is the head's, so a
-      # head from before the cutover to entry files (dispatch://INFRA-1569) holds no order script.
-      # Such a head still declares `const DaemonAPIVersion = <n>` with one space in version.go, and
-      # its Dockerfile takes no stamp, so its stamp is empty. A later head declares no such line, and
-      # its build refuses an empty stamp here rather than link an unstamped `legion`.
+      # order every later build of main extends; a branch's head, which a dispatch of the branch
+      # builds, is stamped as the branch holds it, and no production project runs such an image.
+      # A caller can run a copy of this file newer than the commit it checks out (a workflow of
+      # another branch or of a fork can call this public reusable workflow at a later ref), so a
+      # commit from before the cutover to entry files (dispatch://INFRA-1569) holds no order script.
+      # Such a commit still declares `const DaemonAPIVersion = <n>` with one space in version.go, and
+      # its Dockerfile takes no stamp, so its stamp is empty. A later commit declares no such line,
+      # and its build refuses an empty stamp here rather than link an unstamped `legion`.
       # .github/scripts/worker-image-contract-order.test.sh runs this step's script.
       # .github/scripts/check-image-trigger-paths.sh pins this step as the image build's own
       # plumbing, and reads the script as an input computed into the build.
@@ -277,7 +284,7 @@ jobs:
           # provenance: false below only stops the attestation attaching to the pushed image: the
           # action unconditionally logs buildx's own --metadata-file content (`##[group]Metadata`),
           # whose buildx.build.provenance key still carries this job's full GitHub Actions event
-          # context (the triggering pull_request's title and body included) at its "min" default,
+          # context (the whole event payload, such as a push's commit messages) at its "min" default,
           # confirmed live in run 37187574912 even with provenance: false and DOCKER_BUILD_SUMMARY
           # unset. BUILDX_METADATA_PROVENANCE=disabled drops that key from the metadata file
           # entirely; DOCKER_BUILD_SUMMARY=false additionally drops the separate build-summary
@@ -295,17 +302,18 @@ jobs:
           # so the Envoy listener's build (release-envoy-listener.yaml, the default scope) never
           # replaces its index. Every build reads it; only a build on main writes it (release.yaml
           # calls this workflow on main pushes; off main cache-to is empty, which passes no
-          # --cache-to). A pull request's build reads the entries main wrote and writes none, and
-          # GitHub never lets a main run restore a branch's entries, so a pull request cannot put a
-          # layer into the attested release build (no cache shared between trusted and untrusted
-          # builds, BuildKit advisory GHSA-f2v9-hprr-32q3). A newer head can cancel a pull request's
-          # build mid-export, and on 2026-10-27 the Actions cache held 10.80 GB of
-          # pull-request-scope buildkit entries. mode=min exports only the final image's layers, not
-          # every intermediate stage's: on 2026-10-28 main alone held 10.44 GB, 5.97 GB of it
-          # buildkit blobs, mostly this build's mode=max export, over the repository's limit, so main
-          # evicted its own entries (the Envoy listener measured 136.8 MB a run with mode=min
-          # against 1.6 GB with mode=max). ignore-error=true: the cache only saves time, so a failed
-          # export never fails the build that pushed the image a release pins.
+          # --cache-to). A branch's build (a dispatch of a branch) reads the entries main wrote and
+          # writes none, and GitHub never lets a main run restore a branch's entries, so a branch
+          # cannot put a layer into the attested release build (no cache shared between trusted and
+          # untrusted builds, BuildKit advisory GHSA-f2v9-hprr-32q3). While pull requests still
+          # built this image, a newer head could cancel one's build mid-export, and on 2026-10-27 the
+          # Actions cache held 10.80 GB of pull-request-scope buildkit entries. mode=min exports only
+          # the final image's layers, not every intermediate stage's: on 2026-10-28 main alone held
+          # 10.44 GB, 5.97 GB of it buildkit blobs, mostly this build's mode=max export, over the
+          # repository's limit, so main evicted its own entries (the Envoy listener measured
+          # 136.8 MB a run with mode=min against 1.6 GB with mode=max). ignore-error=true: the cache
+          # only saves time, so a failed export never fails the build that pushed the image a
+          # release pins.
           cache-from: type=gha,scope=worker-image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -352,7 +360,10 @@ jobs:
       # bazel-pins reads, so the change that reached it is the one the push built. It runs after
       # the push, on the job's builder (--test_env=HOME, where setup-buildx-action left it), so it
       # reads that build's cache. The push step stays the image's build: release.yaml's calls run
-      # no Bazel, and its provenance, metadata and cache settings guard what a release pins.
+      # no Bazel, and its provenance, metadata and cache settings guard what a release pins. These
+      # two steps run only where a ci-ok-changes payload lists the unit, and no caller passes one:
+      # CI runs the image target in a shard job instead, on a merge group's plan and no pull
+      # request's.
       - name: Set up Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
         uses: ./.github/actions/setup-bazel
@@ -375,7 +386,8 @@ jobs:
             --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
 
       # An optional ci-ok-changes payload whose pull_request output is true enables the report
-      # steps below. release.yaml's calls pass none, so they skip these steps.
+      # steps below. release.yaml's calls pass none and a dispatch has no such input, so every run
+      # of this file skips these steps.
       # The checkout lets `uses: ./.github/actions/ci-ok-report` resolve. The build's checkout may
       # predate the action, so the workspace is checked out again, .github only, at github.sha.
       # The image is pushed by now, so nothing reads the build's tree.
@@ -393,18 +405,17 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # A GitHub artifact attestation of the digest the build pushed, stored with GitHub. A pull-request
-  # call would publish its head's sha- tag too, and a branch can edit this workflow, so a tag alone
+  # A GitHub artifact attestation of the digest the build pushed, stored with GitHub. A dispatch of
+  # a branch publishes its head's sha- tag too, and a branch can edit this workflow, so a tag alone
   # cannot say which run published an image. The attestation's Sigstore certificate carries this
   # workflow file's identity, ref and commit and the calling run's repository, ref and commit from
   # the run's OIDC token, which no workflow edit can change, so the `gh attestation verify` command
   # docs/kubernetes.md gives ("Pin by digest, never by tag") accepts a digest only when a run of this
   # repository's main attested it. Consumers name this file in that command, so moving the
-  # attestation to another workflow breaks every one of them. A call whose ci-ok-changes selects
-  # as a pull request skips this job, since its sha- tag is a scratch branch's (the comment above
-  # `permissions:` covers a pull-request call that edits the `if:` out). This statement is GitHub's,
-  # separate from the BuildKit provenance the build job keeps off (provenance: false and the
-  # comments above).
+  # attestation to another workflow breaks every one of them. Its `if:` also skips a call whose
+  # ci-ok-changes payload selects as a pull request, which no caller makes (the comment above
+  # `permissions:` says so). This statement is GitHub's, separate from the BuildKit provenance the
+  # build job keeps off (provenance: false and the comments above).
   #
   # It attests this run's own build, or, in an attest-only call, the digest attest_digest names,
   # which this call did not build; a build-only call (skip_attest) skips it. Any repository can call

@@ -7,11 +7,23 @@ import (
 	"strings"
 )
 
+// workerImageSet is the pattern set of the worker image's targets, //packages/daemon:worker_image
+// and //.github/ci/jobs:worker-image_steps, which the configuration x86-64-worker-image holds. No
+// plan of a pull request requests it: not a pull_request, whatever its labels, and not a trusted
+// pull_request_review approval, which requests every held-back suite. It is no held-back suite,
+// so no lane enables it. A merge group, a schedule, a dispatch and a local plan request it.
+const workerImageSet = "worker-image/worker-image"
+
 // runPolicy changes only membership. A requested target keeps its configuration's flags,
 // tagged filter and environment in every event.
 type runPolicy struct {
+	// pullRequest is a pull_request or a trusted pull_request_review approval: the plan leaves
+	// out workerImageSet.
 	pullRequest bool
-	lanes       map[string]bool
+	// holdBack is a pull_request alone: the plan also leaves out each held-back suite's pattern
+	// sets, except the sets of each suite whose lane is in lanes.
+	holdBack bool
+	lanes    map[string]bool
 	// formalModelsDeep is a workflow_dispatch whose input formal-models-deep is true: the run
 	// runs the formal models alone at the depth deep (ci.yaml's formal-models-deep job), so it
 	// requests no target.
@@ -56,7 +68,7 @@ func readRunPolicy(name, path string) (runPolicy, error) {
 		return runPolicy{}, fmt.Errorf("%s event has no pull_request", name)
 	}
 	large := false
-	policy := runPolicy{pullRequest: true, lanes: map[string]bool{}}
+	policy := runPolicy{pullRequest: true, holdBack: true, lanes: map[string]bool{}}
 	for _, label := range event.PullRequest.Labels {
 		label := strings.ToLower(label.Name)
 		large = large || label == "large-pr"
@@ -76,7 +88,8 @@ func readRunPolicy(name, path string) (runPolicy, error) {
 	if !strings.EqualFold(review.State, "approved") || event.PullRequest.Draft || !large || !trusted {
 		return runPolicy{}, fmt.Errorf("pull_request_review is not a trusted approval of a non-draft large-pr")
 	}
-	return runPolicy{}, nil
+	// A trusted approval requests every held-back suite, and still not the worker image.
+	return runPolicy{pullRequest: true}, nil
 }
 
 // readDispatchPolicy reads a workflow_dispatch payload's input formal-models-deep, a boolean that
