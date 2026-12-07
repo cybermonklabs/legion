@@ -1,11 +1,13 @@
-# acquire-without-guard: acquiring a held lock violates mutex.
+# acquire-without-guard, made a no-op for a negative control: it adds a comment and changes no
+# behaviour, so mutex still holds with it applied.
 --- a/tests/models/fixture/fixture.qnt
 +++ b/tests/models/fixture/fixture.qnt
-@@ -10,7 +10,6 @@ module fixture {
+@@ -10,7 +10,8 @@ module fixture {
    }
  
    action acquire(c: str): bool = all {
--    holders == Set(),
++    // A no-op in place of the fault: this comment changes the model's text and no behaviour.
+     holders == Set(),
      holders' = holders.union(Set(c)),
      entered' = entered.union(Set(c)),
    }
