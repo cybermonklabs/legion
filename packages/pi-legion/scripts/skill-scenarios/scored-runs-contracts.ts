@@ -348,10 +348,12 @@ export type RefusedPlan = z.infer<typeof RefusedPlan>;
  * introducedCIChecks leaves out (parserDocsGlue): the answered rows of `case/dispatch-writes.jsonl`
  * that name `uncheckedCheckBlocks` (replay-writes.ts, owner-cases.ts uncheckedCheckBlockWrites),
  * none for a parser built with the other form; `capturedBlockReads`, how many reads of a captured
- * document's blocks (`GET /api/v1/artifacts/{id}/blocks`) the case's parser answered from the
- * captured text, each with a token the stand-in makes up, no ask and no embedding, where
- * Dispatch's answer carries its own token, the asks anchored to each block and its embedding state
- * (the `from: "parser"` lines of `case/dispatch-reads.jsonl`). */
+ * document no write stored the case's parser answered from the captured text, a read of its blocks
+ * (`GET /api/v1/artifacts/{id}/blocks`) or of its text where the captured text holds asks, whose
+ * blocks carry a token the stand-in makes up, an embedding state only where the capture gives one
+ * and anchor counts only as far as the capture and the run's writes give them, where Dispatch's
+ * answer carries its own token, its embedding state and every anchored ask and comment (the
+ * `from: "parser"` lines of `case/dispatch-reads.jsonl`). */
 const ReplayRecords = z.strictObject({
   planned: count,
   refused: z.array(RefusedPlan),
