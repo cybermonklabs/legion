@@ -1042,6 +1042,12 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 // closely than anything else, fills the document arm on its own; the arm's `distinct on (id)`
 // then yields that one document, and every other document the query matches by meaning is
 // lost. A comment, whose arm is its own, stands beside them as the rest of the page.
+//
+// This test drops embeddings_cosine in its own database so the document and comment arms read an
+// exact order: only their candidate depth decides which items survive. With HNSW, an approximate
+// walk can miss the short document or comment among the long document's nearer windows even at
+// the correct candidate depth. The index walk's reach is searchMeaningScan's concern, not this
+// test's subject.
 func TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -1079,6 +1085,10 @@ func TestMeaningSearchFindsOtherItemsPastOneLongDocumentsWindows(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "document_block", short.ID, angledVector(0.5, 3))
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.5, 4))
 	processAllPending(t, database, embedder)
+	// newTestServer gives this test its own database clone; no other test loses the index.
+	if _, err := database.Pool.Exec(context.Background(), `drop index embeddings_cosine`); err != nil {
+		t.Fatalf("drop the HNSW index, so every arm reads an exact order: %v", err)
+	}
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	response := searchResponse(t, handler, "q=wibbleflorp")
