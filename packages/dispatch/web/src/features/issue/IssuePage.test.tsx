@@ -23,15 +23,12 @@ import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
-import {
-  artifactRecordHandler,
-  createQueryClient,
-  decisionsAndReadMarkHandlers,
-} from "../../__tests__/proof-document";
+import { createQueryClient } from "../../__tests__/proof-document";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -40,14 +37,10 @@ import { markCorrectedPost } from "../../api/corrected-post";
 import { issueCoverageQuery } from "../../api/queries";
 import type {
   Agent,
-  ArtifactText,
-  ArtifactVersionText,
   Ask,
-  GraphReferences,
   InboxRow,
   IssueCoverage,
   IssueDetails,
-  IssueReferences,
   Project,
   RequirementCoverage,
   Subscriber,
@@ -271,71 +264,10 @@ function stubIssuePage(
   };
 }
 
-/**
- * The reads the issue page's own panels make: the header's component line, the Spec tab's
- * requirements, the Artifacts tab's lists, the issue's references, and each document's own
- * record, text, blocks and versions, with the decisions and read marks
- * `decisionsAndReadMarkHandlers` answers. Each is answered with the API's empty shape, so a
- * panel renders its loaded-empty state rather than its error state. A test that asserts one of
- * these spies the `api` method that fetches it (`spyOn(api, "getArtifactText")`) and never
- * reaches these handlers.
- */
-function answerIssuePageReads(): void {
-  answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([])),
-    http.get("/api/v1/issues/:key/coverage", ({ params }) =>
-      Response.json({
-        gaps: [],
-        has_plan: false,
-        issue: String(params.key),
-        requirements: [],
-        spec_artifact_id: "",
-      } satisfies IssueCoverage)
-    ),
-    http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
-    http.get("/api/v1/issues/:key/references", () =>
-      Response.json({
-        linked_from: [],
-        links: [],
-        members: [],
-        truncated: false,
-      } satisfies IssueReferences)
-    ),
-    http.get("/api/v1/references", ({ request }) =>
-      Response.json({
-        edges: [],
-        node: graphNode({
-          id: new URL(request.url).searchParams.get("to") ?? "",
-          kind: "artifact",
-        }),
-      } satisfies GraphReferences)
-    ),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
-    http.get("/api/v1/artifacts/:id/text", () =>
-      Response.json({
-        markdown: "",
-        token: "sha256:empty",
-        version: null,
-        unsettled: true,
-      } satisfies ArtifactText)
-    ),
-    http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
-      Response.json({
-        authors: [],
-        created_at: "2026-09-09T00:00:00Z",
-        markdown: "",
-        named: false,
-        number: Number(params.version),
-        summary: null,
-      } satisfies ArtifactVersionText)
-    ),
-    // The document the page re-reads is the one the stubbed issue carries.
-    artifactRecordHandler((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id)),
-    ...decisionsAndReadMarkHandlers()
-  );
-}
-
-beforeEach(answerIssuePageReads);
+// The document the page re-reads is the one the stubbed issue carries.
+beforeEach(() =>
+  answerIssuePageReads((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id))
+);
 
 function CurrentRoute() {
   const location = useLocation();
@@ -1784,6 +1716,7 @@ test("IssuePage opens the Decisions tab with the t d chord", async () => {
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
     decisions: [],
     document: null,
+    entries: [],
     open_questions: [],
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
@@ -3420,7 +3353,7 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
   });
   const gated: Project = {
     created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
+    gated_steps: ["criteria", "spec"],
     open_asks: 0,
     key: "CORE",
     name: "Core",
@@ -3438,12 +3371,12 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
     // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
-    // The two steps nobody has written say so, rather than borrowing the spec's state.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    // The step nobody has written says so, rather than borrowing the spec's state.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     // The steps take the chip's place when one of them holds the primary document: the row
     // draws one approval area, not both, so it carries one pair of controls.
     expect(
@@ -3463,7 +3396,7 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
   const restore = stubIssuePage({ ...issue, parent: "OTHR-6" });
   const gated: Project = {
     created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
+    gated_steps: ["criteria", "spec"],
     open_asks: 0,
     key: "CORE",
     name: "Core",
@@ -3480,7 +3413,7 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -3498,11 +3431,11 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
       },
     ],
   });
-  // A deployment may gate the decisions and the Verification document and not the spec; the
-  // spec still has an approval to answer, and only the header's own chip can answer it.
+  // A deployment may gate the Verification document and not the spec; the spec still has an
+  // approval to answer, and only the header's own chip can answer it.
   const gated: Project = {
     created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria"],
+    gated_steps: ["criteria"],
     open_asks: 0,
     key: "CORE",
     name: "Core",
@@ -3519,9 +3452,9 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria"]);
-    // Neither step holds the primary document, so neither carries its state or its actions.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    ).toEqual(["criteria"]);
+    // The step holds no primary document, so it carries neither its state nor its actions.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
     // The primary document's own chip stays in the state row, with both of its controls.
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
