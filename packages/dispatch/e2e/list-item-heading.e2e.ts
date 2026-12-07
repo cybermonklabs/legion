@@ -1,10 +1,9 @@
 /** A priority's description whose list items each hold the empty first paragraph the schema
  *  requires and then a heading that holds a hard break. The live editor's writer puts each such
- *  heading on its item's marker line (`packages/proof-editor/src/empty-list-paragraph.ts`); a bare
- *  marker before it, and before a setext heading the blank line after that marker, ended the item
- *  and moved the heading out of it. A priority's description is the one page that stores the live
- *  editor's `getMarkdown()` (`web/src/features/priorities/PriorityDescription.tsx`, `save`), so
- *  both rows write through it. The description is the corpus file
+ *  heading on its item's marker line (`packages/proof-editor/src/empty-list-paragraph.ts`). A
+ *  priority's description is the one page that stores the live editor's `getMarkdown()`
+ *  (`web/src/features/priorities/PriorityDescription.tsx`, `save`), so both rows write through it.
+ *  The description is the corpus file
  *  `pmdoc/testdata/corpus/list-item-headings-with-hard-breaks.md`, and each item is held to the
  *  parse the fixture table stores for it.
  *
@@ -40,7 +39,7 @@ const TYPED = "changed";
  *  tree and written by no keystroke, so a page that draws it reaches no `getMarkdown()`. */
 const UNREADABLE = "Dispatch cannot read this description as markdown";
 
-/** The desktop `priorityPage` sets (1440 by 900 px, INFRA-2947 R7). */
+/** The desktop size each row opens the priority's page at: 1440 by 900 px. */
 const WIDE = { height: 900, width: 1440 } as const;
 
 /** A piece of a text block, as the editor draws it and as the fixture's parse holds it: text, a
