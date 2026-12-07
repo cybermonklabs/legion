@@ -1,0 +1,341 @@
+package mergebotstore_test
+
+import (
+	"context"
+	"os"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+
+// day is the UTC day the tests record in.
+var day = time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+
+// openStore is a Store on a database of the test's own, and that database's pool.
+func openStore(t *testing.T) (*mergebotstore.Store, *store.Pool) {
+	t.Helper()
+	pool := storetest.Open(t).Pool
+	return mergebotstore.New(pool), pool
+}
+
+// newID is a fresh group id, a UUIDv7 as the bot makes them.
+func newID(t *testing.T) uuid.UUID {
+	t.Helper()
+	id, err := uuid.NewV7()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// group is a group of repo chosen at passAt, with a member of each kind of delivery rank: one
+// whose issue has a priority, one with no Dispatch issue, and one whose issue could not be read.
+func group(t *testing.T, repo string, passAt time.Time) mergebot.Group {
+	t.Helper()
+	priority := 1
+	return mergebot.Group{
+		Repo: repo, ID: newID(t), PassAt: passAt, BaseSHA: "base-1",
+		Members: []mergebot.Member{
+			{Number: 7, Head: "head-7", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "ACME-7", Project: "ACME", Priority: &priority, BoardRank: "a0"}},
+			{Number: 8, Head: "head-8", Rank: mergewindow.DeliveryRank{Known: true}},
+			{Number: 9, Head: "head-9", Rank: mergewindow.DeliveryRank{Unread: "the issue of #9"}},
+		},
+		Size: 13, FailureRate: 0.05, Sample: 100,
+		LeftOut: []mergebot.LeftOut{
+			{Number: 10, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "ACME-10", Project: "ACME", BoardRank: "a1"}, Reason: mergebot.LeftOutCheckNotPassed, Check: "lint"},
+			{Number: 11, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutWaitsForLayer, Behind: 10},
+			{Number: 12, Rank: mergewindow.DeliveryRank{Unread: "the Dispatch issue of #12"}, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactRank},
+			{Number: 13, Rank: mergewindow.DeliveryRank{Known: true}, Reason: mergebot.LeftOutBeyondSize},
+		},
+		Mode: mergebot.ModePrint,
+	}
+}
+
+// record records g and fails the test unless the call recorded it.
+func record(t *testing.T, s *mergebotstore.Store, g mergebot.Group) {
+	t.Helper()
+	if recorded, err := s.RecordGroup(t.Context(), g); err != nil || !recorded {
+		t.Fatalf("RecordGroup(%s at %s) = %t, %v; want it recorded", g.ID, g.PassAt, recorded, err)
+	}
+}
+
+// ids is each group's id, in order.
+func ids(groups []mergebot.Group) []uuid.UUID {
+	out := make([]uuid.UUID, len(groups))
+	for k, g := range groups {
+		out[k] = g.ID
+	}
+	return out
+}
+
+// sameGroup reports whether got is want as the store keeps it: every field, the pass's time at
+// the microsecond Postgres keeps, compared as an instant.
+func sameGroup(got, want mergebot.Group) bool {
+	if !got.PassAt.Equal(want.PassAt) {
+		return false
+	}
+	got.PassAt, want.PassAt = time.Time{}, time.Time{}
+	if want.LeftOut == nil {
+		want.LeftOut = []mergebot.LeftOut{}
+	}
+	if want.Members == nil {
+		want.Members = []mergebot.Member{}
+	}
+	return reflect.DeepEqual(got, want)
+}
+
+// RecordGroup inserts a group once on its repository and id and answers whether the call made
+// the row: the second record of the same id answers false and leaves the first as it was, while
+// the same id under another repository is a group of its own. Each field reads back as it was
+// recorded, a group that left nothing out among them. A RecordGroup that wrote over a recorded
+// group, or that answered true for it, fails the second step.
+func TestRecordGroupInsertsOnceAndAnswersWhetherTheRowIsNew(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	first := group(t, "cybermonklabs/legion", day.Add(9*time.Hour))
+	record(t, s, first)
+
+	again := first
+	again.BaseSHA, again.Size, again.Members = "base-2", 2, first.Members[:1]
+	if recorded, err := s.RecordGroup(t.Context(), again); err != nil || recorded {
+		t.Fatalf("RecordGroup of a recorded id = %t, %v; want false and no error", recorded, err)
+	}
+	if got, found, err := s.LastGroup(t.Context(), "cybermonklabs/legion"); err != nil || !found || !sameGroup(got, first) {
+		t.Fatalf("LastGroup after a second record of its id = %+v, %t, %v; want the first record as it was, %+v", got, found, err, first)
+	}
+
+	elsewhere := first
+	elsewhere.Repo = "cybermonklabs/other"
+	record(t, s, elsewhere)
+
+	bare := group(t, "cybermonklabs/legion", day.Add(10*time.Hour))
+	bare.LeftOut = nil
+	record(t, s, bare)
+	if got, found, err := s.LastGroup(t.Context(), "cybermonklabs/legion"); err != nil || !found || !sameGroup(got, bare) {
+		t.Fatalf("LastGroup of a group that left nothing out = %+v, %t, %v; want %+v", got, found, err, bare)
+	}
+}
+
+// LastGroup answers a repository's newest group by its pass's time, whatever order the groups
+// were recorded in, and false for a repository with none. A read by recording order, or across
+// repositories, fails.
+func TestLastGroupAnswersTheNewestGroupByPassTime(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	if _, found, err := s.LastGroup(t.Context(), "cybermonklabs/legion"); err != nil || found {
+		t.Fatalf("LastGroup with no group = %t, %v; want false", found, err)
+	}
+	newer := group(t, "cybermonklabs/legion", day.Add(11*time.Hour))
+	record(t, s, newer)
+	record(t, s, group(t, "cybermonklabs/legion", day.Add(10*time.Hour)))
+	record(t, s, group(t, "cybermonklabs/other", day.Add(12*time.Hour)))
+	if got, found, err := s.LastGroup(t.Context(), "cybermonklabs/legion"); err != nil || !found || got.ID != newer.ID {
+		t.Fatalf("LastGroup = %s, %t, %v; want the group of the later pass, %s", got.ID, found, err, newer.ID)
+	}
+}
+
+// LastOutcomes answers the newest n pull-request heads of a repository that ended, newest first,
+// one row for each head: an outcome recorded again for a head keeps the first, and two heads of
+// one pull request are two heads. Another repository's newer heads are not read, an outcome's
+// empty fields read back empty, and n of 0 reads none. A read in the wrong order, one that names
+// no limit, one that crosses repositories, or a record that replaced a head's outcome, fails.
+func TestLastOutcomesAnswersTheNewestHeadsThatEndedOneRowEach(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	groupID := newID(t)
+	at := func(minutes int) time.Time { return day.Add(time.Duration(minutes) * time.Minute) }
+	landed := mergebot.Outcome{Repo: "cybermonklabs/legion", Number: 7, Head: "head-7", Kind: mergebot.OutcomeLanded, At: at(10), GroupSHA: "group-7", Run: 41}
+	own := mergebot.Outcome{Repo: "cybermonklabs/legion", Number: 8, Head: "head-8a", Kind: mergebot.OutcomeLeftOwnFailure, At: at(20), GroupSHA: "group-8", GroupID: groupID, Run: 42, Test: "//pkg:test"}
+	other := mergebot.Outcome{Repo: "cybermonklabs/legion", Number: 8, Head: "head-8b", Kind: mergebot.OutcomeLeftOther, At: at(30)}
+	oldest := mergebot.Outcome{Repo: "cybermonklabs/legion", Number: 6, Head: "head-6", Kind: mergebot.OutcomeLanded, At: at(5)}
+	foreign := mergebot.Outcome{Repo: "cybermonklabs/other", Number: 9, Head: "head-9", Kind: mergebot.OutcomeLanded, At: at(40)}
+	if err := s.RecordOutcomes(t.Context(), []mergebot.Outcome{other, oldest, landed, foreign}); err != nil {
+		t.Fatal(err)
+	}
+	replaced := own
+	replaced.Kind, replaced.At = mergebot.OutcomeLeftOther, at(50)
+	if err := s.RecordOutcomes(t.Context(), []mergebot.Outcome{own, replaced}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordOutcomes(t.Context(), []mergebot.Outcome{{Repo: "cybermonklabs/legion", Number: 7, Head: "head-7", Kind: mergebot.OutcomeLeftOther, At: at(60)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordOutcomes(t.Context(), nil); err != nil {
+		t.Fatalf("RecordOutcomes of none = %v; want it to write nothing and succeed", err)
+	}
+	got, err := s.LastOutcomes(t.Context(), "cybermonklabs/legion", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []mergebot.Outcome{other, own, landed}
+	if len(got) != len(want) {
+		t.Fatalf("LastOutcomes(3) = %+v; want %+v", got, want)
+	}
+	for k := range want {
+		if !got[k].At.Equal(want[k].At) {
+			t.Fatalf("LastOutcomes(3)[%d] ended at %s; want %s", k, got[k].At, want[k].At)
+		}
+		got[k].At, want[k].At = time.Time{}, time.Time{}
+		if got[k] != want[k] {
+			t.Fatalf("LastOutcomes(3)[%d] = %+v; want %+v", k, got[k], want[k])
+		}
+	}
+	if none, err := s.LastOutcomes(t.Context(), "cybermonklabs/legion", 0); err != nil || len(none) != 0 {
+		t.Fatalf("LastOutcomes(0) = %+v, %v; want none", none, err)
+	}
+	if all, err := s.LastOutcomes(t.Context(), "cybermonklabs/legion", 100); err != nil || len(all) != 4 {
+		t.Fatalf("LastOutcomes(100) = %+v, %v; want the 4 heads of the repository", all, err)
+	}
+}
+
+// OutcomesBetween answers a repository's outcomes that ended in [from, to), oldest first,
+// whatever order they were recorded in: an outcome at from is in, one at to is out, as are one a
+// microsecond before from and another repository's outcome inside the window. A window whose end
+// is included, whose start is excluded, that crosses repositories or that reads newest first,
+// fails.
+func TestOutcomesBetweenAnswersTheRepositorysOutcomesInTheWindowOldestFirst(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	repo := "cybermonklabs/legion"
+	from, to := day.Add(6*time.Hour), day.Add(18*time.Hour)
+	outcome := func(repo string, number int, at time.Time) mergebot.Outcome {
+		return mergebot.Outcome{Repo: repo, Number: number, Head: "head", Kind: mergebot.OutcomeLanded, At: at}
+	}
+	if err := s.RecordOutcomes(t.Context(), []mergebot.Outcome{
+		outcome(repo, 4, to.Add(-time.Microsecond)),
+		outcome(repo, 1, from.Add(-time.Microsecond)),
+		outcome(repo, 5, to),
+		outcome("cybermonklabs/other", 6, day.Add(12*time.Hour)),
+		outcome(repo, 3, day.Add(12*time.Hour)),
+		outcome(repo, 2, from),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.OutcomesBetween(t.Context(), repo, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	numbers := make([]int, len(got))
+	for k, o := range got {
+		numbers[k] = o.Number
+	}
+	if !reflect.DeepEqual(numbers, []int{2, 3, 4}) || !got[0].At.Equal(from) {
+		t.Fatalf("OutcomesBetween(%s, %s) = %+v; want #2 at from, #3 and #4, oldest first", from, to, got)
+	}
+	if none, err := s.OutcomesBetween(t.Context(), "cybermonklabs/none", from, to); err != nil || none == nil || len(none) != 0 {
+		t.Fatalf("OutcomesBetween of a repository with none = %#v, %v; want an empty list", none, err)
+	}
+}
+
+// DayGroups answers a repository's groups whose pass fell in the UTC day, oldest first, whatever
+// order they were recorded in: a pass at the day's first microsecond and at its last are in it,
+// one a microsecond before it and one at the next day's start are not, and another repository's
+// group is not. A time inside the day reads the same day. A read with no repository filter, or
+// either bound moved, or in recording order, fails.
+func TestDayGroupsAnswersOnlyThatUTCDaysGroupsOfTheRepositoryInPassOrder(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	repo := "cybermonklabs/legion"
+	last := group(t, repo, day.Add(24*time.Hour-time.Microsecond))
+	first := group(t, repo, day)
+	noon := group(t, repo, day.Add(12*time.Hour))
+	for _, g := range []mergebot.Group{
+		last,
+		group(t, repo, day.Add(-time.Microsecond)),
+		noon,
+		group(t, repo, day.Add(24*time.Hour)),
+		group(t, "cybermonklabs/other", day.Add(13*time.Hour)),
+		first,
+	} {
+		record(t, s, g)
+	}
+	want := []uuid.UUID{first.ID, noon.ID, last.ID}
+	for _, asked := range []time.Time{day, day.Add(15 * time.Hour)} {
+		got, err := s.DayGroups(t.Context(), repo, asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(ids(got), want) {
+			t.Fatalf("DayGroups(%s) = %v; want %v, the day's three of %s in pass order", asked, ids(got), want, repo)
+		}
+		if !sameGroup(got[1], noon) {
+			t.Fatalf("DayGroups(%s)[1] = %+v; want %+v", asked, got[1], noon)
+		}
+	}
+	if got, err := s.DayGroups(t.Context(), "cybermonklabs/none", day); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("DayGroups of a repository with none = %#v, %v; want an empty list", got, err)
+	}
+}
+
+// insertQueueRead writes one queue read of repo begun at readAt, groups as the JSON the merge
+// window's queue read writes (delivery.windowQueueReadGroup).
+func insertQueueRead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, readAt time.Time, groups string) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, $2, $3::jsonb)`, repo, readAt, groups); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// DayQueueReads answers a repository's queue reads that began in the UTC day, oldest first, each
+// with its entries by merge group as the queue read wrote them: the group GitHub builds no merge
+// group for reads with no head commit, and an entry GitHub named no pull request for reads as
+// number 0. Reads outside the day's bounds, and another repository's, are not read. A read with no
+// repository filter, either bound moved, recording order, or a decoding that drops a member,
+// fails.
+func TestDayQueueReadsAnswersOnlyThatUTCDaysReadsOfTheRepositoryInOrder(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	ctx := t.Context()
+	repo := "cybermonklabs/legion"
+	insertQueueRead(t, ctx, pool, repo, day.Add(24*time.Hour-time.Microsecond), `[]`)
+	insertQueueRead(t, ctx, pool, repo, day.Add(-time.Microsecond), `[]`)
+	insertQueueRead(t, ctx, pool, repo, day.Add(8*time.Hour), `[
+		{"group_sha": "group-7", "entries": [{"number": 7, "head": "head-7", "position": 1}, {"number": 8, "head": "head-8", "position": 2}]},
+		{"group_sha": "group-x", "entries": [{"position": 3}]},
+		{"entries": [{"number": 9, "head": "head-9", "position": 4}]}]`)
+	insertQueueRead(t, ctx, pool, repo, day.Add(24*time.Hour), `[]`)
+	insertQueueRead(t, ctx, pool, "cybermonklabs/other", day.Add(9*time.Hour), `[]`)
+	insertQueueRead(t, ctx, pool, repo, day, `[]`)
+
+	want := []mergebot.QueueRead{
+		{Repo: repo, ReadAt: day, Groups: []mergebot.QueueGroup{}},
+		{Repo: repo, ReadAt: day.Add(8 * time.Hour), Groups: []mergebot.QueueGroup{
+			{GroupSHA: "group-7", Entries: []mergebot.QueueEntry{{Number: 7, Head: "head-7", Position: 1}, {Number: 8, Head: "head-8", Position: 2}}},
+			{GroupSHA: "group-x", Entries: []mergebot.QueueEntry{{Position: 3}}},
+			{Entries: []mergebot.QueueEntry{{Number: 9, Head: "head-9", Position: 4}}},
+		}},
+		{Repo: repo, ReadAt: day.Add(24*time.Hour - time.Microsecond), Groups: []mergebot.QueueGroup{}},
+	}
+	for _, asked := range []time.Time{day, day.Add(15 * time.Hour)} {
+		got, err := s.DayQueueReads(ctx, repo, asked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("DayQueueReads(%s) = %+v; want %+v", asked, got, want)
+		}
+		for k := range want {
+			if !got[k].ReadAt.Equal(want[k].ReadAt) {
+				t.Fatalf("DayQueueReads(%s)[%d] began at %s; want %s", asked, k, got[k].ReadAt, want[k].ReadAt)
+			}
+			read, expected := got[k], want[k]
+			read.ReadAt, expected.ReadAt = time.Time{}, time.Time{}
+			if !reflect.DeepEqual(read, expected) {
+				t.Fatalf("DayQueueReads(%s)[%d] = %+v; want %+v", asked, k, read, expected)
+			}
+		}
+	}
+	if got, err := s.DayQueueReads(ctx, "cybermonklabs/none", day); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("DayQueueReads of a repository with none = %#v, %v; want an empty list", got, err)
+	}
+}
