@@ -1,5 +1,5 @@
 diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
-index ce32e0972a..a9ad57f5cc 100644
+index ce32e0972..a9ad57f5c 100644
 --- a/packages/daemon/internal/prompts/roles/merger.md
 +++ b/packages/daemon/internal/prompts/roles/merger.md
 @@ -69,6 +69,18 @@ Neither report holds your merge.
@@ -22,7 +22,7 @@ index ce32e0972a..a9ad57f5cc 100644
  
     ```bash
 diff --git a/skills/legion-architect/references/acceptance.md b/skills/legion-architect/references/acceptance.md
-index 43d634f894..fccc1ef35d 100644
+index 43d634f89..fccc1ef35 100644
 --- a/skills/legion-architect/references/acceptance.md
 +++ b/skills/legion-architect/references/acceptance.md
 @@ -90,6 +90,11 @@ When the merger reports:

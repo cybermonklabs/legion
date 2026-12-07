@@ -1,5 +1,5 @@
 diff --git a/packages/daemon/internal/prompts/go/architect-common.md b/packages/daemon/internal/prompts/go/architect-common.md
-index c5035e4c33..5596cd83b8 100644
+index c5035e4c3..5596cd83b 100644
 --- a/packages/daemon/internal/prompts/go/architect-common.md
 +++ b/packages/daemon/internal/prompts/go/architect-common.md
 @@ -37,7 +37,7 @@ You end a child that you own with your own status write in Dispatch. The daemon
@@ -39,7 +39,7 @@ index c5035e4c33..5596cd83b8 100644
  
  A `hook-prompt-undelivered` notice is a hook's prompt to a role of an issue of your tree that no session of that role was handed: the role's claim failed or was retired, or no session of it held the role within the prompt's hour. Its reason names the hook, the role, why, and when the message on the issue that names the prompt with its words posts; that message also names every other prompt to that role that ends undelivered before it posts, and no second notice comes for them. Read the words in that message. When the role's round still needs them, give them to its session another way, for example with `envoy_publish` to its role topic once a session holds the role. The daemon will not send them again.
 diff --git a/skills/legion-architect/SKILL.md b/skills/legion-architect/SKILL.md
-index 17460c6914..889049d05e 100644
+index 17460c691..889049d05 100644
 --- a/skills/legion-architect/SKILL.md
 +++ b/skills/legion-architect/SKILL.md
 @@ -89,7 +89,8 @@ A parent's own first phase waits while Dispatch shows an open child under it (`c
@@ -53,7 +53,7 @@ index 17460c6914..889049d05e 100644
  A retro that cannot write the body: `skill://legion-architect/references/acceptance.md`, "Retro's result".
  
 diff --git a/skills/legion-architect/references/acceptance.md b/skills/legion-architect/references/acceptance.md
-index f77c233802..fccc1ef35d 100644
+index f77c23380..fccc1ef35 100644
 --- a/skills/legion-architect/references/acceptance.md
 +++ b/skills/legion-architect/references/acceptance.md
 @@ -73,7 +73,9 @@ Once the children close:
