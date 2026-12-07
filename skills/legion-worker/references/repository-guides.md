@@ -72,9 +72,9 @@ Record what you ran, and report any failure or missing check, as your tester rol
 
 1. Get the pull request's base branch with `gh pr view <n> --repo <owner>/<repo> --json baseRefName --jq .baseRefName`.
 
-2. Fetch the base branch with `git -C "$LEGION_WORKSPACE" fetch --no-tags github '+refs/heads/<base>:refs/remotes/origin/<base>'`.
-   In your clone, `origin` is the issue's shared clone, which may not hold the base branch or may hold it only as of its last fetch.
-   The command fetches from `github` (the repository on GitHub) and writes `origin/<base>` for the steps that follow.
+2. Fetch the base branch with `git -C "$LEGION_WORKSPACE" fetch --no-tags origin '+refs/heads/<base>:refs/remotes/origin/<base>'`.
+   The issue's clone may not hold the base branch, or may hold it only as of its last fetch.
+   The command fetches from `origin` (the repository on GitHub) and writes `origin/<base>` for the steps that follow.
    Run it before any command that names `origin/<base>`, even when `origin/<base>` already exists: a stale `origin/<base>` shows commits the base already holds as part of the change, and rules the base added as rules the change proposes.
    If the fetch fails, you have read no rules, so do not approve and tell the architect what the fetch printed.
 

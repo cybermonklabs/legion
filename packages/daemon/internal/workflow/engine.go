@@ -216,8 +216,9 @@ type Config struct {
 	// and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an end then
 	// writes neither a set model nor answers.
 	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
-	// WorkspaceDir is the directory the runtime starts a role's process of the issue key in, when
-	// it works repo: the issue's workspace, for every role, the reviewer included. The working copy
+	// WorkspaceDir is the issue's workspace of the issue key, when it works repo: the directory the
+	// runtime tells every role's process as LEGION_WORKSPACE, and the one every role's process but
+	// the reviewer's starts in; the reviewer's starts in a directory of its own. The working copy
 	// line each start and resume of a phase's worker opens its task with (WorkingCopy, task,
 	// resumeText) names it for the repository the issue's record holds at the composing, and names
 	// the branch alone for a record that holds no repository, every launch of which the daemon

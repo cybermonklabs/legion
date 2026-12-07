@@ -1,6 +1,7 @@
 #!/bin/sh
 # The Git wrapper first on a pod's PATH, /opt/legion/bin/git (worker.Dockerfile).
-# It handles commits, pushes and reviewer read commands. Other commands go to /usr/bin/git unchanged.
+# It changes a commit, a push and, for the reviewer alone, every other command. It runs every other
+# role's other commands with /usr/bin/git unchanged.
 #
 # A reviewer's command (LEGION_ROLE=reviewer) that is neither a commit nor a push runs with
 # `-c core.fsmonitor=false -c core.hooksPath=/dev/null` immediately before the subcommand, and a
@@ -153,7 +154,8 @@ fi
 
 # Apply the reviewer's Git settings and diff rules. Quote only the global options before the
 # subcommand, then pass the remaining arguments unchanged.
-# The tmux wrapper applies the same policy in internal/workspace/reviewgit.go.
+# The tmux runtime's reviewer shim (reviewGitScript in internal/workspace/reviewgit.go) applies the
+# same policy.
 if [ "$push" -eq 0 ]; then
   front=
   while [ "$ahead" -gt 0 ]; do

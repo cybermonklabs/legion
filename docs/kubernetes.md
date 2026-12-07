@@ -6481,8 +6481,11 @@ The read covers the other roles' private paths and the retired review-clone root
 In a gVisor pod the read uses its own user, mount, PID and IPC namespaces.
 In a microVM pod it keeps the container's `/proc`, as the role does, and the launcher clears the read's user namespace when it ends ([Pods in microVMs](#pods-in-microvms)).
 
-The runtime refuses a reviewer launch into a pod below the contract floor or on an incompatible worker image.
-A reviewer that already runs in such a pod receives neither a new task nor a held message there.
+The Sandbox runtime refuses a reviewer's launch that would keep a pod below the contract floor, or a pod on another worker image than the configured one, until the pod's update round replaces it (`reviewerAwaitsReplacement`, `internal/runtime/sandbox/relaunch.go`).
+A reviewer that already runs in such a pod receives neither a new task nor a held message there (`reviewerPods.waits`, `internal/daemon/reviewer_pod.go`).
+The daemon logs the wait once for the pod.
+For a pod below the floor the line is `supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor`, with `issue`, `pod`, `contract` (the contract the pod records, `none` where it records none) and `floor`.
+For a pod at or above the floor on another image the line is `supervise: the issue pod is replaced before its reviewer starts, because it runs an image other than the configured one`, with `issue`, `pod` and `reason`.
 A reviewer waiting below the floor exempts its round from the opening limits, not from a project pause.
 A changed worker image alone does not open a round until a review waits for it.
 That wait uses the ordinary opening limits.
@@ -8759,9 +8762,9 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 | `DISPATCH_TOKEN_FILE` | `/var/run/legion/private/g<generation>/DISPATCH_TOKEN` | `manifest.go`, over `generationDir`, `names.go` |
 | `LEGION_ROOT_WORKSPACE` | the runtime sets it in no container | — |
 | `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>` for every issue role | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_HEAD` | the recorded pull request head, for the reviewer alone | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head, for the reviewer alone | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_GIT` | the compiled Git executable the reviewer uses to read those commits | `roleWorkspace`, `roleinit_linux.go` |
+| `LEGION_REVIEW_HEAD` | the recorded pull request head, for the reviewer alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head, for the reviewer alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_GIT` | the compiled Git executable with which the reviewer's role-init filled the recorded commits, and with which the reviewer reads them; set only for a reviewer told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |
 | `LEGION_BOOT_TOKEN_FILE` | `/var/run/legion/private/g<generation>/LEGION_BOOT_TOKEN` | `launcherCommand`, `launcher.go` |
 | `LEGION_TERMINATION_GRACE_SECONDS` | the runtime sets it in no container; the pod's grace reaches the shim as its `--stop-grace` argument | `launcherCommand`, `launcher.go` |
 | `ENVOY_TOKEN_FILE` | `/var/run/legion/private/g<generation>/ENVOY_TOKEN` | `manifest.go` |
@@ -8828,7 +8831,7 @@ The reviewer is told eleven, `GIT_CONFIG_COUNT=11`: those nine, then `core.fsmon
 The pack settings bound the pack data one git maps, 32 MiB at a time and 256 MiB at most; the last two bound the `pack-objects` a push runs, which the first two do not.
 git's defaults map 1 GiB windows up to 32 TiB, and gVisor counts every window a process has touched whole as the pod's memory: with the defaults, a `git log`, `git status`, push or fetch on one pack of 5.94 GB or 12.3 GB reached 5.2 GiB to 8.8 GB, and pods were killed at their 8 GiB limit.
 The same four are in the worker image's `/etc/gitconfig`, for provisioning's git, which reads none of these entries; in the issue clone's own `.git/config`, written at every provisioning, for the shared public leak check's git, which reads no other configuration; and on the command line of the repository cache's own git, whose repack keeps its own larger settings (`repackMemory`).
-The verified review reader uses private Git metadata and runs without the image's or workspace's Git configuration.
+The git of the verified review reader, and of the reviewer's fill of its launch commits, reads neither the image's `/etc/gitconfig` nor these entries nor the workspace's Git configuration, so it carries the four itself as `-c` arguments (`isolatedGit`, `internal/workspace/fetch.go`), with Git metadata of its own.
 Every Kubernetes issue clone and every host clone of the tmux runtime takes them in its `.git/config`, where they only bound git's pack windows.
 A role's own `-c` still overrides one of them for its command, and the entries win over a deployment image's own `/etc/gitconfig`.
 A role that runs when the release lands keeps its five pairs until its next generation: the entries travel in the role's start command, and a role the daemon adopts again is not relaunched for a change of them.
@@ -9474,11 +9477,10 @@ the `roles` container's spec holds only what the kubelet resolves, which is `POD
 The shell starts in the issue's workspace, the container's working directory.
 The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue workspace is at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`).
 No other issue's workspace is on this volume.
-The reviewer starts outside this workspace.
-The other issue roles start in it.
-A reviewer uses the verified reader for evidence, not a command that loads the workspace's configuration.
-This maintenance shell is outside the role namespaces.
-Do not run programs here that load configuration from the workspace.
+The reviewer starts outside this workspace, and the other issue roles start in it.
+Every role can write the issue's shared clone and workspace, so a role can plant configuration there that starts a program
+— for jj a legacy `config.toml` without its `config-id` or a workspace's `.jj/repo` file pointing at a repository of the role's own, for git a filter, fsmonitor or promisor remote, for `omp` an extension under the workspace's `.omp/` — and a `jj`, `git` or `omp` run in this shell obeys it, as user 1000 outside every role's namespaces, with every role's credentials in reach.
+A reviewer reads its evidence with the verified reader, which loads no such configuration.
 No flag makes a jj read safe: `--ignore-working-copy --no-pager` still verifies a signature through a planted `signing.backends.gpg.program`, and the migration of a planted legacy file writes the pod's shared config home.
 So run no `jj`, `git` or `omp` here; read files, and take work out of the pod as [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) says.
 A refusal's `jj` commands are not run in this shell either:

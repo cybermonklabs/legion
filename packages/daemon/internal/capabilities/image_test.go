@@ -880,7 +880,7 @@ func TestReadOmpSessionFlagsRecognizesTheDefinedFlags(t *testing.T) {
 			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
 		},
 		"descriptions mentioning both": {
-			withoutSessionID + "\n      --fork=<value> Start a session as --session-id does\n      --continue Resume in the current working directory",
+			withoutSessionID + "\n      --fork=<value> Start a session as --session-id does\n      --continue Resume as --resume-in-cwd does",
 			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
 		},
 		"longer flags": {

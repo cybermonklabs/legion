@@ -1335,11 +1335,12 @@ type Deps struct {
 	IssueInTurn func(issue string, except claim.Token) (claim.Token, bool)
 	// DeliveryWaits is the wait c's delivery waits on for a reason of the daemon's that nothing of
 	// the claim records, and nil where it waits on none: a reviewer works only in an issue pod at
-	// or above the contract floor, so a task for a reviewer whose process runs in a pod below the
-	// floor waits for the pod that replaces it (internal/daemon's reviewerPods, whose wait names
-	// the pod and its update round). The task stays pending and charged nothing, and the next
-	// decision asks again (sendPending). A held message passes its phase with generation zero
-	// (internal/daemon's deliverHeld). nil holds no delivery back.
+	// or above the contract floor on the configured worker image, so a task for a reviewer whose
+	// process runs in a pod below the floor, or on another image, waits for the pod that replaces it
+	// (internal/daemon's reviewerPods, whose wait names the pod and its update round). The task
+	// stays pending and charged nothing, and the next decision asks again (sendPending). A held
+	// message passes its phase with generation zero (internal/daemon's deliverHeld). nil holds no
+	// delivery back.
 	DeliveryWaits func(c Claim, delivery Delivery) error
 	// ReviewHead is the head of issue's pull request as the daemon's record holds it now, ""
 	// where it records none (internal/daemon's workflowRuntime.reviewHead): the head a reviewer's

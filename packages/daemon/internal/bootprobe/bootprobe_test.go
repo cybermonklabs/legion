@@ -302,13 +302,13 @@ func TestRunEndsARateLimitWaitWhenItsContextEnds(t *testing.T) {
 // mark, the omp-version mark, the omp-session-id mark, the omp-resume-in-cwd mark, then the
 // contract last.
 func TestOKLineCarriesTheMarksAndTheContract(t *testing.T) {
-	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=3"; got != want {
+	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagAbsent), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=absent daemon-api-version=3"; got != want {
 		t.Errorf("OKLine = %q, want %q", got, want)
 	}
 	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackUnread, OmpVersionUnread, OmpFlagUnread, OmpFlagUnread), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=unread omp-version=unread omp-session-id=unread omp-resume-in-cwd=unread daemon-api-version=3"; got != want {
 		t.Errorf("OKLine = %q, want %q", got, want)
 	}
-	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsSkipped, CapabilitiesBrowserSkipped, ModelFallbackOn, "omp/18.18.6", OmpFlagAbsent, OmpFlagAbsent), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=skipped capabilities=browser-skipped model-fallback=on omp-version=omp/18.18.6 omp-session-id=absent omp-resume-in-cwd=absent daemon-api-version=3"; got != want {
+	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsSkipped, CapabilitiesBrowserSkipped, ModelFallbackOn, "omp/18.18.6", OmpFlagAbsent, OmpFlagTaken), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=skipped capabilities=browser-skipped model-fallback=on omp-version=omp/18.18.6 omp-session-id=absent omp-resume-in-cwd=taken daemon-api-version=3"; got != want {
 		t.Errorf("OKLine = %q, want %q", got, want)
 	}
 	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=3"; got != want {
@@ -326,15 +326,15 @@ func TestOKLineKeepsTheOmpVersionOneToken(t *testing.T) {
 		{"only whitespace", " \t ", OmpVersionUnread},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			line := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, testCase.version, OmpFlagTaken, OmpFlagTaken)
+			line := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, testCase.version, OmpFlagTaken, OmpFlagAbsent)
 			if got := OmpVersion(line); got != testCase.want {
 				t.Errorf("OmpVersion(%q) = %q, want %q", line, got, testCase.want)
 			}
 			if got := SessionIDFlag(line); got != OmpFlagTaken {
 				t.Errorf("SessionIDFlag(%q) = %q, want the mark after the version read whole: %q", line, got, OmpFlagTaken)
 			}
-			if got := ResumeInCWDFlag(line); got != OmpFlagTaken {
-				t.Errorf("ResumeInCWDFlag(%q) = %q, want the mark after the version read whole: %q", line, got, OmpFlagTaken)
+			if got := ResumeInCWDFlag(line); got != OmpFlagAbsent {
+				t.Errorf("ResumeInCWDFlag(%q) = %q, want the mark after the version read whole: %q", line, got, OmpFlagAbsent)
 			}
 		})
 	}
@@ -436,10 +436,10 @@ func TestOmpMarksAreReadFromTheOKLine(t *testing.T) {
 		name, output                  string
 		version, sessionID, resumeCWD string
 	}{
-		{"taken, among other output", "probe-image: capability browser: present (chromium)\n" + OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken) + "\n", "omp/18.18.6", OmpFlagTaken, OmpFlagTaken},
+		{"session-id taken and resume-in-cwd absent, among other output", "probe-image: capability browser: present (chromium)\n" + OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagAbsent) + "\n", "omp/18.18.6", OmpFlagTaken, OmpFlagAbsent},
 		{"both absent", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagAbsent, OmpFlagAbsent), "omp/18.18.6", OmpFlagAbsent, OmpFlagAbsent},
 		{"both unread", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, OmpVersionUnread, OmpFlagUnread, OmpFlagUnread), OmpVersionUnread, OmpFlagUnread, OmpFlagUnread},
-		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), "omp/18.18.6", OmpFlagTaken, OmpFlagTaken},
+		{"a boot run's line, session-id absent and resume-in-cwd taken", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagAbsent, OmpFlagTaken), "omp/18.18.6", OmpFlagAbsent, OmpFlagTaken},
 		{"a CLI that predates the marks", lineBeforeTheOmpMarks, "", "", ""},
 		{"a CLI that predates the capability check", oldOKLine, "", "", ""},
 		{"the marks on a line that is not the OK line", "[legion] omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=5", "", "", ""},

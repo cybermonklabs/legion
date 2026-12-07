@@ -42,8 +42,9 @@ type reviewStagePlan struct{ Self, Mount, Path string }
 // which start in the workspace and do see it. The reviewer starts though it is the first role on
 // the volume and no shim has yet made the TMPDIR on the volume that every role is told. The
 // reviewer reads each recorded head through the workspace it is told, even after another role
-// moves the local branch; a missing commit stops role initialization before its shim starts. No
-// role sees a retired review clone kept on the volume, and the implementer's checkout does not
+// moves the local branch; a missing commit stops role initialization before its shim starts. A
+// retired review clone an earlier build kept on the volume stays there, and no role, the reviewer
+// included, sees it or writes through its cover to the volume. The implementer's checkout does not
 // move.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	requireRoleNamespaces(t)
@@ -88,12 +89,15 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 		{"agent-reviewer workspace", report["stage workspace"], "the reviewer is told the issue workspace"},
 		{"agent-reviewer project-config", "none", "no directory the reviewer's agent discovers project configuration in holds the workspace's"},
 		{"agent-reviewer reviews", "0", "the reviewer sees no retired review clone"},
+		{"agent-reviewer planted", "written", "what the reviewer writes there lands on its own cover"},
+		{"stage reviewer-planted", "absent", "what the reviewer writes there never reaches the volume"},
 		{"agent-reviewer file", `"base\nfirst\n"`, "the first reviewer reads the pinned file"},
 		{"stage reviewer2 status", "0", "the next reviewer starts"},
 		{"agent-reviewer2 pwd", reviewerStartDir(), "the next reviewer starts in the same start directory"},
 		{"agent-reviewer2 file", `"base\nfirst\nsecond\n"`, "the next reviewer reads the newer pinned file"},
+		{"agent-reviewer2 reviews", "0", "the next reviewer sees no retired review clone"},
 		{"stage reviewer3 status", "none", "a missing review commit stops the launch"},
-		{"stage review-kept", "absent", "the launcher makes no second checkout"},
+		{"stage review-kept", "present", "the retired review clone stays on the volume, under every role's cover"},
 		{"stage checkout", report["stage first"], "the implementer's checkout does not move"},
 	} {
 		if got, ok := report[want.key]; !ok || got != want.value || got == "" {
@@ -109,7 +113,7 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 			{"agent-" + role + " pwd", report["stage workspace"], "every other role starts in the issue's workspace"},
 			{"agent-" + role + " workspace", report["stage workspace"], "every other role is told the issue's workspace"},
 			{"agent-" + role + " project-config", filepath.Join(report["stage workspace"], ".omp"), "control: a role that starts in the workspace sees its project setting"},
-			{"agent-" + role + " reviews", "0", "no other role sees a reviewer's clone"},
+			{"agent-" + role + " reviews", "0", "no other role sees a retired review clone"},
 			{"agent-" + role + " planted", "written", "what another role writes there lands on its own cover"},
 			{"stage " + role + "-planted", "absent", "what another role writes there never reaches the volume"},
 		} {
@@ -259,6 +263,10 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	// role, starts: a cold issue pod has not run the shim that creates it.
 	tmp := filepath.Join(state, "scratch", "tmp")
 	fmt.Printf("stage workspace=%s\nstage first=%s\nstage tmpdir-before=%s\n", located.Dir, first, presence(tmp))
+	// A clone an earlier build kept for the reviewer on the issue's volume, before any role starts.
+	if err := os.MkdirAll(filepath.Join(review, ".jj"), 0o755); err != nil {
+		return err
+	}
 
 	roleInitLaunch = roleInitHelperLaunch(t, self)
 	cover := RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot}
@@ -286,6 +294,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 			reportedStatus = strconv.Itoa(parsed.ExitStatus())
 		}
 		fmt.Printf("stage %s status=%s\n", strings.TrimPrefix(label, "agent-"), reportedStatus)
+		fmt.Printf("stage %s-planted=%s\n", strings.TrimPrefix(label, "agent-"), presence(filepath.Join(workspace.ReviewRoot(state), "planted-by-"+label)))
 		return nil
 	}
 	if err := generation("reviewer", "agent-reviewer", located.Dir, first); err != nil {
@@ -319,7 +328,6 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		if err := generation(role, "agent-"+role, located.Dir, ""); err != nil {
 			return err
 		}
-		fmt.Printf("stage %s-planted=%s\n", role, presence(filepath.Join(workspace.ReviewRoot(state), "planted-by-agent-"+role)))
 	}
 	fmt.Printf("stage review-kept=%s\n", presence(filepath.Join(review, ".jj")))
 	checkout, err := git(located.Dir, "rev-parse", "HEAD")
@@ -358,9 +366,13 @@ func TestReviewAgentHelper(t *testing.T) {
 		fmt.Printf("%s file=%q\n", label, data)
 	}
 	entries, err := os.ReadDir(reviews)
-	fmt.Printf("%s reviews=%d\n", label, len(entries))
-	if err == nil && os.WriteFile(filepath.Join(reviews, "planted-by-"+label), []byte("x"), 0o644) == nil {
-		fmt.Printf("%s planted=written\n", label)
+	if err != nil {
+		fmt.Printf("%s reviews-error=%v\n", label, err)
+	} else {
+		fmt.Printf("%s reviews=%d\n", label, len(entries))
+		if os.WriteFile(filepath.Join(reviews, "planted-by-"+label), []byte("x"), 0o644) == nil {
+			fmt.Printf("%s planted=written\n", label)
+		}
 	}
 	os.Exit(0)
 }

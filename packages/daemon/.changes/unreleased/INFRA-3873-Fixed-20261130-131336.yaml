@@ -23,8 +23,8 @@ body: |-
     left in the same pass. The sweep's read of which process holds a lock passes over a process
     that has exited, which holds no file, so a killed git that waits to be reaped no longer keeps
     every lock of the clone.
-    The git lock sweep, `workspace-init` and the repository cache's lock removal also remove a
-    `packed-refs.new` that a killed git left, which made every later
+    The git lock sweep, `workspace-init`, the review clone's refresh and the repository cache's
+    lock removal also remove a `packed-refs.new` that a killed git left, which made every later
     pack, every delete of a packed ref and every `git fetch --prune` that deletes one fail.
 time: 2026-11-30T13:13:36Z
 custom:

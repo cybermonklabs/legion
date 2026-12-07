@@ -23,10 +23,11 @@ import (
 const reviewerPodReplacedLine = "supervise: the issue pod is replaced before its reviewer starts, because it is below the contract floor"
 const reviewerPodImageReplacedLine = "supervise: the issue pod is replaced before its reviewer starts, because it runs an image other than the configured one"
 
-// reviewerPods is the daemon's reviewer floor rule: whether a reviewer's issue pod is below the
-// floor, and, by issue, the pod and delivery a reviewer waits on to be replaced, which the
-// update-round sweep reads (waitsFor, waitingDelivery). It keeps nothing in the store: a restarted
-// daemon holds the reviewer again, and records the pod and delivery again.
+// reviewerPods is the daemon's reviewer pod rule: whether a reviewer's issue pod is below the
+// floor or runs another worker image than the configured one, and, by issue, the pod and delivery
+// a reviewer waits on to be replaced, which the update-round sweep reads (waitsFor,
+// waitingDelivery). It keeps nothing in the store: a restarted daemon holds the reviewer again,
+// and records the pod and delivery again.
 type reviewerPods struct {
 	// pods is the Sandbox runtime's reading of the contract an issue's live pod records its maker
 	// at ((*sandbox.Runtime).IssuePodContract), nil under a runtime that runs no issue pods.
@@ -105,8 +106,9 @@ func (p *reviewerPods) waits(c supervise.Claim, delivery supervise.Delivery) err
 }
 
 // note records the delivery and pod a reviewer waits on to be replaced, and writes the line the
-// first time a reviewer waits on that pod: the issue, the pod, the contract the pod records and
-// the floor.
+// first time a reviewer waits on that pod: for a pod below the floor, the issue, the pod, the
+// contract the pod records and the floor; for a pod at or above the floor on another image, the
+// issue, the pod and the image reason.
 func (p *reviewerPods) note(issue string, pod sandbox.PodContract, delivery supervise.Delivery) {
 	p.mu.Lock()
 	held, found := p.waiting[issue]

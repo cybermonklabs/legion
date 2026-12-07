@@ -34,7 +34,7 @@ The head your review decides on is the one its Legion footer names.
 The daemon accepts the review App's verdict only if the `head` in the last `<!-- legion:` footer matches the recorded pull request head in full (`intake.PullRequestReview.LegionHead`, `workflow.refusesRound`).
 Put the 40 lowercase hexadecimal characters of the head whose diff and checks you read in the footer's `head` and in the GitHub review's `commit_id`.
 Read `gh pr view <n> --repo <owner>/<repo> --json headRefOid --jq .headRefOid` before you submit.
-If GitHub names a different head, end the round with no review, handoff or completion.
+If GitHub names a different head, end the turn with no review, handoff or completion.
 The daemon cannot launch your replacement at the new head until it records that head.
 GitHub's `commit_id` is not a substitute for the footer: GitHub can replace it with a head the review did not read.
 A review with a missing or wrong footer head does not decide the round.

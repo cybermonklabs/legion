@@ -459,7 +459,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A reviewer needs a pod at the contract floor or above and the configured image.
 	// Other roles can work in an older pod until its update round replaces it.
 	if !replace {
-		if err := r.reviewerAwaitsFloor(l, s, pod); err != nil {
+		if err := r.reviewerAwaitsReplacement(l, s, pod); err != nil {
 			return runtime.Locator{}, err
 		}
 	}
@@ -995,9 +995,11 @@ func (r *Runtime) awaitsPodRound(trades bool) bool {
 	return r.dispatch.Broker && r.dispatch.Transition == "" && !trades
 }
 
-// reviewerAwaitsFloor refuses a launch into a kept pod whose contract or image
-// cannot serve the verified reviewer. The issue's update round replaces the pod.
-func (r *Runtime) reviewerAwaitsFloor(l launch, s *sandbox, pod *corev1.Pod) error {
+// reviewerAwaitsReplacement refuses a reviewer's launch into a kept pod that cannot serve the
+// verified reviewer: a pod below the contract floor, with the floor's reason, or else a pod on
+// another worker image than the configured one, with the image's reason (reviewerImageDrift). The
+// issue's update round replaces the pod.
+func (r *Runtime) reviewerAwaitsReplacement(l launch, s *sandbox, pod *corev1.Pod) error {
 	if l.spec.Role != claim.RoleReviewer {
 		return nil
 	}

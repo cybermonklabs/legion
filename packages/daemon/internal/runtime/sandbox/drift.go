@@ -550,7 +550,8 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	// A reviewer's own facet: the verified reader only the configured worker image is known to
 	// carry (reviewerImageDrift), read where the roles read include the reviewer, so a pod that no
 	// reviewer works in is not replaced for it. A pod below the floor gives the floor's reason in its
-	// place, as a reviewer's launch into it is refused for the floor first (reviewerAwaitsFloor).
+	// place, as a reviewer's launch into it is refused for the floor first
+	// (reviewerAwaitsReplacement).
 	floor, below := r.floorDrift(annotations)
 	if !below && slices.Contains(roles, claim.RoleReviewer) {
 		if reason := r.reviewerImageDrift(pod); reason.Kind != "" {
@@ -600,7 +601,7 @@ type PodContract struct {
 
 // Below is the floor's reason for pod, whose template records its maker's contract, and whether
 // the pod was made below c's floor: the one floor rule, which the drift read (floorDrift), a
-// reviewer's launch (reviewerAwaitsFloor) and the daemon's reviewer rule (internal/daemon's
+// reviewer's launch (reviewerAwaitsReplacement) and the daemon's reviewer rule (internal/daemon's
 // reviewerPods) each read. A pod that records no contract counts as made at the first floor, so
 // the move onto the release that began the record replaces no pod, and a later floor above the
 // first replaces such a pod. A pod recorded above this daemon's own contract, after a pin moved

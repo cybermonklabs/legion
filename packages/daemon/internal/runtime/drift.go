@@ -17,10 +17,11 @@ type DriftKind string
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
 // leakCheckDrift, accountDrift, driftedInPod and rolesDrift), one for a recorded shape that cannot
 // be read, one for the floor of the daemon contracts whose pods this daemon can still run roles
-// in, and one for the repository a pod was built from where the issue's record has left it, a
-// reason the daemon decides itself (internal/daemon's repositoryDrift). The exchange identity is
-// two kinds: the drift under which a launch into the pod is refused until a round replaces it, and
-// every other drift of it.
+// in, one for the worker image a pod's reviewer waits for (the Sandbox runtime's
+// reviewerImageDrift), and one for the repository a pod was built from where the issue's record has
+// left it, a reason the daemon decides itself (internal/daemon's repositoryDrift). The exchange
+// identity is two kinds: the drift under which a launch into the pod is refused until a round
+// replaces it, and every other drift of it.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -143,7 +144,10 @@ func (k DriftKind) Drains() bool {
 }
 
 // StartWaits is whether a start of a role waits on drift of kind k, so the daemon opens an update
-// round over the pod at once whether or not it breaks: true only for a kind declared so.
+// round over the pod at once whether or not it breaks: true only for a kind declared so. A round
+// that DriftReviewerImage alone opens is the exception: the daemon opens it only while a review
+// waits on the pod and no workspace check's decision to keep the pod stands (internal/daemon's
+// reviewerImageWaitHolds).
 func (k DriftKind) StartWaits() bool {
 	return k.declaration().StartWaits
 }
@@ -182,7 +186,9 @@ func (rs DriftReasons) Breaks() bool {
 // OpensRound is whether the reasons open an update round over the pod at once: a reason is of a
 // kind that breaks (Breaks), or of a kind a start waits on (DriftKind.StartWaits). A round that
 // only the second opens records no reason with the mark BreakingDrift, so its read of the
-// workspace keeps a pod that holds work.
+// workspace keeps a pod that holds work. Where DriftReviewerImage is the only reason that opens
+// it, the daemon still holds the round until a review waits on the pod, and while a workspace
+// check's decision to keep the pod stands (internal/daemon's reviewerImageWaitHolds).
 func (rs DriftReasons) OpensRound() bool {
 	for _, r := range rs {
 		if !r.Kind.Drains() || r.Kind.StartWaits() {

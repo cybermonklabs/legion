@@ -48,7 +48,7 @@ func reviewLaunchVariable(name, value, want string) error {
 	if value != "" {
 		state = fmt.Sprintf("is %q", value)
 	}
-	return fmt.Errorf("%s %s; a Legion reviewer launch sets it to %s. Run review-read in the reviewer's launch environment; if it fails there, report the failed read to the architect and end the round without a verdict", name, state, want)
+	return fmt.Errorf("%s %s; a Legion reviewer launch sets it to %s. Run review-read in the reviewer's launch environment; if it fails there, report the failed read to the architect and end the turn without a verdict", name, state, want)
 }
 
 func newReviewReadCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command {

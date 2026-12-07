@@ -2396,11 +2396,12 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
-	// reviewerPods is the reviewer floor rule (reviewer_pod.go): whether a reviewer's issue pod is
-	// below the contract floor, the pods a reviewer waits on that the sweep opens a round over at
-	// once, the hold on a reviewer's task and held messages in such a pod (Deps.DeliveryWaits,
-	// outbox.deliverHeld), and the stale-plugin lane's term that leaves such a reviewer to that
-	// pod's round. Nil holds nothing, as a runtime that runs no issue pods does.
+	// reviewerPods is the reviewer pod rule (reviewer_pod.go): whether a reviewer's issue pod is
+	// below the contract floor or runs another worker image than the configured one, the pods a
+	// reviewer waits on to be replaced, which the sweep reads to open a round over them, the hold on
+	// a reviewer's task and held messages in such a pod (Deps.DeliveryWaits, outbox.deliverHeld),
+	// and the stale-plugin lane's term that leaves such a reviewer to that pod's round. Nil holds
+	// nothing, as a runtime that runs no issue pods does.
 	reviewerPods *reviewerPods
 }
 
@@ -3279,7 +3280,8 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 // staleForTheLane is the stale-plugin lane's own stale claim, in the six terms its two readers
 // read alike: a recorded session, a process that holds a capability, a recorded plugin contract
 // that is not this daemon's, no pod update round, a launch that installs a plugin at all, and no
-// reviewer in an issue pod below the contract floor.
+// reviewer in an issue pod below the contract floor or on another worker image than the
+// configured one.
 // The readers are the pass that posts the lane's relaunches (refreshStalePlugins) and the count
 // of what the lane still has to do (claimsToRefresh), and they are one predicate because a term
 // added to one of them alone makes the count name work the lane never does or hide work it will
@@ -3307,12 +3309,13 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 // daemon's contract (supervise's endCurrentPluginRound) is no longer stale at all, and the
 // contract term above passes over it.
 //
-// A reviewer whose issue pod is below the contract floor is out of the set (reviewerPodBehind,
-// reviewerPods.behind): a reviewer starts only in a pod at or above the floor, so its relaunch in
-// place is one the runtime refuses until that pod's round replaces the pod, and that round, which
-// the floor's drift opens over every such pod, is what replaces it. The other roles of that pod
-// are relaunched in place as before. reviewerPodBehind nil is no such reviewer, which a runtime
-// that runs no issue pods and a source a test builds by hand read as.
+// A reviewer whose issue pod is below the contract floor, or runs another worker image than the
+// configured one, is out of the set (reviewerPodBehind, reviewerPods.behind): a reviewer starts
+// only in a pod at or above the floor on the configured image, so its relaunch in place is one the
+// runtime refuses until that pod's round replaces the pod, and that round, which the floor's drift
+// or the reviewer's wait for the image opens over such a pod, is what replaces it. The other roles
+// of that pod are relaunched in place as before. reviewerPodBehind nil is no such reviewer, which a
+// runtime that runs no issue pods and a source a test builds by hand read as.
 //
 // noPluginInstall nil is every launch installing a plugin, which only a source a test builds by
 // hand holds: serve gives the state's source the rule over this deployment's configuration and
@@ -3882,11 +3885,12 @@ type source struct {
 	settings api.Settings
 	// noPluginInstall is whether a claim's launch installs no plugin at all (the package's
 	// noPluginInstall over this daemon's configuration), and reviewerPodBehind whether a claim is
-	// a reviewer whose issue pod is below the contract floor (reviewerPods.behind): the two terms
-	// of the stale-plugin lane's own rule that the claim itself does not carry, which State needs
-	// to count what that lane has left (api.State.ClaimsToRefresh). Nil is every launch installing
-	// a plugin, and no such reviewer, which only a source a test builds by hand reads as: serve
-	// sets both fields over the daemon's own configuration and runtime.
+	// a reviewer whose issue pod is below the contract floor or runs another worker image than the
+	// configured one (reviewerPods.behind): the two terms of the stale-plugin lane's own rule that
+	// the claim itself does not carry, which State needs to count what that lane has left
+	// (api.State.ClaimsToRefresh). Nil is every launch installing a plugin, and no such reviewer,
+	// which only a source a test builds by hand reads as: serve sets both fields over the daemon's
+	// own configuration and runtime.
 	noPluginInstall   func(supervise.Claim) bool
 	reviewerPodBehind func(supervise.Claim) bool
 	// architectStalls is, by root key, every arm of the architect-stalled reading that holds for

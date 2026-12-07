@@ -1466,11 +1466,13 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer starts outside the issue workspace so its agent does not load project startup files.
+The reviewer's pane starts in a directory of its own, `<state_dir>/reviewer/<issue>`, outside the issue workspace, so its agent loads no project configuration, extension, hook, command or MCP server of the workspace.
+`LEGION_WORKSPACE` still names the existing workspace. The reader uses its object store without making another clone or moving the checkout.
 A reviewer resumed through Oh My Pi uses `--resume-in-cwd`, first present in `v18.18.6-sami.20261203-024609`.
-This flag keeps the launch directory instead of the directory from the saved session. A Kubernetes
-deployment whose reviewer backend is Oh My Pi accepts only a worker probe reporting `omp-resume-in-cwd=taken`.
-`LEGION_WORKSPACE` points to the existing workspace. The reader uses its object store without making another clone or moving the checkout.
+This flag keeps the launch directory instead of the directory from the saved session.
+Before tmux opens such a pane, the daemon reads the configured Oh My Pi invocation's `--help` in the pane's environment and start directory.
+Where that help does not list `--resume-in-cwd`, or cannot be read, the daemon refuses that reviewer's launch and names the invocation; the other roles' panes still start.
+A Kubernetes deployment whose reviewer backend is Oh My Pi accepts only a worker probe reporting `omp-resume-in-cwd=taken`.
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
 Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
 It fetches each commit by its full ID, never by a branch, so the last head of a merged pull request whose branch was deleted is still read.
@@ -1484,6 +1486,11 @@ The commands verify the Git objects they read.
 They do not load workspace Git configuration or run its programs.
 The working copy provides context only.
 A failed verified read reports its reason and does not fall back to the working copy.
+Every reviewer launch writes the reviewer's Git shim at `<state_dir>/review-git/bin/git` and puts its directory first on the pane's `PATH` (`workspace.InstallReviewGit`).
+Under the pane's environment, every Git command the reviewer runs through it reads no global or system configuration and runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`.
+A diff, log, show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--no-ext-diff --no-textconv`.
+The shim refuses a command that names `--ext-diff` or `--textconv`, a `range-diff` and a `format-patch --range-diff` (`workspace/reviewgit.go`).
+The shim limits those commands; it is no source of review evidence.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 
 Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current reviewer process received.
