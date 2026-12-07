@@ -95,8 +95,8 @@ const shortDeadline = 4 * time.Second
 // sender armed just before it sends 100 ms later, so the value comes while receive waits (unless
 // the machine holds the goroutine 100 ms between the two), and a receive whose end had passed, as
 // the shared give-up has, would find none and fail. The span a request of MaxWait or
-// RequestTimeout waits (left) is about half of what is left, where the shared give-up would leave
-// a millisecond, and Context's deadline lies between halfway to the deadline and the deadline,
+// RequestTimeout waits (left) is half of what is left, where the shared give-up would leave a
+// millisecond, and Context's deadline lies between halfway to the deadline and the deadline,
 // where testwait.Context's has passed. A fact that never holds fails until at its end, halfway to
 // the deadline and not before, naming what it waited for and testDeadline.
 func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
@@ -108,9 +108,16 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 	if giveUp, _ := testwait.GiveUpAt(short); giveUp.After(began) {
 		t.Fatalf("control: the shared wait gives up at %s, after the row began at %s: the row's deadline leaves it time, and the row proves nothing", giveUp, began)
 	}
-	if span := left(short); span < shortDeadline/4 {
-		t.Errorf("left gives a request %s with less than %s of the deadline left, want about half of it", span, shortDeadline)
-	}
+	// left reads the clock twice: to set its end halfway to the deadline (testDeadline), and to
+	// measure what is left to that end. The row calls it in a testing/synctest bubble
+	// (testwait.Bubble), on a deadline of the bubble's clock, which nothing between the two reads
+	// moves, so the span is exactly half of shortDeadline whatever the machine does.
+	testwait.Bubble(t, func(t testing.TB) {
+		bubbled := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: time.Now().Add(shortDeadline)}
+		if span := left(bubbled); span != shortDeadline/2 {
+			t.Errorf("left gives a request %s with %s of its deadline left, want half of it, %s", span, shortDeadline, shortDeadline/2)
+		}
+	})
 	halfway := began.Add(shortDeadline / 2)
 	if deadline, ok := Context(short).Deadline(); !ok || deadline.Before(halfway) || !deadline.Before(short.deadline) {
 		t.Errorf("Context with %s of its deadline left has deadline %s (reported %t), want one from halfway to it, %s, to it, %s",
@@ -145,8 +152,8 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 		until(never, end, "a fact that never holds", func() (string, bool) { return "not yet", false })
 	}()
 	testwait.Receive(t, "the wait on a fact that never holds to fail", failed)
-	if at := time.Now(); at.Before(end.end) {
-		t.Errorf("the wait on a fact that never holds failed at %s, before its end %s", at.Format(time.RFC3339Nano), end)
+	if never.failedAt.Before(end.end) {
+		t.Errorf("the wait on a fact that never holds failed at %s, before its end %s", never.failedAt.Format(time.RFC3339Nano), end)
 	}
 	for _, want := range []string{"gave up waiting for a fact that never holds at ", "short of the test binary's deadline (testDeadline); last read: not yet"} {
 		if !strings.Contains(never.message, want) {
@@ -333,15 +340,21 @@ func openConnections(t *testing.T, cid uint64) int {
 }
 
 // fatalRecorder is t with Fatal recorded and the goroutine ended, as t.Fatal does, and with its
-// test's deadline, which the shared wait and testDeadline read.
+// test's deadline, which the shared wait and testDeadline read. failedAt is the moment Fatal or
+// Fatalf was called, on the goroutine that failed, so a row compares the failure itself with a
+// give-up and not the moment its own goroutine saw the failing one end.
 type fatalRecorder struct {
 	testing.TB
-	message string
+	message  string
+	failedAt time.Time
 }
 
-func (f *fatalRecorder) Fatal(args ...any) { f.message = fmt.Sprint(args...); runtime.Goexit() }
+func (f *fatalRecorder) Fatal(args ...any) {
+	f.failedAt, f.message = time.Now(), fmt.Sprint(args...)
+	runtime.Goexit()
+}
 func (f *fatalRecorder) Fatalf(format string, args ...any) {
-	f.message = fmt.Sprintf(format, args...)
+	f.failedAt, f.message = time.Now(), fmt.Sprintf(format, args...)
 	runtime.Goexit()
 }
 
@@ -927,6 +940,101 @@ func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 		t.Fatalf("the server reloaded its nkey users %d times, want %d: a reload that changed no grant tests nothing", reloads, reloadCount)
 	}
 	t.Logf("%d requests answered across %d reloads", answered.Load(), reloadCount)
+}
+
+// A Reload holds its server's clients still only while it can reload: when another goroutine holds
+// flagsMu once the clients are still, as another server's start or reload does, the Reload lets
+// them go while it waits for the lock, and holds them still again once the lock is free
+// (reloadHeld). The test takes flagsMu while the Reload's hold waits for a client part-way through
+// a PUB (relay.hold), so the test has the lock before the Reload can ask for it, and then ends the
+// PUB. A request sent once the Reload's barrier has gone out is answered while the test still holds
+// the lock, and the Reload reloads once the test lets it go. A Reload that waited for the lock with
+// its clients held would hold that request until the test's waits end, and the test would fail
+// naming it.
+func TestAReloadLetsItsClientsSendWhileAnotherReloadHoldsTheFlagsLock(t *testing.T) {
+	// Not parallel: it holds flagsMu, which every server start and reload in the process waits for.
+	server, uri := Start(t)
+	conn := Connect(t, uri)
+	defer conn.Close()
+	sub, err := conn.Subscribe("echo", func(msg *natsgo.Msg) { _ = msg.Respond([]byte("answer")) })
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := conn.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	partway, err := net.Dial("tcp", strings.TrimPrefix(uri, "nats://"))
+	if err != nil {
+		t.Fatalf("dial the server's relay: %v", err)
+	}
+	defer func() { _ = partway.Close() }()
+	if _, err := partway.Write([]byte("CONNECT {\"verbose\":false}\r\nPUB partway 2\r\na")); err != nil {
+		t.Fatalf("send a CONNECT and the start of a PUB: %v", err)
+	}
+	relay := server.relay
+	relayed := func(read func() bool) bool {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		return read()
+	}
+	testwait.Until(t, "the relay to have written the start of the PUB to the server", func() (bool, bool) {
+		midway := relayed(func() bool {
+			for j := range relay.joins {
+				if j.sent.connected && j.sent.payload > 0 {
+					return true
+				}
+			}
+			return false
+		})
+		return midway, midway
+	})
+
+	ctx := Context(t)
+	answered := make(chan error, 1)
+	go func() {
+		await := func(what string, done func() bool) error {
+			for !relayed(done) {
+				if err := ctx.Err(); err != nil {
+					return fmt.Errorf("%s: %w", what, err)
+				}
+				time.Sleep(time.Millisecond)
+			}
+			return nil
+		}
+		if err := await("the Reload to hold its clients", func() bool { return relay.holds > 0 }); err != nil {
+			answered <- err
+			return
+		}
+		flagsMu.Lock()
+		defer flagsMu.Unlock()
+		if _, err := partway.Write([]byte("b\r\n")); err != nil {
+			answered <- fmt.Errorf("end the PUB: %w", err)
+			return
+		}
+		if err := await("the Reload's barrier", func() bool {
+			for j := range relay.joins {
+				if j.injected > 0 {
+					return true
+				}
+			}
+			return false
+		}); err != nil {
+			answered <- err
+			return
+		}
+		_, err := conn.RequestWithContext(ctx, "echo", nil)
+		answered <- err
+	}()
+	if err := server.Reload(t, hostOnlyConfig); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if err := <-answered; err != nil {
+		t.Fatalf("a request sent while the Reload waited for the flags lock another goroutine held: %v, want its answer before the lock was let go", err)
+	}
+	if reloads := strings.Count(server.Log(), "Reloaded server configuration"); reloads != 1 {
+		t.Fatalf("the server reloaded %d times, want once", reloads)
+	}
 }
 
 // nats-server takes in a message whose Nats-Trace-Only header asks for a trace alone and whose

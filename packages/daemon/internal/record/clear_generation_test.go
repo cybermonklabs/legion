@@ -33,7 +33,7 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 			return records.ClearGeneration(ctx, tx, issue, nil)
 		}},
 		{name: "the clear of a tree", clear: func(tx pgx.Tx, issue Issue) ([]string, error) {
-			return records.ClearTreeGeneration(ctx, tx, issue.Tree, nil)
+			return records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, nil)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -138,7 +138,7 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 			return records.ClearGeneration(ctx, tx, issues[1], forget)
 		}, want: []string{kept[1].Ref}, queued: queuedOn(child)},
 		{name: "the clear of the tree", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
-			return records.ClearTreeGeneration(ctx, tx, root, forget)
+			return records.ClearTreeGeneration(ctx, tx, root, issues[0].Generation, forget)
 		}, want: []string{kept[0].Ref, kept[1].Ref}, queued: queuedOn(root, child)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

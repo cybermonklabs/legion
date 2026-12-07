@@ -54,7 +54,6 @@ type JobIntake struct {
 	pending map[runKey]*pendingRun
 }
 
-// runKey names one run of one repository.
 type runKey struct {
 	repo  string
 	runID int64
@@ -116,13 +115,6 @@ func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool
 // holds no GitHub call).
 func jobKey(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "job", nil, true }
 
-// Run delivers job events from the durable job consumer while this process holds the durable's
-// hold, and stands by for the hold while another process holds it, until ctx is cancelled
-// (heldDurable). A standby tries every durableBindInterval for the life of the process, so one
-// that outlives the holder takes the durable over seconds after the holder releases its hold or
-// its hold lapses. When ctx ends it stops delivering, under the stop deadline armed then
-// (stopContext), and releases the hold, then stops every burst's timer. Every read it makes of
-// GitHub is the intake's (intakeCaller).
 func (j *JobIntake) Run(ctx context.Context) {
 	j.ctx = githubrate.WithCaller(ctx, intakeCaller)
 	defer j.stopPending()
@@ -279,7 +271,6 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 	}
 }
 
-// stopPending stops every burst's timer once Run ends.
 func (j *JobIntake) stopPending() {
 	j.mu.Lock()
 	defer j.mu.Unlock()

@@ -66,12 +66,11 @@ PACKAGE_FIELDS = "ImportPath,Name,Dir,GoFiles,TestGoFiles,XTestGoFiles,IgnoredGo
 
 
 class Refusal(Exception):
-    """A module this script cannot judge, with what it could not read."""
+    pass
 
 
 @dataclass
 class SelfStart:
-    """A package whose test binary starts itself under one build: tags "" is the default."""
 
     package: str
     tags: str
@@ -80,8 +79,6 @@ class SelfStart:
 
 @dataclass
 class Binary:
-    """One binary to hold to the rule: its root in the import graph go list gave for its build,
-    and what to call it and why it is checked."""
 
     root: str
     edges: dict
@@ -91,8 +88,6 @@ class Binary:
 
 @dataclass
 class Report:
-    """What one module holds: every binary checked, the self-starting test builds among them, and
-    each binary that links testcontainers with its chain."""
 
     binaries: list = field(default_factory=list)
     self_starts: list = field(default_factory=list)
@@ -110,8 +105,6 @@ def go(module: Path, *args: str) -> str:
 
 
 def first_self_start_line(path: Path):
-    """The first line of path that names a way to start the test binary, as `file:line`, or
-    None. A `//` comment line does not count."""
     with open(path, encoding="utf-8") as source:
         for number, line in enumerate(source, 1):
             if line.lstrip().startswith("//"):
@@ -124,8 +117,6 @@ def first_self_start_line(path: Path):
 
 
 def testdata_dirs(packages: list, module: Path) -> list:
-    """Each directory under a testdata directory of a listed package that holds a .go file other
-    than a test file, relative to module, as `./<path>`."""
     dirs = set()
     for package in packages:
         testdata = Path(package["Dir"]) / "testdata"
@@ -141,9 +132,6 @@ def testdata_dirs(packages: list, module: Path) -> list:
 
 
 def helpers_that_start_the_binary(packages: list) -> dict:
-    """Test helpers of the module that start the test binary which runs them: package -> evidence.
-    A helper imports "testing"; it starts the binary when one of its own files names a way to, or
-    when it imports a helper that does."""
     helpers = {}
     by_path = {p["ImportPath"]: p for p in packages}
     for package in packages:
@@ -169,7 +157,6 @@ def helpers_that_start_the_binary(packages: list) -> dict:
 
 
 def self_starting_tests(packages: list) -> list:
-    """Every (package, build) whose test binary starts itself, with the evidence for each."""
     helpers = helpers_that_start_the_binary(packages)
     found = []
     for package in packages:
@@ -209,7 +196,6 @@ def self_starting_tests(packages: list) -> list:
 
 
 def graph(module: Path, *args: str) -> dict:
-    """ImportPath -> Imports over one `go list -deps` run."""
     return {p["ImportPath"]: p.get("Imports", [])
             for p in go_build_tags.decode_stream(go(module, "list", "-deps", "-json=ImportPath,Imports", *args))}
 
@@ -220,7 +206,6 @@ def base(path: str) -> str:
 
 
 def chain_to_forbidden(edges: dict, root: str):
-    """The shortest import chain from root to a testcontainers package, or None."""
     if root not in edges:
         raise Refusal(f"go list listed no package {root}, so its closure is unknown")
     parent = {root: None}

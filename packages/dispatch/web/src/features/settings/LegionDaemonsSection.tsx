@@ -32,15 +32,14 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { dangerHoverText, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
-  dangerHoverText,
   dangerText,
-  textMutedOnCanvas,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

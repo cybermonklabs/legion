@@ -82,8 +82,6 @@ func hashGateApproval(t *testing.T, name, issue string, change func(approval map
 	return read
 }
 
-// reviewedBy is a change of a fixture's approval that names who gave the review it shows, and
-// where Dispatch recorded it in the issue's event log and when.
 func reviewedBy(by dispatch.Actor, seq int64, at time.Time) func(map[string]any) {
 	return func(approval map[string]any) {
 		approval["by"] = map[string]any{"kind": by.Kind, "id": by.ID}
@@ -92,8 +90,6 @@ func reviewedBy(by dispatch.Actor, seq int64, at time.Time) func(map[string]any)
 	}
 }
 
-// atVersions is a change of a fixture's approval that moves the version approved and the latest
-// version, and then applies each of then.
 func atVersions(approved, latest int, then ...func(map[string]any)) func(map[string]any) {
 	return func(approval map[string]any) {
 		approval["version"], approval["latest_version"] = approved, latest
@@ -114,9 +110,6 @@ func hashGateRoot(approval dispatch.Approval) *statusRecorder {
 	}
 }
 
-// registerHashGate registers version 2 of the fixtures' document as the spec step of LEGION-208
-// and answers the facts the call added, and the moments just before and after it, between which
-// the call's own read began.
 func registerHashGate(t *testing.T, h *harness, facts *factRecorder, architect liveClaim) (added []intake.Fact, before, after time.Time) {
 	t.Helper()
 	known := len(facts.recorded())
@@ -131,7 +124,6 @@ func registerHashGate(t *testing.T, h *harness, facts *factRecorder, architect l
 	return facts.recorded()[known:], before, after
 }
 
-// onlyRegistration is the one register_gate fact of added.
 func onlyRegistration(t *testing.T, added []intake.Fact) intake.GateRegistered {
 	t.Helper()
 	if len(added) != 1 {
@@ -334,8 +326,6 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:0:spec:%s:4:%d:digest-owed:false:current:%s:view-of:%s", basisR, rSpec, seq, standingSHA256, basisP))
 	})
 
-	// pStanding is P's primary document approved by a person at version 2, which Dispatch reports
-	// current for its latest version 3, the version every basis case names.
 	pStanding := func(t *testing.T, by dispatch.Actor) dispatch.Approval {
 		return hashGateApproval(t, "artifact.json", basisP, atVersions(2, 3, reviewedBy(by, 21, basisApprovedAt)))
 	}
@@ -354,8 +344,6 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:0:spec:%s:4:%d:basis:%s:3:view-of:%s", basisR, rSpec, seq, pSpec, basisP))
 	})
 
-	// Each refusal that names an ancestor's approval, one row each: the world every basis case
-	// starts from, with that one change put in.
 	for index, tc := range []struct {
 		name   string
 		change func(t *testing.T, world *statusRecorder, body map[string]any)
@@ -410,8 +398,6 @@ func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 		})
 	}
 
-	// The gated steps as GatedStepViewsOf answers them for one spec row in hash mode, at version 2
-	// on a person's approval of version 1 that Dispatch reports current there, and on a basis.
 	verdict := func(version int, current bool) *record.GateVerdict {
 		return &record.GateVerdict{Version: version, Current: current, Mark: record.EventMark{Seq: 30}}
 	}

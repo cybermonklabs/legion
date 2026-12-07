@@ -143,6 +143,36 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 	return &brokerTokens{config: config}
 }
 
+// spentProofRequestWait is the JetStream MaxWait of the spent-proof bucket's handle unless a test
+// sets another (withSpentProofRequestWait), which no deployment does: the bucket's open
+// (ensureSpentProofBucket) and every proof's record and give-back through that handle, which their
+// callers' own contexts bound besides (bus.BoundedOn).
+const spentProofRequestWait = 10 * time.Second
+
+// spentProofOption configures the spent-proof bucket's open (brokerTokens.open).
+type spentProofOption func(*spentProofOpts)
+
+type spentProofOpts struct {
+	// requestWait is the JetStream MaxWait open gives the bucket's handle, spentProofRequestWait
+	// unless a test sets it (withSpentProofRequestWait).
+	requestWait time.Duration
+}
+
+// withSpentProofRequestWait sets the JetStream MaxWait open gives the spent-proof bucket's handle,
+// which bounds the bucket's open and every proof's record and give-back made on it,
+// spentProofRequestWait (10 s) unless a test sets it: a test whose rows need each call answered
+// sets the time left to its shared give-up where it opens the bucket in its own process, and
+// main.go passes storeRequestWait, the wait a test build sets for the listener processes its rigs
+// start, so a call the server answers late is not ended at 10 s. A d of zero or less keeps
+// spentProofRequestWait; storeRequestWait is 0 in every deployed build, so no deployment sets it.
+func withSpentProofRequestWait(d time.Duration) spentProofOption {
+	return func(o *spentProofOpts) {
+		if d > 0 {
+			o.requestWait = d
+		}
+	}
+}
+
 // open opens the spent-proof bucket on conn's JetStream (ensureSpentProofBucket) and, on a listener
 // that takes broker tokens, builds the verifier over it. Every listener opens the bucket at its
 // start, whether or not it takes broker tokens: an edge listener's grant creates no bucket
@@ -150,9 +180,15 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 // none and cannot open it refuses to start as every listener refuses a bucket of its own; one
 // that takes broker tokens on a bus with no JetStream fails here, naming EnvBrokerURL, rather than
 // falling back to a store in its own memory, which would let one replica accept a proof another
-// replica had already spent. ctx is the start's (bus.EnsureKeyValue).
-func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int) error {
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+// replica had already spent. ctx is the start's (bus.EnsureKeyValue), and options are a test's
+// own or main.go's withSpentProofRequestWait(storeRequestWait()), which carries 0 and changes
+// nothing in a deployed build.
+func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) error {
+	opts := spentProofOpts{requestWait: spentProofRequestWait}
+	for _, o := range options {
+		o(&opts)
+	}
+	js, err := conn.JetStream(nats.MaxWait(opts.requestWait))
 	if err != nil {
 		if b == nil {
 			return fmt.Errorf("JetStream for the spent-proof bucket %s: %w", bus.DPoPProofBucket, err)
@@ -311,11 +347,11 @@ type spentProofs struct {
 func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
 	sum := sha256.Sum256([]byte(jti + "\x00" + htu))
 	key := hex.EncodeToString(sum[:])
-	// Bounded ends the wait with the request, as every other bucket call this listener makes
-	// does, and waits within it for a connection nats.go is reconnecting; the abandoned create
-	// may still land once sent, which is the right way round for a record whose whole purpose is
-	// to be there.
-	revision, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (uint64, error) {
+	// BoundedOn ends the wait with the request, or with the connection the create went out on, as
+	// the session, interest and role-claim bucket calls a request makes do, and waits within it for
+	// a connection nats.go is reconnecting; the abandoned create may still land once sent, which is
+	// the right way round for a record whose whole purpose is to be there.
+	revision, _, err := bus.BoundedOn(ctx, s.kv, func() (uint64, error) {
 		return s.kv.Create(key, nil)
 	})
 	if bus.IsCASConflict(err) {
@@ -359,14 +395,15 @@ func withProofSpend(ctx context.Context, spend *proofSpend) context.Context {
 // release gives the proof back: it deletes the record this request's create made, and no other,
 // since the delete is made against that create's revision. The proof can then be presented once
 // more inside its window, as the first presentation could. It runs on a context the request's own
-// end does not cancel, bounded by proofReleaseBudget, and a spend with no record is no call.
+// end does not cancel, bounded by proofReleaseBudget and by the connection the delete went out on
+// (bus.BoundedOn), and a spend with no record is no call.
 func (s *proofSpend) release(ctx context.Context) error {
 	if s.key == "" {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), proofReleaseBudget)
 	defer cancel()
-	_, _, err := bus.Bounded(ctx, s.kv.Conn(), func() (struct{}, error) {
+	_, _, err := bus.BoundedOn(ctx, s.kv, func() (struct{}, error) {
 		return struct{}{}, s.kv.Delete(s.key, nats.LastRevision(s.revision))
 	})
 	s.key = ""

@@ -27,7 +27,7 @@ const sqruffConfig = ".sqruff"
 
 // sqruff lints the files of the sql class, each one alone.
 type sqruff struct {
-	image string // what docker runs when docker is on PATH
+	image string
 }
 
 // NewSqruff is the sqruff adapter: SqruffImage through docker when docker is on PATH, else the

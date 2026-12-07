@@ -2,7 +2,7 @@
 # Writes the operator's models.yml and overlay.yml, read from the directory it is given, into the
 # ConfigMap this directory's pod.yml mounts: legion-operator-route in namespace legion. The operator
 # keeps both files in that directory, and this script writes the ConfigMap from them: to change the
-# model a role uses, edit overlay.yml there and run it again.
+# model of one of Oh My Pi's model roles, edit overlay.yml there and run it again.
 #
 #   deploy/kubernetes/operator-route/apply.sh --context <kube context> <directory>
 #
@@ -89,8 +89,6 @@ trap 'rm -rf "$work"' EXIT
 "${kube[@]}" create configmap "$name" \
   --from-file=models.yml="$models" --from-file=overlay.yml="$overlay" \
   --dry-run=client -o yaml >"$work/configmap.yaml"
-# Each managedFields entry as its manager, a tab, then the keys it holds under data. A ConfigMap not
-# there yet gives nothing.
 # shellcheck disable=SC2016  # Go template variables, not shell expansions
 holders='{{range .metadata.managedFields}}{{.manager}}{{"\t"}}{{range $key, $_ := index .fieldsV1 "f:data"}}{{$key}} {{end}}{{"\n"}}{{end}}'
 held=$("${kube[@]}" get configmap "$name" --ignore-not-found --show-managed-fields -o go-template="$holders") ||

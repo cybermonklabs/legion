@@ -117,15 +117,11 @@ func OutermostContainers(ctx context.Context, q Queryer, blocks []DocumentBlock)
 	return answer, nil
 }
 
-// Outermost is OutermostContainers' answer. Holders is the outermost container of each block that
-// has one whose text can be read, and Texts is the text of each such container, held once however
-// many of the blocks it holds.
 type Outermost struct {
 	Holders map[DocumentBlock]DocumentBlock
 	Texts   map[DocumentBlock]string
 }
 
-// Of is the text of block's outermost container, and held, whether the answer names one for it.
 func (o Outermost) Of(block DocumentBlock) (text string, held bool) {
 	holder, held := o.Holders[block]
 	return o.Texts[holder], held

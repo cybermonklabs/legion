@@ -1,4 +1,5 @@
 import {
+  canonicalTopic,
   DISPATCH_DASHBOARD_PAGES,
   dispatchDocumentSubject,
   legacyDispatchIssueSubject,
@@ -25,10 +26,8 @@ const issueReferencePattern = new RegExp(
 );
 
 /**
- * Where an owner's events go and how a session names it: the label agents read in tool
- * results and the wildcard `envoy_subscribe` takes. No write subscribes a session to it;
- * whole-owner subscription is the agent's explicit choice (D3), so a write says when none of the
- * session's subscriptions covers its owner.
+ * The label and subscription topic for an owner. A write can suggest this topic without
+ * subscribing the session.
  */
 export interface OwnerTopic {
   readonly label: string;
@@ -51,7 +50,7 @@ export function ownerTitle(owner: OpenAskOwner): string {
 }
 
 export function issueTopic(key: string): OwnerTopic {
-  return { label: key, topic: legacyDispatchIssueSubject(key, ">") };
+  return { label: key, topic: canonicalTopic(legacyDispatchIssueSubject(key, ">")).canonical };
 }
 
 export function documentTopicOf(project: string, slug: string): OwnerTopic {
@@ -214,6 +213,7 @@ export function parseDispatchRef(ref: string): ParsedDispatchRef | null {
 
   // `activity` is the Activity tab's spelling of the same event list `log` has always named, so
   // both read the issue's events; it is no kind of its own. A view tab is a `tab` of the issue.
+  // `decisions`, the issue's Decisions page, names the issue, as the server reads it.
   const issueReference = ref.match(issueReferencePattern);
   if (!issueReference) return null;
   const [, issue, spec, log, children, comments, tab, artifact, version, ask, comment, message] =

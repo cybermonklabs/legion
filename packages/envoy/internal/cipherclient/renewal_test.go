@@ -17,6 +17,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -27,11 +28,13 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestARefusedIdentityStopsTheRenewalLoopWithAPlainError: the broker is told to refuse, and the
 // loop ends saying so rather than asking again every quarter minute for ever.
 func TestARefusedIdentityStopsTheRenewalLoopWithAPlainError(t *testing.T) {
+	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this account"}
 	})
@@ -56,6 +59,7 @@ func TestARefusedIdentityStopsTheRenewalLoopWithAPlainError(t *testing.T) {
 // answer can be read out of, and the loop keeps asking until it is up again — with the caller
 // handed the token it already holds while that token is live, and no token at all once it is not.
 func TestABrokerThatIsDownIsWaitedOut(t *testing.T) {
+	t.Parallel()
 	down := true
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		if n > 0 && down {
@@ -66,7 +70,7 @@ func TestABrokerThatIsDownIsWaitedOut(t *testing.T) {
 			"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
 		}
 	})
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Second})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Second, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -109,6 +113,7 @@ func TestABrokerThatIsDownIsWaitedOut(t *testing.T) {
 // cure it — the failure a dev stack reproduces in seconds and a deployment meets behind one
 // address.
 func TestABusyBrokerIsAskedAgainRatherThanEndingTheLoop(t *testing.T) {
+	t.Parallel()
 	// The first trade lands; the three after it find the bucket empty; then it has refilled.
 	const refusals = 3
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -117,7 +122,7 @@ func TestABusyBrokerIsAskedAgainRatherThanEndingTheLoop(t *testing.T) {
 		}
 		return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600}
 	})
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Second})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Second, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -187,6 +192,7 @@ type renewalCorpus struct {
 // landed, so a token between one and two windows renews at its half life rather than soon after
 // it lands, and the TypeScript client, which replays the same file, renews at the same moment.
 func TestRenewalCorpus(t *testing.T) {
+	t.Parallel()
 	corpus := readRenewalCorpus(t)
 	now := time.Now()
 	for _, row := range corpus.Rows {
@@ -213,6 +219,7 @@ func TestRenewalCorpus(t *testing.T) {
 // too, so a clock far off the broker's cannot make the client trade without pause; and a token
 // that names none, the corpus's own rule.
 func TestALaunchersCredentialThatLapsesFirstDecidesTheRenewal(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	client, err := New(Config{BrokerURL: cipheraddr.New("https://secrets.example"), Key: testKey(t), Subject: projectedStub(),
 		Now: func() time.Time { return now }})
@@ -250,6 +257,7 @@ func TestALaunchersCredentialThatLapsesFirstDecidesTheRenewal(t *testing.T) {
 // traded one between one and two windows again before its half life, and one of the window or
 // less at every call.
 func TestTokenTradesAgainAtTheCorpusMoment(t *testing.T) {
+	t.Parallel()
 	const step = 500 * time.Millisecond
 	ran := 0
 	for _, row := range readRenewalCorpus(t).Rows {
@@ -267,7 +275,7 @@ func TestTokenTradesAgainAtTheCorpusMoment(t *testing.T) {
 			landed := time.Now()
 			clock := landed
 			client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(),
-				RenewBefore: corpusSeconds(row.RenewBeforeSeconds), Now: func() time.Time { return clock }})
+				RenewBefore: corpusSeconds(row.RenewBeforeSeconds), Now: func() time.Time { return clock }, HTTP: &http.Client{Transport: ownTransport(t)}})
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -310,6 +318,7 @@ func TestTokenTradesAgainAtTheCorpusMoment(t *testing.T) {
 // whose half, worked out again then, is 220 s after the landing: a loop that worked the moment out
 // after onToken renewed 20 s late, half of what onToken took.
 func TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded(t *testing.T) {
+	t.Parallel()
 	const (
 		life = 400 * time.Second
 		took = 40 * time.Second
@@ -323,7 +332,7 @@ func TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded(t *testing.T) {
 	defer cancel()
 	landed := time.Date(2026, 11, 22, 4, 0, 0, 0, time.UTC)
 	clock := &waitingClock{now: landed, stop: ctx}
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), Now: clock.Now, After: clock.After})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), Now: clock.Now, After: clock.After, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -360,11 +369,12 @@ func TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded(t *testing.T) {
 // until halfway through what was left of its life when it landed, as Run renews one
 // (untilRenewal), rather than trading again at every call, which empties the broker's bucket.
 func TestTokenReusesAShortTokenUntilHalfwayThroughItsLife(t *testing.T) {
+	t.Parallel()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 300}
 	})
 	now := time.Now()
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), Now: func() time.Time { return now }})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), Now: func() time.Time { return now }, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -414,9 +424,15 @@ func corpusSeconds(s float64) time.Duration { return time.Duration(s * float64(t
 // started at boot, before NTP has corrected the host's clock, is refused `invalid_dpop_proof`
 // by a broker whose skew window is 60 s; stopping there would leave it holding no launcher
 // credential, answering NO_CREDENTIAL to every register and sign, until somebody restarted it.
-// The loop is proved still waiting to trade again by its context ending it with no error, while
-// the control — a refusal that is the broker's final word — returns at once.
+// Each retry row proves the loop still waiting to trade again by its reaching the retry wait after
+// the refused trade, which this test's wait hook records and ends with no error, while the control
+// — a refusal that is the broker's final word — returns that refusal before any wait, so its hook
+// never runs. A loop that retries without waiting through Client.after fails its row by name at
+// its second trade, which the stub broker reports and ends the loop at, rather than spin against
+// the stub; one that neither waits nor trades again fails its row by name when the loop's context
+// gives up at testwait's moment, rather than hang to go test's alarm.
 func TestADPoPRefusalKeepsTheRenewalLoopTrading(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		code  string
 		stops bool
@@ -426,12 +442,24 @@ func TestADPoPRefusalKeepsTheRenewalLoopTrading(t *testing.T) {
 		{"invalid_grant", true},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
-			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			var waited atomic.Bool
+			broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+				if n > 0 {
+					t.Errorf("Run on %s traded again without its retry wait (Client.after)", tc.code)
+					cancel()
+				}
 				return 400, map[string]any{"error": tc.code, "error_description": "the proof was refused"}
 			})
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-			defer cancel()
-			err := refusalClient(t, broker).Run(ctx, func(context.Context, *Token) error {
+			client := refusalClient(t, broker)
+			client.after = func(time.Duration) <-chan time.Time {
+				waited.Store(true)
+				cancel()
+				return nil
+			}
+			err := client.Run(ctx, func(context.Context, *Token) error {
 				t.Error("the loop handed its caller a token the broker refused to mint")
 				return nil
 			})
@@ -444,6 +472,12 @@ func TestADPoPRefusalKeepsTheRenewalLoopTrading(t *testing.T) {
 			case !tc.stops && err != nil:
 				t.Fatalf("Run on %s = %v, want no error when its context ends", tc.code, err)
 			}
+			switch ran := waited.Load(); {
+			case !tc.stops && !ran:
+				t.Fatalf("Run on %s never reached its retry wait (Client.after)", tc.code)
+			case tc.stops && ran:
+				t.Fatalf("Run on %s reached a retry wait (Client.after), want the broker's final refusal returned before any wait", tc.code)
+			}
 		})
 	}
 }
@@ -454,6 +488,7 @@ const (
 )
 
 func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -485,7 +520,7 @@ func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 				return tc.status, tc.body
 			})
 			logged := &logtest.Recorder{}
-			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Minute, Log: slog.New(logged)})
+			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: projectedStub(), RenewBefore: time.Minute, Log: slog.New(logged), HTTP: broker.server.Client()})
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -494,6 +529,8 @@ func TestARetriedTradeIsLoggedAsWhatHappened(t *testing.T) {
 				t.Fatalf("the first trade: %v", err)
 			}
 			if tc.down {
+				// Close also closes the idle connections of the server's own client, so every later
+				// trade dials the closed port and is refused.
 				broker.server.Close()
 			}
 
@@ -586,7 +623,7 @@ func messagesOf(records []slog.Record) []string {
 
 func refusalClient(t *testing.T, broker *stubBroker) *Client {
 	t.Helper()
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub()})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

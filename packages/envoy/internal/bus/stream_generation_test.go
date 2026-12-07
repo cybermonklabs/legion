@@ -316,12 +316,7 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 				t.Fatalf("%s takes JetStream before any stream captures it", topic)
 			}
 
-			newer := current
-			newer.Subjects = append(slices.Clone(streamCarriedSubjects), "notifications.x.>")
-			newer.Metadata = map[string]string{generationKey: "2"}
-			if _, err := js.UpdateStream(&newer); err != nil {
-				t.Fatalf("the newer build adds its subject: %v", err)
-			}
+			addNewerSubject(t, js)
 			period := start.Add(streamSubjectsRefresh)
 			fake.AwaitArmedAt(t, "the client's first read of the deployed subjects since it connected", period)
 			if !client.UsesCoreTransport(topic) {

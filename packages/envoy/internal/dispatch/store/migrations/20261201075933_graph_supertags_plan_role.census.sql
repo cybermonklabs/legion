@@ -1,0 +1,15 @@
+-- This migration inserts the type node plan_role, its attribute nodes plan_role/type and
+-- plan_role/model and their tuples, sets the attributes of the seven other block type supertag
+-- nodes (callout, ask, requirement, plan_task, check, decision and reading) to what
+-- 20261129151022_graph_supertags_decision_reading left on them, the version moved from 12 to 13
+-- and, on decision and reading, creatable_since from 13 to 14, sets the attributes of the nine
+-- attribute nodes that migration wrote (decision's eight attributes and ask/shaped) to what it
+-- wrote, creatable_since moved from 13 to 14, and appends the tuples that state each moved value.
+-- That migration sorts below this one, so every store runs it first. Those rows are type nodes,
+-- and nothing but a migration writes a type node: no route and no command writes one
+-- (cmd/dispatch's requireNoRouteOrCommandWritesAType), and no migration between 20261129151022 and
+-- this one writes one. So the sixteen nodes hold what 20261129151022 left, and each update rewrites
+-- only the values it moves. No other migration writes a node plan_role, plan_role/type or
+-- plan_role/model, so none exists for the inserts to meet. It reads no row of another table. The
+-- number of existing rows this migration would refuse or rewrite is therefore 0.
+select 0

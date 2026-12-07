@@ -33,6 +33,7 @@
     "extensions/legion-stall-watchdog-omp.test.ts",
     "extensions/capability-host-omp.test.ts",
     "test/*.ts",
+    "preload/*.ts",
     "../pi-shared/src/omp-host.d.ts",
     "../pi-shared/src/text-modules.d.ts",
     "scripts/skill-scenarios/*.ts",

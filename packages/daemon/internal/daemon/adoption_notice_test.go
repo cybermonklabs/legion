@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Reopening the workflow over the same database must not enqueue the same adoption notice.
 func TestAnAdoptionNoticeDoesNotRepeatAfterARestart(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

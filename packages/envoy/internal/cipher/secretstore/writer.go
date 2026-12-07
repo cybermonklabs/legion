@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
-// SignIn is how a store's writer signed in, as the agent-secrets CLI says it.
 type SignIn interface {
 	// Identity is "<source>: <principal>", the line a form prints before its first store call.
 	Identity() string
@@ -19,7 +18,6 @@ type SignIn interface {
 	// RerunPrefix is the shell assignments a printed command needs to run under the same sign-in,
 	// "" or ending in a space; it never holds a key or a token.
 	RerunPrefix() string
-	// PersonEmail is the person the sign-in is, for the owner tag a create writes.
 	PersonEmail(ctx context.Context) (string, error)
 }
 
@@ -29,15 +27,11 @@ type AccountGuard interface {
 	RequireAccount(ctx context.Context) error
 }
 
-// Failures reads a store's errors for the CLI's messages.
 type Failures interface {
-	// AccessDenied reports whether err is the store refusing the caller's credential.
 	AccessDenied(err error) bool
 	// DefiniteRefusal reports whether err is the store answering before it acted: nothing was
 	// written.
 	DefiniteRefusal(err error) bool
-	// TagReadPermission and ValueReadPermission name what a reader needs to read a secret's tags
-	// and its value, as a message names them.
 	TagReadPermission() string
 	ValueReadPermission() string
 }
@@ -70,9 +64,7 @@ const (
 	// MadeNothing: nothing was made, so there was nothing to remove (a store whose create holds
 	// the value, or a create the store refused before acting).
 	MadeNothing DiscardOutcome = iota
-	// DeletedEmpty: the empty secret this create made is deleted, or was already gone.
 	DeletedEmpty
-	// KeptEmpty: the store refused the delete; this create's empty secret stays.
 	KeptEmpty
 	// KeptMayHoldValue: the secret holds a version, whether this create or another writer added
 	// it, or this create's add may still land, so it stays.
@@ -92,14 +84,12 @@ type Create interface {
 	// Begin makes what must exist before the value is read; MadeNothing for a store that makes the
 	// secret with its value. On failure it settles what it made itself.
 	Begin(ctx context.Context) (DiscardOutcome, error)
-	// Store writes value as the secret's first value.
 	Store(ctx context.Context, value string) error
 	// Discard removes what Begin made, after Begin succeeded and Store did not.
 	Discard(ctx context.Context) (DiscardOutcome, error)
 	// Unsettled names what may be left in the store after a failure whose outcome is open, and the
 	// command that checks it, "" when nothing is.
 	Unsettled() string
-	// MadeBeforeValue reports whether Begin makes the secret before its value.
 	MadeBeforeValue() bool
 }
 
@@ -146,20 +136,16 @@ func (e TagsUnknown) Error() string {
 	return e.Err.Error() + "; the store's answer leaves open whether this write landed"
 }
 
-// Landed reports whether err, a tag write's error, came after the write landed (TagsLanded).
 func Landed(err error) bool {
 	var landed TagsLanded
 	return errors.As(err, &landed)
 }
 
-// Unknown reports whether err, a tag write's error, leaves open whether the write landed
-// (TagsUnknown).
 func Unknown(err error) bool {
 	var unknown TagsUnknown
 	return errors.As(err, &unknown)
 }
 
-// ErrNoRestore is a store with no call that restores a deleted secret.
 var ErrNoRestore = errors.New("the store has no call that restores a deleted secret")
 
 // RecoveryWindowDays is the recovery window every store's Delete schedules a deletion with, 30
@@ -180,10 +166,6 @@ type Settings struct {
 	Words         func(string) string
 }
 
-// Print is text, a field of these settings or text quoting one, as a message prints it (Words).
-// Settings no address answered carry no Words, and print none of it
-// (cipheraddr.WordsNotPrinted), as the CLI prints settings no client read: every store prints a
-// field through this one rule.
 func (s Settings) Print(text string) string {
 	if s.Words == nil {
 		return cipheraddr.WordsNotPrinted
@@ -210,21 +192,16 @@ type ProfileHint struct {
 	Clause string
 }
 
-// Writer is what the agent-secrets CLI writes a store with, signed in as its caller.
 type Writer interface {
 	Store
 	SignIn
 	Failures
-	// PrepareCreate is the create of the secret id with tags, made by Begin and Store.
 	PrepareCreate(id string, tags map[string]string) Create
-	// Set writes a new current value.
 	Set(ctx context.Context, id, value string) error
-	// CurrentTags reads the secret's tags for a tag write.
 	CurrentTags(ctx context.Context, id string) (HeldTags, error)
 	// SetTags writes tags, keeping every other tag, against held; check reads the tags back where
 	// the store's tag writes take no condition.
 	SetTags(ctx context.Context, id string, held HeldTags, tags map[string]string, check TagCheck) error
-	// RemoveTags removes keys, keeping every other tag, against held.
 	RemoveTags(ctx context.Context, id string, held HeldTags, keys []string, check TagCheck) error
 	// Delete schedules the secret for deletion and answers when the store removes it for good,
 	// the zero time where it keeps it archived with no end.

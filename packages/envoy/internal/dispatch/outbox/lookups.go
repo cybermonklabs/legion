@@ -245,7 +245,6 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 	return author, true, nil
 }
 
-// queryer is the read surface loadLookups needs of the outbox's pool.
 type queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
@@ -371,10 +370,6 @@ func canonicalID(id string) string {
 	return id
 }
 
-// recipientRead is a recipient read - loadDocumentSessionAuthors, loadCommentRecipients or
-// loadPrimaryDocumentAuthors: one statement over ids, answering each id's recipients keyed by it.
-// T is what the read says of each recipient: a session id for the document reads, and the session
-// id with where the read found it for the comment recipients (threadRecipient).
 type recipientRead[T any] func(ctx context.Context, db queryer, ids []string) (map[string][]T, error)
 
 // loadRecipients runs read over ids in one statement and adds each id's sessions to into. A
@@ -434,10 +429,6 @@ func refusedStatement(ctx context.Context, err error) bool {
 	return !slices.ContainsFunc(serverClasses, func(class string) bool { return strings.HasPrefix(refused.Code, class) })
 }
 
-// failRecipients records err, a recipient read of ids that failed - document credits, comment
-// recipients or primary document authors - against every id of ids under kind, as unanswered
-// recipients: every event that asked one of those ids carries the failure, and no other event
-// does.
 func failRecipients(ids []string, kind string, err error, failed map[string]error) {
 	unanswered := &unansweredRecipients{err: err}
 	for _, id := range ids {
@@ -445,8 +436,6 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 	}
 }
 
-// loadFollowers reads the followers of every ask in ids, each ask's in the order they joined (the
-// order asks.Followers reads them in).
 func loadFollowers(ctx context.Context, db queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
@@ -569,7 +558,6 @@ func loadThreadLeaves(ctx context.Context, db queryer, ids []string) (map[string
 	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadLeavesQuery, ids, maxCommentThreadDepth)
 }
 
-// loadMessageAuthors reads the author of every message in ids.
 func loadMessageAuthors(ctx context.Context, db queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
@@ -590,7 +578,6 @@ func loadMessageAuthors(ctx context.Context, db queryer, ids []string, found *lo
 	return nil
 }
 
-// documentSessionAuthorsQuery is loadDocumentSessionAuthors' one statement. $1 is the artifact ids.
 const documentSessionAuthorsQuery = `
 	with documents as (
 		select id as key, id as artifact_id
@@ -604,11 +591,6 @@ const documentSessionAuthorsQuery = `
 	order by key, min(rank)
 `
 
-// loadDocumentSessionAuthors lists, for every artifact in ids that is a document, the sessions it
-// credits (documentCreditsSQL), keyed by the artifact's id: the one that created it and every one
-// a version lists, each once and in the order the document first credits it, its creator first.
-// People, and session credits with no id, are left out (sessionCreditSQL). An artifact that is no
-// document, or has no row, has no entry.
 func loadDocumentSessionAuthors(ctx context.Context, db queryer, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return map[string][]string{}, nil
@@ -677,8 +659,6 @@ type fallbackChoice struct {
 	settledOf map[string]settledMention
 }
 
-// settledMention is the mention of one session whose key that session's settled key is taken
-// from: the target it was sent under, and whether an attempt of it delivered the comment.
 type settledMention struct {
 	target    string
 	delivered bool

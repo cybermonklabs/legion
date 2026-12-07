@@ -54,7 +54,7 @@ func hubSessionTitles(t *testing.T, body json.RawMessage) map[string]string {
 func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	t.Parallel()
 	var pause *notePause
-	rig := newHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
+	rig := newStillHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
 	seedHubSettings(t, rig.database)
 	createHubIssue(t, rig.handler, map[string]any{"title": "Hold the project"})
 
@@ -72,7 +72,9 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
-	rig.settle(t)
+	// The recompute the relay's feed asked for (applyFeed) runs out first, so the recomputes
+	// counted below are the writes'.
+	rig.settlePastQuiet(t)
 	if got := hubSessionTitles(t, held); got[named] != named || got[nameless] != nameless {
 		t.Fatalf("the snapshot's session_titles = %v, want both sessions by their bare ids", got)
 	}
@@ -83,6 +85,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	rig.waitForEvent(t, start, "the titled write on the hub's feed", func(note deliveryHubNote) bool {
 		return note.what == "event" && note.eventID == titled.ID
 	})
+	rig.passQuiet(t)
 	delta := conn.delta(t, "t")
 	if got := liveMapValues(t, delta, "session_titles"); got[named] != "Release sender" {
 		t.Fatalf("the delta's session_titles = %v, want %s under the title it stamped", got, named)
@@ -90,14 +93,15 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	held = applyLiveDelta(t, deliveryLiveTimeline, held, delta)
 
 	// The two writes that carry no title, with no read under way: neither is a change of name, so
-	// neither marks the view and the page is sent nothing.
+	// neither marks the view and the page is sent nothing. A view either marked would be due a
+	// quiet after the mark, so the row moves the clock through the quiet and settles before it
+	// reads the conn and counts.
 	start = rig.mark()
 	writeWithoutATitle(t, rig, named)
-	rig.waitNoRecompute(t, 2*viewQuiet)
+	rig.requireNothingSentPastQuiet(t, conn, "two session writes that carry no title")
 	if n := rig.count(start, recomputeBegin("")); n != 0 {
 		t.Fatalf("the writes carrying no title recomputed the view %d times, want none", n)
 	}
-	conn.none(t, time.Second, "two session writes that carry no title")
 
 	// The same two writes while the view's read is under way: the hub records nothing for the
 	// session, so the recheck that follows the read marks nothing either and the merge below is
@@ -105,6 +109,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	start = rig.mark()
 	point := pause.at(noteIs("recompute read"))
 	upsertPR(t, rig.database, hubPR(3, rig.clock.Now().Add(-time.Hour)))
+	rig.passQuiet(t)
 	point.wait(t, "recompute read")
 	writeWithoutATitle(t, rig, named)
 	if heard := sessionsHeardWhileReading(t, rig); len(heard) != 0 {
@@ -120,6 +125,9 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	if got := hubSessionTitles(t, held); got[named] != "Release sender" || got[nameless] != nameless {
 		t.Fatalf("the page holds session_titles = %v, want %s named %q and %s by its bare id", got, named, "Release sender", nameless)
 	}
+	// Past the quiet and settled, every recompute the hub owes has run, one a recheck asked for
+	// among them.
+	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 1 {
 		t.Fatalf("recomputes for the merge and the titleless writes during its read = %d, want 1", n)
 	}

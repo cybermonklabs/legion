@@ -2,9 +2,10 @@
  * A Claude Code or Codex session whose inbound is the listener's relay socket
  * (`ENVOY_INBOUND=listener`): the channel server dials the socket rather than NATS
  * (`dialChannelInbound`), and neither live view takes its control subject on it, since the socket
- * carries no agent stream and refuses that subject (`subject_not_granted`); and a session whose own
- * relay subject the listener refuses is told why and takes it again at the heartbeat. The socket
- * is a stand-in that serves the socket's wire and the broker's token exchange on one origin
+ * carries no agent stream and refuses that subject (`subject_not_granted`); a session whose own
+ * relay subject the listener refuses is told why and takes it again at the heartbeat; and each
+ * reopen of the socket begins a new epoch, which reaches the session's task values. The socket is
+ * a stand-in that serves the socket's wire and the broker's token exchange on one origin
  * (`@legion/envoy-client/test/relay-socket-stand-in`).
  */
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
@@ -53,14 +54,11 @@ afterEach(async () => {
   for (const stop of started.splice(0).reverse()) await stop()
 })
 
-/** A mod link that never connects: the live view's control subject is what this file reads, and
- *  a mod that says nothing leaves the runner nothing else to do. */
 function quietLink(): ModLink {
   const ended = Promise.withResolvers<void>()
   return {
     close: async () => ended.resolve(),
     connected: () => false,
-    // No event, ever: the stream ends when the link closes.
     events: (async function* (): AsyncGenerator<ModEvent> {
       await ended.promise
       yield* []
@@ -73,7 +71,6 @@ function quietLink(): ModLink {
   }
 }
 
-/** A session's settings whose listener and broker are both `server`, told `ENVOY_INBOUND`. */
 async function relaySettings(server: RelaySocketStandIn) {
   const dir = tempDir()
   const tokenFile = path.join(dir, "token")
@@ -147,9 +144,6 @@ test("a relay socket session dials the socket, and neither live view takes a sub
   expect(server.subs).toEqual([{ session: SESSION, subject: standInDeliverSubject(SESSION) }])
 })
 
-// Before the session starts the socket's refused trades have no session to tell: they are said on
-// stderr once, worded, however many fail before one succeeds (`inboundUnavailable`), rather than a
-// line a try for as long as the broker refuses.
 test("trades refused before the session starts are said on stderr once, and the socket opens once one succeeds", async () => {
   const server = startRelaySocketStandIn()
   started.push(() => server.stop())
@@ -275,7 +269,6 @@ test("a reopened relay socket opens no socket again and writes nothing on stderr
   }
 })
 
-/** The notices the server wrote for itself under `heading`: the one write that names no event. */
 function notices(notifier: FakeNotifier, heading: string): string[] {
   return notifier.notifications
     .filter((written) => written.eventId === undefined && written.content.includes(heading))
@@ -318,7 +311,6 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
   try {
     const relaySubject = standInDeliverSubject(SESSION)
     server.refuseOwnSubject = true
-    // The socket opens again and takes the subject again, which the listener now refuses.
     server.close(1012, "listener_stopping")
     await waitFor(
       async () => notices(notifier, "Envoy inbound unavailable").length === 1,
@@ -328,7 +320,6 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
     expect(notices(notifier, "Envoy inbound unavailable")[0]).toContain(
       `the listener's relay socket refused the subject ${relaySubject} (subject_not_granted)`,
     )
-    // The heartbeat asks for the subject again while it is refused.
     const refusedOnce = server.refusedSubs.length
     await waitFor(
       async () => server.refusedSubs.length > refusedOnce,
@@ -342,6 +333,65 @@ test("a relay subject the listener refuses is told as an outage naming why, and 
     )
     expect(server.subs.at(-1)).toEqual({ session: SESSION, subject: relaySubject })
     expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
+  } finally {
+    await session.shutdown()
+  }
+}, 30_000)
+
+// A session on the relay socket is relayed no task frame: only an edge listener serves the socket,
+// and an edge listener runs no task relay. A reopen of the socket takes the subject again on the
+// new socket and begins a new epoch, whose first registration answer the session's task values
+// are told of, as they are of a NATS reconnect's.
+test("a reopen of the relay socket takes the relay subject again and tells the session's task values a new epoch", async () => {
+  const server = startRelaySocketStandIn()
+  started.push(() => server.stop())
+  const settings = await relaySettings(server)
+  const { inbound } = settings
+  if ("off" in inbound) throw new Error(`inbound is off: ${inbound.off}`)
+  const dialled = await dialChannelInbound(
+    inbound,
+    settings.url,
+    () => SESSION,
+    "claude-envoy-channel-test",
+    () => undefined,
+    undefined,
+    AbortSignal.timeout(10_000),
+  )
+  started.push(() => dialled.connection.close())
+  let epochs = 0
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: dialled.connection,
+      ...(dialled.reportOutagesTo === undefined
+        ? {}
+        : { reportOutagesTo: dialled.reportOutagesTo }),
+      client: recordingClient([], { subscribe: async (input) => noInterest(input.sessionID) }),
+      taskValues: {
+        relayed: () => {},
+        epoch: () => {
+          epochs += 1
+        },
+      },
+    }),
+  )
+  try {
+    const relaySubject = standInDeliverSubject(SESSION)
+    await waitFor(async () => epochs === 1, "the first epoch's answer")
+    expect(server.subs).toEqual([{ session: SESSION, subject: relaySubject }])
+
+    // The listener is stopping: the socket opens again at once and takes the subject again. The
+    // new epoch can be told from the registration's answer before the stand-in has read the
+    // socket's second sub, so the test waits for both.
+    server.close(1012, "listener_stopping")
+    await waitFor(
+      async () => epochs === 2 && server.subs.length === 2,
+      "the reopen's epoch and subscription",
+    )
+    expect(server.upgrades.filter((upgrade) => upgrade.status === 101)).toHaveLength(2)
+    expect(server.subs).toEqual([
+      { session: SESSION, subject: relaySubject },
+      { session: SESSION, subject: relaySubject },
+    ])
   } finally {
     await session.shutdown()
   }

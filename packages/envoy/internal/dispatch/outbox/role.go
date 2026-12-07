@@ -28,7 +28,6 @@ import (
 // (Outbox.scan, lanes).
 const roleForwardAckTimeout = 5 * time.Second
 
-// errNoRoleReaders is a role route's holder resolved with no role-claim or session reader in Deps.
 var errNoRoleReaders = errors.New("the outbox has no role-claim or session reader")
 
 // roleForward is how a role route of one event reaches the role's holder: Dispatch resolves the
@@ -90,7 +89,6 @@ var errStaleRoleResolution = errors.New("the resolution of the role's holder is 
 // line a held event's back-off writes (waitForHolders), so they stay short and lower case, as
 // session.State's own words are.
 const (
-	// heldStateUndated: the holder has no session record and nothing dates it.
 	heldStateUndated = "undated"
 	// heldStateUnresolved: the claim or the holder's session could not be read.
 	heldStateUnresolved = "unresolved"
@@ -269,11 +267,6 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 	}
 }
 
-// resolveRoles resolves the holder of each of names, once per role and every role at once,
-// within ctx (resolveRole), each dated by the publisher's clock as its read answered
-// (roleResolution.at). It is the one resolution a batch runs: of the roles its events route
-// to (resolveRoleHolders) and of the roles the unanswered mentions of its comments name
-// (resolveUnpinnedRoleMentions).
 func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]roleResolution {
 	resolved := make(map[string]roleResolution, len(names))
 	var mu sync.Mutex
@@ -749,13 +742,6 @@ func keptOrSkipped(role, skipped string, resolvedAt time.Time) *roleForward {
 	return &roleForward{keptFor: role, resolvedAt: resolvedAt}
 }
 
-// send is the router of a role destination: it sends item, routed to that destination, as forward
-// names, within ctx. handed is this batch's record of what its own handovers have already
-// delivered to a role's holder, which a keep's handover reads and writes (keptHandovers,
-// sendChains).
-//
-// A keep stores it on the role's kept lane and hands it on to a holder that claimed the role
-// under the keep (keep, handOverKept). Everything else is forwarded to the holder (forward).
 func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	if f.keptFor != "" {
 		return f.keep(ctx, deps, sender, item, handed)
@@ -1073,14 +1059,11 @@ type keptHandovers struct {
 	after map[string]keptHandover
 }
 
-// keptHandover is the last copy of one role this batch handed over itself: the holder it reached
-// and the stream sequence it was found at on that role's kept lane.
 type keptHandover struct {
 	holder   string
 	sequence uint64
 }
 
-// newKeptHandovers is the record one batch keeps (sendChains).
 func newKeptHandovers() *keptHandovers {
 	return &keptHandovers{after: map[string]keptHandover{}}
 }
@@ -1126,7 +1109,6 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // stored-message API and the identity with a stream info, both of which the outbox's own grant
 // covers (natsgrant.Dispatch), and is what cmd/dispatch passes.
 type KeptLaneReader interface {
-	// NextStoredMessage is the first message the stream holds at or after seq on subject.
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
 	// ReadKeptRoleCursor is role's drain cursor as the stream holds it, the zero cursor for a
 	// lane no walk has written one for (bus.Client.ReadKeptRoleCursor).

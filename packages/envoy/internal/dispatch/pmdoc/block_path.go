@@ -6,9 +6,6 @@ import (
 	"strings"
 )
 
-// BlockPath is where a block stands in its document: Path is every node from the document's
-// top-level block down to the block itself, and Table places a block that is a table or stands
-// in one.
 type BlockPath struct {
 	ID    string
 	Type  string
@@ -41,7 +38,6 @@ type TablePosition struct {
 	Cells  []string
 }
 
-// BlockPathOf is the path of the block carrying blockID, or ErrTargetNotFound when no block does.
 func BlockPathOf(doc *Node, blockID string) (BlockPath, error) {
 	if _, err := ValidateDocument(doc, "BlockPathOf"); err != nil {
 		return BlockPath{}, err
@@ -64,8 +60,6 @@ func BlockPathOf(doc *Node, blockID string) (BlockPath, error) {
 	return path, nil
 }
 
-// tablePosition places the block at below, the child indexes under table (a row, then a cell), a
-// table of doc.
 func tablePosition(doc, table *Node, id string, below []int) *TablePosition {
 	position := &TablePosition{ID: id}
 	if len(below) == 0 {
@@ -82,8 +76,6 @@ func tablePosition(doc, table *Node, id string, below []int) *TablePosition {
 	return position
 }
 
-// headerAbove is the text of the header cell drawn above the cell at column in table's row at row,
-// on one line, with the table laid out on spans (layoutTable), or false where no header cell is.
 func headerAbove(spans *renderer, table *Node, row, column int) (string, bool) {
 	header := layoutTable(spans, table).cellHeaders(table, row)[column]
 	if header < 0 {
@@ -92,9 +84,6 @@ func headerAbove(spans *renderer, table *Node, row, column int) (string, bool) {
 	return oneLineText(table.Children[0].Children[header]), true
 }
 
-// spansBefore is the span budget a render of doc has left when it reaches table: maxSpanCells,
-// less what the spans of every table before it in document order add (tableGrid). A table met once
-// the budget is spent adds nothing, so it is not laid out.
 func spansBefore(doc, table *Node) *renderer {
 	spans := &renderer{spanBudget: maxSpanCells}
 	Walk(doc, func(node *Node) bool {
@@ -109,7 +98,6 @@ func spansBefore(doc, table *Node) *renderer {
 	return spans
 }
 
-// cellOpenings is each cell of row as its opening words, by child index.
 func cellOpenings(row *Node) []string {
 	cells := make([]string, len(row.Children))
 	for index, cell := range row.Children {
@@ -130,8 +118,6 @@ type tableLayout struct {
 	covering []int
 }
 
-// layoutTable lays table out on spans, the document's one span budget, and spends from it what the
-// table's spans add.
 func layoutTable(spans *renderer, table *Node) tableLayout {
 	grid, headerCells := spans.tableGrid(table)
 	headerRow := table.Children[0].Children
@@ -204,8 +190,6 @@ func TableRows(doc *Node) (map[string][]TableRow, error) {
 	return valid.TableRows()
 }
 
-// TableRows is TableRows of d's tree without validating it again; the zero ValidDocument is
-// TableRows' error for a nil tree.
 func (d ValidDocument) TableRows() (map[string][]TableRow, error) {
 	if d.doc == nil {
 		return TableRows(nil)
@@ -250,8 +234,6 @@ func BlockPathsAndTableRows(doc *Node) (map[string]BlockPath, map[string][]Table
 	return valid.BlockPathsAndTableRows()
 }
 
-// BlockPathsAndTableRows is BlockPathsAndTableRows of d's tree without validating it again; the
-// zero ValidDocument is BlockPathsAndTableRows' error for a nil tree.
 func (d ValidDocument) BlockPathsAndTableRows() (map[string]BlockPath, map[string][]TableRow, error) {
 	if d.doc == nil {
 		return BlockPathsAndTableRows(nil)
@@ -261,8 +243,6 @@ func (d ValidDocument) BlockPathsAndTableRows() (map[string]BlockPath, map[strin
 	return walker.paths, walker.rows, nil
 }
 
-// listRows is table's rows as TableRows lists them: cells is each row's cells' opening words, and
-// heads each cell's header (cellHeaders), listed by the header row's opening words.
 func listRows(table *Node, cells [][]string, heads [][]int) []TableRow {
 	listed := make([]TableRow, len(table.Children))
 	for rowIndex, row := range table.Children {
@@ -280,10 +260,6 @@ func listRows(table *Node, cells [][]string, heads [][]int) []TableRow {
 	return listed
 }
 
-// blockPathWalker collects BlockPathsAndTableRows' paths and rows. stack is the path of the node
-// being visited, table the position every block below it has in the table holding it, nil outside
-// a table, and spans the document's one span budget, which the walk's tables spend in document
-// order.
 type blockPathWalker struct {
 	paths map[string]BlockPath
 	rows  map[string][]TableRow
@@ -308,7 +284,6 @@ func (w *blockPathWalker) children(parent *Node, table *TablePosition) {
 	}
 }
 
-// record keeps the path of node, which carries id when hasID, unless an earlier block carries id.
 func (w *blockPathWalker) record(node *Node, id string, hasID bool, table *TablePosition) {
 	if !hasID {
 		return
@@ -319,7 +294,6 @@ func (w *blockPathWalker) record(node *Node, id string, hasID bool, table *Table
 	w.paths[id] = BlockPath{ID: id, Type: node.Type, Path: slices.Clone(w.stack), Table: table}
 }
 
-// table records table and every block in it, and lists its rows, laying the table out once.
 func (w *blockPathWalker) table(table *Node, id string, hasID bool) {
 	w.record(table, id, hasID, &TablePosition{ID: id})
 	layout := layoutTable(w.spans, table)

@@ -35,12 +35,17 @@ export type DeliveryLiveView =
 
 /** The timeline's lists sent item by item, by id. */
 export type DeliveryLiveList = "prs" | "runs" | "session_groups";
-/** The timeline's maps sent entry by entry, by key. */
-export type DeliveryLiveMap =
-  | "issue_titles"
-  | "session_titles"
-  | "session_pr_counts"
-  | "components";
+/** The body field each map is sent out of, by the map's name: the timeline's four maps, and a
+ *  Legion board's `issues`, the stored facts of each issue it carries. */
+interface DeliveryLiveMapFields {
+  readonly issue_titles: DeliveryTimelineWithMeasures["issue_titles"];
+  readonly session_titles: DeliveryTimelineWithMeasures["session_titles"];
+  readonly session_pr_counts: DeliveryTimelineWithMeasures["session_pr_counts"];
+  readonly components: DeliveryTimelineWithMeasures["components"];
+  readonly issues: LegionBoardResponse["issues"];
+}
+/** The maps sent entry by entry, by key: the timeline's, and a `legion` view's `issues`. */
+export type DeliveryLiveMap = keyof DeliveryLiveMapFields;
 /** The timeline's two-level count maps, sent count by count: `{facet: {value: count}}`. */
 export type DeliveryLiveCounts = "facet_counts" | "color_counts";
 
@@ -152,7 +157,7 @@ export interface DeliveryLiveDelta {
   /** A key's new value, or null when it left. */
   readonly maps: {
     readonly [M in DeliveryLiveMap]?: Readonly<
-      Record<string, NonNullable<DeliveryTimelineWithMeasures[M]>[string] | null>
+      Record<string, NonNullable<DeliveryLiveMapFields[M]>[string] | null>
     >;
   };
   /** A count's new value, or null when it left. */
@@ -201,10 +206,9 @@ interface LiveAgentEvent<E extends string, D> {
   readonly data: D;
 }
 /** One message of a session's agent stream; `event` names what `data` is. The responder verdict
- *  is Dispatch's own. A replay's or a frame's data is the session's own JSON, which Dispatch
- *  relays and never parses, so it is `unknown` here: meant to be an `AgentStreamReplay` or an
- *  `AgentStreamFrame`, it is whatever the session published, and a page checks it before it
- *  renders it. */
+ *  is Dispatch's own. Replay and live output data come from the session. Dispatch adds timing
+ *  only to stamped live output; the page checks the `unknown` data as `AgentStreamReplay` or
+ *  `AgentStreamFrame` before rendering it. */
 export type LiveAgentFrame =
   | LiveAgentEvent<"responder", AgentStreamResponder>
   | LiveAgentEvent<"replay", unknown>
@@ -224,10 +228,11 @@ export interface LiveError {
   readonly code: string;
   readonly message: string;
 }
-/** Sent every heartbeat interval beside the socket's own ping, carrying nothing: a browser never
- *  shows a ping to the page, so this is how the page tells a quiet socket from a dead one. */
+/** Sent beside the socket's control ping, which the browser does not expose to the page. */
 export interface LiveHeartbeat {
   readonly type: "heartbeat";
+  /** The latest measured round trip in milliseconds; absent before a measurement. */
+  readonly round_trip_ms?: number;
 }
 export type LiveServerFrame =
   | DeliveryLiveSnapshot

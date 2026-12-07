@@ -41,7 +41,7 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 		clear func(context.Context, pgx.Tx, *workflow.Engine, time.Time) error
 	}{
 		{name: "the tree's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
-			return engine.ClearTreeGeneration(ctx, tx, "LEGION-1", at)
+			return engine.ClearTreeGeneration(ctx, tx, "LEGION-1", 1, at)
 		}},
 		{name: "the issue's clear", clear: func(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, at time.Time) error {
 			issue, err := record.NewStore().Issue(ctx, tx, "LEGION-1")

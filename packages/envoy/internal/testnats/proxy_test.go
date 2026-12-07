@@ -139,6 +139,63 @@ func TestAFrozenProxyKeepsTheConnectionAndMovesNothingUntilRestored(t *testing.T
 	}
 }
 
+// A publish Withhold holds back does not reach the server while the client's later operations on
+// the same connection do: a publish the client sends after a held request reaches a subscriber on
+// the server first, as the flush after it says. Held says the proxy holds the request, and Release
+// sends it on, after what the connection sent meanwhile, so the server receives it and the request
+// is answered.
+func TestAWithheldRequestReachesTheServerOnlyOnceReleasedWhileALaterPublishCrosses(t *testing.T) {
+	t.Parallel()
+	uri := URL(t)
+	proxy := StartProxy(t, uri)
+	client := Connect(t, proxy.URL())
+	t.Cleanup(client.Close)
+	direct := Connect(t, uri)
+	t.Cleanup(direct.Close)
+	seen := make(chan *natsgo.Msg, 4)
+	if _, err := direct.ChanSubscribe("proxy.withheld.>", seen); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if err := direct.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+
+	withheld := proxy.Withhold("proxy.withheld.request", "hold this")
+	type answer struct {
+		msg *natsgo.Msg
+		err error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		msg, err := client.RequestWithContext(testwait.Context(t), "proxy.withheld.request", []byte("hold this one"))
+		answered <- answer{msg: msg, err: err}
+	}()
+	testwait.Receive(t, "the proxy to hold back the request", withheld.Held())
+	if err := client.Publish("proxy.withheld.later", []byte("later")); err != nil {
+		t.Fatalf("publish after the held request: %v", err)
+	}
+	// The server answers the flush once it has read everything the connection sent before it, so
+	// the later publish has reached the subscriber by then, and the held request has not.
+	if err := client.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush after the held request: %v", err)
+	}
+	if msg := testwait.Receive(t, "the publish sent after the held request", seen); msg.Subject != "proxy.withheld.later" {
+		t.Fatalf("the subscriber received %s %q first, want the later publish: the proxy let the held request through", msg.Subject, msg.Data)
+	}
+
+	withheld.Release()
+	request := testwait.Receive(t, "the held request after the release", seen)
+	if request.Subject != "proxy.withheld.request" || string(request.Data) != "hold this one" {
+		t.Fatalf("the subscriber received %s %q after the release, want the held request", request.Subject, request.Data)
+	}
+	if err := request.Respond([]byte("answered")); err != nil {
+		t.Fatalf("answer the released request: %v", err)
+	}
+	if got := testwait.Receive(t, "the released request's answer", answered); got.err != nil || string(got.msg.Data) != "answered" {
+		t.Fatalf("the released request ended with %v, %v; want its answer", got.msg, got.err)
+	}
+}
+
 // echoListener copies back everything it is sent, the far end of the round trip a latency proxy's
 // holding is measured over: the proxy relays bytes whatever protocol they belong to, so this needs
 // no NATS, and the test then drives the clock with no handshake of its own to carry.
@@ -203,6 +260,58 @@ func TestAProxyWithLatencyHoldsEachLegHalfTheRoundTrip(t *testing.T) {
 	}
 	fake.Advance(rtt / 2)
 	if answer := receive(t, boundOf(t), "the bytes echoed back through the proxy", echoed); answer != "ping" {
+		t.Fatalf("the client read %q through the proxy, want the bytes it wrote", answer)
+	}
+}
+
+// SetLatency slows a proxy that is running: bytes read before it cross at once, and each leg read
+// after it is held half the new round trip, as ProxyLatency holds it from the start. A row that
+// measures a client over a slow link connects first and slows the link after
+// (TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate). The fake clock never moves
+// before SetLatency, so a proxy that held those first bytes would never echo them.
+func TestSetLatencyHoldsOnlyWhatTheProxyReadsAfterIt(t *testing.T) {
+	t.Parallel()
+	const rtt = 200 * time.Millisecond
+	start := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	proxy := StartProxy(t, "nats://"+echoListener(t), ProxyClock(fake))
+	client, err := net.Dial("tcp", strings.TrimPrefix(proxy.URL(), "nats://"))
+	if err != nil {
+		t.Fatalf("dial the proxy: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	echo := func(sent string) <-chan string {
+		echoed := make(chan string, 1)
+		go func() {
+			answer := make([]byte, len(sent))
+			if _, err := io.ReadFull(client, answer); err != nil {
+				echoed <- "the read of the echo failed: " + err.Error()
+				return
+			}
+			echoed <- string(answer)
+		}()
+		if _, err := client.Write([]byte(sent)); err != nil {
+			t.Fatalf("write through the proxy: %v", err)
+		}
+		return echoed
+	}
+
+	if answer := receive(t, boundOf(t), "the bytes written before SetLatency echoed back at once", echo("fast")); answer != "fast" {
+		t.Fatalf("the client read %q through the proxy, want the bytes it wrote", answer)
+	}
+	proxy.SetLatency(rtt)
+	echoed := echo("slow")
+	armed := fake.AwaitArmed(t, "the proxy holding the leg to the server", 1)
+	if want := start.Add(rtt / 2); !armed[0].Equal(want) {
+		t.Fatalf("the proxy holds the leg to the server until %s, want %s, half the %s round trip after it read the bytes", armed[0], want, rtt)
+	}
+	fake.Advance(rtt / 2)
+	armed = fake.AwaitArmed(t, "the proxy holding the leg back to the client", 1)
+	if want := start.Add(rtt); !armed[0].Equal(want) {
+		t.Fatalf("the proxy holds the leg back until %s, want %s, half the %s round trip after the echo answered", armed[0], want, rtt)
+	}
+	fake.Advance(rtt / 2)
+	if answer := receive(t, boundOf(t), "the bytes written after SetLatency echoed back through the proxy", echoed); answer != "slow" {
 		t.Fatalf("the client read %q through the proxy, want the bytes it wrote", answer)
 	}
 }

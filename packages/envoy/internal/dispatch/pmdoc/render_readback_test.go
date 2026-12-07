@@ -1,62 +1,11 @@
 package pmdoc
 
-//ci:reads packages/envoy/internal/dispatch/pmdoc/gen/** engineReadings bun run gen/differential.ts
-//ci:reads packages/proof-editor/** engineReadings bun run gen/differential.ts
-//ci:reads packages/contracts/src/** engineReadings bun run gen/differential.ts
-//ci:reads package.json engineReadings bun run gen/differential.ts
-//ci:reads bun.lock engineReadings bun run gen/differential.ts
-//ci:reads patches/** engineReadings bun run gen/differential.ts
-
 import (
-	"encoding/json"
 	"math/rand/v2"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
-
-// engineReadings reads each markdown as the browser editor imports a document, with the fork's
-// headless engine (gen/differential.ts), each short table body row padded as Parse pads it.
-func engineReadings(t *testing.T, markdowns []string) []*Node {
-	t.Helper()
-	if _, err := exec.LookPath("bun"); err != nil {
-		if os.Getenv("CI") == "" {
-			t.Skip("bun is not on PATH; the engine's reading is required in CI")
-		}
-		t.Fatalf("bun is required in CI: %v", err)
-	}
-	dir := t.TempDir()
-	var lines []string
-	for index, markdown := range markdowns {
-		line, _ := json.Marshal(map[string]any{"id": index, "md": markdown})
-		lines = append(lines, string(line))
-	}
-	in, out := filepath.Join(dir, "in.jsonl"), filepath.Join(dir, "out.jsonl")
-	if err := os.WriteFile(in, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if output, err := genScript("differential.ts", in, out, "md").CombinedOutput(); err != nil {
-		t.Fatalf("differential.ts: %v\n%s", err, output)
-	}
-	raw, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	readings := make([]*Node, 0, len(markdowns))
-	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		var read struct {
-			MD *diffReading `json:"md"`
-		}
-		if err := json.Unmarshal([]byte(line), &read); err != nil {
-			t.Fatal(err)
-		}
-		readings = append(readings, diffTree(read.MD))
-	}
-	return readings
-}
 
 // A document the browser editor holds is stored as its rendering, so the rendering must read back,
 // in Go and in the browser editor's engine alike, as what the editor shows - where markdown has a
@@ -745,14 +694,13 @@ func TestGeneratedEscapesAndReferencesReadAsTheEngineReadsThem(t *testing.T) {
 
 // Go decodes a named reference from HTML's table and the engine from the `character-entities`
 // package, so a name one knows and the other does not would read in the agent's copy as written
-// and in the editor as its character. Every name the engine itself loads (gen/entity-names.ts) is
-// read as a paragraph of its own, and Go must read it as the engine does, which decodes each.
+// and in the editor as its character. gen/engine.ts's entityNames supplies the names through
+// testdata/engine-answers.json. Go must read each name in its own paragraph as the engine does.
 func TestEveryNameTheEngineKnowsReadsAsTheEngineReadsIt(t *testing.T) {
 	t.Parallel()
-	raw := genResult(t, "entity-names.ts")
-	names := strings.Fields(string(raw))
+	names := engineEntityNames(t)
 	if len(names) <= 2000 {
-		t.Fatalf("entity-names.ts wrote %d names, want the more than 2,000 of character-entities", len(names))
+		t.Fatalf("engine answers list %d names, want the more than 2,000 of character-entities", len(names))
 	}
 	markdowns := make([]string, len(names))
 	for index, name := range names {
