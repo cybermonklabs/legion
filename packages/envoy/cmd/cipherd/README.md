@@ -92,6 +92,14 @@ A `407` that took nothing out carries no such header, and the proxy removes a se
 `broker_airlock_value_entries` on the metrics port counts the entries, and falls by each header's count.
 The operate page's "The airlock's value cache" has the rules and how to observe a removal.
 
+**The airlock's GitHub calls**
+
+The proxy's conditional cache of GitHub API answers keys each entry by the grant, the token after the swap, the escaped path and the raw query, so two grants that hold the same token share no validator and no body.
+It stores no GraphQL answer.
+`broker_airlock_github_calls_total` on the metrics port counts each call the proxy forwards to the GitHub API host and GitHub answers, by `installation`, `profile` and `repeat`.
+A repeat is a `GITHUB_READ` REST `GET` of a URL that a `GET` of the same grant already sent from that pod in the same UTC hour, its `304`s included.
+The operate page's "GitHub calls and repeats" has the rules.
+
 `envoy-broker` with no argument serves.
 It takes five subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".

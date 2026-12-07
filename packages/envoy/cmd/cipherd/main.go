@@ -832,6 +832,9 @@ func main() {
 			// carries on this pod and the grants they depend on, each read once per watch interval.
 			CarriedCalls:  proxy.NewCarriedCalls(registry),
 			CarriedGrants: proxy.NewCarriedGrants(registry),
+			// broker_airlock_github_calls_total, the calls the proxy forwards to the GitHub API host
+			// by installation, profile and repeat status: this pod's one registration of it.
+			GitHubCalls: proxy.NewGitHubCalls(registry),
 			// The broker cluster's own ranges (BROKER_AIRLOCK_CLUSTER_RANGES), which the proxy
 			// refuses to dial beside every private address. config.Load has already refused a
 			// start in a cluster whose ranges miss its Service range.

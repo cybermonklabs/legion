@@ -271,9 +271,15 @@ func TestGitHubConditionalKeyVariants(t *testing.T) {
 	}
 }
 
+// TestGitHubConditionalKeyTokensAndRemint: an entry is keyed by the grant the call is handled
+// for and by the token the swap put in. A grant of another token, and a grant of the same token
+// bytes, each send no validator on their first GET of a URL another grant stored. A remint of the
+// same grant cannot match its old token's entry, and a remint into another grant's token bytes
+// cannot match that grant's entry. No grant id, token or placeholder is retained in plaintext.
 func TestGitHubConditionalKeyTokensAndRemint(t *testing.T) {
 	const nextToken = "ghp-another-fixture-token"
 	otherPlaceholder := placeholder.Prefix + strings.Repeat("Z", 32)
+	sameTokenPlaceholder := placeholder.Prefix + strings.Repeat("Y", 32)
 	r := newGitHubConditionalRig(t, Options{})
 	firstClient := r.client(workerPlaceholder)
 	second := testConnection()
@@ -282,14 +288,31 @@ func TestGitHubConditionalKeyTokensAndRemint(t *testing.T) {
 	r.grants.setConnection(otherPlaceholder, second)
 	r.grants.setValues(second.GrantID, storedValues(workerName, nextToken))
 	secondClient := r.client(otherPlaceholder)
+	// A third grant holds the first grant's own token bytes, so its key differs from the first
+	// grant's by the grant id alone.
+	third := testConnection()
+	third.GrantID = "same-token-grant"
+	third.Names = map[string]requests.AirlockGrantName{workerName: {Slots: map[string]string{requests.SlotValue: sameTokenPlaceholder}}}
+	r.grants.setConnection(sameTokenPlaceholder, third)
+	r.grants.setValues(third.GrantID, storedValues(workerName, workerValue))
+	thirdClient := r.client(sameTokenPlaceholder)
+	retained := []string{workerValue, nextToken, workerPlaceholder, otherPlaceholder, sameTokenPlaceholder, testGrantID, second.GrantID, third.GrantID}
 	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"token-entry"`}, "Vary": {"X-Credential-Context"}}, "safe body"))
 	header := http.Header{"X-Credential-Context": {"fixture context"}}
 	conditionalGet(t, r, firstClient, "/token?exact=1", header)
-	otherHeader := header.Clone()
-	otherHeader.Set("Authorization", "Bearer "+otherPlaceholder)
-	conditionalGet(t, r, secondClient, "/token?exact=1", otherHeader)
-	conditionalValidator(t, r, "", "")
-	conditionalAssertNoTokens(t, &r.proxy.githubCache, workerValue, nextToken, workerPlaceholder, otherPlaceholder)
+	for _, other := range []struct {
+		client           *http.Client
+		placeholder, got string
+	}{{secondClient, otherPlaceholder, "Bearer " + nextToken}, {thirdClient, sameTokenPlaceholder, "Bearer " + workerValue}} {
+		otherHeader := header.Clone()
+		otherHeader.Set("Authorization", "Bearer "+other.placeholder)
+		conditionalGet(t, r, other.client, "/token?exact=1", otherHeader)
+		conditionalValidator(t, r, "", "")
+		if seen := r.requests(); seen[len(seen)-1].Header.Get("Authorization") != other.got {
+			t.Fatal("another grant's GET did not carry the token its row names")
+		}
+	}
+	conditionalAssertNoTokens(t, &r.proxy.githubCache, retained...)
 	conditionalGet(t, r, firstClient, "/remint", nil)
 
 	// The same grant and placeholder now mint another token. Its old token's entry cannot
@@ -305,14 +328,18 @@ func TestGitHubConditionalKeyTokensAndRemint(t *testing.T) {
 	r.answerWith(conditionalAnswer(http.StatusNotModified, nil, ""))
 	conditionalGet(t, r, firstClient, "/remint", nil)
 	conditionalValidator(t, r, `"token-entry"`, "")
-	conditionalAssertNoTokens(t, &r.proxy.githubCache, workerValue, nextToken, workerPlaceholder, otherPlaceholder)
+	// The reminted token's bytes are the second grant's too, whose entry of the same URL and Vary
+	// value stays the second grant's alone.
+	conditionalGet(t, r, firstClient, "/token?exact=1", header)
+	conditionalValidator(t, r, "", "")
+	conditionalAssertNoTokens(t, &r.proxy.githubCache, retained...)
 
 	// After the re-mint the old fixture token is no longer the value the swap guards.
 	// It can exercise plaintext retention in a path, query and arbitrary Vary value.
 	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"hashed"`}, "Vary": {"X-Credential-Context"}}, "safe body"))
 	header.Set("X-Credential-Context", workerValue)
 	conditionalGet(t, r, firstClient, "/token/"+workerValue+"?context="+workerValue, header)
-	conditionalAssertNoTokens(t, &r.proxy.githubCache, workerValue, nextToken, workerPlaceholder, otherPlaceholder)
+	conditionalAssertNoTokens(t, &r.proxy.githubCache, retained...)
 }
 
 func conditionalAssertNoTokens(t *testing.T, cache *githubConditionalCache, tokens ...string) {
@@ -375,6 +402,144 @@ func conditionalAssertNoTokens(t *testing.T, cache *githubConditionalCache, toke
 			inspect(reflect.ValueOf(element.Value.(*githubEntry)))
 		}
 	}
+}
+
+// TestAnotherGrantsGetSendsNoIfNoneMatch: two grants hold one token's bytes. The first grant's GET
+// stores GitHub's answer with its validator, and the second grant's first GET of the same URL, under
+// the same token, sends neither If-None-Match nor If-Modified-Since. GitHub's 304 to that GET
+// reaches the second grant as the 304 it is, and never as the first grant's stored body. The first
+// grant's own next GET still sends its validator and gets its stored 200.
+//
+// The negative control: omit the grant id from the key (githubConditionalTransport), and the second
+// grant's first GET sends the first grant's validator, so this fails.
+func TestAnotherGrantsGetSendsNoIfNoneMatch(t *testing.T) {
+	const stamp = "Wed, 04 Nov 2026 09:00:00 GMT"
+	for _, row := range []struct {
+		name           string
+		header         http.Header
+		etag, modified string
+	}{
+		{"ETag", http.Header{"Etag": {`"a"`}}, `"a"`, ""},
+		{"Last-Modified", http.Header{"Last-Modified": {stamp}}, "", stamp},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, _ := newRepeatRig(t, Options{})
+			readA.hold(r, repeatToken, repeatInstallation)
+			readB.hold(r, repeatToken, repeatInstallation)
+			a, b := readA.client(r, r.addr), readB.client(r, r.addr)
+			r.answerWith(conditionalAnswer(http.StatusOK, row.header, "a's representation"))
+			readA.get(t, r, a, repeatURL)
+
+			r.answerWith(conditionalAnswer(http.StatusNotModified, nil, ""))
+			answer, body := readB.get(t, r, b, repeatURL)
+			conditionalValidator(t, r, "", "")
+			if got := sentAuthorization(r); got != "Bearer "+repeatToken {
+				t.Fatalf("the second grant's GET reached GitHub with Authorization %q; want the token both grants hold", got)
+			}
+			lines := r.logs.calls()
+			if cache := lines[len(lines)-1].fields["cache"]; answer.StatusCode != http.StatusNotModified || body != "" || cache != "none" {
+				t.Fatalf("the second grant's first GET = %d %q, cache %v; want GitHub's own 304 and nothing of the first grant's stored body", answer.StatusCode, body, cache)
+			}
+
+			// The control: the first grant's entry is there, and its own GET sends its validator.
+			answer, body = readA.get(t, r, a, repeatURL)
+			conditionalValidator(t, r, row.etag, row.modified)
+			if answer.StatusCode != http.StatusOK || body != "a's representation" {
+				t.Fatalf("the first grant's second GET = %d %q; want its own stored 200", answer.StatusCode, body)
+			}
+		})
+	}
+}
+
+// TestARepeatedGetIsRevalidatedUnderItsOwnGrant: two grants hold one token's bytes, and each stores
+// its own answer of one URL under its own validator. Each grant's next GET of that URL sends its own
+// validator, under the token it holds, and GitHub's 304 replays that grant's own stored body, as
+// often as either grant asks. The cache holds one entry for each grant, and no entry holds a grant
+// id, the token or a placeholder.
+//
+// The negative control: omit the grant id from the key (githubConditionalTransport), and the second
+// grant's first GET revalidates the first grant's entry, so this fails.
+func TestARepeatedGetIsRevalidatedUnderItsOwnGrant(t *testing.T) {
+	r, _ := newRepeatRig(t, Options{})
+	readA.hold(r, repeatToken, repeatInstallation)
+	readB.hold(r, repeatToken, repeatInstallation)
+	a, b := readA.client(r, r.addr), readB.client(r, r.addr)
+	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"a"`}}, "a's representation"))
+	readA.get(t, r, a, repeatURL)
+	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"b"`}}, "b's representation"))
+	readB.get(t, r, b, repeatURL)
+	conditionalValidator(t, r, "", "")
+
+	r.answerWith(conditionalAnswer(http.StatusNotModified, nil, ""))
+	for _, row := range []struct {
+		grant      repeatGrant
+		client     *http.Client
+		etag, body string
+	}{
+		{readA, a, `"a"`, "a's representation"},
+		{readB, b, `"b"`, "b's representation"},
+		{readB, b, `"b"`, "b's representation"},
+		{readA, a, `"a"`, "a's representation"},
+	} {
+		answer, body := row.grant.get(t, r, row.client, repeatURL)
+		conditionalValidator(t, r, row.etag, "")
+		if got := sentAuthorization(r); got != "Bearer "+repeatToken {
+			t.Fatalf("%s's GET reached GitHub with Authorization %q; want the token both grants hold", row.grant.id, got)
+		}
+		lines := r.logs.calls()
+		if cache := lines[len(lines)-1].fields["cache"]; answer.StatusCode != http.StatusOK || body != row.body || cache != "revalidated" {
+			t.Fatalf("%s's GET = %d %q, cache %v; want its own stored 200, revalidated", row.grant.id, answer.StatusCode, body, cache)
+		}
+	}
+	r.proxy.githubCache.mu.Lock()
+	count := r.proxy.githubCache.lru.Len()
+	r.proxy.githubCache.mu.Unlock()
+	if count != 2 {
+		t.Fatalf("the cache holds %d entries of one URL read by two grants; want one for each grant", count)
+	}
+	conditionalAssertNoTokens(t, &r.proxy.githubCache, repeatToken, readA.placeholder, readB.placeholder, readA.id, readB.id)
+}
+
+// TestGraphQLIsNeverStored: GitHub's GraphQL endpoint is no REST resource. A POST to /graphql and a
+// GET of it, with and without a query, each get GitHub's answer as it came, though that answer is
+// a 200 the cache could store: nothing is stored, the next call sends no validator, and each call
+// counts as a call and none as a repeat. The control: the same answer to a REST GET is stored, and
+// the next GET revalidates it and is a repeat.
+//
+// The negative control: drop the /graphql bypass (githubConditionalTransport), and the second GET of
+// /graphql sends the first one's validator, so this fails.
+func TestGraphQLIsNeverStored(t *testing.T) {
+	const answered = `{"data":{"viewer":{"login":"acme"}}}`
+	r, registry := newRepeatRig(t, Options{})
+	readA.hold(r, repeatToken, repeatInstallation)
+	a := readA.client(r, r.addr)
+	r.answerWith(conditionalAnswer(http.StatusOK, http.Header{"Etag": {`"graphql"`}, "Last-Modified": {"Wed, 04 Nov 2026 09:00:00 GMT"}}, answered))
+	for _, row := range []struct{ method, path string }{
+		{http.MethodPost, "/graphql"},
+		{http.MethodGet, "/graphql"},
+		{http.MethodGet, "/graphql?query=%7Bviewer%7Blogin%7D%7D"},
+	} {
+		for range 2 {
+			answer, body := readA.call(t, r, a, row.method, row.path)
+			conditionalValidator(t, r, "", "")
+			if answer.StatusCode != http.StatusOK || body != answered {
+				t.Fatalf("%s %s = %d %q; want GitHub's own answer", row.method, row.path, answer.StatusCode, body)
+			}
+		}
+	}
+	r.proxy.githubCache.mu.Lock()
+	count, size := r.proxy.githubCache.lru.Len(), r.proxy.githubCache.bytes
+	r.proxy.githubCache.mu.Unlock()
+	if count != 0 || size != 0 {
+		t.Fatalf("GraphQL's answers left %d entries and %d bytes in the cache; want none", count, size)
+	}
+	first := callsLabelled(strconv.Itoa(repeatInstallation), gitHubReadProfile, false)
+	requireCalls(t, registry, "two calls of each GraphQL form", map[string]int{first: 6})
+
+	readA.get(t, r, a, repeatURL)
+	readA.get(t, r, a, repeatURL)
+	conditionalValidator(t, r, `"graphql"`, "")
+	requireCalls(t, registry, "the REST control's two GETs", map[string]int{first: 7, callsLabelled(strconv.Itoa(repeatInstallation), gitHubReadProfile, true): 1})
 }
 
 func TestGitHubConditionalStorePolicy(t *testing.T) {

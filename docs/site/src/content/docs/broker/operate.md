@@ -2952,9 +2952,12 @@ A `Cache-Control: no-store` request still revalidates a matching entry.
 On a `304`, it receives the updated headers, but the stored entry stays unchanged.
 If that request gets another status, the proxy removes the old entry and stores no replacement.
 
-Entries match the exact token after the credential swap, path, query, and representation headers.
+Entries match the grant that the call is handled for, the exact token after the credential swap, the escaped path, the raw query, and representation headers.
 The representation headers include `Accept`, `Accept-Encoding`, `X-GitHub-Api-Version`, and each header that the answer's `Vary` names.
-The cache retains request data only as SHA-256 hashes, never plaintext credentials.
+The cache retains request data, the grant id among it, only as SHA-256 hashes, never plaintext credentials.
+Two grants that hold the same token bytes share no entry.
+A grant's first `GET` of a URL sends no validator that an answer to another grant stored.
+A `304` replays a stored body only to a `GET` of the grant and the token that stored it.
 A newly minted token cannot match the old token's entries.
 
 Each broker process keeps its own in-memory cache, with no shared or persistent state.
@@ -2977,9 +2980,37 @@ Inspection uses a bounded decoded window over the retained compressed bytes, not
 The caller's status, headers, and streamed bytes do not change, even when inspection fails.
 Explicit gzip stays compressed, including on a `304` replay.
 The transport still decodes gzip automatically when it requested compression on the caller's behalf.
-Requests and answers with `Cache-Control: no-store`, and requests to `/rate_limit`, bypass storage.
+Requests and answers with `Cache-Control: no-store`, requests to `/rate_limit`, and requests to GitHub's GraphQL endpoint `/graphql` bypass storage.
+A GraphQL call is a `POST`, which the cache never reads, and a `GET` of `/graphql` is not stored either.
 Larger answers stream without being retained whole.
 A changed answer that cannot be stored removes the old entry.
+
+### GitHub calls and repeats
+
+`broker_airlock_github_calls_total` ([Metrics](#metrics)) counts each call that the airlock's proxy forwards to the GitHub API host and that GitHub answers.
+A `304` that GitHub answers to the cache's validator counts as a call, though the caller gets the stored `200` and GitHub charges an authenticated `304` nothing against the primary rate limit.
+A call that GitHub does not answer, such as one whose dial failed, does not count.
+The proxy is the one producer of this series, and no log line is counted into it.
+
+Each sample has three labels:
+
+- `installation`: the id of the GitHub App installation whose token the proxy swapped in. The proxy reads it from the value generation that it selected for the call: the installation of the slot whose token it swapped in. On a name of several installations, the account that the path names selects that slot. A credential of no installation, such as a stored token or an App's JSON Web Token, has an empty `installation`. The proxy never takes an installation from the call's path, from its headers or from an account name.
+- `profile`: the configured profile or secret name that the call was handled for.
+- `repeat`: `true` or `false`.
+
+A call is a repeat when both of these are true:
+
+- It is a `GET` handled for the profile `GITHUB_READ`, to a path that is neither `/graphql` nor under it.
+- A `GET` of the same grant to the exact same URL, with the escaped path and the raw query the same byte for byte, was sent from the same pod earlier in the same UTC hour.
+
+The first such `GET` of an hour has `repeat="false"`, and each later one has `repeat="true"`, its `304`s included.
+Every other call has `repeat="false"`: a `POST`, a `HEAD`, a GraphQL call and a call of another profile among them.
+Such a call also does not make a later `GET` a repeat.
+A remint keeps the grant, so a `GET` after it can be a repeat, under the installation of the new token.
+A `GET` of another grant, on another pod or after the end of the hour is a first `GET`.
+Each pod holds in memory only a SHA-256 hash of the grant and the URL of each such `GET` of the current hour, and discards the hashes at the end of that hour.
+No label holds a credential, a placeholder, a grant id or a URL.
+The series counts only the calls that the airlock forwards, so it is not the count of every request that an installation's callers make.
 
 ### The airlock's value cache
 
@@ -3174,8 +3205,8 @@ it can reach, such as `0.0.0.0:13382`. Let that scraper alone reach the port, an
 through the address callers reach the broker at: `broker_unservable_secrets` names the store id
 and the owner of each secret the broker refuses, which tells whoever reads it whose secrets the
 store holds and which of them are broken. No metric holds a value, a token or a name a caller
-typed: each code is one the broker chose, and a secret's name reaches a label only from the store's
-own listing.
+typed: each code is one the broker chose, a secret's name reaches a label only from the store's
+own listing, and a profile's name only from the profiles file.
 
 | Metric | Type | Labels | What it holds |
 | --- | --- | --- | --- |
@@ -3185,6 +3216,7 @@ own listing.
 | `broker_airlock_value_entries` | gauge | | The grant entries whose real values the airlock's proxy holds on this pod now ([The airlock's value cache](#the-airlocks-value-cache)). An access token the proxy exchanged for an `azure-login` name is part of its grant's entry and does not count on its own. It falls by the count each `Cipher-Proxy-Values-Removed` header of this pod reports, and it is 0 on a pod that holds no grant's values. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_carried_calls` | gauge | | The calls to a bound host that the airlock's proxy carries on this pod now ([The watch of carried calls](#the-watch-of-carried-calls)): each call while it runs, a WebSocket the proxy joined, a streamed answer and a long poll among them. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
 | `broker_airlock_carried_grants` | gauge | | The grants that the calls this pod carries now depend on, one watch for each, which reads its grant once in each 15 seconds for all of its calls ([The watch of carried calls](#the-watch-of-carried-calls)). A call handled for another grant of its session depends on two grants and counts for each. It is 0 on a pod that carries no call. A broker with no airlock proxy port exports no such gauge. |
+| `broker_airlock_github_calls_total` | counter | `installation`, `profile`, `repeat` | Each call that the airlock's proxy on this pod forwarded to the GitHub API host and that GitHub answered, a `304` among them ([GitHub calls and repeats](#github-calls-and-repeats)). `installation` is the id of the GitHub App installation whose token the proxy swapped in, from the value generation it selected, and empty for a credential of no installation. `profile` is the configured profile or secret name the call was handled for. `repeat` is `true` for a `GITHUB_READ` REST `GET` of a URL that a `GET` of the same grant already sent from this pod in the same UTC hour, and `false` for every other call. No label holds a credential, a placeholder, a grant id or a URL. A broker with no airlock proxy port exports no such counter. |
 | `broker_policy_store_reads_total` | counter | `read` | Each call the policy makes to the secret store, a failed one too: `list` for a load of the whole namespace, `describe` for one secret's reread, and `value` for one type secret's value ([the value read](#the-value-read)). It is how to see that this pod read the store: the broker logs no line for a load, or for a reread asked of this pod, whose secrets it serves. A reread another pod fanned out to this one writes `broker: reread a secret a peer fanned out` once it has run, whatever it found ([Health and logs](#health-and-logs)), and counts as a `describe` here as the pod's own rereads do. On Secret Manager each of them spends the project's read quota. A `list` is one `ListSecrets` for each page and one `GetSecretVersion` for each secret, and a `describe` is one `GetSecret` and one `GetSecretVersion`. A `value` is one `GetSecret`, or none when this pod read that secret in the 30 seconds before, and then the `AccessSecretVersion` that reads the value, which counts against Secret Manager's separate access quota. |
 | `broker_nats_callout_decisions_total` | counter | `kind`, `outcome`, `reason` | Each NATS connection the auth service answered, where the broker runs it. `kind` is the credential the connection presented: `session`, `service` or `none`. `outcome` is `admitted` or `refused`, and `reason` is a refusal's one fixed word (empty when admitted), such as `waiting_bound` for one refused at once because the replica already held 1024 requests waiting for a decision, or `hold_unknown` for a client other than the operator refused while the NATS writer hold's row cannot be read (`BROKER_NATS_HOLD_READ` true only). |
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |

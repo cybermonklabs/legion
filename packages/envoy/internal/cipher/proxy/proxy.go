@@ -192,6 +192,11 @@ type Options struct {
 	// is broker_airlock_carried_grants (NewCarriedGrants), which it sets to the count of grants
 	// those calls depend on, each read once per watch interval. Nil counts nothing.
 	CarriedCalls, CarriedGrants *metrics.Gauge
+	// GitHubCalls is broker_airlock_github_calls_total (NewGitHubCalls), which counts each call the
+	// proxy forwards to GitHubAPIHost and GitHub answers, by the installation whose token it
+	// carries, the configured name it is handled for and whether it is a repeat (githubCalls). Nil
+	// counts nothing and keeps no repeat identity.
+	GitHubCalls *metrics.Counter
 	// Dial is how every upstream connection is made; nil is a net.Dialer. It is handed the
 	// address the proxy resolved and checked, never a host name, so a replacement of it
 	// cannot reach a name's second answer (address.go). A test replaces it.
@@ -262,9 +267,9 @@ type Options struct {
 	// BROKER_AIRLOCK_TEST_AZURE_AUTHORITY is it in the broker's local stack, whose token
 	// authority is a stand-in.
 	AzureAuthority string
-	// GitHubAPIHost is the lower-case host name, with no port, for conditional GET caching
-	// and the App's JSON Web Token. An empty value uses api.github.com. A local stack can
-	// name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
+	// GitHubAPIHost is the lower-case host name, with no port, for conditional GET caching,
+	// broker_airlock_github_calls_total and the App's JSON Web Token. An empty value uses
+	// api.github.com. A local stack can name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
 	GitHubAPIHost string
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
@@ -334,6 +339,9 @@ type Server struct {
 	forward  *http.Transport
 	// githubCache is shared by every connection and stream, after the credential swap.
 	githubCache githubConditionalCache
+	// githubCalls is Options.GitHubCalls with this pod's repeat identities of the current UTC
+	// hour, and nil for a proxy given no counter.
+	githubCalls *githubCalls
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and
@@ -451,6 +459,7 @@ func New(o Options) *Server {
 	}
 	s.values = newValueCache(s.clock, o.ValueEntries)
 	s.carried = newCarriedCalls(o.CarriedCalls, o.CarriedGrants)
+	s.githubCalls = newGitHubCalls(o.GitHubCalls, s.clock)
 	if s.watch <= 0 {
 		s.watch = watchInterval
 	}
@@ -580,7 +589,8 @@ func (s *Server) Serve(ln net.Listener) error {
 // http.Server.Shutdown neither closes nor waits for. A command whose tunnel is open when the pod
 // drains therefore loses it at the end of the shutdown rather than at the kubelet's kill. Last, it
 // takes every grant's values out of the value cache and clears them, and stops the cache's timer:
-// the proxy that held them serves no request any more (valueCache.close).
+// the proxy that held them serves no request any more (valueCache.close); and it drops the repeat
+// identities of GitHub calls and stops their timer (githubCalls.close).
 func (s *Server) Shutdown(ctx context.Context) error {
 	err := s.outer.Shutdown(ctx)
 	s.innerLn.Close()
@@ -589,6 +599,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	s.closeOpen()
 	s.values.close()
+	s.githubCalls.close()
 	return err
 }
 

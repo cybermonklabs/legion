@@ -2362,6 +2362,19 @@ call. A token that no call spends goes back to GitHub when the grant's values le
 check that `Create` makes of a GitHub profile before it asks a person to approve the request still
 mints the token and revokes it at once, since no grant exists yet to hand it to.
 
+The proxy's conditional cache of GitHub API answers keeps each grant's entries apart, also for two
+grants that hold the same installation token: an entry's key holds the grant, the token after the
+swap, the escaped path and the raw query. So a grant's first `GET` of a URL sends no validator that
+an answer to another grant stored, and a `304` replays a stored body only to the grant and the
+token that stored it. No GraphQL answer is stored
+([GitHub conditional cache](/legion/broker/operate/#github-conditional-cache)). Each pod counts
+the calls it forwards to the GitHub API host in `broker_airlock_github_calls_total`, by the
+installation whose token the call carried, as the value generation the proxy selected names it,
+by the configured profile, and by whether the call is a repeat: a `GITHUB_READ` `GET` of a URL that
+the same grant already read on that pod in the same UTC hour
+([GitHub calls and repeats](/legion/broker/operate/#github-calls-and-repeats)). A label holds no
+credential, placeholder, grant id or URL.
+
 What the airlock does not stop is as much of the design as what it does:
 
 - A service that sends the credential back in its answer, or that makes a new credential and

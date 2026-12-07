@@ -525,9 +525,18 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	result := &boundResult{installation: secret.Installations[chosen.slot]}
 	transport = &boundStatusTransport{base: transport, result: result}
+	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
+		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this
+		// request is handled for, its name and the installation of the slot whose token it
+		// carries. It sits below the conditional cache, so GitHub's own 304 counts and a body the
+		// cache replays does not (githubCallTransport).
+		transport = &githubCallTransport{base: transport, calls: s.githubCalls, call: githubCall{
+			grant: info.grant.GrantID, profile: chosen.name, installation: result.installation.ID,
+		}}
+	}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
-		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
+		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value, grant: info.grant.GrantID}
 	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
