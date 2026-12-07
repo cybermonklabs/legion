@@ -43,14 +43,14 @@
 // it. The text is one line: a newline in what or in the reading is written as \n. The reading
 // describes the value snapshot its callback handed it; pointers into live objects print as
 // addresses, so a callback that needs fields behind one copies them while it holds that object's
-// lock. After the failure of a test's wait that the margin ended (gaveUp), the test's output
-// carries the goroutine stacks as the wait gave up, the dump Go's alarm would print had the wait
-// not given up before it: the waiting goroutine's, then those its test started, bounded
-// (goroutineStacks). A wait that began past the margin did not wait, so its failure is collateral:
-// in place of the stacks it prints a line that says so and names the longest completed testwait
-// wait recorded so far, or says none is recorded yet (shared.Diagnostics). A wait with a failure
-// text of its own that takes its bound from Bounded, Remaining, Left or Context gets the same
-// stacks, read at that bound's end and printed when its test fails (watchBound).
+// lock. After the failure of a test's wait that gave up, at the margin (gaveUp) or at Eventually's
+// own end, the test's output carries the goroutine stacks as the wait gave up, the dump Go's alarm
+// would print had the wait not given up before it: the waiting goroutine's, then those its test
+// started, bounded (goroutineStacks). A wait that began past its end did not wait, so its failure
+// is collateral: in place of the stacks it prints a line that says so and names the longest
+// completed testwait wait recorded so far, or says none is recorded yet (shared.Diagnostics). A
+// wait with a failure text of its own that takes its bound from Bounded, Remaining, Left or Context
+// gets the same stacks, read at that bound's end and printed when its test fails (watchBound).
 //
 // # The waits
 //
@@ -148,26 +148,29 @@ const eventuallySpare = time.Second
 // (eventuallySpare) when that is sooner, and a minute after it began under -timeout 0. So it is the
 // one wait here that does not give up at the margin. Its failure names the end that came
 // ("testwait: <test>: gave up waiting for <what> after Eventually's one minute", or "... 1s before
-// the test binary's deadline"). A row whose fact can take longer than a minute calls Until, which
-// has no minute.
+// the test binary's deadline"), and fails t through the shared tail (fail), as every other wait's
+// give-up here does, so the goroutine stacks as it gave up follow that line. A row whose fact can
+// take longer than a minute calls Until, which has no minute.
 func Eventually(t testing.TB, what string, holds func() bool) {
 	t.Helper()
 	waits := currentClock()
-	end, when := eventuallyEnd(t, waits.Now())
+	started := waits.Now()
+	end, when, description := eventuallyEnd(t, started)
 	if !askedBy(waits, end, holds) {
-		t.Fatalf("%s", announce(t.Name(), what, when, nil))
+		fail(t, announce(t.Name(), what, when, nil), shared.Wait{What: what, Began: started, End: end, GaveUp: waits.Now(), Spent: !started.Before(end), EndDescription: description})
 	}
 }
 
-// eventuallyEnd is the moment an Eventually of t that began at now gives up, and how its failure
-// says that moment (afterTheMinute, aSecondBeforeTheDeadline): a minute past now, or the test
-// binary's deadline less eventuallySpare when that is sooner.
-func eventuallyEnd(t testing.TB, now time.Time) (time.Time, string) {
-	end, when := now.Add(time.Minute), afterTheMinute
+// eventuallyEnd is the moment an Eventually of t that began at now gives up, how its failure says
+// that moment (afterTheMinute, aSecondBeforeTheDeadline), and what that moment is, for the line
+// of a wait that began past it (shared.Diagnostics): a minute past now, or the test binary's
+// deadline less eventuallySpare when that is sooner.
+func eventuallyEnd(t testing.TB, now time.Time) (end time.Time, when, description string) {
+	end, when, description = now.Add(time.Minute), afterTheMinute, "Eventually's one minute"
 	if deadline, bounded := deadlineOf(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
-		end, when = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline
+		end, when, description = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline, "the test binary's deadline less "+eventuallySpare.String()
 	}
-	return end, when
+	return end, when, description
 }
 
 // Until waits until read reports true, and returns what it read then. The failure prints the last
