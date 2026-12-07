@@ -1,8 +1,8 @@
 name: Large PR lanes
 
-# A large pull request runs, once, at the head a reviewer approves, every slow suite Bazel's
-# selection picks for its change, and the fast jobs it picks, before it can enter the merge queue
-# (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+# A trusted approval of a large pull request requests every configured target but the worker
+# image's, slow suites included, once at that head before the merge queue.
+# why: .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head
 #
 # The approval is the trigger: a review is made with the reviewer's own token (an App's or a
 # person's), so its event starts this workflow, where an event made with GITHUB_TOKEN would start
@@ -42,10 +42,11 @@ name: Large PR lanes
 # `lead` decides whether this approval runs the suites or follows the approval-time run already at
 # this head (large-pr-lanes.sh lead), so two approvals never test one head at once, unless GitHub
 # refuses `lead`'s read of the runs at the head (that script's header says what follows). `approval`
-# calls ci.yaml when it runs them. A called workflow runs under its caller's event, and on
-# pull_request_review each `changes` output a pull request holds back takes Bazel's selection
-# verdict, as on a merge group; ci.yaml's own ci-ok judges the run as `approval / ci-ok`, which no
-# ruleset reads, and GitHub creates it only once every job it needs has ended. The job named ci-ok
+# calls ci.yaml when it runs them. A called workflow runs under its caller's event;
+# bazel-shards validates the trusted pull_request_review approval and plans every target but the
+# worker image's, which no pull request's plan requests.
+# ci.yaml's own ci-ok judges the run as `approval / ci-ok`, which no ruleset reads,
+# and GitHub creates it only once every job it needs has ended. The job named ci-ok
 # here is the one the ruleset reads: it has no needs, so GitHub creates its check run, queued,
 # with the run, and it concludes as `approval / ci-ok`, or as the ci-ok of the run it follows
 # (large-pr-lanes.sh hold).
@@ -146,6 +147,9 @@ jobs:
       attestations: write
       issues: read
       pull-requests: read
-    # No `secrets:`: ci.yaml reads GITHUB_TOKEN alone, which it receives anyway, and a pull request
-    # can change ci.yaml.
+    # Only the three reader identifiers, never the writer role or inherited secrets.
     uses: ./.github/workflows/ci.yaml
+    secrets:
+      LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
+      LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
+      LEGION_CACHE_READER_ROLE: ${{ secrets.LEGION_CACHE_READER_ROLE }}

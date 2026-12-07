@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test")
 
 _PACKAGE = glob(
     ["**"],
@@ -21,7 +21,7 @@ _BUILD_DATA = _PACKAGE + [
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
     "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
+    "//scripts:third_party_notices",
     "//skills:tree",
 ]
 
@@ -94,8 +94,9 @@ bun_script_test(
 # build its tests read (_BUILT), with LEGION_E2E on, which runs
 # tests/agent-stream-reply-grant.test.ts's NATS image
 # under the runner's Docker. tests/answers-claude.test.ts runs the pinned Claude Code
-# (LEGION_TEST_CLAUDE, which --config=ci passes) and tests/send-arguments.test.ts a row under
-# zsh, each refusing on GitHub Actions without it. The script runs every test file, so
+# (LEGION_TEST_CLAUDE) and tests/send-arguments.test.ts a row under zsh (LEGION_TEST_ZSH), each
+# refusing on GitHub Actions without it, and tests/session-title.test.ts skips without tmux: the
+# target holds the three (bazel/tools/defs.bzl). The script runs every test file, so
 # tests/build-inputs.test.ts too, which holds the bundles' reads to paths inside the repository's
 # root: the store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard
 # links and the runner's Docker daemon are outside the sandbox's mounts, so the target runs
@@ -111,6 +112,11 @@ bun_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+    tools = [
+        "claude",
+        "tmux",
+        "zsh",
     ],
 )
 
@@ -133,7 +139,12 @@ bun_test(
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the release's two packs, the Claude Code
 # plugin and the Codex plugin (tests/pack-check.sh), after the build they pack (_BUILT): both
-# tarballs go to the target's undeclared outputs, from which the job uploads claude-envoy-pr.
+# tarballs go to the target's undeclared outputs, which the job keeps with its test logs. Between
+# the two, the public-only private-name check (.github/scripts/check-private-names.sh, which
+# //.github/scripts:reads_claude_envoy holds) reads the Claude Code tarball's own dist/ and legion/,
+# laid out below a scan root as .github/actions/private-names-packed-plugin lays them out. The
+# first pack runs in this package, under the root manifest, and `bun pm pack` loads each workspace
+# that manifest lists, so the target holds every workspace's fields.
 bun_script_test(
     name = "pack",
     before = _BUILT,
@@ -142,35 +153,51 @@ bun_script_test(
         "tests/pack-check.sh",
     ],
     data = _BUILD_DATA + [
-        "//.github/actions/private-names-packed-plugin:all_files",
+        "//:bun_workspace_fields",
         "//.github/scripts:reads_claude_envoy",
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
     ],
 )
 
+# The lint configuration's public private-name scan of the plugin's build:
+# .github/scripts/check-private-names.sh, public-only (no term list), over the build's dist/ and
+# legion/ laid out at their repository path (_BUILT), from the copy's root, so the vendored NATS
+# client's exception, which is that path, holds. The pack writes those two directories into the
+# tarball as they are, and :pack checks the tarball's own bytes the same way. Manual, so it runs
+# where the lint configuration names it.
+bun_script_test(
+    name = "check_private_names_public",
+    before = _BUILT,
+    command = [
+        "bash",
+        ".github/scripts/check-private-names.sh",
+        "packages/claude-envoy/dist",
+        "packages/claude-envoy/legion",
+    ],
+    data = _BUILD_DATA + ["//.github/scripts:reads_claude_envoy_names"],
+    directory = "",
+    env = {"PRIVATE_NAME_PUBLIC_ONLY": "yes"},
+    tags = ["manual"],
+)
+
 # Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): `bun run test:stall`
 # (whose --timeout is the suite's one guard) on tests/envoy-channel-stall.test.ts, which runs
-# bin/envoy-channel.ts against the Envoy stack. The host go builds the stack, reading the job's Go
-# caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it
-# runs outside the sandbox; in the job it starts the natsd and listener the job links before Bazel
-# runs (LEGION_ENVOY_STACK_BIN, which the job's step passes with --test_env) and builds neither.
+# bin/envoy-channel.ts against the Envoy stack. It starts the natsd and listener Bazel built that
+# the envoy_stack tool holds (bazel/tools/defs.bzl, LEGION_ENVOY_STACK_BIN), builds neither and
+# fetches nothing at its run time, so it has no row in bazel/fetch/targets.json. It keeps no-sandbox,
+# which it had when the host go built the two, outside the sandbox; no run has measured it inside it.
 bun_test(
     name = "bun_test_stall",
     srcs = ["tests/envoy-channel-stall.test.ts"],
-    data = _TEST_DATA + [
-        "//:go_work",
-        "//packages/envoy:envoy_stack_go_srcs",
-    ],
+    data = _TEST_DATA,
     env = {
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
     script = "test:stall",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["no-sandbox"],
+    tools = ["envoy_stack"],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
@@ -195,18 +222,34 @@ filegroup(
 
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
-# but its tests and build outputs, and the workspace packages they import. Its reader is
-# //packages/pi-envoy:smoke_role_takeover, which spawns it as a `claude` process's channel.
+# but its tests, its build outputs and its manifest, whose read fields stand in
+# its place (the server imports its name and version), and the workspace packages they import. Its
+# reader is //packages/pi-envoy:smoke_role_takeover, which spawns it as a `claude` process's
+# channel.
 filegroup(
     name = "channel_server",
-    srcs = _PACKAGE + [
+    srcs = [f for f in _PACKAGE if f != "package.json"] + [
+        ":package_fields",
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The manifest's read fields (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/cipher-client:package_fields",
+        "//packages/contracts:package_fields",
+        "//packages/envoy-client:package_fields",
+        "//packages/pi-shared:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
+)
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Run one bun test command of a CI step, and leave the record bun_test_record.py describes: bun's
-JUnit report where the job's upload looks for it, a marker of the run's start and, once bun has
-ended, its exit status and its count of errors beside it.
+"""Run one bun test command, of a bun_test target or of a CI step, and leave the record
+bun_test_record.py describes: bun's JUnit report where the target's runner or the job's upload
+looks for it, a marker of the run's start and, once bun has ended, its exit status and its count of
+errors beside it.
 
     bun_test_run.py <name> bun test [ARGS...]
     bun_test_run.py <name> bun run <script> [ARGS...]
@@ -29,9 +30,7 @@ error.
 
 When bun exits 0 and its run breaks a clause of bun_test_record.py's rule (bun 1.4.4 exits 0 and
 writes no report when it cannot write its outfile, and when a test calls process.exit), the
-wrapper exits 1 and names each clause. This fails the step for a plain run. For a run
-`.github/scripts/harness-pool.sh` starts, the step that queues it passes. The pool's wait step
-reports the wrapper's verdict, names the suite, and fails if the wrapper exits 1.
+wrapper exits 1 and names each clause, which fails the step or the bun_test target.
 When bun exits non-zero, the wrapper exits with bun's status, and the record says why.
 
 A SIGINT or SIGTERM sent to this script is passed to bun, and bun's exit status is still written.
@@ -48,11 +47,13 @@ directory with no package.json (bun would run at the package's root, so each tes
 be read from the wrong directory); a `bun run` that names no script; a package.json that does
 not parse; a script name the package.json does not have; or a script with a line break or any
 other form that is not one `bun test` command (bun gives the reporter flags to a script's last
-command alone). The wrapper also refuses to run outside a runner (no RUNNER_TEMP or
-GITHUB_WORKSPACE, or a working directory outside GITHUB_WORKSPACE).
-.github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
-ci.yaml's run to this script; its tests are in bun_test_reports.test.sh, which runs it with the
-real bun.
+command alone). The wrapper also refuses a run with no RUNNER_TEMP or GITHUB_WORKSPACE (a runner
+sets both, and bazel/bun/runner.sh sets both for a bun_test target), or a working directory
+outside GITHUB_WORKSPACE.
+bazel/bun/runner.sh runs each bun_test target's command under this script, and
+.github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds any bun test step of
+ci.yaml's run to it; its tests, and the runner's, are in bun_test_reports.test.sh, which runs them
+with the pinned bun.
 """
 import json
 import os

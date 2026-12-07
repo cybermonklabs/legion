@@ -117,9 +117,9 @@ const openKey = "this tree's runner (storetest.Open)"
 
 // Open returns a store on a new database carrying every migration, dropped after t ends: a clone
 // of the server's template, which TestMain resolved (Run). It skips t when
-// DISPATCH_TEST_DATABASE_URL is unset. Where the clone finds the template gone, which a sweep can
-// drop once this process's template connection, and with it its hold, was lost, it resolves the
-// template again, once, and clones it (clone).
+// DISPATCH_TEST_DATABASE_URL is unset, and fails t then on GitHub Actions (ready). Where the clone
+// finds the template gone, which a sweep can drop once this process's template connection, and
+// with it its hold, was lost, it resolves the template again, once, and clones it (clone).
 func Open(t testing.TB) *store.Store {
 	t.Helper()
 	return openTemplate(t, openKey, makeOpen, resolveOpen)
@@ -363,13 +363,14 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 var templateSteps = []string{embeddingsStatistics}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
-// unset, and opens the admin pool, once: here, in the first test that asks, with that test's
-// connect end, unless RunEager opened it before the tests to make the filled templates its
-// TestMain names. It makes no template: Run resolves Open's in TestMain, on a connection of its
-// own (templateConn) and not on the admin pool, RunEager makes the filled templates its TestMain
-// names, and the first test that asks makes any other (OpenFrom, OpenFilled). The server's URL is
-// kept as DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's (shared.server), so
-// no connect inherits the bound of whoever opened the pool. Each connect string this package hands
+// unset (and fails t then on GitHub Actions, whose jobs name a server: testdb.SkipOutsideCI), and
+// opens the admin pool, once: here, in the first test that asks, with that test's connect end,
+// unless RunEager opened it before the tests to make the filled templates its TestMain names. It
+// makes no template: Run resolves Open's in TestMain, on a connection of its own (templateConn)
+// and not on the admin pool, RunEager makes the filled templates its TestMain names, and the first
+// test that asks makes any other (OpenFrom, OpenFilled). The server's URL is kept as
+// DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's (shared.server), so no
+// connect inherits the bound of whoever opened the pool. Each connect string this package hands
 // out instead takes, when it is made, the seconds left until the test binary's deadline less
 // testwait's margin (testdb.WithConnectDeadline), not pgx's default (two minutes in a pool, no
 // bound through pgx.Connect): a clone's store, Empty's URL, and the URL each template's migrate or
@@ -388,7 +389,7 @@ func ready(t testing.TB) {
 	}
 	raw, set, err := serverFromEnv()
 	if !set {
-		t.Skip(serverVariable() + " must be set to run Postgres-backed Dispatch tests")
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -684,8 +685,8 @@ type Filled struct {
 
 // OpenFilled is Open for a test that needs filled's rows: it returns a store on a new database
 // cloned from filled's template, dropped after t ends. It skips t when DISPATCH_TEST_DATABASE_URL
-// is unset. Where RunEager has not made it, the first test that asks makes filled's template
-// (Filled), from Open's, which TestMain resolved (Run).
+// is unset, and fails t then on GitHub Actions (ready). Where RunEager has not made it, the first
+// test that asks makes filled's template (Filled), from Open's, which TestMain resolved (Run).
 func OpenFilled(t testing.TB, filled Filled) *store.Store {
 	t.Helper()
 	return openTemplate(t, filled.Key, func(end time.Time, bounded bool) (string, error) {

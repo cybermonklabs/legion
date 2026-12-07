@@ -35,7 +35,7 @@ go_test(
         "shown_test.go",
     ],
     data = [
-        "//packages/daemon:docker/worker.Dockerfile",  # keep
+        "//:.github/ci-tools.yaml",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_walk_all",  # keep
     ],
@@ -51,5 +51,6 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testparallel",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

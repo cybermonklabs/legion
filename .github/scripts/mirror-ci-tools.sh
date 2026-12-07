@@ -30,7 +30,7 @@
 # .github/scripts/ci-tools.sh for a `pull,push` token with GITHUB_ACTOR:GITHUB_TOKEN, through
 # the one token request this repository makes (`ci_tools_ghcr_token`), which an install makes
 # with that helper's own defaults for an anonymous `pull`.
-# ci.yaml's ci-images job holds `packages: write` and sets both variables, and a run with either
+# ci.yaml's changes job holds `packages: write` and sets both variables, and a run with either
 # of them empty is refused before it reads anything.
 #
 # WHAT THIS SCRIPT DECIDES, AND WHAT IT READS FROM THE HELPER BESIDE IT.
@@ -97,8 +97,8 @@
 # HTTP origin through those seams, so no case of it reaches the network.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.sh
-# CI runs it in ci.yaml's ci-images job, after that job's image copy, under the login that job
-# already holds for the package. Its tests run in ci.yaml's test job.
+# CI runs it in ci.yaml's changes job, after that job's image copy, under the login that job
+# already holds for the package.
 set -euo pipefail
 
 # The directory of this script, resolved before the cd below, so the helper beside it is found
@@ -124,7 +124,7 @@ MANIFEST_TYPE=application/vnd.oci.image.manifest.v1+json
 error() { printf '::error file=%s::%s\n' "$manifest" "$*" >&2; }
 
 if [ -z "${GITHUB_ACTOR:-}" ] || [ -z "${GITHUB_TOKEN:-}" ]; then
-  error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package ci.yaml's ci-images job logs in to, so it reads nothing and fills nothing."
+  error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package ci.yaml's changes job logs in to, so it reads nothing and fills nothing."
   exit 1
 fi
 
@@ -163,7 +163,7 @@ origin_host=${origin_host%%/*}
 origin="$origin_scheme://$origin_host"
 
 # The push token: the helper's one token request, asked for `pull,push` with the credential
-# ci.yaml's ci-images job holds, where an install asks the same request for an anonymous
+# ci.yaml's changes job holds, where an install asks the same request for an anonymous
 # `pull`. The empty first argument takes the helper's own per-attempt bound.
 # Every request below carries this token, because the same run writes to the package it reads,
 # and each reads it on standard input from printf, a shell builtin, so it is in no process's
@@ -295,7 +295,7 @@ PY
       -H @- -H "Content-Type: $MANIFEST_TYPE" \
       --data-binary "@$document" "$registry_url/manifests/$tag") || status=000
   if [ "$status" != 201 ]; then
-    error "$row: the manifest was PUT to $registry_url/manifests/$tag and the package answered $status where the registry API answers 201. The blob is in the package and the tag $tag names nothing, so re-run the ci-images job."
+    error "$row: the manifest was PUT to $registry_url/manifests/$tag and the package answered $status where the registry API answers 201. The blob is in the package and the tag $tag names nothing, so re-run ci.yaml's changes job."
     return 1
   fi
 }
@@ -370,7 +370,7 @@ for name in $rows; do
   fi
 
   if [ "$tag_status" = 200 ]; then
-    error "$name: the package resolves $tag and holds no blob sha256:$digest, so it held this blob and does not hold it now. That is the garbage collection the tag exists to stop, and a run that filled it again would hide it. Read the package's versions for this tag, then re-run the ci-images job."
+    error "$name: the package resolves $tag and holds no blob sha256:$digest, so it held this blob and does not hold it now. That is the garbage collection the tag exists to stop, and a run that filled it again would hide it. Read the package's versions for this tag, then re-run ci.yaml's changes job."
     exit 1
   fi
 
@@ -380,7 +380,7 @@ for name in $rows; do
   if [ "$status" -ne 0 ]; then
     printf 'cold %s sha256:%s — %s did not answer (curl exit %s)\n' "$name" "$digest" "$from" "$status"
     printf '::warning::%s\n' \
-      "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of the ci-images job fills the copy." >&2
+      "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of ci.yaml's changes job fills the copy." >&2
     rm -f -- "$asset"
     cold=$((cold + 1))
     continue
@@ -410,7 +410,7 @@ for name in $rows; do
   # defect of this run and never an outage.
   blob_status=$(registry_head "$blob_url")
   if [ "$blob_status" != 200 ]; then
-    error "$name: this run pushed the blob, the config and the manifest, and a HEAD of $blob_url then answered $blob_status. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run the ci-images job."
+    error "$name: this run pushed the blob, the config and the manifest, and a HEAD of $blob_url then answered $blob_status. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run ci.yaml's changes job."
     exit 1
   fi
   echo "filled $name sha256:$digest ($tag)"

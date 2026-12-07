@@ -77,7 +77,7 @@ TREES=(
 # lint's boundary step, whose dispatch-modules check reads every non-test Go file of the
 # packages/envoy module, whatever its build constraint, and whose golangci-lint loads the packages
 # of internal/dispatch/tables/lint-packages.txt and every package they import
-# (//.github/ci/jobs:lint_boundary_steps).
+# (//.github/scripts:dispatch_envoy_boundary).
 GO_TREES=(
   packages/envoy
 )

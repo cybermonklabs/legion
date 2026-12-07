@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "bun_manifest_fields", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 
 _PACKAGE = glob(
@@ -12,14 +12,16 @@ _PACKAGE = glob(
 # What the plugin's pack reads beside the package: the prepack script, which bundles legion.ts,
 # writes the notices and stages the skills; the daemon API contract the pack writes into the
 # manifest (scripts/daemon-contract.sh, over contracts' daemon-api fixtures); the sources it
-# bundles.
+# bundles; and every workspace's fields, since `bun pm pack` loads each workspace the root manifest
+# lists.
 _PACK_DATA = _PACKAGE + [
+    "//:bun_workspace_fields",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
     "//scripts:daemon-contract.sh",
     "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
+    "//scripts:third_party_notices",
     "//skills:tree",
 ]
 
@@ -35,14 +37,16 @@ _GUARD_DATA = [
 # What the typecheck and the suite compile beside the package: pi-envoy's extensions
 # (extensions/legion.test.ts imports them), the test
 # helpers of pi-shared and envoy-client, the Dispatch e2e harness the skill scenarios import,
-# scripts/e2e/lib, whose script functions rig.test.ts imports, and the session archive's reader
-# and bucket stand-in, which scripts/skill-scenarios/rebuild.ts and its tests import.
+# scripts/e2e/lib, whose script functions rig.test.ts imports, with the scripts workspace's fields
+# they resolve their imports by, and the session archive's reader and bucket stand-in, which
+# scripts/skill-scenarios/rebuild.ts and its tests import.
 _COMPILED = [
     "//packages/dispatch:e2e_files",
     "//packages/envoy-client:test_support",
-    "//packages/pi-envoy:tree",
+    "//packages/pi-envoy:reads_pi_legion",
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",
+    "//scripts:package_fields",
     "//scripts/e2e/lib:all_files",
     "//scripts/sessions:archive_reader",
 ]
@@ -89,19 +93,32 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//:reads_pi_legion",
     "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/contracts:reads_pi_legion",
-    # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
-    "//packages/daemon:docker/worker.Dockerfile",
+    # rig.sh reads the omp row of .github/ci-tools.yaml (//:reads_pi_legion) for the Oh My Pi it
+    # installs, through this reader.
+    "//.github/scripts:ci-tools.sh",
     "//packages/envoy:.gitignore",
     # The phase-stall rows run the Dispatch CLI (bin/dispatch.ts), and rig.sh's pack of
     # pi-envoy bundles it.
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
     "//packages/envoy/scripts:reads_pi_legion",
+    # rig.sh packs pi-envoy as the release does (scripts/e2e/lib/pack-plugin.sh), and the pack
+    # reads that manifest whole: its scripts (the prepack), files and omp fields.
+    "//packages/pi-envoy:package.json",
+]
+
+# The tools both lanes run (bazel/tools/defs.bzl).
+_LANE_TOOLS = [
+    "go",
+    "jj",
+    "omp",
 ]
 
 # The test script's first command (`bun run test:main`: every test file but
 # scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
-# test-timings.json; timeouts and preloads from bunfig.toml).
+# test-timings.json; timeouts and preloads from bunfig.toml). Its *-omp.test.ts files run the
+# pinned Oh My Pi (LEGION_TEST_OMP), extensions/legion.test.ts jj, and the skill scenarios the host
+# go: the lane holds the three (bazel/tools/defs.bzl).
 bun_test(
     name = "bun_test",
     timeout = "eternal",
@@ -118,6 +135,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = _LANE_TOOLS,
 )
 
 # The test script's second command (`bun run test:score`: scripts/skill-scenarios/score.test.ts
@@ -135,6 +153,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = _LANE_TOOLS,
 )
 
 # Job pi-legion-build (unit pi-legion-build/pi-legion-build): the typecheck (`bun run typecheck`:
@@ -200,7 +219,20 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# The manifest's read fields (bazel/bun/defs.bzl),
+# with those of the workspaces it links.
+bun_manifest_fields(
+    name = "package_fields",
+    deps = [
+        "//packages/contracts:package_fields",
+        "//packages/dispatch:e2e/package_fields",
+        "//packages/envoy-client:package_fields",
+        "//packages/pi-shared:package_fields",
+        "//packages/test-fixtures:package_fields",
+    ],
+)
+
+# //:bun_frozen_install_inputs holds the manifest of every workspace package whole.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
@@ -290,13 +322,15 @@ exports_files(
 )
 
 # Files the tests of other packages read, each named in the data of that test: graphstore's scan
-# of every non-test Go file under packages/ reads this one too.
+# of every non-test Go file under packages/ reads this one too, and the lint configuration's gofmt
+# (//.github/scripts:gofmt_check) formats it, since it belongs to no module.
 # keep
 exports_files(
     [
         "scripts/skill-scenarios/daemon-pane.go",
     ],
     visibility = [
+        "//.github/scripts:__pkg__",
         "//packages/envoy/internal/dispatch/graphstore:__pkg__",
     ],
 )

@@ -36,7 +36,7 @@
 #     job itself on run 43168566331 and printed `INFRA-1413 cause
 #     probe: jobs-anonymous=200 jobs-with-token=200 secrets-with-token=403`, so the jobs route
 #     answers from that job with no token at all — this repository is public, exactly as
-#     .github/ci-notes/ci.md#why-the-routers-permissions-block-holds-those-two-scopes already
+#     .github/ci-notes/ci.md#why-the-routers-permissions-block-is-empty already
 #     records for the `changes` job's read of the pull request's file list — while the `403` on the
 #     secrets route is the control showing that same token is restricted. What reading the check
 #     runs buys is that this reading rests on a scope the job declares rather than on the repository
@@ -70,8 +70,8 @@
 # code is usually a step that broke the job, but a step allowed to fail leaves the same one on a
 # job that succeeds. So a job whose `continue-on-error` steps fail on purpose is not read as
 # killed once one of those steps has failed, and a runner shutdown after that stays a failure:
-# the `tool-fallback` job (.github/workflows/ci-job-tool-fallback.yaml) is such a job. The
-# comment above
+# ci.yaml's lint job, whose quality report steps carry `continue-on-error`, is such a job, and the
+# tool-fallback job was one before its proof became a target. The comment above
 # _runner_shutdown_other_exit_code holds the measurement and what closing the limit would take.
 #
 # Why the annotations and not the job's `conclusion`: ci-ok-report.sh asks about the job it runs
@@ -116,10 +116,10 @@ _runner_shutdown_check_runs=
 # `if: always()`, so a failed job keeps running after its fault.
 #
 # Usually, and not always, which is this reading's limit: a step allowed to fail leaves that same
-# annotation on a job that succeeds. The `tool-fallback` job
-# (.github/workflows/ci-job-tool-fallback.yaml) does that on every run of it — it drives tool
-# installs against a corrupted payload or a held-down host, and the installs it means to fail
-# carry `continue-on-error: true`, their outcomes read by report steps after them — and on run
+# annotation on a job that succeeds. The `tool-fallback` job, before its proof became a target
+# (//.github/ci/jobs:tool_fallback_test), did that on every run of it — it drove tool
+# installs against a corrupted payload or a held-down host, and the installs it meant to fail
+# carried `continue-on-error: true`, their outcomes read by report steps after them — and on run
 # 43168566331 its check run 131016374047 ended `success` carrying
 # 50 failure annotations, 23 of them naming exit code 1, where the other successful jobs of that
 # run carry none naming an exit code at all; run 43199687664 shows the same. So a runner shutdown

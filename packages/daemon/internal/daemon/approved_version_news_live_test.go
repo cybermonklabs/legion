@@ -228,12 +228,13 @@ func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
 
 // newVersionNewsLive takes the script's broker, makes the stream the daemon's intake consumes, and
 // starts the run's Dispatch with its events on that broker. Unset, the broker skips the test, as
-// every driver whose script owns a nats-server of its own skips.
+// every driver whose script owns a nats-server of its own skips, and fails it on GitHub Actions
+// (testdb.SkipOutsideCI).
 func newVersionNewsLive(t *testing.T) *versionNewsLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
-		t.Skipf("%s is unset, so there is no broker to carry Dispatch's events; scripts/e2e/approved-version-news.sh starts a nats-server and sets it", liveNATSURLEnv)
+		testdb.SkipOutsideCI(t, "%s is unset, so there is no NATS broker to carry Dispatch's events; scripts/e2e/approved-version-news.sh starts a nats-server and sets it", liveNATSURLEnv)
 	}
 	// The checkout the script builds Dispatch from; unset (a plain `go test -tags e2e` in the
 	// package directory), the checkout four directories up. The driver binary runs from the

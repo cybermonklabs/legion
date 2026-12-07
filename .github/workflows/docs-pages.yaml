@@ -3,8 +3,7 @@ name: Docs (main)
 # Builds the documentation site (docs/site) on each push to main, and
 # publishes it to GitHub Pages, at the address .github/scripts/repo-paths.sh derives from the
 # repository this runs in (https://cybermonklabs.github.io/legion/ today). The build is docs-site.yaml's,
-# which holds those steps once. Pull requests and merge groups call the same workflow from
-# ci.yaml's docs job; this workflow is main's half.
+# which holds those steps once.
 #
 # A `workflow_dispatch` run starts this workflow on any branch. The build job runs as it does on
 # main, with the `upload-pages-artifact` step that no other caller of docs-site.yaml asks for, so
@@ -12,9 +11,8 @@ name: Docs (main)
 # `ref` job's exact test of the ref), so a dispatch of a branch deploys nothing to the live site.
 #
 # A workflow of its own, so a push to main builds and deploys the site at all: ci.yaml has no
-# `push:` trigger, and its docs job runs on pull requests and merge groups alone. Of the pushes
-# waiting in the group below only the newest builds, and the site loses nothing by that: each
-# build covers the whole tree, so the site still ends at the newest commit.
+# `push:` trigger. Of the pushes waiting in the group below only the newest builds, and the site
+# loses nothing by that: each build covers the whole tree, so the site still ends at the newest commit.
 #
 # The push carries no paths: list: Bazel's graph is the one record of what the site reads, so
 # the site builds on each push to main.
@@ -62,7 +60,6 @@ jobs:
     uses: ./.github/workflows/docs-site.yaml
     with:
       upload-pages-artifact: true
-      save-cache: true
 
   # Says whether the run is on main, for deploy's `if:`, which cannot test that itself: GitHub
   # compares `github.ref` with a string ignoring case, so a branch named `Main` would deploy.

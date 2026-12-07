@@ -276,6 +276,18 @@ go_test_part(
     gc_goopts = ["-l"],
 )
 
+# Job envoy-go-build (unit envoy-go-build/compile-only): pmdoc's tests built with the race detector
+# and not run, so race_enabled_test.go compiles in a required target: no race unit runs
+# this package. A build target, tagged manual: envoy-go's legs leave it out of the tests they run.
+# keep
+go_test_part(
+    name = "pmdoc_race_build",
+    of = "pmdoc_test",
+    args = [],
+    race = "on",
+    tags = ["manual"],
+)
+
 # The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the fixtures,
 # engine answers and schema copies it writes, and the block schema gen/engine.ts reads
 # (//packages/envoy/internal/dispatch/pmdoc/gen:check).
@@ -375,13 +387,12 @@ filegroup(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# What //packages/envoy/scripts/build-dispatch-build.sh copies of this package when it builds the
-# tree at HEAD for dispatch-two-builds-same: the corpus and the block manifest
-# (//.github/ci/jobs:dispatch-two-builds-same_steps). The package's Go sources reach that target
-# through cmd/dispatch's go_srcs.
+# What //packages/envoy/scripts:dispatch_head_build copies of this package when
+# build-dispatch-build.sh builds this tree for dispatch-two-builds-same: the corpus and the block
+# manifest. The package's Go sources reach that target through cmd/dispatch's go_srcs.
 # keep
 filegroup(
     name = "head_build_inputs",
     srcs = glob(["testdata/corpus/**"]) + ["schema/blocks.json"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )

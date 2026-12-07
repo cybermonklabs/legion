@@ -15,6 +15,36 @@ import (
 	"github.com/sjawhar/legion/tools/internal/testcheckout"
 )
 
+// TestMain runs the tests in the checkout's directory of this package, as go test does, with a
+// build cache every go they start can write. Under Bazel the test starts in its runfiles tree,
+// whose files are links into the checkout, which the manifest's checks refuse as no regular file;
+// this file's link resolves to the checkout's copy. The ci configuration passes the job's GOCACHE
+// to each test (.bazelrc), the sandbox mounts it read-only, and a go that cannot write its cache
+// fails: under Bazel such a test's go builds into a cache of its own under TEST_TMPDIR, empty at
+// the start.
+func TestMain(m *testing.M) {
+	if tmp := os.Getenv("TEST_TMPDIR"); tmp != "" && !writableDir(os.Getenv("GOCACHE")) {
+		if err := os.Setenv("GOCACHE", filepath.Join(tmp, "gocache")); err != nil {
+			fmt.Fprintln(os.Stderr, "TestMain:", err)
+			os.Exit(1)
+		}
+	}
+	testcheckout.Main(m, "manifest_test.go")
+}
+
+// writableDir answers whether dir names a directory a file can be made in.
+func writableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".writable-")
+	if err != nil {
+		return false
+	}
+	probe.Close()
+	return os.Remove(probe.Name()) == nil
+}
+
 type fields = map[string]any
 
 const fixtureDir = "tests/models/fixture"
@@ -783,13 +813,6 @@ func TestRepositoryManifest(t *testing.T) {
 	if _, err := Load(t.Context(), root); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// TestMain runs the tests in the checkout's directory of this package, as go test does. Under Bazel
-// the test starts in its runfiles tree, whose files are links into the checkout, which the
-// manifest's checks refuse as no regular file; this file's link resolves to the checkout's copy.
-func TestMain(m *testing.M) {
-	testcheckout.Main(m, "manifest_test.go")
 }
 
 // repositoryRoot is the repository Root finds from this package's directory of the checkout, the

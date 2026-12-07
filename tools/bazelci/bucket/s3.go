@@ -62,11 +62,12 @@ func NewS3(o S3Options) *S3 {
 	return &S3{client: s3.New(opts), bucket: o.Bucket}
 }
 
-// EnvironmentCredentials are the credentials aws-actions/configure-aws-credentials exports for the
-// job's role: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN. The program reads
-// those three alone, not the SDK's whole chain of profiles, files and instance metadata, so the
-// job's role is the only identity it can write as. It refuses keys with no session token: a job
-// gets a role's session, which expires within the hour, and keys with no token are long-lived.
+// EnvironmentCredentials reads the role session in AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
+// AWS_SESSION_TOKEN. The uploader's sign-in exports them to its job; the daily comparison takes
+// the reader session from setup-bazel's outputs in its step's own environment. The program reads
+// those three alone, not the SDK's whole chain of profiles, files and instance metadata, so it
+// uses only that role's identity. It refuses keys with no session token: a job gets a role's
+// session, which expires within the hour, and keys with no token are long-lived.
 func EnvironmentCredentials() (aws.CredentialsProvider, error) {
 	c := aws.Credentials{
 		AccessKeyID: os.Getenv("AWS_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("AWS_SECRET_ACCESS_KEY"),

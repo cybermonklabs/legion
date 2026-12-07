@@ -19,12 +19,11 @@
 # the jobs read and the read of the queue branch's tip (one tip, or a sequence of them, one per
 # read), records each check run posted, and logs every call it gets, so a case can count the
 # GitHub calls a run makes. A stand-in `git` answers the hold's ref reads the same way. The jobs
-# are ci-ok.test.sh's five and two of ci.yaml's always-run ones, changes and lint, in a ci.yaml of
-# the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads each job's class off; one
-# case reads the real ci.yaml, and one reads the hold step out of it.
+# are changes, lint, typecheck, envoy-client, docs and a matrix job, shard, all run on every run,
+# in a ci.yaml of the case's own (CI_OK_WORKFLOW), whose `if:`s ci-ok-classes.sh reads; one case
+# reads the real ci.yaml, and one reads the hold step out of it.
 #
 # Run from anywhere: .github/scripts/ci-ok-report.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -110,39 +109,31 @@ esac
 GH
 chmod +x "$work/bin/gh"
 
-# The jobs' `if:`s say each job's class, as ci.yaml's do (ci-ok-classes.jq): typecheck,
-# envoy-client and docs by an output of changes each, worker-image by its output on a merge
-# group's first attempt only, dispatch-browser-pr by its output on a run that selects as a pull
-# request only (changes' pull_request output), changes and lint on every run, and ci-ok outside the
-# accounting.
+# The jobs' `if:`s test no output of changes, as ci.yaml's do (ci-ok-classes.jq), so ci-ok holds
+# every job but the exempt ci-ok to success; shard is a matrix, whose jobs the route lists as
+# `shard (<entry>)`.
 cat > "$work/ci.yaml" <<'YAML'
 env:
   CI_OK_EXEMPT: '["ci-ok"]'
 jobs:
   changes:
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') }}
   lint:
     if: (github.event_name != 'merge_group' || github.run_attempt == '1')
   typecheck:
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
   envoy-client:
-    if: needs.changes.outputs.envoy_client == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-  worker-image:
-    if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1')
   docs:
-    if: needs.changes.outputs.docs == 'true'
-  dispatch-browser-pr:
-    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1')
+  shard:
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1')
   ci-ok:
     if: ${{ always() }}
 YAML
 
-# What `changes` gave the reporting job on a merge group: typecheck and envoy-client selected,
-# and worker-image, docs and the pull-request-only dispatch-browser-pr not, the tool reaching none of
-# their targets.
-selects='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "false", "docs": "false", "dispatch_browser_pr": "false"}}'
-# The same with the tool reaching the worker image's target: the merge group runs it.
-image_selects='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "false", "dispatch_browser_pr": "false"}}'
+# What `changes` gave the reporting job on a merge group: its own success.
+selects='{"result": "success", "outputs": {}}'
 
 # jobs <name>=<status>[/<conclusion>]...: the run's jobs as the jobs route lists them, one JSON
 # object per line, as `gh api --jq '.jobs[] | …'` prints them, and the check run each of them
@@ -187,13 +178,12 @@ annotations() {
   printf '%s\n' "$@" | jq -R '{annotation_level: "failure", message: .}' > "$work/annotations.$id"
 }
 
-# run_report <changes> <event> <job status> [<workflow>]: sets out and status. The reporting job
-# is typecheck, unless the case sets job, and the group's base is base123 on the queue's main,
-# unless the case sets base_sha or base_ref.
+# run_report <changes> <event> <job status> [<workflow>]: sets out and status. The group's base is
+# base123 on the queue's main, unless the case sets base_sha or base_ref.
 run_report() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GITHUB_SERVER_URL=https://github.com GH_RETRY_SECONDS=0 JOB=${job-typecheck} CHANGES=$1 \
+    GITHUB_SERVER_URL=https://github.com GH_RETRY_SECONDS=0 JOB=typecheck CHANGES=$1 \
     EVENT=$2 JOB_STATUS=$3 HEAD_SHA=abc123 BASE_SHA=${base_sha-base123} \
     BASE_REF=${base_ref-refs/heads/main} CI_OK_WORKFLOW=${4:-$work/ci.yaml} \
     "$script_dir/ci-ok-report.sh" 2>&1)
@@ -205,16 +195,11 @@ verdict() {
   local needs classes
   needs=$(jq -nc --argjson changes "$selects" --arg typecheck "$1" \
     '{changes: $changes, lint: {result: "success"}, typecheck: {result: $typecheck},
-      "envoy-client": {result: "success"}, "worker-image": {result: "skipped"}, docs: {result: "skipped"},
-      "dispatch-browser-pr": {result: "skipped"}}')
+      "envoy-client": {result: "success"}, docs: {result: "success"}, shard: {result: "success"}}')
   classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
   set +e
   PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
-    HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs \
-    SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
-    PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
-    MERGE_GROUP_ONLY="$(jq -c .merge_group_only <<<"$classes")" \
-    ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
+    HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
     "$script_dir/ci-ok.sh" > "$work/verdict.out" 2>&1
   verdict_status=$?
   set -e
@@ -236,13 +221,13 @@ check "linking the run" "$(is "$(field .details_url)" https://github.com/o/r/act
 check "marked as a ci-ok a job posted, which ci-ok-reconcile.sh reads" \
   "$(is "$(field .external_id)" ci-ok-post:41)"
 check "records the reporting job at its own job.status, not the status the route shows it at" \
-  "$(contains "$(field .output.summary)" '^typecheck: failure (selected')"
+  "$(contains "$(field .output.summary)" '^typecheck: failure$')"
 check "records a running job at its live status" \
   "$(contains "$(field .output.summary)" '^lint: in_progress$')"
 check "records a queued job at its live status" \
-  "$(contains "$(field .output.summary)" '^envoy-client: queued (selected')"
+  "$(contains "$(field .output.summary)" '^envoy-client: queued$')"
 check "records a job the route does not list as unlisted" \
-  "$(contains "$(field .output.summary)" '^docs: unlisted (not selected')"
+  "$(contains "$(field .output.summary)" '^docs: unlisted$')"
 check "says the failing job decided it" \
   "$(contains "$(field .output.summary)" 'Decided by typecheck, whose failure decides this merge-group run')"
 check "says the verdict is not the ci-ok job's" \
@@ -253,20 +238,6 @@ check "says nothing of a runner shutdown, since this job's check run carries no 
   "$(is "$(contains "$out" 'runner was shut down')" false)"
 check "reads the tip of the queue's branch once, which is the group's base: the front" \
   "$(is "$(calls 'repos/o/r/git/ref/heads/main')" 1)"
-
-echo "case: a merge_group run whose merge-group-only job failed posts without waiting"
-# worker-image's if: admits only a merge group's first attempt, as ci.yaml's worker-image job's
-# does, so a merge group whose change reaches the image's target is the one run that builds it, and
-# its failure there decides the group as any selected job's does.
-jobs worker-image=in_progress typecheck=completed/success lint=completed/success envoy-client=completed/success
-job=worker-image run_report "$image_selects" merge_group failure
-check "exits 0" "$(is "$status" 0)"
-check "posts one check run" "$(is "$(posted)" 1)"
-check "failing" "$(is "$(field .conclusion)" failure)"
-check "titled with worker-image's failure, as a job changes selected" \
-  "$(contains "$(field .output.title)" '^worker-image decided this merge-group run: worker-image ended failure, but changes selected it')"
-check "records worker-image as selected, at its own job.status" \
-  "$(contains "$(field .output.summary)" '^worker-image: failure (selected: needs.changes.outputs.worker_image is true')"
 
 echo "case: the same failure in a group behind the front of the queue"
 # The queue's branch is at another commit than this group's base, so a group stands in front of
@@ -292,7 +263,7 @@ verdict failure
 check "the ci-ok job's verdict at the end of the run still fails the group" \
   "$(is "$verdict_status" 1)"
 check "on the failed job" \
-  "$(contains "$(cat "$work/verdict.out")" '^::error::typecheck ended failure, but changes selected it')"
+  "$(contains "$(cat "$work/verdict.out")" '^::error::typecheck ended failure; every job runs on every run')"
 verdict success
 check "and passes it when that job succeeded (control)" "$(is "$verdict_status" 0)"
 
@@ -426,33 +397,6 @@ check "failing" "$(is "$(field .conclusion)" failure)"
 check "says the cancelled changes decided it" \
   "$(contains "$(field .output.summary)" 'reporting after changes was cancelled, which decides this merge-group run')"
 
-echo "case: a merge_group run whose changes wrote selector_failed=true"
-# changes could not answer which targets the change reaches, so it started every job whole,
-# and no run passes such a changes (ci-ok.sh): the group is decided, as by a failed changes, and
-# the posted verdict names the output.
-jobs typecheck=in_progress lint=in_progress envoy-client=queued
-failed_select='{"result": "success", "outputs": {"typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "true", "selector_failed": "true"}}'
-run_report "$failed_select" merge_group success
-check "posts although this job and changes succeeded" "$(is "$(posted)" 1)"
-check "failing" "$(is "$(field .conclusion)" failure)"
-check "titled with changes, the job whose output decided the run" \
-  "$(contains "$(field .output.title)" '^changes decided this merge-group run: ')"
-check "says selector_failed decided it" \
-  "$(contains "$(field .output.summary)" 'reporting after changes wrote selector_failed=true: it could not answer which targets this change reaches')"
-check "and carries ci-ok.sh's error for it" \
-  "$(contains "$(field .output.summary)" 'needs.changes.outputs.selector_failed is true')"
-
-echo "case: the same selector_failed in a group behind the front of the queue"
-jobs typecheck=in_progress lint=in_progress
-behind
-run_report "$failed_select" merge_group success
-check "posts nothing, and leaves the verdict to the ci-ok job" "$(is "$(posted)" 0)"
-
-echo "case: the same selector_failed on a pull_request run"
-jobs typecheck=in_progress
-run_report "$failed_select" pull_request success
-check "posts nothing" "$(is "$(posted)" 0)"
-
 echo "case: a merge_group run this job decides nothing of"
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
 run_report "$selects" merge_group success
@@ -496,7 +440,7 @@ check "posts its failing ci-ok rather than waiting on a read it cannot make" "$(
 check "failing" "$(is "$(field .conclusion)" failure)"
 check "records every other job as unread" "$(contains "$(field .output.summary)" '^lint: unread$')"
 check "and the reporting job at its own status" \
-  "$(contains "$(field .output.summary)" '^typecheck: failure (selected')"
+  "$(contains "$(field .output.summary)" '^typecheck: failure$')"
 check "warns why it posted on an unread run" \
   "$(contains "$out" "::warning::GitHub refused this run's job list at every attempt gh-read.sh made")"
 check "warns that it could not tell a runner shutdown from a failure either" \
@@ -507,7 +451,7 @@ echo "case: a decided merge_group run of more jobs than a page reads every page,
 # had 122, and GitHub answered its jobs route at 100 to a page with HTTP 502 on each try, which
 # would leave every job here `unread`. The stand-in answers 30 jobs to a page and refuses a page
 # of more than 50, and lint, of the always-run list, is on the first of the five pages and
-# envoy-client, of the map, on the last.
+# envoy-client, of the same list, on the last.
 jobs typecheck=in_progress lint=completed/success
 jq -nc 'range(1; 120) | {name: "job \(.)", status: "completed", conclusion: "success"}' >> "$work/jobs"
 jq -nc '{name: "envoy-client", status: "completed", conclusion: "failure"}' >> "$work/jobs"
@@ -519,8 +463,27 @@ check "reads the jobs once, at thirty to a page" \
 check "records the job on the first page at its conclusion" \
   "$(contains "$(field .output.summary)" '^lint: success')"
 check "and the job on the last page" \
-  "$(contains "$(field .output.summary)" '^envoy-client: failure (selected')"
+  "$(contains "$(field .output.summary)" '^envoy-client: failure$')"
 check "warns of no refused read" "$(is "$(contains "$out" "refused this run's job list")" false)"
+
+echo "case: a decided merge_group run reads a matrix job's result off every one of its entries"
+# GitHub names each job of a matrix `<job> (<entry>)`: shard's result is the worst of its
+# entries', as `needs.shard.result` is, and an entry still running leaves it at that status.
+jobs typecheck=in_progress "shard (x86-64-1)=completed/success" "shard (arm64-1)=completed/failure"
+run_report "$selects" merge_group failure
+check "posts one check run" "$(is "$(posted)" 1)"
+check "records the matrix at its failed entry's conclusion" \
+  "$(contains "$(field .output.summary)" '^shard: failure$')"
+jobs typecheck=in_progress "shard (x86-64-1)=completed/success" "shard (arm64-1)=in_progress"
+run_report "$selects" merge_group failure
+check "and at an entry's live status while it runs" \
+  "$(contains "$(field .output.summary)" '^shard: in_progress$')"
+jobs typecheck=in_progress "shard (x86-64-1)=completed/success" "shard (arm64-1)=completed/success"
+run_report "$selects" merge_group failure
+check "and at success when every entry succeeded" \
+  "$(contains "$(field .output.summary)" '^shard: success$')"
+check "never reading another job whose name starts with the matrix's" \
+  "$(is "$(contains "$(field .output.summary)" '^shard: unlisted$')" false)"
 
 echo "case: GitHub refuses the post"
 jobs typecheck=in_progress lint=in_progress envoy-client=queued
@@ -536,7 +499,7 @@ run_report '{}' merge_group failure
 check "fails" "$(is "$status" 1)"
 check "posts nothing" "$(is "$(posted)" 0)"
 
-echo "case: the real ci.yaml's map, with nothing selected"
+echo "case: the real ci.yaml's jobs"
 jobs typecheck=in_progress
 run_report '{"result": "success", "outputs": {}}' merge_group failure "$script_dir/../workflows/ci.yaml"
 check "reads it and posts" "$(is "$(posted)" 1)"
@@ -548,52 +511,74 @@ printf 'jobs: [\n' > "$work/broken.yaml"
 run_report "$selects" merge_group failure "$work/broken.yaml"
 check "fails" "$(is "$status" 1)"
 check "posts nothing" "$(is "$(posted)" 0)"
-check "names the file" "$(contains "$out" "could not read ci-ok's classes off $work/broken.yaml")"
+check "names the file" "$(contains "$out" "could not read the jobs ci-ok holds to success off $work/broken.yaml")"
 
-echo "case: ci-ok-classes.sh reads each job's class off its if:"
+echo "case: ci-ok-classes.sh reads the jobs ci-ok holds to success off their if:s"
 classes=$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml")
-check "maps each job one output of changes selects to that output" \
-  "$(is "$(jq -c .selected_by <<<"$classes")" '{"typecheck":"typecheck","envoy-client":"envoy_client","worker-image":"worker_image","docs":"docs","dispatch-browser-pr":"dispatch_browser_pr"}')"
-check "names the one whose if: admits only pull_request" "$(is "$(jq -c .pull_request_only <<<"$classes")" '["dispatch-browser-pr"]')"
-check "names the one whose if: admits only merge_group, and not envoy-client, whose if: names merge_group with !=" \
-  "$(is "$(jq -c .merge_group_only <<<"$classes")" '["worker-image"]')"
-check "names the merge-group-only job in selected_by and merge_group_only and in no other list" \
-  "$(is "$(jq -c '[to_entries[] | select(.value | if type == "object" then has("worker-image") else index("worker-image") != null end) | .key] | sort' <<<"$classes")" \
-    '["merge_group_only","selected_by"]')"
-check "names the ones no output gates, changes among them" "$(is "$(jq -c .always_run <<<"$classes")" '["changes","lint"]')"
-check "leaves the exempt job out of every class" \
-  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[], .pull_request_only[], .merge_group_only[]] | index("ci-ok")' <<<"$classes")" null)"
-check "and names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
+check "names every job no output gates, changes among them" \
+  "$(is "$(jq -c .always_run <<<"$classes")" '["changes","lint","typecheck","envoy-client","docs","shard"]')"
+check "leaves the exempt job out" "$(is "$(jq -c '.always_run | index("ci-ok")' <<<"$classes")" null)"
+check "and names no job it leaves unclassified" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
+check "and its formal-models-deep lists are empty, as no if: names that input" \
+  "$(is "$(jq -c '[.deep_run == .always_run, .deep_only, .not_deep]' <<<"$classes")" '[true,[],[]]')"
+check "and reads no other class" "$(is "$(jq -c 'keys' <<<"$classes")" '["always_run","deep_only","deep_run","not_deep","unclassified"]')"
 
-echo "case: a test that an output is not 'true' counts"
-# A job shaped so: its own output selects it, and another output, tested for not 'true', skips it
-# on a run that selects that one, where ci-ok would fail that skip; so the job is in no class, and
-# belongs in CI_OK_EXEMPT in ci.yaml. A job whose if: tests one output for not
-# 'true' alone is skipped on exactly the runs that output selects, so it is in no class either.
+echo "case: a job whose if: tests an output of changes is unclassified, whatever the test"
+# No output of changes selects a job: changes plans every target into the shard, browser and lint
+# jobs and the remote cache decides what runs, so a job an output gates would skip on a run where
+# ci-ok holds it to success.
 cat > "$work/classes.yaml" <<'YAML'
 jobs:
+  one:
+    if: needs.changes.outputs.preview == 'true'
   beside:
     if: needs.changes.outputs.preview == 'true' && needs.changes.outputs.full != 'TRUE'
   alone:
     if: needs.changes.outputs.preview != 'true'
-  two:
-    if: needs.changes.outputs.a == 'true' || needs.changes.outputs.b == 'true'
+  plain:
+    if: needs.changes.result == 'success'
 YAML
 classes=$("$script_dir/ci-ok-classes.sh" "$work/classes.yaml")
-check "no output selects a job whose if: tests a second one, or tests its one for not 'true'" \
-  "$(is "$(jq -c .selected_by <<<"$classes")" '{}')"
-check "a job two outputs gate, or one tested for not 'true', is in no class, its outputs named" \
-  "$(is "$(jq -c .unclassified <<<"$classes")" '{"beside":["full","preview"],"alone":["preview"],"two":["a","b"]}')"
+check "each job that tests an output is unclassified, its outputs named" \
+  "$(is "$(jq -c .unclassified <<<"$classes")" '{"one":["preview"],"beside":["full","preview"],"alone":["preview"]}')"
+check "and a job that reads changes' result alone runs on every run" \
+  "$(is "$(jq -c .always_run <<<"$classes")" '["plain"]')"
+
+echo "case: a job whose if: names the input formal-models-deep runs on one kind of run alone"
+# A formal-models-deep dispatch runs the formal models alone: its plan holds no target, so the
+# plan's jobs skip it (`!inputs.formal-models-deep`), and its own job skips every other run
+# (`inputs.formal-models-deep`). ci-ok holds each to success on its own kind of run and to a skip
+# on the other.
+cat > "$work/deep.yaml" <<'YAML'
+jobs:
+  every:
+    if: ${{ !cancelled() }}
+  routine:
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
+  report:
+    if: ${{ !cancelled() && ! inputs.formal-models-deep }}
+  deep:
+    if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && inputs.formal-models-deep }}
+YAML
+classes=$("$script_dir/ci-ok-classes.sh" "$work/deep.yaml")
+check "every other run holds the jobs that do not run on such a dispatch alone" \
+  "$(is "$(jq -c .always_run <<<"$classes")" '["every","routine","report"]')"
+check "such a dispatch holds the jobs that do not skip it" \
+  "$(is "$(jq -c .deep_run <<<"$classes")" '["every","deep"]')"
+check "its own job is held to a skip on every other run" "$(is "$(jq -c .deep_only <<<"$classes")" '["deep"]')"
+check "and the plan's jobs to a skip on such a dispatch, a space after the ! or not" \
+  "$(is "$(jq -c .not_deep <<<"$classes")" '["routine","report"]')"
+check "and none of them is unclassified" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
 
 echo "case: the real ci.yaml's jobs, each in exactly one class"
 real_workflow="$script_dir/../workflows/ci.yaml"
 classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
 check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
-check "runs changes and lint on every change" \
-  "$(is "$(jq -c '[.always_run[] | select(. == "changes" or . == "lint")]' <<<"$classes")" '["changes","lint"]')"
-check "puts every job but the exempt ones in one class, and none in two" \
-  "$(is "$(jq -c '[(.selected_by | keys[]), .always_run[]] | sort' <<<"$classes")" \
+check "holds every job but the exempt ones to success on one kind of run or the other" \
+  "$(is "$(jq -c '.always_run + .deep_only | sort' <<<"$classes")" \
     "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
+check "and the job of a formal-models-deep dispatch alone is its deep job" \
+  "$(is "$(jq -c '[.deep_only, (.not_deep | sort)]' <<<"$classes")" '[["formal-models-deep"],["browser","browser-report","lint","shard"]]')"
 
 echo "case: post-check-run.sh called with no marker"
 # The marker's prefix is what tells a posted check run from a job's own check run of the same
@@ -872,8 +857,17 @@ check "with the group's base, head and branches" \
     "\${{ github.event.merge_group.base_sha }} \${{ github.event.merge_group.base_ref }} \${{ github.event.merge_group.head_sha }} \${{ github.event.merge_group.head_ref }}")"
 check "and a job that may read its run's creation" \
   "$(is "$(jq -r '.permissions.actions' <<<"$ci_ok_job")" read)"
-check "and --outputs writes every class as a step output, one line each" \
-  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | sort | tr '\n' ' ')" 'always_run merge_group_only pull_request_only selected_by unclassified ')"
+classes_at=$(step_index "Read ci-ok's classes off each job's condition")
+check "the step before the verdict reads ci-ok's classes off ci.yaml's jobs" \
+  "$(is "$classes_at $(jq -r --argjson i "${classes_at:-0}" '.steps[$i] | "\(.id) \(.run)"' <<<"$ci_ok_job")" \
+    "$((verdict_at - 1)) classes .github/scripts/ci-ok-classes.sh .github/workflows/ci.yaml --outputs >> \"\$GITHUB_OUTPUT\"")"
+check "and the verdict takes the jobs it holds to success and to a skip from it, by the run's kind, and the event" \
+  "$(is "$(jq -r --argjson i "$verdict_at" '.steps[$i].env | "\(.ALWAYS_RUN) \(.SKIPPED) \(.EVENT)"' <<<"$ci_ok_job")" \
+    "\${{ inputs.formal-models-deep && steps.classes.outputs.deep_run || steps.classes.outputs.always_run }} \${{ inputs.formal-models-deep && steps.classes.outputs.not_deep || steps.classes.outputs.deep_only }} \${{ github.event_name }}")"
+check "and ci.yaml's env writes no list of them" \
+  "$(is "$(yq -o=json '.env | keys' "$script_dir/../workflows/ci.yaml" | jq -c 'map(select(. == "CI_OK_SELECTED_BY" or . == "CI_OK_PULL_REQUEST_ONLY" or . == "CI_OK_ALWAYS_RUN"))')" '[]')"
+check "and --outputs writes the five lists as step outputs, one line each" \
+  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'always_run deep_run deep_only not_deep unclassified ')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
 # The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
 # and a minute for the job to end, inside the queue's 180-minute check timeout.

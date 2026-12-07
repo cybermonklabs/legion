@@ -42,6 +42,9 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # The pinned Pulumi CLI, first on PATH, and the docker provider plugin's tarball its live
+    # programs install (ENVOY_INFRA_DOCKER_PLUGIN): bazel/tools/defs.bzl.
+    tools = ["pulumi"],
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",

@@ -1,5 +1,7 @@
 package main
 
+//ci:reads .github/workflows/cache-upload.yaml TestTheUploadsRunNameIsTheTitleTheSweepReads reads the upload's run-name under ../../../..
+
 import (
 	"bytes"
 	"context"

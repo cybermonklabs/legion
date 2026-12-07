@@ -23,7 +23,7 @@ No ruleset requires the upload, so no merge waits on it.
 ## What the upload writes, in which order
 
 The program reads the run, the attempt and the artifacts from GitHub's API, takes only runs of `.github/workflows/ci.yaml`, writes nothing for a fork's run, and refuses, failing and writing nothing, a dispatched upload of a missing run or attempt, of an attempt that has not ended, of another workflow's run or of a fork's run; the sweep never dispatches one, since both programs hold a source to one rule (`github.Client.Source`).
-Each job of an attempt publishes two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, each with one directory for each invocation of the job, named by the invocation's token; the results root also holds the job's request record, `s3-requests.jsonl`, which the program does not read.
+Each job of an attempt publishes two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, each with one directory for each invocation of the job, named by the invocation's token; a results root of a run from before the jobs reached S3 with no proxy also holds that job's request record, `s3-requests.jsonl`, which the program does not read.
 It pairs each `bazel-results-*` artifact with its `bazel-cache-*` partner of the same attempt, by their complete name suffix and by the time GitHub made them, and then each invocation directory of the results with the cache directory of the same name.
 It downloads and extracts each artifact once, whatever the number of invocations it holds.
 Each invocation directory of the results must validate through the build-event reader, and its manifest must name the run, the attempt and the repository that GitHub gives, the job that the artifact's name gives, and the invocation that the directory's name gives; its cache directory must hold that invocation's Bazel UUID in `invocation-id.txt`.
@@ -104,6 +104,8 @@ A record names the object's key and never the bucket, and keeps no header value 
 The program writes the record into `s3-requests/bazel-cache-upload.jsonl` under the job's results directory, and the job keeps that directory as its results artifact, `cache-upload-results-<run>-<attempt>-<upload attempt>`, for 30 days.
 The name holds the upload run's own attempt beside the uploaded run's, so a re-run of the upload keeps the first try's record beside its own.
 The step runs after a failed upload too, since the requests of a failed upload were sent, and cost, all the same.
+It runs only where the step before it found no value of the cache's identity in the directory: the bucket and the writer role from the job's `env:`, and the writer session's three credentials, which the sign-in exported to the job's environment (`.github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity`).
+The checkout holds `.github/scripts` beside `tools` for that step's script.
 An upload that stops before it opens the bucket leaves no record and keeps no artifact: one that stops at the run, its attempt, its compare with main or its artifact list (a fork's run, a run or attempt it refuses, a compare GitHub did not answer, an attempt with no invocation artifacts), and one that finds no AWS credentials.
 An upload that opens the bucket keeps its record, an empty one where it sent no request, as when it refused every invocation artifact of the attempt.
 
@@ -111,7 +113,7 @@ An upload that opens the bucket keeps its record, an empty one where it sent no 
 
 `bazel-cache ran DIR...` reads invocation directories through `bep.ReadInvocation`.
 Each DIR is one invocation's directory, a results directory or the native `bep.json` and `execution-log.binpb.zst` pair, or a job's downloaded `bazel-results-*` artifact.
-A job's artifact stands for each invocation directory in it, with or without `--diff`; the reader does not read the job's request record, `s3-requests.jsonl`, at its root.
+A job's artifact stands for each invocation directory in it, with or without `--diff`; the reader does not read the request record, `s3-requests.jsonl`, that an older run's artifact holds at its root.
 The reader refuses truncated logs and files from different invocations.
 Without `--diff`, it prints target statuses and, with `--compare LIST`, compares the targets that were not served against the list.
 

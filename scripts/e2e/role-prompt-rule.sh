@@ -39,7 +39,7 @@
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/role-prompt-rule.sh
 # LEGION_OMP_PATH is required and names the Oh My Pi every pane runs, an absolute executable: this
-# proof launches real agents, and no pin is guessed for it. In CI it is the build .omp-pin names
+# proof launches real agents, and no pin is guessed for it. In CI it is the build the omp row names
 # (.github/actions/install-omp); in a Legion worker pod it is the fleet's build. The driver prints
 # which build it ran.
 # LEGION_TEST_PG_DSN is required and names the PostgreSQL the daemon migrates and runs on — CI's

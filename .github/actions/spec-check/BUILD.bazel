@@ -1,3 +1,45 @@
+load("//bazel/sh:defs.bzl", "step_test")
+
+# Job envoy-go-build (unit envoy-go-build/envoy-go-build): the action's build and run steps over
+# this repository's own .dispatch/spec with allow-empty (main holds no spec file yet), with the Go
+# SDK the target holds first on PATH; the count it hands to the job must be a whole number. The
+# build reads and fills the module cache setup-bazel restores (GOMODCACHE, which .bazelrc's ci
+# configuration passes) where one is set, through a link at the action's module cache. The step
+# makes that directory before it links it: a job whose restore of the go-modules fill missed has
+# none, and the build's `mkdir -p` of the module cache refuses a link to a missing directory
+# ("File exists"). It runs in the checkout, outside the sandbox, as the action runs in the
+# caller's.
+step_test(
+    name = "action_run",
+    command = [
+        "bash",
+        "-c",
+        "export GITHUB_ACTION_PATH=\"$$PWD/.github/actions/spec-check\" " +
+        "GITHUB_WORKSPACE=\"$$PWD\" GITHUB_OUTPUT=\"$$TEST_TMPDIR/output\" " +
+        "RUNNER_TEMP=\"$$TEST_TMPDIR\" SPEC_CHECK_PATH=.dispatch/spec SPEC_CHECK_ALLOW_EMPTY=true && " +
+        "mkdir -p \"$$TEST_TMPDIR/spec-check\" && " +
+        "{ [ -z \"$${GOMODCACHE:-}\" ] || { mkdir -p \"$$GOMODCACHE\" && " +
+        "ln -s \"$$GOMODCACHE\" \"$$TEST_TMPDIR/spec-check/mod\"; }; } && " +
+        "bash .github/actions/spec-check/check.sh build && " +
+        "bash .github/actions/spec-check/check.sh run && " +
+        "count=$$(sed -n 's/^count=//p' \"$$GITHUB_OUTPUT\") && " +
+        "if ! [[ $$count =~ ^(0|[1-9][0-9]*)$$ ]]; then " +
+        "echo \"the spec-check action's count output is '$$count', not a whole number\" >&2; exit 1; fi && " +
+        "echo \"The spec-check action read $$count statements.\"",
+    ],
+    data = [
+        "check.sh",
+        "//:dispatch_spec",
+        "//.github/scripts:build-envoy-command.sh",
+        "//packages/envoy:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["go"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

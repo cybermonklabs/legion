@@ -1,19 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
-go_test(
-    name = "bazel-sweep_test",
-    srcs = ["sweep_test.go"],
-    data = [
-        # GitHub's captured answers (testdata/github).
-        "//tools:bazelci_testdata",  # keep
-        # The upload workflow, whose run-name TestTheUploadsRunNameIsTheTitleTheSweepReads holds
-        # to the title the sweep reads.
-        "//:.github/workflows/cache-upload.yaml",  # keep
-    ],
-    embed = [":bazel-sweep_lib"],
-    deps = ["//tools/bazelci/github"],
-)
-
 go_library(
     name = "bazel-sweep_lib",
     srcs = [
@@ -32,4 +18,16 @@ go_binary(
     name = "bazel-sweep",
     embed = [":bazel-sweep_lib"],
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "bazel-sweep_test",
+    srcs = ["sweep_test.go"],
+    # The upload title is the sweep's API contract; the remaining data are captured API answers.
+    data = [
+        "//:.github/workflows/cache-upload.yaml",  # keep
+        "//tools/bazelci:fixtures",  # keep
+    ],
+    embed = [":bazel-sweep_lib"],
+    deps = ["//tools/bazelci/github"],
 )

@@ -22,12 +22,11 @@ It prints `WARNING: LIKELY CLEANUP/FINALIZER ISSUES`, then one `is reachable fro
 The rule covers the cleanup's argument as well as its closure, so an argument that reaches the object is the same defect: the room load `keepInstance` passed reached a document of its own, which is the finding this job made on a head where the closure itself was already weak, and the comment on that cleanup names the path it took (dispatch://INFRA-1085).
 A run that reports nothing is no proof on its own: the check runs at a garbage collection, so a short run can pass with the path present.
 `GOGC=10` beside the detector makes a single test likelier to fire it, not certain, so repeat the run before you read a quiet one as a clean one: with this fix reversed, `TestALiveWritesAskBlockKeepsItsWriterWhenAnotherProcessSettlesIt` under `GOGC=10 GODEBUG=checkfinalizers=1` fired in 2 of 3 runs for the implementer and in 1 of 6 for the reviewer, and at the fixed head it was quiet in 9 of 9.
-CI runs it in `envoy-go-race-docs` (`.github/workflows/ci-job-envoy-go-race-docs.yaml`), under `--config=race`:
+CI runs it in the `envoy-go-race-docs` pattern set, under `--config=race`:
 `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
-The same `env` reaches the package's targets in two plain units of `envoy-go` for what the race build leaves out or shrinks:
-`envoy-go/race-impossible` ("Test what the race build cannot run at all or at full size") for the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue, and `envoy-go/alone` ("Test the timing-sensitive and xid-window rows, alone") for the xid window rows.
-Both are slow suites:
-the merge queue runs each when Bazel reaches one of its targets against the queue's base, which is where their result normally comes from, and a pull request runs one only under that suite's `lane:` label, for a need the pull request names (`.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue").
+The same `env` reaches the package's targets in two plain pattern sets of `envoy-go` for what the race build leaves out or shrinks:
+`envoy-go/race-impossible` for the memory bounds, the render storms, the upload past the decode cap and the settlement past ygo's default queue, and `envoy-go/alone` for the xid window rows.
+Full runs request both, while ordinary pull requests hold them back unless `lane:envoy_go` enables them, and the remote cache serves each where a run of `main`'s code already tested its inputs (`.github/ci-notes/ci.md`, "A lane label turns on one slow suite on a pull request").
 
 The race run streams the test binary's own output (`go test -json`) and so carries a second check Go's detector does not make:
 the package's `TestMain` prints `docs: <built> services built, <alive> still alive after <duration>` once the tests have run, and the line after it names each test that built a service still alive at the end of the run.

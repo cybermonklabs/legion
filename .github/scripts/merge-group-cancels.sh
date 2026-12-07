@@ -81,7 +81,7 @@
 # the commit READ_SECOND names for that base branch, or nothing. The removal act needs both before
 # its decision, and takes them from here, so the act and the decision read a branch name and a ref
 # line one way.
-# Its tests are in merge-group-cancels.test.sh, which ci.yaml's test job runs.
+# Its tests are in merge-group-cancels.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 

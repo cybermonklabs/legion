@@ -17,7 +17,10 @@
 # leaves a lost version's commit to a later unfinished run or starts a run for
 # it, bounded, against a stub gh;
 # for `release-push.sh push-tag`, which pushes a tag with the deploy
-# key;
+# key; for `release-push.sh push-pin`, which pushes the branch that moves the
+# two-build tests' previous build to a release (the pin's one commit, nothing
+# again on a re-run) with the deploy key, and refuses any other change, commit
+# or tag, and a message its leak guard refuses;
 # for `release-push.sh check-built`, which refuses a build no release may
 # publish, without a checkout or a credential; for
 # `release-push.sh extract-built`, which replaces a checkout's two built
@@ -123,7 +126,6 @@
 # whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script
@@ -1395,6 +1397,107 @@ check "no GITHUB_REPOSITORY: exits non-zero, with an ::error:: naming it, making
   "$([ "$rc" != 0 ] && is "$(contains "$out" '^::error::release-push.sh push-tag: GITHUB_REPOSITORY')|$left" 'true|0' || echo false)"
 
 echo
+echo "Case: push-pin pushes the pin branch, nothing on a re-run, and refuses any other change"
+# A checkout as release_publish's pin step leaves it: the released commit, tagged, and on it the
+# one commit that writes the pin file alone. The branch goes to git@github.com:<repo>.git, which
+# GIT_CONFIG_* rewrites to a local bare origin, as for push-tag. The commit carries one date, so a
+# second clone makes the same commit, as a re-run does.
+pp="$work/pp"
+git init -q --bare "$pp/origin.git"
+record_hook "$pp/origin.git"
+git init -q -b main "$pp/a"
+identity "$pp/a"
+pin_path=packages/envoy/scripts/dispatch-previous-build-commit.txt
+mkdir -p "$pp/a/packages/envoy/scripts"
+printf '%s\n%s\n' 0123456789abcdef0123456789abcdef01234567 \
+  0000000000000000000000000000000000000000000000000000000000000000 > "$pp/a/$pin_path"
+printf 'seed\n' > "$pp/a/README.md"
+git -C "$pp/a" add -A
+git -C "$pp/a" commit -q -m seed
+released=$(git -C "$pp/a" rev-parse HEAD)
+git -C "$pp/a" tag legion-envoy-v1.2.3
+pin_digest=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+pin_branch=refs/heads/release-pin/legion-envoy-v1.2.3
+# pin_commit <clone> [<first line>] [<message>]: the pin step's commit of the pin file alone.
+pin_commit() {
+  printf '%s\n%s\n' "${2:-$released}" "$pin_digest" > "$1/$pin_path"
+  git -C "$1" add "$pin_path"
+  GIT_AUTHOR_DATE=2026-12-01T00:00:00Z GIT_COMMITTER_DATE=2026-12-01T00:00:00Z \
+    git -C "$1" commit -q -m "${3:-build(envoy): the previous Dispatch build is legion-envoy-v1.2.3}"
+}
+# fresh <name>: another clone of the release checkout, at the released commit.
+fresh() {
+  git clone -q "$pp/a" "$pp/$1"
+  identity "$pp/$1"
+  git -C "$pp/$1" checkout -q --detach "$released"
+}
+push_pin() {
+  local clone=$1 tag=$2
+  shift 2
+  deploy_run "$clone" GITHUB_SHA="$released" "$@" -- push-pin "$tag"
+}
+branch_at() { git -C "$pp/origin.git" rev-parse -q --verify "$pin_branch" || echo none; }
+
+pin_commit "$pp/a"
+push_pin "$pp/a" legion-envoy-v1.2.3
+check "the pin's commit: exits 0" "$(is "$rc" 0)"
+check "the pin's commit: origin's release-pin/legion-envoy-v1.2.3 is that commit" \
+  "$(is "$(branch_at)" "$(git -C "$pp/a" rev-parse HEAD)")"
+check "the pin's commit: the key and the pinned host keys were owner-only while the push ran" \
+  "$(is "$seen" "600 key"$'\n'"600 known_hosts")"
+check "the pin's commit: nothing is left in TMPDIR" "$(is "$left" 0)"
+pushed=$(branch_at)
+push_pin "$pp/a" legion-envoy-v1.2.3
+check "the same commit again: exits 0, says so, and the branch stays where it was" \
+  "$(is "$rc|$(contains "$out" 'already holds')|$(branch_at)" "0|true|$pushed")"
+
+fresh rerun
+pin_commit "$pp/rerun"
+check "a re-run's pin commit: the same commit as the first run's" \
+  "$(is "$(git -C "$pp/rerun" rev-parse HEAD)" "$pushed")"
+push_pin "$pp/rerun" legion-envoy-v1.2.3
+check "a re-run's pin commit, which the branch holds: exits 0, says so, and the branch stays where it was" \
+  "$(is "$rc|$(contains "$out" 'already holds')|$(branch_at)" "0|true|$pushed")"
+
+# refused <what> <error>: the last push-pin exited 1 with <error>, pushed nothing, wrote no key
+# and left nothing in TMPDIR.
+refused() {
+  check "$1: exits 1, naming the fault" "$(is "$rc|$(contains "$out" "^::error::release-push.sh push-pin: $2")" "1|true")"
+  check "$1: the branch stays where it was, and no key was written" "$(is "$(branch_at)|$seen|$left" "$pushed||0")"
+}
+fresh other-file
+printf 'more\n' >> "$pp/other-file/README.md"
+git -C "$pp/other-file" add README.md
+pin_commit "$pp/other-file"
+push_pin "$pp/other-file" legion-envoy-v1.2.3
+refused "a pin commit that changes another file" "the pin's commit .* changes .*README.md"
+fresh other-commit
+pin_commit "$pp/other-commit" 0123456789abcdef0123456789abcdef01234567
+push_pin "$pp/other-commit" legion-envoy-v1.2.3
+refused "a pin naming another commit than the released one" ".* is not two lines, $released and a sha256"
+fresh two
+pin_commit "$pp/two"
+GIT_AUTHOR_DATE=2026-12-02T00:00:00Z GIT_COMMITTER_DATE=2026-12-02T00:00:00Z \
+  git -C "$pp/two" commit -q --allow-empty -m "one more"
+push_pin "$pp/two" legion-envoy-v1.2.3
+refused "two commits past the released one, the second empty" "HEAD is 2 commits past $released"
+fresh other-sha
+pin_commit "$pp/other-sha"
+push_pin "$pp/other-sha" legion-envoy-v1.2.3 GITHUB_SHA=0123456789abcdef0123456789abcdef01234567
+refused "a GITHUB_SHA the tag does not name" "tag legion-envoy-v1.2.3 names $released, not 0123456789abcdef0123456789abcdef01234567"
+push_pin "$pp/other-sha" pkg-v1.0.0
+refused "a tag that is no legion-envoy-v release" "the tag pkg-v1.0.0 is not legion-envoy-vX.Y.Z"
+fresh leaky
+pin_commit "$pp/leaky" "" "build(envoy): pin for $leak_host"
+push_pin "$pp/leaky" legion-envoy-v1.2.3 LEAK_REFUSE="$leak_host"
+refused "a commit message the private-name rules refuse" "this repository's private-name rules refused the pin branch push"
+check "a refused message: the refusal does not repeat it" "$(is "$(contains "$out" "$leak_host")" false)"
+fresh no-key
+pin_commit "$pp/no-key"
+push_pin "$pp/no-key" legion-envoy-v1.2.3 DEPLOY_KEY=
+refused "no DEPLOY_KEY" "DEPLOY_KEY"
+
+echo
 echo "Case: the leak guard refuses each of the six writes to GitHub, and lets a clean one through"
 # Each of the six writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
@@ -1746,8 +1849,8 @@ echo "Case: extract-built replaces the two directories with exactly a checked bu
 # A checkout whose two directories hold the seed build and an untracked file of their own, as a
 # job's checkout holds them once verify-build.sh has run. Neither directory is tracked: nothing
 # commits them. extract-built runs from a subdirectory of the checkout with the tar's path
-# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build and
-# ci.yaml's claude-envoy job run it.
+# relative to it, with no credential in its environment, as release.yaml's claude_envoy_build
+# runs it.
 xa="$pb/x"
 mkdir -p "$xa/packages/claude-envoy"
 git init -q -b main "$xa"
@@ -2885,4 +2988,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, push-pin and its leak guard, the leak guard over all six of the other writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

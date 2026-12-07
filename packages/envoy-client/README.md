@@ -397,11 +397,12 @@ to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t
 `listener` built from this checkout (from `packages/envoy`,
 `go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
 and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory in a
-step before its Bazel step, which passes the variable to each target it runs
-(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
-real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
-job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
+regular file there. Under Bazel, each target that starts a stack of these two alone holds the
+`envoy_stack` tool (`bazel/tools/defs.bzl`): the two built by Bazel in one directory
+(`//packages/envoy:envoy_stack_bin`), which the variable names, so none of those suites links them
+beside rows that read real clocks. The three scripts' guards are sized on stacks started that way,
+so run them as Bazel does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command
+above. A start
 that builds the two itself can take longer under load than the guard leaves it.
 
 `@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
@@ -435,9 +436,6 @@ LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   src/__tests__/moved-approval-advice.live.test.ts src/__tests__/comment-mention.live.test.ts \
   src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts
 ```
-
-CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
-both a PostgreSQL and a Go.
 
 ## The listener's relay socket
 

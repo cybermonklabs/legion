@@ -33,11 +33,12 @@
 # Any failure exits non-zero.
 #
 # The private-name check of the build is not here. Every job that runs this script runs
-# dependency code, so none holds the deployment's term list, which that check reads.
-# ci-job-claude-envoy.yaml's claude-envoy job runs it public-only over the tarball it packs after
-# this script, its dist/ and legion/ the very bytes this script tars; release.yaml's
-# claude_envoy_names, a job of its own with the list, runs it over the tarball the release
-# publishes.
+# dependency code, so none holds the deployment's term list, which that check reads. Three checks
+# run it over the dist/ and legion/ this script tars: //packages/claude-envoy:pack
+# (tests/pack-check.sh), public-only, over the tarball it packs after this script, its dist/ and
+# legion/ the very bytes this script tars; release.yaml's claude_envoy_names, a job of its own
+# with the list, over the tarball the release publishes; and the lint configuration's
+# //packages/claude-envoy:check_private_names_public, public-only, over the build.
 #
 # Run from packages/claude-envoy: bun run verify-build <tar outside the repository>
 set -euo pipefail

@@ -76,8 +76,8 @@ exports_files(
     ],
 )
 
-# Job envoy-infra-build (unit envoy-infra-build/envoy-infra-build,
-# .github/workflows/ci-job-envoy-infra-go.yaml): the vet of envoy-infra, its live-test tags
+# Job envoy-infra-build (pattern set envoy-infra-build/envoy-infra-build): the vet of envoy-infra,
+# its live-test tags
 # included, a go vet with its analyzers in the checkout: no compile-only build stands in for it,
 # and no nogo, which would run in every Go compile of every job. The host go reads this module
 # and, through the root go.work (//:go_work), the envoy module, with the module cache. Exclusive,
@@ -117,4 +117,36 @@ go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
     tags = ["exclusive"],
+)
+
+# Job envoy-smoke (unit envoy-smoke/pulumi-host): the envoy-infra plugin's schema carries the
+# version and the download URL the release build stamps into it, the download URL being the one
+# .github/scripts/repo-paths.sh derives from the repository (release-envoy-infra.yaml's "Derive the
+# plugin's download URL" and its build step). The host go builds the plugin, and the pinned Pulumi
+# CLI (bazel/tools/defs.bzl) reads its schema.
+# keep
+step_test(
+    name = "provider_schema_test",
+    command = [
+        "bash",
+        "-euo",
+        "pipefail",
+        "-c",
+        "url=$$(GITHUB_REPOSITORY=cybermonklabs/legion ../../../.github/scripts/repo-paths.sh plugin_download_url); " +
+        "out=$$(mktemp -d); " +
+        "go build -ldflags \"-X main.version=1.2.3 -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$$url'\" -o \"$$out/pr\" ./cmd/pulumi-resource-envoy-infra; " +
+        "pulumi package get-schema \"$$out/pr\" | jq -e '.version == \"1.2.3\" and .pluginDownloadURL == (\"https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v\" + \"$$\" + \"{VERSION}\")'",
+    ],
+    data = [
+        ":tree",
+        "//.github/scripts:repo-paths.sh",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    directory = "packages/envoy/infra",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["pulumi"],
 )

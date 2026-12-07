@@ -58,8 +58,7 @@ it is used as given, and one already in use fails the run with `address already
 in use`. The session opens no port: it registers with none, which a listener
 now refuses above 0, and takes its messages from its own NATS consumer. The
 NATS server is a process of this checkout's own build, stopped on exit with the
-listener and the two fake clients. CI runs it as the `envoy-e2e-local` job of
-`.github/workflows/ci.yaml` on every change its `envoy_e2e_local` filter matches.
+listener and the two fake clients.
 
 ## e2e-refill.sh
 
@@ -151,8 +150,7 @@ subject captures, so no seeded record carries its variant in a topic. `refillrig
 each session's own consumer, as a plugin does: the listener refuses a registration that asks for
 none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names no plugin.
 
-A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
-`.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
+A full run takes about ten minutes.
 
 ## dev-airlock.sh
 
@@ -228,8 +226,7 @@ with every secret but the plain App behind a kind of it by its `proxy` tag, the 
 the spec writes it and its two secrets tagged and bound, one front over each pair of ports, the
 options reaching the brokers, the enrolment written beside the session key, the session's renewer,
 the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
-and no Go build; CI runs it in the `envoy-go-checks` job
-(`.github/workflows/ci-job-envoy-go-checks.yaml`).
+and no Go build; CI runs it as `//packages/envoy/scripts:dev_airlock_test`.
 
 `dev-airlock-lease.test.sh` proves the renewer works on the real stack: it starts
 the stack with one broker and `BROKER_LEASE_SECONDS=91`, the shortest lease the
@@ -667,7 +664,7 @@ for a new test's.
 runs as "Count test for backend-count.sh": a named test with no memory pass fails naming memory,
 and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is `UNKNOWN`.
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
-In `ci.yaml`, `envoy-go-skips` runs the reached store-form test targets (`cipher_backend_count_test` and `api_backend_count_test`) through `.github/actions/bazel-test`, converts their `test.log` files with `go tool test2json`, and passes the stream to `backend-count.sh --report` in "Count the store-form rows on each backend", while `envoy-go`'s unit targets skip those five tests by name (`-test.skip`).
+The store-form test targets, `//packages/envoy/cmd/cipher:cipher_backend_count_test` and `//packages/envoy/internal/cipher/api:api_backend_count_test`, run the count themselves: each is a `go_test_report` (`bazel/go/defs.bzl`), which runs its package's own test binary with the store-form tests' `-test.run`, makes `go test -json` events of its output with `go tool test2json`, and passes them to `backend-count.sh --report`, so a store-form test that does not pass on every store fails its target; each package's own test target skips those five tests by name (`-test.skip`).
 On CI a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run for the job's artifact.
 Locally it deletes the temporary report on exit; `--report` writes no events file.
 
@@ -734,14 +731,17 @@ under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary'
 dump and a data race report among them), the build output and, for a run of its own, go test's
 stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>s` on stderr.
 
-`ci.yaml`'s `envoy-go` job runs its unit legs through `.github/actions/bazel-test` (each over its
-share of the unit's reached targets, with the web display fixture's two tests in `envoy-go-build`,
-the five store-form rows in `envoy-go-skips`, and the time-bound rows (each package's `ALONE`
-list) in `envoy-go-alone`), and
-then its downstream `envoy-go-database-skips` job downloads the legs' `bazel-bep-envoy-go-legs-*`
-artifacts, converts each reached table package's `test.log` with `go tool test2json`, and runs
-`database-skips.sh --report` over the reached table packages.
-`database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as
+`ci.yaml`'s `browser-report` job runs the two reports with `bazel-shards report-skips`
+(`tools/bazelci/cmd/bazel-shards`) over what the arm64 shard jobs collected, and runs no test
+again. envoy-go's report converts, with `go tool test2json`, the `test.log` of each Go test of
+the shard configuration `arm64-envoy` in a table package, over every shard entry that holds one,
+and runs `database-skips.sh --report` over the table packages that have a log; with none it prints
+`database_skips=NONE`. envoy-go-race-api's report does the same for `arm64-race-3000`'s logs of
+`internal/dispatch/api`, runs it over `./internal/dispatch/api/`, and fails where that suite ran
+and left no log. Each report reads each shard job's newest attempt alone, counts a test the cache
+served from its kept `test.log`, counts nothing where its configuration's group did not pass, and
+passes where a pull request held its suite back; a planned group with no results fails it.
+`database-skips.test.sh` holds it to eight controls as
 `//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
 `./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is
 UNKNOWN; a report that shows no run (no test ran, only expected skips ran, or one package ran
@@ -755,12 +755,7 @@ with no package of the table prints `database_skips=NONE`; and beside `--report`
 `-skip=` leave the lines of the tests they leave out unheld, hold the rest, a line for a test the
 report lacks reading UNKNOWN, still count a skip outside the table, refuse four shapes that are
 no list of whole names and take a name with a non-ASCII letter, and each is refused without
-`--report`; and `database-skips-targets.py`, over test logs laid out as the legs upload them and a
-stand-in Bazel answering each target's args, passes when each target's report holds its own
-expected skips, reading `-test.run` and `-test.skip` as two words or as `flag=value`, and fails,
-still counting the other targets, when one target's report lacks an expected skip its `-test.run`
-takes or one target's query fails, and on a directory with no `test.log` of the package. The
-eighth holds the test's own output: a
+`--report`. The eighth holds the test's own output: a
 control that passes prints no line that a reader or a grep of the CI log takes for a test failure
 (`--- FAIL:`, a `FAIL` or `UNFINISHED` line, a panic, a race report), since its planted tests'
 output is printed only beside a control that failed; and each test the script plants is named
@@ -835,15 +830,15 @@ five refusals (a package whose tests all skip, an unknown `-drop` point, an empt
 passing packages with interleaved events, a skip-only package whose `ok` event follows another
 package's output chunk with no newline, and a failing package whose `--- FAIL` event follows
 another package's output chunk with no newline.
-`ci.yaml`'s `envoy-go-race` job runs that test, then the script three times: with no `-server`,
+CI runs that test, then the script three times: with no `-server`,
 so on the version the workspace links, and with `-server 2.15.3`, each on
 `./internal/testnats/hooktest/` and `./cmd/listener/` (whose forced-order row holds
 `dedupe.reset`), and with `-server 2.10.29` on `./internal/testnats/hooktest/` alone, since that
 version has no `dedupe.reset`, so the listener row would skip there and leave a package whose
-every forced-order test skipped. Its `daemon-go` job runs it with `-C packages/daemon`, with no
+every forced-order test skipped. CI also runs it with `-C packages/daemon`, with no
 `-server` and with `-server 2.15.3`; the daemon refuses 2.10.29 (`natsversion.Refusal`). So when
 `go.mod` moves to a nats-server with no hooks, both unversioned steps fail until the hooks are
-ported. Each job counts the 10 minutes of each step in its time budget.
+ported. Each job that runs it counts the 10 minutes of each step in its time budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 CI keeps the events in `$RUNNER_TEMP/go-test-events/forced-order-*.jsonl`. A local run deletes
@@ -950,9 +945,9 @@ the refusal's text is proved in process only. It needs uv, curl, python3 and go.
 
 ## airlock-lean-axioms.sh
 
-This script holds the airlock model's theorems to the axioms Lean's own kernel admits.
-The `formal-models` job and `k15` of `airlock-check.sh` both run it.
-Both count the `#print axioms` lines of `Axioms.lean`, so both check each theorem added there.
+This script holds the airlock model's theorems to the axioms Lean's own kernel admits, and is the one copy of that check.
+The models command runs it as the airlock model's axioms script (`tests/models/manifest.json`), in `//tests/models:airlock_ci_test` and the deep legs, and `k15` of `airlock-check.sh` runs it too.
+This script and `k15` both count the `#print axioms` lines of `Axioms.lean`, so both check each theorem added there.
 
 ```bash
 packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
@@ -1169,8 +1164,8 @@ kernel chose, behind a fake `getent`, and that a `TERM` sent to the probe's
 process group during its sleep or a request, or an `INT` during its sleep,
 still ends in the summary and the verdict. Its other cases give the probe a
 `sleep` that returns at once, since no verdict depends on the time between
-ticks, and read the bounds each request is given; CI runs it in the `envoy-go-checks`
-job, whose steps are in `.github/workflows/ci-job-envoy-go-checks.yaml`.
+ticks, and read the bounds each request is given; CI runs it as
+`//packages/envoy/scripts:listener_deploy_probe_test`.
 
 ## daemon-release-gate.sh
 
@@ -1376,9 +1371,9 @@ The groups are `versions`, `listeners`, `developer-box-surfaces`, `developer-box
 `image-clients-pins`, `vm-hub`, `daemons` and `project-fields`. With no argument or an unknown
 argument, the test exits 2 before setup. Listing or running groups also exits 2 if the list and
 the case files under `lib/` name different groups.
-The `envoy-go-checks` job (`.github/workflows/ci-job-envoy-go-checks.yaml`) runs `--real-npm`
-once and exports the two paths as `DAEMON_RELEASE_GATE_TEST_REAL_NPM` before queuing the groups.
-When the variable is unset, a group finds the paths itself before its first `--clients` run.
+CI runs the groups as `//packages/envoy/scripts:daemon_release_gate_test`, which sets no
+`DAEMON_RELEASE_GATE_TEST_REAL_NPM`, so a group finds the paths itself before its first `--clients`
+run; a caller that runs `--real-npm` once may export the two paths in that variable first.
 A group with no `--clients` run does not use npm. Two controls run in CI. A copy of the gate whose
 VM leg reads an absent `listenerImage` as no hub, and one that reads pi-envoy alone in an image,
 must each open on the fixture that exists to catch it.
@@ -1754,9 +1749,8 @@ command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 fo
 one, and for any run while a `group_<name>` function of the file is one the list does not name),
 and the loop that runs every group, each alone, is
 `failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in the `envoy-go-checks` job
-of `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
-shards.
+CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test`, where harness.sh runs each
+group that `--groups` prints, over two shards.
 
 ## Measuring search on a copy of the corpus
 
@@ -1808,44 +1802,48 @@ DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare
 
 ## build-dispatch-build.sh
 
-Builds one Dispatch build from a commit of this repository into a directory, for the two-build
-test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
-on one Postgres and one NATS, and for the browser suite's cross-build run
-(`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
-the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch, and builds each part as that commit's own image build does:
+Builds one Dispatch build into a directory, for the two-build test (`cmd/dispatch/twobuild_*_test.go`,
+`go test -tags twobuild`), which runs it beside this tree on one Postgres and one NATS, and for the
+browser suite's cross-build run (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which
+drives one build's page against the other build's server. It is the one action of the Bazel rule
+`dispatch_build` (`bazel/dispatch/defs.bzl`), which builds three targets of this package:
+
+- `:dispatch_previous_build`, the release `dispatch-previous-build-commit.txt` pins;
+- `:dispatch_first_rollout_build`, the release `dispatch-first-rollout-commit.txt` pins;
+- `:dispatch_head_build`, this tree, from the files of it the target names.
+
+Each pin file holds a commit and the sha256 of GitHub's archive of it,
+`https://github.com/cybermonklabs/legion/archive/<commit>.tar.gz`, on two lines; Bazel downloads the
+archive with that sha256 (`dispatch_release_source`, `bazel/dispatch/repositories.bzl`), so its
+repository cache holds it. The script builds each part as the commit's own image build does:
 `bun install --frozen-lockfile`, the contracts' `gen:go` and `build`, `bun run build:web`, the
-commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. `bun run build:web` is stamped
-with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
+source's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build ./cmd/dispatch`
+with `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, `-trimpath`, `-buildvcs=false` and
+`-ldflags "-X main.buildCommit=<commit>"`, the pin's commit, with the go and the Bun Bazel fetched;
+`bun run build:web` is stamped with the same commit (`DISPATCH_BUILD=<commit>`). So the output is a
+function of the inputs, and the remote cache serves it to the tests that hold it.
 
 ```bash
-packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
+bazel build //packages/envoy/scripts:dispatch_previous_build
+bazel cquery --output=files //packages/envoy/scripts:dispatch_previous_build   # where it is
+bazel test --config=twobuild //packages/envoy/cmd/dispatch:dispatch_test       # the suite beside it
 ```
 
-`--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of
-`git merge-base HEAD origin/main`, so it needs `origin/main` and the tags fetched. `--commit HEAD`
-builds the current branch the same way. The script refuses a commit that is not an ancestor of
-`HEAD`, and a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
-can run as the earlier side: that release carries migration 0117, from which two builds share one
-database, and migration 20261111210103, after which every project it creates must name a default
-assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
-the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
-its servers. `<dir>` must be absent or empty, or already
-hold a complete build of the same commit, which the script leaves as it is. It then holds
-`envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
-`bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
-the commit, and `COMMIT`, the full sha, written last. Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to
-run the two-build test.
-
-`--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals and prints the full
-sha the script would build, which CI's `dispatch-two-builds` job (`.github/workflows/ci.yaml`) keys
-its cache of the build by before it builds.
-
-```bash
-packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
-```
+The script itself takes `(--archive <tar.gz> | --files <list>) --commit-file <file> --out <dir>`,
+with `--go <go>` and `--bun <bun>`, and reads no git history. The browser suite's retention walk
+(`packages/dispatch/e2e/tools/retention-pair.ts`) runs it too, on the `git archive` of each release
+it builds. Which commit a pin may name is held
+where a pin is written, by `.github/workflows/release-envoy-listener.yaml`'s pin step and by
+`bazel-shards plan` (`tools/bazelci/cmd/bazel-shards`) for a dispatch of `ci.yaml` that names a previous
+build: no release older than `legion-envoy-v30.11.0`, the oldest build either test can run as the
+earlier side. That release carries migration 0117, from which two builds share one database, and
+migration 20261111210103, after which every project it creates must name a default assignee
+(`cmd/dispatch/README.md`, "Database migrations"); it serves on a socket handed to it, which the
+browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of its
+servers. `<dir>` must be absent or empty. It then holds `envoy-dispatch`, `web/` (the web app),
+`dispatch.js` (the `dispatch` command, run as `bun dispatch.js`), `pmdoc/testdata/corpus/`,
+`pmdoc/schema/blocks.json` and `text/testdata/` from the source, and `COMMIT`, the commit, written
+last. Point `DISPATCH_PREVIOUS_BUILD` at it to run the two-build test outside Bazel.
 
 ## Measuring the related-item check on a project's duplicates
 
@@ -1900,8 +1898,8 @@ cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_
 These are INFRA-325's own measurements: every changed statement's plan and time (A8), and the
 median wall time of the six write routes the new triggers slow (A9). Both run against the seeded
 measurement database `cmd/dispatch-seed` fills, never against a test database and never against
-production. `DISPATCH_BENCH_DATABASE_URL` is the one gate: CI leaves it unset, so CI runs no
-measurement.
+production. The measurements build only under the `benchdb` tag (`go test -tags benchdb`), and
+`DISPATCH_BENCH_DATABASE_URL` names their database: CI does neither, so CI runs no measurement.
 
 ### The statement timings
 
@@ -1917,7 +1915,7 @@ A database seeded before the seed wrote deliveries holds no answers subjects, so
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
-  go test -run TestStatementTimings -v -count=1 -timeout 90m \
+  go test -tags benchdb -run TestStatementTimings -v -count=1 -timeout 90m \
   ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
 ```
 
@@ -1937,7 +1935,7 @@ does, so it also needs `DISPATCH_BENCH_TIMING` set, and it skips without it.
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
-  go test -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
+  go test -tags benchdb -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
 ```
 
 ### The write routes
@@ -2205,7 +2203,7 @@ or the states where the recount did not grow between the two scales and no fit i
 `pass` means four times the fill at S is within `coverageFillTimeout` and four times the longest whole recount at S within `coverageRecountTimeout`;
 `FAIL` means one of them is not.
 The script exits with the test's own status, and with 1 when the test printed no `coverage-scale:` line.
-CI never runs it: the test skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
+CI never runs it: the test builds only under the `benchdb` tag, which the script passes, and skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
 
 ### A server's start at the largest scale (`COVERAGE_SCALE_SERVE=1`)
 
@@ -2274,7 +2272,7 @@ It prints the server's version and the settings the times depend on, then the te
 That line names the verdict, the node (`NODE_NAME`), the CPUs, the server's version, production's newest event id, the floor, the event count, the heap's and the TOAST table's sizes, the mean payload, the sessions and the issues,
 and the time of the migrations, the time of the fill, the span and its margin under 60 s.
 The script exits with the test's own status, and with 1 when the test printed fewer such lines than the runs it was given.
-CI never runs it: the test skips while `DISPATCH_SESSION_TITLES_SCALE_URL` is unset.
+CI never runs it: the test builds only under the `benchdb` tag, which the script passes, and skips while `DISPATCH_SESSION_TITLES_SCALE_URL` is unset.
 
 ## going-smoke.sh
 

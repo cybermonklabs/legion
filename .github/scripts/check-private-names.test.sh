@@ -15,7 +15,6 @@
 # over that captured log.
 #
 # Run from anywhere: .github/scripts/check-private-names.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print the placeholder terms the library sets.

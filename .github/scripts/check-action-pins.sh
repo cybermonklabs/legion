@@ -38,7 +38,7 @@
 # Missing cleanup, true and other values, including no and off, are refused.
 # A refusal names the workflow job. An aliased step is checked in every job that runs it.
 # A pass counts the buildx steps checked and adds no buildx clause when there are none.
-# why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+# why: .github/ci-notes/ci.md#why-every-buildx-step-skips-the-builders-teardown
 #
 # Scope: every workflow (.github/workflows/*.yml, *.yaml) and every composite action
 # (**/action.yml, **/action.yaml), read as YAML, every step's `uses:` and every job's `uses:`
@@ -51,7 +51,7 @@
 # composite action committed there is one a workflow can call.
 #
 # Run from anywhere: .github/scripts/check-action-pins.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it in ci.yaml's lint job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

@@ -82,12 +82,11 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# What //packages/envoy/scripts/build-dispatch-build.sh copies of this package when it builds the
-# tree at HEAD for dispatch-two-builds-same: its testdata
-# (//.github/ci/jobs:dispatch-two-builds-same_steps).
+# What //packages/envoy/scripts:dispatch_head_build copies of this package when
+# build-dispatch-build.sh builds this tree for dispatch-two-builds-same: its testdata.
 # keep
 filegroup(
     name = "head_build_inputs",
     srcs = glob(["testdata/**"]),
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )

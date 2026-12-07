@@ -128,7 +128,7 @@
 # as actions/checkout leaves one, and whole into a full one (that script's header says why). The
 # fetch moves no ref, writes no FETCH_HEAD and leaves the checkout's HEAD and files as they were,
 # and this repository is public, so the job's checkout needs no credential for it. Its test is
-# .github/scripts/postgres-service-settings.test.sh, which ci.yaml's test job runs.
+# .github/scripts/postgres-service-settings.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 

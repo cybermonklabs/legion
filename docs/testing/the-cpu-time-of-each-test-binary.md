@@ -1,6 +1,7 @@
 # The CPU time of each test binary
 
-Each `.github/actions/bazel-test` step of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) passes `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel runs each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`).
+Each Bazel test step of the Go jobs of `envoy-go` passed its composite action (deleted since) `go-cpu-exec: .github/scripts/go-cpu-exec.py`, so Bazel ran each test binary under `--run_under=<wrapper> --bazel` (with `GO_CPU_DIR` writable through `--sandbox_writable_path`), until those jobs' targets moved into the shard jobs, which run no such wrapper;
+what follows is what the artifacts of those runs hold, which `go_cpu_record.py` reads.
 The wrapper runs the binary unchanged and exits as it did, and writes one JSON row for each `rules_go` test executable.
 The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
 The artifact also keeps Postgres timing in `pg/`: `roundtrips-<service>.tsv` has the measurements for one service, `services.tsv` maps invocations that use a service other than `postgres`, and `mode.txt` names the mode.
@@ -46,4 +47,3 @@ The rows hold each binary's arguments, directory, times and exit status, and not
 Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
 The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
 So no binary of these jobs takes a secret in its arguments.
-`.github/workflows/ci-job-envoy-go.yaml` uses no `secrets.` context.

@@ -27,8 +27,8 @@ name: PR Title
 #     text and carries `pr-title` on the same head, so a run here is a second run of the same
 #     check at the same head: it buys work, not suites. It is the trigger that is left out and
 #     not the job, because a job-level `if:` would not do it: GitHub creates the run, and its
-#     check suite, before it reads one. At the draft heads f5fc75a0 and e26c2054, where every job
-#     of ci.yaml is skipped, that run still holds a suite of 30 skipped check runs
+#     check suite, before it reads one. At the draft heads f5fc75a0 and e26c2054, where ci.yaml
+#     then skipped every job, that run still holds a suite of 30 skipped check runs
 #     (114131780811 and 113923512090) — a skipped job is a suite all the same.
 # That costs a fork's pull request nothing: `.github/workflows/ci.yaml#pr-title` job runs on a fork's pull request
 # as on any other, and a job's check run needs no token scope, so the check lands on a fork's head
@@ -38,11 +38,9 @@ name: PR Title
 # `edited` is this workflow's for every head: ci.yaml does not run on it, so nothing else checks
 # the text an edit brings before the next push.
 #
-# A push starts no run here: `.github/workflows/ci.yaml#pr-title` job, which runs at every push to a pull request
-# that is not a draft and when a draft is marked ready, runs the same check and carries `pr-title`
-# on the new head as its own check run, so a run of this workflow at every push would be a second
-# run of a check CI has made already. A draft's new head has no
-# `pr-title` until it is marked ready or edited, and a draft cannot merge.
+# A push starts no run here: `.github/workflows/ci.yaml#pr-title` job, which runs at every push to a pull request,
+# runs the same check and carries `pr-title` on the new head as its own check run, so a run of
+# this workflow at every push would be a second run of a check CI has made already.
 #
 # A review, a comment and a review comment start no run either (dispatch://INFRA-1825). Every run
 # reads every issue comment, review and review comment, as `.github/workflows/ci.yaml#pr-title` job does, so the
@@ -79,8 +77,8 @@ on:
 # group's running one it keeps the newest pending and cancels the one before it, which costs
 # nothing here, since the newer run checks the title and body as they now are. A run here checks
 # with the pull request's own copy of check-pr-text.sh, as ci.yaml's required `pr-title` job does
-# (that file says when the job runs: at every push to a pull request that is not a draft, when a
-# draft is marked ready, and on the merge queue's group). The one event here carries the pull
+# (that file says when the job runs: at every push to a pull request and on the merge queue's
+# group). The one event here carries the pull
 # request, so its number is the whole key.
 concurrency:
   group: pr-title-${{ github.event.pull_request.number }}

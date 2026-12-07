@@ -143,15 +143,17 @@
 # job writes into the GitHub release's body, through .github/actions/private-names-release-notes,
 # in the names jobs of release.yaml and release-envoy-listener.yaml. Each maps
 # PRIVATE_NAME_TERMS from its own `release` Environment.
-# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository in
-# ci-job-lint.yaml's private-names job, which ci.yaml's lint job calls; over the built site in
-# docs-site.yaml's build job, which ci.yaml's docs job and docs-pages.yaml's build job call; over
-# the packed plugin in ci-job-claude-envoy.yaml's claude-envoy job, through
-# .github/actions/private-names-packed-plugin; and over a pull request's text through
-# check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request that is not a draft,
-# when a draft is marked ready and on the merge queue's group, and
-# pr-title.yaml when the pull request is edited); and in its tests, in ci.yaml's test job and its
-# private-names-port job, which run with placeholder terms of their own and no secret.
+# CI runs it public-only (PRIVATE_NAME_PUBLIC_ONLY=yes, no list) over the repository as the lint
+# configuration's //.github/scripts:check_private_names_public and in ci.yaml's private-names job;
+# over the built site in docs-site.yaml's build job, which docs-pages.yaml's build job calls, and
+# as //docs/site:build, which builds the site in a pull request's and a merge group's run; over the
+# packed Claude Code plugin's dist/ and legion/ in //packages/claude-envoy:pack, the target that
+# packs it (packages/claude-envoy/tests/pack-check.sh lays them out below a scan root as
+# .github/actions/private-names-packed-plugin does), and over its built dist/ and legion/ as the
+# lint configuration's //packages/claude-envoy:check_private_names_public; and over a pull
+# request's text through check-pr-text.sh (ci.yaml's pr-title job at each push to a pull request
+# and on the merge queue's group, and pr-title.yaml when the pull request is edited); and in its
+# tests, which run with placeholder terms of their own and no secret.
 set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.

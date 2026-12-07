@@ -19,7 +19,6 @@
 # their own, not the group's commit.
 #
 # Run from anywhere: .github/scripts/find-pr-payload.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

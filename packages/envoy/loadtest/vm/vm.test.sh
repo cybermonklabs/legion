@@ -155,9 +155,9 @@
 # top-level reset_fake or restore_up to the next, and its function part_<name> holds them; no part
 # reads anything another part made, only the shared setup. `vm.test.sh --parts` prints the parts,
 # one a line; no argument, or a name that is no part, exits 2 before the setup. Each name `--parts`
-# prints has exactly one step in .github/workflows/ci-job-envoy-go-checks.yaml, and a change that
-# adds a part adds its step there. This loop runs every part, each alone, and fails when any part
-# fails (in a subshell or a script, since it exits), which is what those fourteen steps do:
+# prints is one call of this script in //packages/envoy/loadtest:vm_test (its `parts`), so a part
+# added runs with no other edit. This loop runs every part, each alone, and fails when any part
+# fails (in a subshell or a script, since it exits), which is what that target does:
 #
 #   rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do bash loadtest/vm/vm.test.sh "$p" || rc=1; done; exit "$rc"
 #

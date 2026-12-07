@@ -4,7 +4,7 @@
 // loaded, one interactive `omp` under a pseudo-terminal whose screen a test reads as an operator
 // sees it (`spawnInteractive`), and the Legion pane runner (`runLegionPane`) that puts those
 // together as one Legion pane against a stand-in daemon and listener. The profile format, the
-// flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin bump that
+// flags and the RPC stream are the Oh My Pi pin's (the omp row of .github/ci-tools.yaml), so a pin bump that
 // changes one is fixed here once.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -1164,7 +1164,7 @@ export function isRequestOf(agentFile: string): (request: Request) => boolean {
  *  resolves them: `binary` is what `runLegionPane` spawns, `nats` what `LegionPaneOptions.nats`
  *  takes. */
 export interface OmpNatsRun {
-  /** `LEGION_TEST_OMP`: the Oh My Pi binary of the repository's .omp-pin. */
+  /** `LEGION_TEST_OMP`: the Oh My Pi binary of the omp row of .github/ci-tools.yaml. */
   readonly binary: string;
   /** `LEGION_TEST_NATS_URL`: the NATS server the pane's Envoy extension connects to. */
   readonly nats: string;

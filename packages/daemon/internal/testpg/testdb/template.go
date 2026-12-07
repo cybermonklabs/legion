@@ -36,6 +36,7 @@ type Template struct {
 
 // Clone returns an isolated database carrying the initial schema, with JIT disabled and the
 // test DSN's pool bounds. Main must enclose the package's test run so all cleanup is awaited.
+// Without LEGION_TEST_PG_DSN it skips t, and fails t on GitHub Actions (SkipOutsideCI).
 func (s *Template) Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	if s.migrate == nil {
@@ -43,7 +44,7 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	}
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip(SkipMessage)
+		SkipOutsideCI(t, "%s", SkipMessage)
 	}
 	s.once.Do(func() { s.err = s.prepare(dsn) })
 	if s.err != nil {

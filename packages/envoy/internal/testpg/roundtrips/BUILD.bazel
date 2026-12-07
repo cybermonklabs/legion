@@ -15,13 +15,7 @@ go_library(
 go_binary(
     name = "roundtrips",
     embed = [":roundtrips_lib"],
-    # .github/scripts/postgres-roundtrips.sh builds this command in envoy-go's Postgres jobs
-    # (//.github/ci/jobs:envoy_go_roundtrips_go_srcs), and packages/envoy's go_tree holds its
-    # sources for lint's boundary step (//.github/ci/jobs:lint_boundary_steps).
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-        "//packages/envoy:__pkg__",
-    ],  # keep
+    visibility = ["//visibility:public"],
 )
 
 go_test(

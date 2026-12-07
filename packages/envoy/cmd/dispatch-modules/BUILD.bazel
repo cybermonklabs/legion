@@ -68,14 +68,14 @@ go_test(
     ],
 )
 
-# The baseline that check and prove read, for the step target of lint's boundary step
-# (//.github/ci/jobs:lint_boundary_steps).
+# The baseline that check and prove read, for lint's boundary target
+# (//.github/scripts:dispatch_envoy_boundary).
 # keep
 exports_files(
     [
         "baseline.txt",
     ],
     visibility = [
-        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )

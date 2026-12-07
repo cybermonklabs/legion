@@ -43,6 +43,7 @@ go_test(
     srcs = [
         "active_test.go",
         "call_bound_test.go",
+        "coverage_corpus_test.go",
         "coverage_counts_test.go",
         "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
@@ -110,6 +111,19 @@ go_test_part(
         "-test.parallel=1",
     ],
     tags = ["exclusive"],
+)
+
+# Job envoy-go-build (unit envoy-go-build/compile-only): embedqueue's tests built with the benchdb
+# tag and not run, so coverage_reads_test.go and coverage_scale_test.go compile in a required
+# target: no unit's configuration sets benchdb (docs/testing.md, "A test that needs a corpus
+# database"). A build target, tagged manual: envoy-go's legs leave it out of the tests they run.
+# keep
+go_test_part(
+    name = "embedqueue_benchdb_build",
+    of = "embedqueue_test",
+    args = [],
+    gotags = ["benchdb"],
+    tags = ["manual"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
