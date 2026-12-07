@@ -18,6 +18,51 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// putLine writes version 1 of the plan of issue at its generation: one task, task, waiting at no
+// act, whose steps are the roles of line in order, so each run of a step of it stores the role the
+// line names there (Run.Role, which the run's start reads from the plan rows in force).
+func putLine(t *testing.T, tx pgx.Tx, issue Issue, task string, line ...claim.Role) {
+	t.Helper()
+	steps := make([]PlanStep, len(line))
+	for i, role := range line {
+		steps[i] = PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task, Position: i + 1, Role: string(role),
+			Type: BuiltinDeployment.Roles[string(role)].Type}
+	}
+	putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+		Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt},
+		[]PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: task, PlanVersion: 1, BlockText: "Build " + task + ".", State: TaskWaiting}},
+		steps)
+}
+
+// stepOf is the place of the step at position, from 1, of task.
+func stepOf(task string, position int) StepPlace {
+	return StepPlace{Task: task, Kind: PlaceStep, Place: position}
+}
+
+// startEntryRun starts the run of place on issue at its generation under token at at, raising entry
+// on it as the start of the role's step raises it on the run it opens (RunStart.Entry, workflow's
+// enter), and answers it as the store reads it back. It ends each open run of the issue first, as
+// that start's settle ends the run the issue stood in. recordtest.SeedEntry seeds one entry where
+// the issue's one task stands; this starts one at the step a test names, so a test can hand a role
+// runs of several steps whose entries order them.
+func startEntryRun(t *testing.T, tx pgx.Tx, issue Issue, place StepPlace, token claim.Token, entry int64, at time.Time) Run {
+	t.Helper()
+	ctx := context.Background()
+	records := NewStore()
+	open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	must(t, err)
+	for _, run := range open {
+		_, _, err := records.EndRun(ctx, tx, run.Ref)
+		must(t, err)
+	}
+	run, err := records.StartRun(ctx, tx, issue.Key, place, RunStart{Claim: token, Generation: issue.Generation, StartedAt: at,
+		Entry: RunEntry{Entry: entry}, Record: func(StepRef) StepRecord {
+			return StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(token), Generation: issue.Generation, StartedAt: &at}
+		}})
+	must(t, err)
+	return run
+}
+
 // The row of a role where a task stands, with its place and how it was found (RoleRowAt), which
 // PhaseRowAt answers the row of: the row of the role's step there where that step is the role's;
 // else the row of the role's latest place before it, the retro and the merge standing after every
@@ -25,9 +70,9 @@ import (
 // step reaches that step's row, which that step's entry raises. A row that does not stand yet is
 // the zero row stamped with the role, the task and the place it stands at, and a row of no step
 // stands for the role's step until the step's own row does. A role the task gives no place, and
-// every role of an issue with no plan rows, has its row now (PhaseRowOf), and where it has no row,
-// the zero row of no step, the row its entry raises. Each task here stands where its issue does
-// (PhaseAt).
+// every role of an issue with no plan rows, has its row of no step (RowNow), the one row a role of
+// an issue with no plan rows keeps, and where it has no row, the zero row of no step stamped with
+// the role. Each task here stands where its issue does (PhaseAt).
 func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 	t.Parallel()
 	steps := []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "reviewer"}, {Task: "t", Position: 3, Role: "implementer"}}
@@ -60,10 +105,11 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 		{"the reviewer before its step", claim.RoleReviewer, step(1), rows, rows[1], 2, RowOfTheStep},
 		{"the reviewer after its step", claim.RoleReviewer, step(3), rows, rows[1], 2, RowOfTheStep},
 		{"the merger before the merge", claim.RoleMerger, step(2), rows, PhaseRow{Role: claim.RoleMerger, StepTask: "t"}, 0, NoRowOfTheStep},
-		{"a role the task gives no place, with no row, has the zero row of no step", claim.RoleTester, step(2), rows, PhaseRow{}, 0, RowNow},
-		{"a role the task no longer gives a place reads its row now", claim.RoleTester, step(1),
-			[]PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 5}, {Role: claim.RoleTester, StepTask: "t", StepPlace: 4, Entry: 3}},
-			PhaseRow{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 5}, 0, RowNow},
+		{"a role the task gives no place, with no row, has the zero row of no step", claim.RoleTester, step(2), rows,
+			PhaseRow{Role: claim.RoleTester}, 0, RowNow},
+		{"a role the task no longer gives a place reads its row of no step", claim.RoleTester, step(1),
+			[]PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Claim: "tester-2"}, {Role: claim.RoleTester, Claim: "tester"}},
+			PhaseRow{Role: claim.RoleTester, Claim: "tester"}, 0, RowNow},
 		{"a row of no step stands for the step's", claim.RoleImplementer, step(1), []PhaseRow{rows[1], rows[4]}, rows[4], 1, RowOfNoStep},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,7 +125,7 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 		})
 	}
 	if row, place, found := RoleRowAt(rows[3:], claim.RoleImplementer, "", step(2), nil, true, phase.Reviewing); !reflect.DeepEqual(row, rows[4]) || place != 0 || found != RowNow {
-		t.Fatalf("RoleRowAt with no plan rows = %+v at place %d, found %d; want the role's row now, %+v, at place 0, found %d", row, place, found, rows[4], RowNow)
+		t.Fatalf("RoleRowAt with no plan rows = %+v at place %d, found %d; want the role's row of no step, %+v, at place 0, found %d", row, place, found, rows[4], RowNow)
 	}
 }
 
@@ -130,7 +176,7 @@ func TestARowOfNoStepMovesToTheStepWhereNoRowOfTheStepStands(t *testing.T) {
 	type row struct {
 		task  string
 		place int
-		entry int64
+		pass  int
 	}
 	read := func(tx pgx.Tx) []row {
 		t.Helper()
@@ -138,18 +184,18 @@ func TestARowOfNoStepMovesToTheStepWhereNoRowOfTheStepStands(t *testing.T) {
 		must(t, err)
 		var got []row
 		for _, r := range rows {
-			got = append(got, row{r.StepTask, r.StepPlace, r.Entry})
+			got = append(got, row{r.StepTask, r.StepPlace, r.Pass})
 		}
 		return got
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issue, issue.Phase)
-		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Entry: 4}))
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Pass: 4}))
 		must(t, records.MovePhaseToStep(ctx, tx, issue.Key, claim.RoleImplementer, "t", 1))
 		if got, want := read(tx), []row{{"t", 1, 4}}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the implementer's rows after the move = %+v, want %+v: the row of no step moved to step 1", got, want)
 		}
-		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Entry: 5}))
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Pass: 5}))
 	})
 	err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return records.MovePhaseToStep(ctx, tx, issue.Key, claim.RoleImplementer, "t", 1)
@@ -166,8 +212,8 @@ func TestARowOfNoStepMovesToTheStepWhereNoRowOfTheStepStands(t *testing.T) {
 
 // An issue in implementing whose implementer's row now holds no handoff is no issue handed off
 // with no pull request, whatever the row of another place of the implementer holds: the row of an
-// earlier step holds the commit it reported and the row with the highest entry none. Once that row
-// reports, the issue is listed once, with that row's commit.
+// earlier step holds the commit it reported and the row of the step whose run raised the highest
+// entry none. Once that row reports, the issue is listed once, with that row's commit.
 func TestAnIssueHandedOffIsReadFromItsImplementersRowNow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -185,12 +231,15 @@ func TestAnIssueHandedOffIsReadFromItsImplementersRowNow(t *testing.T) {
 		return handedOff
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		seedAt(t, tx, issue, issue.Phase)
-		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-legion-legion-297-implementer",
-			StepTask: "a", StepPlace: 1, Entry: 1, EntryRaisedAt: at(1), HandoffCommit: "step-1-head"}))
-		now := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-legion-legion-297-implementer",
-			StepTask: "a", StepPlace: 3, Entry: 3, EntryRaisedAt: at(3)}
+		putLine(t, tx, issue, "a", claim.RoleImplementer, claim.RoleTester, claim.RoleImplementer)
+		issue = seedAt(t, tx, issue, issue.Phase)
+		const token claim.Token = "legion-legion-legion-297-implementer"
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
+			StepTask: "a", StepPlace: 1, HandoffCommit: "step-1-head"}))
+		startEntryRun(t, tx, issue, stepOf("a", 1), token, 1, at(1))
+		now := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, StepTask: "a", StepPlace: 3}
 		must(t, records.PutPhase(ctx, tx, now))
+		startEntryRun(t, tx, issue, stepOf("a", 3), token, 3, at(3))
 		if got := read(tx); len(got) != 0 {
 			t.Fatalf("the issues handed off before the report of the row now = %+v, want none: the implementer's row now holds no handoff", got)
 		}
@@ -271,14 +320,15 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 // at a step is listed as handed off with no pull request at the commit of that step's row, whatever
 // row of the role stands above it. Tasks a and b of LEGION-298 run at their implementer's steps:
 // b's implementer reported b-head with no pull request recorded, and a's implementer started
-// since, so a's row, which holds no commit, is the implementer's row now (PhaseRowOf). The issue is
-// listed once, for task b at b-head; a pull request open on a's branch lists it all the same, and
-// one open on b's branch lists it no more. LEGION-299 holds the same plan and rows and stands in
-// awaiting_children, where it has no running step (RunningOf), and is never listed.
+// since, raising the implementer's highest entry on the run of a's step, so a's row, which holds no
+// commit, is the implementer's row now (RoleRowNow). The issue is listed once, for task b at
+// b-head; a pull request open on a's branch lists it all the same, and one open on b's branch lists
+// it no more. LEGION-299 holds the same plan, rows and runs and stands in awaiting_children, where
+// it has no running step (RunningOf), and is never listed.
 //
 // The faults it catches are a task of a plan of several read off the implementer's row now, which
 // lists the issue at another task's commit, or not at all (its control: handedOffSQL as the one
-// lateral read of every issue's implementer's row now, `order by phaseRowNowOrder limit 1`, with
+// lateral read of every issue's implementer's row now, `order by rowNowOrder("f") limit 1`, with
 // its filter `phase = implementing`: its join
 // `" join lateral (" + handedOffNowSQL + ") handed (handed_commit, handed_task)" +`
 // and handedOffNowSQL's line
@@ -327,11 +377,22 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 		for _, one := range []Issue{issue, waiting} {
 			v, tasks, steps := plan(one.Key)
 			putPlan(t, tx, v, tasks, steps)
-			seedAt(t, tx, one, one.Phase)
-			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer"),
-				StepTask: "b", StepPlace: 1, Entry: 1, HandoffCommit: "b-head"}))
-			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer-2"),
-				StepTask: "a", StepPlace: 1, Entry: 2}))
+			seeded := seedAt(t, tx, one, one.Phase)
+			token := claim.Token("legion-legion-" + strings.ToLower(one.Key) + "-implementer")
+			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: token,
+				StepTask: "b", StepPlace: 1, HandoffCommit: "b-head"}))
+			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: token + "-2",
+				StepTask: "a", StepPlace: 1}))
+			// b's step started first and a's since, each raising the implementer's entry on its run,
+			// which a later move ended.
+			for _, started := range []struct {
+				task  string
+				entry int64
+			}{{"b", 1}, {"a", 2}} {
+				run := startEntryRun(t, tx, seeded, stepOf(started.task, 1), token, started.entry, planGivenAt.Add(time.Duration(started.entry)*time.Minute))
+				_, _, err := records.EndRun(ctx, tx, run.Ref)
+				must(t, err)
+			}
 		}
 		branches := map[string]string{}
 		for _, id := range []string{"a", "b"} {

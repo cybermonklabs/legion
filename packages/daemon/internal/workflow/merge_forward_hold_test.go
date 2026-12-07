@@ -340,15 +340,15 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 	why := record.ConflictRequiresCurrent
 	for _, tc := range []struct {
 		name string
-		send func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, row record.PhaseRow) error
+		send func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, entry record.Run) error
 	}{
-		{name: "the silence repair", send: func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, row record.PhaseRow) error {
-			return e.repairSilence(ctx, tx, s, s.issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}, row,
+		{name: "the silence repair", send: func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, entry record.Run) error {
+			return e.repairSilence(ctx, tx, s, s.issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: entry.Entry.Entry}}, entry,
 				intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, LastStep: e.now().Add(-2 * time.Hour), Bound: time.Hour},
 				e.now())
 		}},
-		{name: "admission's send of an owed entry", send: func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, row record.PhaseRow) error {
-			return e.SendOwedEntry(ctx, tx, s, claim.RoleTester, row)
+		{name: "admission's send of an owed entry", send: func(ctx context.Context, tx pgx.Tx, e *Engine, s TaskScope, entry record.Run) error {
+			return e.SendOwedEntry(ctx, tx, s, claim.RoleTester, entry)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -359,15 +359,16 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				row, err := engine.phaseRow(ctx, tx, *issue, claim.RoleTester)
-				if err != nil {
-					return err
-				}
 				s, err := engine.PromotedScope(ctx, tx, *issue, claim.RoleTester)
 				if err != nil {
 					return err
 				}
-				return tc.send(ctx, tx, engine, s, row)
+				// The run of the tester's entry where its task stands (entryRunOn).
+				entry, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
+				if err != nil {
+					return err
+				}
+				return tc.send(ctx, tx, engine, s, entry)
 			})
 			want := []record.MergeForwardMessage{implementerAsked(phase.Testing, why), heldIn(claim.RoleTester, phase.Testing, why),
 				heldIn(claim.RoleTester, phase.Testing, why)}

@@ -55,6 +55,124 @@ func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
 	return *written
 }
 
+// seedEntry writes entry, raised at raisedAt (now where it is zero), as the entry role of the issue
+// keyed key stands on, in tx, through the record's own store (NewStore), and answers that run as
+// the store reads it back, failing t where the rule refuses the seed. It follows
+// recordtest.SeedEntry, the one rule a test follows to seed a phase worker's entry, where the
+// raise of that entry writes it: on the run that raise starts (RunStart.Entry, workflow's enter),
+// never on the role's phases row, which holds no worker's entry (Store.PutPhase). The tests that
+// call this copy, and the names of record each needs: clear_generation_test.go (validNoticeKinds,
+// validDecisionKinds, queuedChanges, clearedIssue). This copy holds recordtest.SeedEntry's rule,
+// every branch and every refusal of it, statement for statement, and that function's doc comment
+// states the rule: change the two together.
+func seedEntry(t *testing.T, tx pgx.Tx, key string, role claim.Role, entry RunEntry, raisedAt time.Time) Run {
+	t.Helper()
+	run, err := seedEntryRun(context.Background(), tx, NewStore(), key, role, entry, raisedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+// seedEntryRun is seedEntry's rule (recordtest's SeedEntry).
+func seedEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, role claim.Role, entry RunEntry, raisedAt time.Time) (Run, error) {
+	describe := fmt.Sprintf("seed entry %d of %s's %s", entry.Entry, key, role)
+	switch {
+	case role == claim.RoleArchitect:
+		return Run{}, fmt.Errorf("%s: the architect runs no step, and its entry is its phases row's", describe)
+	case entry.Entry < 1:
+		return Run{}, fmt.Errorf("%s: an entry below 1 is no raise", describe)
+	case !claim.IsIssueKey(key):
+		return Run{}, fmt.Errorf("%s: %s is no issue key, and its task has no runs", describe, key)
+	}
+	if raisedAt.IsZero() {
+		raisedAt = time.Now().UTC().Truncate(time.Microsecond)
+	}
+	issue, err := records.Issue(ctx, tx, key)
+	if err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	if issue == nil {
+		return Run{}, fmt.Errorf("%s: the store holds no such issue", describe)
+	}
+	open, err := records.OpenRuns(ctx, tx, []string{key})
+	if err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	for _, run := range open {
+		if run.Role != role || run.Ref.Generation() != issue.Generation {
+			continue
+		}
+		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			return Run{}, fmt.Errorf("%s: %w", describe, err)
+		}
+		started, err := seedStartEntryRun(ctx, tx, records, key, issue.Generation, run.Ref.Place(), run.Claim, run.Kept, entry, raisedAt)
+		if err != nil {
+			return Run{}, fmt.Errorf("%s: %w", describe, err)
+		}
+		return started, nil
+	}
+	stored, err := records.Plan(ctx, tx, key, issue.Generation)
+	if err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	if stored == nil || len(stored.Tasks) == 0 {
+		return Run{}, fmt.Errorf("%s: it works no open run, and the issue holds no plan rows at generation %d", describe, issue.Generation)
+	}
+	task := stored.Tasks[0]
+	steps := stored.Steps[task.Task]
+	merging, merges := stored.MergingTask()
+	place, placed := RunPlaceAt(role, task.Task, task.Place, steps, merges && merging == task.Task, StandsAtOf(issue.Phase, issue.Hold))
+	if !placed {
+		return Run{}, fmt.Errorf("%s: it works no open run, and task %s gives it no step", describe, task.Task)
+	}
+	project := issue.Project
+	if project == "" {
+		project = claim.ProjectOfKey(key)
+	}
+	tokens, err := claim.ProjectToken(project)
+	if err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	token, err := claim.NewToken(tokens, key, role)
+	if err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	latest, ran, err := records.LatestRun(ctx, tx, key, place)
+	if err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	if ran && latest.Mark == RunOpen {
+		if _, _, err := records.EndRun(ctx, tx, latest.Ref); err != nil {
+			return Run{}, fmt.Errorf("%s: %w", describe, err)
+		}
+	}
+	step, _ := StepAt(steps, TaskPlace{Kind: place.Kind, Position: place.Place})
+	kept := StepRecord{Task: task.Task, Step: place.Place, Kind: place.Kind, Role: string(role), Type: string(step.Type), Agent: string(token)}
+	started, err := seedStartEntryRun(ctx, tx, records, key, issue.Generation, place, token, kept, entry, raisedAt)
+	if err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	ended, _, err := records.EndRun(ctx, tx, started.Ref)
+	if err != nil {
+		return Run{}, fmt.Errorf("%s: %w", describe, err)
+	}
+	return ended, nil
+}
+
+// seedStartEntryRun opens the run of place on key at generation under token, raising entry at at,
+// with kept as the record its start keeps, under the workflow's id of that run (seedStepID), its
+// generation and its moment (recordtest's startEntryRun).
+func seedStartEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, generation uint64, place StepPlace, token claim.Token,
+	kept StepRecord, entry RunEntry, at time.Time,
+) (Run, error) {
+	return records.StartRun(ctx, tx, key, place, RunStart{Claim: token, Generation: generation, StartedAt: at, Entry: entry,
+		Record: func(ref StepRef) StepRecord {
+			kept.ID, kept.Generation, kept.StartedAt = seedStepID(key, generation, place, ref.Starts()), generation, &at
+			return kept
+		}})
+}
+
 // seedPlaceRun is the run of the place a seed puts a task at: none, open, or ended
 // (recordtest's placeRun).
 type seedPlaceRun int

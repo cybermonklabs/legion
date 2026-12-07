@@ -86,8 +86,8 @@ func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 			})
 			token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 			markGivenEntry(t, pool, token, seededEntry-1)
-			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token, Entry: seededEntry,
-				EntryTask: seededEntryTask(spParent), EntryRaisedAt: fixedNow.Add(-time.Hour)})
+			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token})
+			seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: seededEntry, Task: seededEntryTask(spParent)}, fixedNow.Add(-time.Hour))
 
 			var owes bool
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -299,8 +299,8 @@ func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 	given := "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
 	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 3,
-		EntryTask: given, EntryRaisedAt: fixedNow.Add(-time.Hour)})
+	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"})
+	seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: given}, fixedNow.Add(-time.Hour))
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 	spPass(t, pool, quiet(t, 2))

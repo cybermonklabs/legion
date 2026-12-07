@@ -48,7 +48,8 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 				})
 			})
 			if tc.at == phase.Step {
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"), Entry: 1})
+				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim")})
+				seedStandingEntry(t, pool, "LEGION-208", tc.worker, record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 			}
 
 			confirmsConflict(t, pool, requiresCI)
@@ -128,7 +129,8 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 					return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: tc.at}, record.TaskRunning)
 				})
 			})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.role, Claim: claim.Token(string(tc.role) + "-claim"), Entry: 1})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.role, Claim: claim.Token(string(tc.role) + "-claim")})
+			seedStandingEntry(t, pool, "LEGION-208", tc.role, record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 			return pool
 		}
 		// Every push of an issue in the workflow asks the read (mergeStateOwed), at either place.
@@ -203,7 +205,8 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 					return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 				})
 			})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "checker", Claim: claim.Token("checker-claim"), Entry: 1})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "checker", Claim: claim.Token("checker-claim")})
+			seedStandingEntry(t, pool, "LEGION-208", "checker", record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 
 			applyRefusingNothing(t, pool, engine(0), conflictingRead(requiresCI))
 			applyRefusingNothing(t, pool, engine(conflictConfirmWait), conflictingRead(requiresCI))

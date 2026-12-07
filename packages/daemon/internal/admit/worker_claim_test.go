@@ -47,10 +47,10 @@ func seedStoredClaim(t *testing.T, pool *pgxpool.Pool, tree, issue string, token
 }
 
 // startRoleStep starts the run of key's running step that role works, as the issue stands in the
-// store, under token, as the daemon's start writes it (workflow's startStep: the open run of its
-// own place, which the seed opened under the role's own claim, ended first, as the start's settle
-// ends it): so the record names token the claim of that step's open run.
-func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token claim.Token) {
+// store, under token, raising entry, as the daemon's start writes it (workflow's startStep: the
+// open run of its own place, which the seed opened under the role's own claim, ended first, as the
+// start's settle ends it): so the record names token the claim of that step's open run.
+func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token claim.Token, entry int64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
@@ -77,6 +77,7 @@ func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 				}
 			}
 			if _, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: issue.Generation, StartedAt: at,
+				Entry: record.RunEntry{Entry: entry},
 				Record: func(record.StepRef) record.StepRecord {
 					return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(token), Generation: issue.Generation, StartedAt: &at}
 				}}); err != nil {
@@ -100,11 +101,11 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 	keyed := keyedToken(t, key, "implementer")
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx,
-			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 2}); err != nil {
+			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2}); err != nil {
 			t.Fatalf("seed the tester's row: %v", err)
 		}
 	})
-	startRoleStep(t, pool, key, claim.RoleTester, keyed)
+	startRoleStep(t, pool, key, claim.RoleTester, keyed, 2)
 	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "ready", "")
 	admission := newAdmission(t, 1, nil)
 
@@ -143,7 +144,7 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	keyed := keyedToken(t, key, "implementer")
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx,
-			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 2}); err != nil {
+			record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2}); err != nil {
 			t.Fatalf("seed the tester's row: %v", err)
 		}
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), key, record.SuperviseRequest{Op: "start", Tree: key,
@@ -151,7 +152,7 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 			t.Fatalf("queue the tester's held start: %v", err)
 		}
 	})
-	startRoleStep(t, pool, key, claim.RoleTester, keyed)
+	startRoleStep(t, pool, key, claim.RoleTester, keyed, 2)
 	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "retired", "")
 	if _, err := pool.Exec(context.Background(), `update claims set retired_at_write_mark = (select max(write_mark) + 1 from outbox) where token = $1`,
 		string(keyed)); err != nil {

@@ -76,8 +76,8 @@ func (r *newsReconcileRig) stepToken(role claim.Role) claim.Token {
 
 // runStep moves task to its step at position, running, worked in role by the claim token, as the
 // step's start writes it: the task's place on the plan rows, the run of that step under that claim
-// (the run of the task's earlier step ended, as its move ends it), and role's phases row naming
-// that claim at that step, at entry.
+// raising entry (record.RunStart.Entry; the run of the task's earlier step ended, as its move ends
+// it), and role's phases row naming that claim at that step.
 func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, token claim.Token, entry int64) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -91,13 +91,13 @@ func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, t
 		at := time.Now().UTC()
 		place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: position}
 		if _, err := r.records.StartRun(r.ctx, tx, reconcileRoot, place, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+			Entry: record.RunEntry{Entry: entry, Task: "Work the step."},
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
 			}}); err != nil {
 			return err
 		}
-		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: role, Claim: token, StepTask: task, StepPlace: position,
-			Entry: entry, EntryTask: "Work the step.", EntryRaisedAt: time.Now().UTC()})
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: role, Claim: token, StepTask: task, StepPlace: position})
 	})
 }
 
@@ -311,20 +311,21 @@ func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 // requestChanges is key's reviewer requesting changes to the head it reviews and completing its
 // phase, as the handoff route applies it once the review is recorded on its phases row: the round
 // ends rejected, and key goes back to its step of the type implementation. Each request names a
-// handoff record and an event of its own, by the entry the reviewer's row stands on, so a reviewer
-// that requests changes twice in one generation completes twice (complete names one of each for
-// the phase and generation).
+// handoff record and an event of its own, by the entry the reviewer's run stands on
+// (roleEntryRun), so a reviewer that requests changes twice in one generation completes twice
+// (complete names one of each for the phase and generation).
 func (r *newsPathRig) requestChanges(key string) {
 	r.t.Helper()
 	row := rolePhaseRow(r.t, r.pool, key, claim.RoleReviewer)
 	row.Decision = &record.ReviewDecision{State: "changes_requested", Head: pathHead(key), Body: "Change the widget."}
 	r.inTx(func(tx pgx.Tx) error { return r.records.PutPhase(r.ctx, tx, row) })
+	entry := roleEntryRun(r.t, r.pool, key, claim.RoleReviewer).Entry.Entry
 	issue := readIssue(r.t, r.pool, key)
 	word, _, _ := phase.Handoff(phase.Reviewing)
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: claim.RoleReviewer,
 		Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "changes requested", Commit: pathHead(key),
-		HandoffRecord: fmt.Sprintf("%s-%d-entry-%d", word, issue.Generation, row.Entry), HandoffVersion: 1}
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("request-changes-%s-%d-%d", key, issue.Generation, row.Entry), fact, r.engine, r.admission)
+		HandoffRecord: fmt.Sprintf("%s-%d-entry-%d", word, issue.Generation, entry), HandoffVersion: 1}
+	applyFact(r.t, r.pool, "api", fmt.Sprintf("request-changes-%s-%d-%d", key, issue.Generation, entry), fact, r.engine, r.admission)
 	if after := readIssue(r.t, r.pool, key); after.Phase != phase.Implementing {
 		r.t.Fatalf("%s stands in %s after its reviewer requested changes, want implementing", key, after.Phase)
 	}

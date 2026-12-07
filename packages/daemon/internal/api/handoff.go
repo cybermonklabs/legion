@@ -413,12 +413,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		eventID += fmt.Sprintf(":%d", returnTo)
 	}
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
-	// store would keep it (storetext.Text). The implementer's row is completing, read above. A
-	// completion the route could not read GitHub for says so on its fact
-	// (intake.HandoffComplete.GitHubUnread), which the workflow holds to the record.
+	// store would keep it (storetext.Text). The implementer's row of the completing step keeps it
+	// (completionPosition.roleRow); its entry is the run's, read above. A completion the route
+	// could not read GitHub for says so on its fact (intake.HandoffComplete.GitHubUnread), which
+	// the workflow holds to the record.
 	githubUnread := false
 	if grant.Role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers &&
-		storetext.Text(reported) != completing.LastHandoff {
+		storetext.Text(reported) != position.roleRow(grant.Role).LastHandoff {
 		var goesOn bool
 		if goesOn, githubUnread = s.implementationPullRequest(w, r, issue, position.branch, position.pullRequest, req.Commit, eventID); !goesOn {
 			return

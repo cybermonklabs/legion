@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -167,12 +168,13 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 // The view gives each claim what the reminder hold asks of a claim that works the open phase
 // (record.PhaseOwed): the run and the entry the claim serves, by supervise.Claim.ServingAt's rule
 // (pods.IdleClaim.ReadServing), and, through the record's reader the daemon hands the store
-// (ReadIdleRecordsWith, record.FillIdleClaims), the entry its role's phases row stands on, whether
-// that row records a completion, whether a merge forward of the issue's pull request holds the
-// role, and whether that pull request is merged while the issue stands in merging. A claim that
-// has served no entry, a role with no row and an issue with no pull request read 0 and false. A
-// claim that has retired no run and holds a task of the issue's run and phase that its agent
-// neither read nor confirmed reads that task's run and entry, where its claims row records run 0.
+// (ReadIdleRecordsWith, record.FillIdleClaims), the entry its role stands on, which the run whose
+// start raised it holds (record.RoleEntryRun), whether the row of that run's step records a
+// completion, whether a merge forward of the issue's pull request holds the role, and whether that
+// pull request is merged while the issue stands in merging. A claim that has served no entry, a
+// role with no row and no entry and an issue with no pull request read 0 and false. A claim that
+// has retired no run and holds a task of the issue's run and phase that its agent neither read nor
+// confirmed reads that task's run and entry, where its claims row records run 0.
 func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -194,8 +196,8 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	}
 
 	// The tester left entry 2 behind and a turn confirmed the task of entry 3, which is the entry
-	// it serves; its row stands on entry 4 and records a completion, and the daemon asked the
-	// implementer in testing to merge the base forward onto the head the pull request stands at.
+	// it serves; its run stands on entry 4 and its row records a completion, and the daemon asked
+	// the implementer in testing to merge the base forward onto the head the pull request stands at.
 	tester.ServedEntry = 2
 	if err := st.PutClaim(ctx, tester); err != nil {
 		t.Fatal(err)
@@ -209,14 +211,17 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleTester, Claim: token,
-			Entry: 4, HandoffCommit: "c0de"}); err != nil {
+			HandoffCommit: "c0de"}); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedEntry(ctx, tx, records, rootIssue, claim.RoleTester, record.RunEntry{Entry: 4}, time.Time{}); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rootIssue,
 			Repo: "acme/widgets", Number: 42, Branch: "legion/" + rootIssue, HeadSHA: "c0de", Failing: []string{},
 			MergeForward: &record.MergeForward{Head: "c0de", Base: "main", Phase: phase.Testing, AskedAt: now}})
 	}); err != nil {
-		t.Fatalf("record the tester's row and the pull request of %s: %v", rootIssue, err)
+		t.Fatalf("record the tester's row, its entry and the pull request of %s: %v", rootIssue, err)
 	}
 	if got := idleViewOf(t, st, rootIssue).Claims[0]; got.ServingEntry != 3 || got.RowEntry != 4 || !got.RowCompleted ||
 		!got.MergeForwardHeld || got.MergedInMerging {

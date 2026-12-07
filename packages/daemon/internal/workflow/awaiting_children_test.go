@@ -796,10 +796,12 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 					issue.ChildrenWait = &record.ChildrenWait{Start: phase.Testing, Task: "test it", Reason: "a child is open", Since: waited}
 				}
 			})
-			seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Claim: "test-claim", Entry: 1, EntryTask: "test it", EntryRaisedAt: tc.raised})
+			seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Claim: "test-claim"})
 			// The tester's step ran testing, the step its completion is of, under the tester's own
-			// claim, which a completion of test-claim names (factClaim), and ended there.
-			seedRun(t, pool, cwParent, 1, defaultTask, 3, wakeTokenOf(t, cwParent, claim.RoleTester), false)
+			// claim, which a completion of test-claim names (factClaim), and ended there: its start
+			// raised entry 1 with its task at tc.raised (record.RunEntry, record.Run.StartedAt).
+			seedRunAt(t, pool, cwParent, 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 3}, wakeTokenOf(t, cwParent, claim.RoleTester),
+				record.RunEntry{Entry: 1, Task: "test it"}, tc.raised, false)
 			if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 				values ('test-claim', 'LEGION', $1, $1, 'tester', 1, '', '', 'working', 0, 0, 0, 0)`, cwParent); err != nil {

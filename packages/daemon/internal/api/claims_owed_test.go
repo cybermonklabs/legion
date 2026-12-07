@@ -133,14 +133,14 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 	reviewer.owesNothing(t)
 }
 
-// Within the role's own phase the answer reads the entry the claim serves against the entry its
-// row stands on, as the completion route's entry fence reads the two (claimServes,
+// Within the role's own phase the answer reads the entry the claim serves against the entry the
+// role stands on, its run's, as the completion route's entry fence reads the two (claimServes,
 // intake.EntryFence), so it never tells a claim it owes a completion that fence refuses
-// (dispatch://INFRA-2746 R1). A reviewer level with its row whose row records its completion owes
-// nothing: its round waits for a review, and the daemon sends a level claim no entry's work. The
-// same row raised to an entry the claim does not serve leaves the claim behind it, and it owes
-// nothing there either, though the row still records the completion: the route refuses a behind
-// claim's completion HANDOFF_STALE_ENTRY, and the daemon sends that entry's work itself
+// (dispatch://INFRA-2746 R1). A reviewer level with its entry whose row records its completion
+// owes nothing: its round waits for a review, and the daemon sends a level claim no entry's work.
+// The same reviewer raised to an entry the claim does not serve leaves the claim behind it, and it
+// owes nothing there either, though the row still records the completion: the route refuses a
+// behind claim's completion HANDOFF_STALE_ENTRY, and the daemon sends that entry's work itself
 // (workflow.OwedEntry, which admission, the entry sweep, a ready and the silence repair send it
 // on). It still owes nothing once that entry's task is queued to it and no turn has confirmed it,
 // since the claim serves the entry before it until a turn of the new task begins.
@@ -159,10 +159,7 @@ func TestClaimOwedIsNothingWhileTheClaimIsBehindItsEntry(t *testing.T) {
 	}
 	reviewer.owesNothing(t)
 
-	if _, err := h.store.Pool().Exec(ctx, `update phases set entry = 2
-		where issue = 'LEGION-208' and role = $1`, string(claim.RoleReviewer)); err != nil {
-		t.Fatalf("raise the reviewer's row to entry 2: %v", err)
-	}
+	seedEntryRun(t, h, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 2, Task: "work this phase entry"})
 	if serving := reviewer.claimNow(t).ServingEntry(); serving != 1 {
 		t.Fatalf("the reviewer serves entry %d, want 1: the case's own premise", serving)
 	}
@@ -482,10 +479,11 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	})
 
-	// The reviewer's own move back to testing raises the tester's row to a second entry, marked
-	// as raised by a move back, while the tester's claim still serves the first: the work is to be
-	// done again at the same head, so the route refuses the first entry's completion whatever its
-	// commit reads (intake.BehindEntryClause), and the daemon sends the second entry's task itself.
+	// The reviewer's own move back to testing raises the tester's entry to a second one on the run
+	// it starts, marked as raised by a move back, while the tester's claim still serves the first:
+	// the work is to be done again at the same head, so the route refuses the first entry's
+	// completion whatever its commit reads (intake.BehindEntryClause), and the daemon sends the
+	// second entry's task itself.
 	t.Run("behind the entry", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
 		owedIssue(t, h)
@@ -493,8 +491,8 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		reviewer := tested(t, h, tester)
 		movesBack(t, h, reviewer, phase.Testing)
 		assertIssuePhase(t, h, phase.Testing)
-		if row := phaseRowOf(t, h, "LEGION-208", claim.RoleTester); row == nil || row.Entry != 2 || !row.EntryMovedBack {
-			t.Fatalf("the tester's row = %+v, want entry 2 raised by a move back: the case's own premise", row)
+		if run := entryRunOf(t, h, "LEGION-208", claim.RoleTester); run.Entry.Entry != 2 || !run.Entry.MovedBack {
+			t.Fatalf("the tester's run = %+v, want entry 2 raised by a move back: the case's own premise", run.Entry)
 		}
 		if serving := tester.claimNow(t).ServingEntry(); serving != 1 {
 			t.Fatalf("the tester serves entry %d, want 1: the case's own premise", serving)
@@ -721,7 +719,7 @@ func movesBack(t *testing.T, h *harness, c liveClaim, to phase.Phase) {
 func reviewersOwnReview(t *testing.T, h *harness, engine *workflow.Engine, reviewer liveClaim, submitted time.Time) {
 	t.Helper()
 	footer := fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`,
-		reviewer.session, headSHA, rowEntry(t, h, "LEGION-208", claim.RoleReviewer))
+		reviewer.session, headSHA, roleEntry(t, h, "LEGION-208", claim.RoleReviewer))
 	applyEntryFact(t, h, engine, "review-changes-requested", intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 1, SubmittedAt: submitted,
 		State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "The empty list is not covered.\n\n" + footer})
 }
@@ -990,9 +988,15 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 	if served := tester.ServingCheck(); served.Look != 2 {
 		t.Fatalf("the tester's confirmed testing task serves look %d, want the look it served before, 2, kept in place", served.Look)
 	}
+	// The tester stands on entry 3, level with the entry it serves, on the run its testing start
+	// raised (record.Run.Entry), which only a read of the store builds.
+	h := newHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	seedEntryRun(t, h, "LEGION-208", claim.RoleTester, record.RunEntry{Entry: 3})
+	entries := entryRunsOf(t, h, "LEGION-208")
 	check := func(closedAt *time.Time) completionPosition {
 		position := positionOf(issueReadAt("LEGION-208", phase.Testing, 2))
-		position.rows = []record.PhaseRow{{Issue: "LEGION-208", Role: claim.RoleTester, Entry: 3}}
+		position.entries = entries
 		position.check = &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, ClosedAt: closedAt, Role: claim.RoleTester, Looks: 2, LookOpen: closedAt == nil}
 		return position
 	}

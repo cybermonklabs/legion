@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // unrecorded is an issue the daemon has not recorded: a plan given for it waits at generation 0.
@@ -103,8 +104,8 @@ func TestALaterVersionIsThePlanInForceAndItsTasksAreItsOwn(t *testing.T) {
 func TestAPhaseRowCarriesItsStep(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
-	reviewer := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Entry: 2, StepTask: "a", StepPlace: 2}
-	implementer := PhaseRow{Issue: planIssue, Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-implementer", Entry: 1}
+	reviewer := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepTask: "a", StepPlace: 2}
+	implementer := PhaseRow{Issue: planIssue, Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-implementer"}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, NewStore().PutIssue(ctx, tx, issueFixture(planIssue)))
 		must(t, NewStore().PutPhase(ctx, tx, reviewer))
@@ -113,10 +114,10 @@ func TestAPhaseRowCarriesItsStep(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
 		must(t, err)
-		if got := PhaseRowOf(rows, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
+		if got := RoleRowNow(rows, nil, planIssue, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
 			t.Fatalf("the reviewer's row runs step %d of task %q, want step 2 of task a as it was written", got.StepPlace, got.StepTask)
 		}
-		if got := PhaseRowOf(rows, claim.RoleImplementer); got.StepTask != "" || got.StepPlace != 0 {
+		if got := RoleRowNow(rows, nil, planIssue, claim.RoleImplementer); got.StepTask != "" || got.StepPlace != 0 {
 			t.Fatalf("the implementer's row runs step %d of task %q, want no step: it was written with none", got.StepPlace, got.StepTask)
 		}
 	})
@@ -124,21 +125,41 @@ func TestAPhaseRowCarriesItsStep(t *testing.T) {
 
 // The step a phases row runs is a step of one generation's plan, whose task ids the next
 // generation's plan need not share, so a new generation clears it with the entry's task: the row
-// reads no step until the new generation's own start of the role writes one. Its entry stays, as
-// ClearGeneration keeps every entry. The row reads its step before the clear, which is the
-// control: a store that never kept the step would read none after it too.
+// reads no step until the new generation's own start of the role writes one. The role's entry
+// stays on the run whose start raised it, as ClearGeneration keeps every entry, and the clear
+// empties that entry's task there (RunEntry.Task). The row reads its step before the clear, which
+// is the control: a store that never kept the step would read none after it too.
 func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
-	row := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", Entry: 2, EntryTask: "Review it.", StepTask: "a", StepPlace: 2}
+	row := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepTask: "a", StepPlace: 2}
+	// entry is the reviewer's entry now: the run of a's step 2, the reviewer's, whose start
+	// raised it.
+	entry := func(tx pgx.Tx) RunEntry {
+		t.Helper()
+		runs, err := NewStore().EntryRuns(ctx, tx, []string{planIssue})
+		must(t, err)
+		run, ran := RoleEntryRun(runs, planIssue, claim.RoleReviewer)
+		if !ran || run.Ref.Task().String() != "a" || run.Ref.Position() != 2 {
+			t.Fatalf("the reviewer's entry stands on run %+v (%t), want the run of a's step 2 the fixture started", run.Ref, ran)
+		}
+		return run.Entry
+	}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, NewStore().PutIssue(ctx, tx, issue))
+		v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
+		putPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().PutPhase(ctx, tx, row))
+		_, err := recordtest.SeedEntry(ctx, tx, NewStore(), planIssue, claim.RoleReviewer, RunEntry{Entry: 2, Task: "Review it."}, planGivenAt)
+		must(t, err)
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
 		must(t, err)
-		if got := PhaseRowOf(rows, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
+		if got := RoleRowNow(rows, nil, planIssue, claim.RoleReviewer); got.StepTask != "a" || got.StepPlace != 2 {
 			t.Fatalf("the reviewer's row before the new generation runs step %d of task %q, want step 2 of task a as it was written", got.StepPlace, got.StepTask)
+		}
+		if got := entry(tx); got.Entry != 2 || got.Task != "Review it." {
+			t.Fatalf("the reviewer's entry before the new generation = %+v, want entry 2 carrying its task as it was raised", got)
 		}
 		// The clear is required to be handed a forget (KeptForget), which runs here over no
 		// decision and no queued request: the issue keeps and queues none.
@@ -146,11 +167,14 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
+		if got := entry(tx); got.Entry != 2 || got.Task != "" {
+			t.Fatalf("the reviewer's entry after a new generation = %+v, want 2 kept and its task cleared", got)
+		}
 		rows, err := NewStore().Phases(ctx, tx, planIssue)
 		must(t, err)
-		got := PhaseRowOf(rows, claim.RoleReviewer)
-		if got.Entry != 2 {
-			t.Fatalf("the reviewer's entry after a new generation = %d, want 2 kept", got.Entry)
+		got := RoleRowNow(rows, nil, planIssue, claim.RoleReviewer)
+		if got.Role != claim.RoleReviewer || got.Claim != row.Claim {
+			t.Fatalf("the reviewer's row after a new generation = %+v, want the row the fixture wrote, kept", got)
 		}
 		if got.StepTask != "" || got.StepPlace != 0 {
 			t.Fatalf("the reviewer's row after a new generation runs step %d of task %q, want none", got.StepPlace, got.StepTask)
@@ -666,6 +690,10 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 		putPlan(t, tx, v, tasks, steps)
 		must(t, records.PutIssue(ctx, tx, issueFixture(noPlan)))
 		must(t, records.PutPhase(ctx, tx, implementer))
+		// The entry a release before this one raised on the implementer's row, which no write of
+		// this release changes (PutPhase writes a phase worker's row none).
+		_, err := tx.Exec(ctx, `update phases set entry = $3 where issue = $1 and role = $2`, noPlan, string(claim.RoleImplementer), implementer.Entry)
+		must(t, err)
 		must(t, records.PutReturnCounts(ctx, tx, planIssue, 1, "a", counts))
 		must(t, records.PutReturnCounts(ctx, tx, noPlan, 1, "default", counts))
 	})
@@ -688,7 +716,7 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 		must(t, err)
 		want := implementer
 		want.Pass, want.Rounds, want.ConflictRounds, want.BackwardMoves, want.CapTold = counts.Pass, counts.Rounds, counts.ConflictRounds, counts.BackwardMoves, counts.CapTold
-		if got := PhaseRowOf(rows, claim.RoleImplementer); !reflect.DeepEqual(got, want) {
+		if got, _ := StepRowOf(rows, claim.RoleImplementer, "", 0); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the implementer's row of %s = %#v, want the counts on it and every other column kept: %#v", noPlan, got, want)
 		}
 	})

@@ -23,6 +23,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -233,10 +234,11 @@ func populatedRecord(s *seeding) {
 		})
 	}
 	// The run each working issue's task stands in at its phase, which the start of its role opened
-	// with the entry that start raised, the entry the role's phases row names (populatedClaims): the
-	// state serves it as the issue's `phaseEntry` (projection's Project, record.Run.Entry). The
-	// seed of each record below keeps the open run of the place it stands the task at, and opens
-	// each run it writes itself with no entry (recordtest.SeedAt).
+	// with the entry that start raised, the entry the role stands on: a phase worker's entry is its
+	// run's, and its phases row holds none (populatedClaims). The state serves it as the issue's
+	// `phaseEntry` (projection's Project, record.Run.Entry). The seed of each record below keeps the
+	// open run of the place it stands the task at, and opens each run it writes itself with no entry
+	// (recordtest.SeedAt).
 	for _, run := range []populatedRun{
 		{key: "LEGION-208", generation: 3, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 4, started: at(22, 8, 58, 14)},
 		{key: "LEGION-211", generation: 2, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 2, started: at(21, 9, 18, 0)},
@@ -264,6 +266,12 @@ func populatedRecord(s *seeding) {
 		recorded{stepAtWork, mirror("LEGION-240", "in_progress", 16, ""), at(22, 8, 36, 9)},
 		recorded{stepHeld, mirror("LEGION-241", "in_progress", 17, ""), at(22, 8, 12, 47)},
 	)
+	// LEGION-241's checker stands on the entry the move of its task into the checker's step raised,
+	// on the run of that step, which the hold for its failed claim keeps going (recordtest.SeedEntry).
+	s.in("the checker's entry of LEGION-241", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := recordtest.SeedEntry(ctx, tx, s.records, "LEGION-241", populatedChecker, record.RunEntry{Entry: 1}, at(22, 7, 58, 30))
+		return err
+	})
 	// LEGION-217: what Dispatch says of a child of LEGION-208 its architect has not released, which
 	// the daemon keeps no record of (blockers.Mirror writes every issue fact it applies).
 	s.mirrorOnly(mirror("LEGION-217", "backlog", 14, "LEGION-208"))
@@ -517,7 +525,8 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	implementer208 := token("LEGION-208", claim.RoleImplementer)
 
 	// The phases rows each role's work writes (workflow's start, enter and completion,
-	// record.Store.PutPhase).
+	// record.Store.PutPhase): the architect's entry on its row, each phase worker's on its run
+	// (populatedRecord's runs).
 	for _, row := range []record.PhaseRow{
 		{Issue: "LEGION-207", Role: claim.RoleImplementer, Claim: token("LEGION-207", claim.RoleImplementer),
 			HandoffCommit: "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40", Pass: 1, Rounds: 1},
@@ -529,8 +538,8 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// The planner's completion named its Dispatch handoff record.
 		{Issue: "LEGION-208", Role: claim.RolePlanner, Claim: planner208,
 			HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 1},
-		// The implementer holds the work its row names: the entry its claim was given.
-		{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer208, Entry: 4, EntryRaisedAt: at(22, 8, 58, 14)},
+		// The implementer holds the work of its entry 4, raised on its run: the entry its claim was given.
+		{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer208},
 		// The reviewer's round asked for changes; its claim is gone, so it is no worker.
 		{Issue: "LEGION-208", Role: claim.RoleReviewer, Decision: &record.ReviewDecision{State: "changes_requested"}},
 		// LEGION-210's architect was started on entry 1 at its promotion; no architect claim of it
@@ -540,29 +549,29 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// LEGION-210's, LEGION-211's, LEGION-218's and LEGION-219's implementers count their returns
 		// on their runs' tasks (populatedRecord), as LEGION-208's does, so their rows hold none.
 		{Issue: "LEGION-210", Role: claim.RoleImplementer, Claim: token("LEGION-210", claim.RoleImplementer)},
-		// The transition that sent LEGION-211's work back raised its implementer's row to entry 2;
-		// its claim was given entry 1.
-		{Issue: "LEGION-211", Role: claim.RoleImplementer, Claim: token("LEGION-211", claim.RoleImplementer), Entry: 2},
+		// The transition that sent LEGION-211's work back raised its implementer's entry 2 on its
+		// run; its claim was given entry 1.
+		{Issue: "LEGION-211", Role: claim.RoleImplementer, Claim: token("LEGION-211", claim.RoleImplementer)},
 		// LEGION-220's own architect was started on its entry when the child's first phase began,
-		// and its implementer holds the work of implementing's entry.
+		// and its implementer holds the work of implementing's entry, on its run.
 		{Issue: "LEGION-220", Role: claim.RoleArchitect, Claim: token("LEGION-220", claim.RoleArchitect), Entry: 1, EntryRaisedAt: at(22, 7, 52, 18)},
-		{Issue: "LEGION-220", Role: claim.RoleImplementer, Claim: token("LEGION-220", claim.RoleImplementer), Entry: 1, EntryRaisedAt: at(22, 8, 20, 5)},
+		{Issue: "LEGION-220", Role: claim.RoleImplementer, Claim: token("LEGION-220", claim.RoleImplementer)},
 		{Issue: "LEGION-218", Role: claim.RoleImplementer, Claim: token("LEGION-218", claim.RoleImplementer),
 			HandoffCommit: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063"},
-		{Issue: "LEGION-218", Role: claim.RoleReviewer, Claim: token("LEGION-218", claim.RoleReviewer), Pass: 1, Entry: 1,
+		{Issue: "LEGION-218", Role: claim.RoleReviewer, Claim: token("LEGION-218", claim.RoleReviewer), Pass: 1,
 			Decision: &record.ReviewDecision{State: "approved", Head: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063"}},
 		{Issue: "LEGION-219", Role: claim.RoleImplementer, Claim: token("LEGION-219", claim.RoleImplementer),
 			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 		// The architect and the reviewer were told of the stuck round (workflow's
 		// tellStuckMergeState), which the decision's two marks record.
-		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2, Rounds: 1, Entry: 2,
+		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2, Rounds: 1,
 			Decision: &record.ReviewDecision{State: "approved", Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
 				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateBehind}},
 		// The move of LEGION-240's and LEGION-241's tasks into the checker's step raised the
 		// checker's entry, which LEGION-241's failed claim was given; LEGION-240 holds no claim of
-		// the checker yet.
-		{Issue: "LEGION-240", Role: populatedChecker, Entry: 1, EntryRaisedAt: at(22, 8, 36, 9)},
-		{Issue: "LEGION-241", Role: populatedChecker, Claim: token("LEGION-241", populatedChecker), Entry: 1, EntryRaisedAt: at(22, 7, 58, 30)},
+		// the checker yet, and its checker's entry is its run's (populatedRecord).
+		{Issue: "LEGION-240", Role: populatedChecker},
+		{Issue: "LEGION-241", Role: populatedChecker, Claim: token("LEGION-241", populatedChecker)},
 	} {
 		s.in("the phases row of "+row.Issue+" "+string(row.Role), func(ctx context.Context, tx pgx.Tx) error { return s.records.PutPhase(ctx, tx, row) })
 	}

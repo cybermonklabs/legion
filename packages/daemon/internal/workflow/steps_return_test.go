@@ -173,6 +173,27 @@ func roleRowOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, rol
 	return row
 }
 
+// roleEntryOf is the run of role's entry on key as the engine reads it now, where its task stands
+// (Engine.entryRunOn, on the walk Engine.phaseRow reads): a phase worker's entry is its run's, the
+// zero Run where the role stands on none there.
+func roleEntryOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) record.Run {
+	t.Helper()
+	var run record.Run
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		s, err := engine.standingScope(ctx, tx, *issue)
+		if err != nil {
+			return err
+		}
+		run, err = engine.entryRunOn(ctx, tx, s.issue, s.walk, role)
+		return err
+	})
+	return run
+}
+
 // startsOf is every start of role key's outbox holds, oldest first.
 func roleStartsOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) []record.SuperviseRequest {
 	t.Helper()

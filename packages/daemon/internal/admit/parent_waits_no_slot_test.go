@@ -352,9 +352,9 @@ func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
 			t.Fatalf("the parent after its merge = %s, want awaiting_children still", got.Phase)
 		}
 	}
-	rows := map[claim.Role]record.PhaseRow{}
+	entries := map[claim.Role]int64{}
 	for _, role := range claim.Roles {
-		rows[role] = spPhaseRow(t, pool, spParent, role)
+		entries[role] = roleEntry(t, pool, spParent, role)
 	}
 
 	back := pnChildDone(t, pool, admission)
@@ -373,8 +373,8 @@ func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
 			t.Fatalf("awaiting-children notices = %+v, want the move's and the return's, which tells the architect the issue waits on its sign_off", told)
 		}
 		for _, role := range claim.Roles {
-			if got := spPhaseRow(t, pool, spParent, role); got.Entry != rows[role].Entry {
-				t.Fatalf("the %s's phases row after the return = %+v, want it on entry %d still: a return that starts no role raises no entry", role, got, rows[role].Entry)
+			if got := roleEntry(t, pool, spParent, role); got != entries[role] {
+				t.Fatalf("the %s's entry after the return = %d, want it on entry %d still: a return that starts no role raises no entry", role, got, entries[role])
 			}
 		}
 		return
@@ -384,8 +384,8 @@ func pnReturnsWhereItTakes(t *testing.T, held pnHeldStart, merged bool) {
 	}
 	work := starts[0].task
 	pnAsksNoForwardMerge(t, "the "+string(role)+"'s task", work)
-	if row := spPhaseRow(t, pool, spParent, role); row.Entry != rows[role].Entry+1 || !row.EntryMovedBack || row.EntryFrom != phase.AwaitingChildren {
-		t.Fatalf("the %s's phases row after the return = %+v, want a new entry above %d raised as a move back out of awaiting_children", role, row, rows[role].Entry)
+	if run := entryRun(t, pool, spParent, role); run.Entry.Entry != entries[role]+1 || !run.Entry.MovedBack || run.Entry.From != phase.AwaitingChildren {
+		t.Fatalf("the %s's run after the return = %+v, want a new entry above %d raised as a move back out of awaiting_children", role, run.Entry, entries[role])
 	}
 	named := pnMergedChildren(spParent, pnMerged(spChild, 51))
 	switch {
@@ -475,12 +475,12 @@ func pnTestingPaths() []pnTestingPath {
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 	}
 	// testerOnItsEntry is the tester's claim in state, suspended by by, level with the entry 3 its
-	// phases row names, on whose work it is.
+	// run stands on, on whose work it is.
 	testerOnItsEntry := func(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState, by supervise.SuspendSource) claim.Token {
 		token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, state, by)
 		markGivenEntry(t, pool, token, 3)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: token, Entry: 3,
-			EntryTask: pwTask(spParent, phase.Testing), EntryRaisedAt: fixedNow.Add(-time.Hour)})
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: token})
+		seedEntryRun(t, pool, spParent, claim.RoleTester, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Testing)}, fixedNow.Add(-time.Hour))
 		return token
 	}
 	implemented := intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer",
@@ -583,11 +583,11 @@ func pnTestingPaths() []pnTestingPath {
 					workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
 						Clock: func() time.Time { return fixedNow }}, nil))
 			}},
-		{name: "the pass's send of an entry whose phases row names no task", key: spParent, child: spChild, resume: true,
+		{name: "the pass's send of an entry whose run names no task", key: spParent, child: spChild, resume: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 				slotted(t, pool, phase.Testing)
-				spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester),
-					Entry: 3, EntryRaisedAt: fixedNow.Add(-time.Hour)})
+				spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester)})
+				seedEntryRun(t, pool, spParent, claim.RoleTester, record.RunEntry{Entry: 3}, fixedNow.Add(-time.Hour))
 				return pwAdmission(t, 2)
 			},
 			move: spPass},
@@ -655,15 +655,17 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		// The plan record the planner completed with, and the implementer at work on its third
 		// entry after one review round and one move back, its tester's claim beside it.
 		plan := record.PhaseRow{Issue: spParent, Role: claim.RolePlanner, Claim: "planner", Summary: "planned", HandoffCommit: "head-41",
-			HandoffRecord: "plan-1", HandoffVersion: 1, LastHandoff: "plan-1", CompletedAt: fixedNow.Add(-4 * time.Hour), Entry: 1,
-			EntryTask: "Continue LEGION-300. Issue: LEGION-300. Phase: planning.", EntryRaisedAt: fixedNow.Add(-5 * time.Hour)}
+			HandoffRecord: "plan-1", HandoffVersion: 1, LastHandoff: "plan-1", CompletedAt: fixedNow.Add(-4 * time.Hour)}
 		spSeedPhase(t, pool, plan)
+		seedEntryRun(t, pool, spParent, claim.RolePlanner, record.RunEntry{Entry: 1, Task: "Continue LEGION-300. Issue: LEGION-300. Phase: planning."},
+			fixedNow.Add(-5*time.Hour))
 		implementer := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 		markGivenEntry(t, pool, implementer, 3)
 		tester := putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle, "")
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: implementer, Entry: 3,
-			EntryTask: pwTask(spParent, phase.Implementing), EntryRaisedAt: fixedNow.Add(-time.Hour), EntryMovedBack: true,
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: implementer,
 			LastHandoff: "implement-1", Pass: 1, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}})
+		seedEntryRun(t, pool, spParent, claim.RoleImplementer, record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Implementing), MovedBack: true},
+			fixedNow.Add(-time.Hour))
 		// The backstop an earlier release of the parent's pod armed for its implementer.
 		pnArmBackstop(t, pool, spParent, claim.RoleImplementer, fixedNow.Add(time.Hour))
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
@@ -782,7 +784,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		// A root whose rank is above the parent's tree joins the line while the cap is full, and
 		// the child reaches done with its pull request merged.
 		seedWaiting(t, pool, above, "A")
-		counted := spPhaseRow(t, pool, spParent, claim.RoleImplementer)
+		counted, countedEntry := spPhaseRow(t, pool, spParent, claim.RoleImplementer), roleEntry(t, pool, spParent, claim.RoleImplementer)
 		back := pnChildDone(t, pool, restarted)
 
 		if back.Phase != phase.Testing || back.ChildrenWait != nil || back.Status != workflow.PhaseStatus(phase.Testing) {
@@ -809,13 +811,16 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("admission.waiting = %v, want %v: the returned start before the root ranked above the parent's tree", got, want)
 		}
 		// The return counts no review round and no move back: the implementer's row, which holds
-		// the counts, is as it was, and the tester's is on a new entry raised as a move back.
-		if row := spPhaseRow(t, pool, spParent, claim.RoleImplementer); row.Pass != counted.Pass || row.Rounds != counted.Rounds ||
-			!maps.Equal(row.BackwardMoves, counted.BackwardMoves) || row.Entry != counted.Entry {
-			t.Fatalf("the implementer's row after the return = %+v, want the entry and the counts of %+v: the return counts no round and no move back", row, counted)
+		// the counts, is as it was, so is the entry the implementer stands on, and the tester's run is
+		// on a new entry raised as a move back.
+		if row, entry := spPhaseRow(t, pool, spParent, claim.RoleImplementer), roleEntry(t, pool, spParent, claim.RoleImplementer); row.Pass != counted.Pass ||
+			row.Rounds != counted.Rounds || !maps.Equal(row.BackwardMoves, counted.BackwardMoves) || entry != countedEntry {
+			t.Fatalf("the implementer's row after the return = %+v on entry %d, want the entry %d and the counts of %+v: the return counts no round and no move back",
+				row, entry, countedEntry, counted)
 		}
-		if row := spPhaseRow(t, pool, spParent, claim.RoleTester); row.Entry != 1 || !row.EntryMovedBack || row.EntryFrom != phase.AwaitingChildren || row.EntryTask != work {
-			t.Fatalf("the tester's row after the return = %+v, want entry 1 raised on its task as a move back out of awaiting_children", row)
+		if run := entryRun(t, pool, spParent, claim.RoleTester); run.Entry.Entry != 1 || !run.Entry.MovedBack || run.Entry.From != phase.AwaitingChildren ||
+			run.Entry.Task != work {
+			t.Fatalf("the tester's run after the return = %+v, want entry 1 raised on its task as a move back out of awaiting_children", run.Entry)
 		}
 		if told := spNotices(t, pool, spParent); len(told) != 1 {
 			t.Fatalf("awaiting-children notices = %+v, want the move's one: the return tells nobody", told)
@@ -1123,7 +1128,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			runStart(t, pool, spParent)
 		}
 		token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
-		markGivenEntry(t, pool, token, spPhaseRow(t, pool, spParent, claim.RoleImplementer).Entry)
+		markGivenEntry(t, pool, token, entryRun(t, pool, spParent, claim.RoleImplementer).Entry.Entry)
 		booted := pnAdmission(t, pool, 2)
 		pwApplied(t, pool, booted, "daemon", "boot", intake.DaemonBooted{Boot: 2})
 
@@ -1254,8 +1259,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		seedPullRequest(t, pool, grandparent, 43, record.PullRequestOpen)
 		seedMirrorChild(t, pool, parent, "in_progress", grandparent)
 		seedMirrorChild(t, pool, grandchild, "todo", parent)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: parent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 1,
-			EntryTask: pwTask(parent, phase.Implementing), EntryRaisedAt: fixedNow.Add(-time.Hour)})
+		spSeedPhase(t, pool, record.PhaseRow{Issue: parent, Role: claim.RoleImplementer, Claim: "implementer"})
+		seedEntryRun(t, pool, parent, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: pwTask(parent, phase.Implementing)}, fixedNow.Add(-time.Hour))
 
 		// The grandparent's implementer completes while its child is open; the pass that fact runs
 		// stops the child's own implementing, since a child of it is open too.
@@ -1369,9 +1374,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				return strings.TrimSuffix(reviewing.Task, named)
 			}},
 			{name: "on an entry the release before raised", stop: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) string {
-				token := pwMidPhase(t, pool, spParent, phase.Reviewing, supervise.StateWorking, "")
-				spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleReviewer, Claim: token, Entry: 3,
-					EntryTask: pwTask(spParent, phase.Reviewing) + reviewround.Sentences("", 3), EntryRaisedAt: fixedNow.Add(-time.Hour)})
+				pwMidPhaseOn(t, pool, spParent, phase.Reviewing, supervise.StateWorking, "",
+					record.RunEntry{Entry: 3, Task: pwTask(spParent, phase.Reviewing) + reviewround.Sentences("", 3)})
 				return resumeTaskOf(t, pool, admission.engine, spParent)
 			}},
 		} {
@@ -1385,7 +1389,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 
 				wait := pwHeld(t, pool, spParent, phase.Reviewing, "the admission pass stopped the reviewer's reviewing phase", spChild+" (todo)")
 				pwApplied(t, pool, admission, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge-42"})
-				stopped := spPhaseRow(t, pool, spParent, claim.RoleReviewer)
+				stopped := entryRun(t, pool, spParent, claim.RoleReviewer)
 				if back := pnChildDone(t, pool, admission); back.Phase != phase.Reviewing || back.ChildrenWait != nil {
 					t.Fatalf("the parent after its child is done = phase %s, held start %+v; want reviewing, the start it held", back.Phase, back.ChildrenWait)
 				}
@@ -1396,10 +1400,10 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 						t.Fatalf("the reviewer's task after the return = %q, which says %q %d times; want once", work, label, got)
 					}
 				}
-				row := spPhaseRow(t, pool, spParent, claim.RoleReviewer)
-				if entry := fmt.Sprintf(" %s: %d.", reviewround.EntryLabel, row.Entry); row.Entry != stopped.Entry+1 || !strings.HasSuffix(work, entry) {
-					t.Fatalf("the reviewer's task after the return = %q on its row's entry %d; want it to end with the return's entry %d, above the stopped %d: %q",
-						work, row.Entry, stopped.Entry+1, stopped.Entry, entry)
+				run := entryRun(t, pool, spParent, claim.RoleReviewer)
+				if entry := fmt.Sprintf(" %s: %d.", reviewround.EntryLabel, run.Entry.Entry); run.Entry.Entry != stopped.Entry.Entry+1 || !strings.HasSuffix(work, entry) {
+					t.Fatalf("the reviewer's task after the return = %q on its run's entry %d; want it to end with the return's entry %d, above the stopped %d: %q",
+						work, run.Entry.Entry, stopped.Entry.Entry+1, stopped.Entry.Entry, entry)
 				}
 				if named := pnMergedChildren(spParent, pnMerged(spChild, 51)); !strings.HasPrefix(work, wait.Task) || !strings.Contains(work, named) {
 					t.Fatalf("the reviewer's task after the return = %q, want the held task %q followed by %q", work, wait.Task, named)
@@ -1439,8 +1443,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
-				records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer", Entry: 2,
-					EntryTask: task, EntryRaisedAt: waited.Add(-time.Hour)}),
+				records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer"}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 			} {
 				if put != nil {
@@ -1448,6 +1451,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				}
 			}
 		})
+		seedEntryRun(t, pool, child, claim.RoleImplementer, record.RunEntry{Entry: 2, Task: task}, waited.Add(-time.Hour))
 		seedMirrorChild(t, pool, grandchild, "backlog", child)
 
 		apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
@@ -1483,8 +1487,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				t.Fatalf("carried gate = %+v, %v; want the old root's", gates, err)
 			}
 		})
-		if row := spPhaseRow(t, pool, child, claim.RoleImplementer); row.Entry != 2 || row.EntryTask != task {
-			t.Fatalf("the implementer's phases row = %+v, want it carried at entry 2", row)
+		if run := entryRun(t, pool, child, claim.RoleImplementer); run.Entry.Entry != 2 || run.Entry.Task != task {
+			t.Fatalf("the implementer's run = %+v, want it carried at entry 2", run.Entry)
 		}
 
 		spMirror(t, pool, grandchild, "done", child, 2)

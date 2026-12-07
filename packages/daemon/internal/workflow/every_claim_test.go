@@ -50,11 +50,13 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 		if err := store.PutIssue(ctx, tx, issue); err != nil {
 			return err
 		}
-		return store.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 1})
+		return store.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2})
 	}); err != nil {
 		t.Fatalf("write the tester's phases row: %v", err)
 	}
 	seedStepRun(t, pool, issue.Key, issue.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
+	// The tester's run of its step raised entry 1 (record.RunEntry).
+	seedEntry(t, pool, issue.Key, claim.RoleTester, record.RunEntry{Entry: 1}, stepClock)
 	walk := func(op record.SuperviseOp, except ...claim.Token) []everyClaimRow {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `delete from outbox where issue = $1`, issue.Key); err != nil {

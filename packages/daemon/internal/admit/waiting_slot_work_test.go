@@ -29,23 +29,18 @@ func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) int {
 }
 
 // seedWorkerWithLostTask records key as a started issue standing in stands, holding a row, whose
-// phase worker has lost its task: its phases row names entry seededEntry and the work of it, the
-// claim the daemon suspended was given no task of that entry (given_entry 0, so it stands behind
-// it: workflow.OwedEntry), and nothing is queued to start the role again. It is
-// seedSlotRepairRow's repaired fixture over a root of its own (seedStarted) — the one the repair
-// of a slot sends that entry's work to whenever it reads that issue's row
+// phase worker has lost its task: it stands on entry seededEntry and the work of it
+// (seedStandingEntry), the claim the daemon suspended was given no task of that entry (given_entry
+// 0, so it stands behind it: workflow.OwedEntry), and nothing is queued to start the role again.
+// It is seedSlotRepairRow's repaired fixture over a root of its own (seedStarted) — the one the
+// repair of a slot sends that entry's work to whenever it reads that issue's row
 // (resumeSlottedWorkers).
 func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase) claim.Token {
 	t.Helper()
 	seedStarted(t, pool, key, stands, nil)
 	role := record.TodaysRole(stands)
 	token := putWorkerClaim(t, pool, key, key, role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: role,
-			Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(key), EntryRaisedAt: fixedNow}); err != nil {
-			t.Fatalf("record the %s's phases row of %s: %v", role, key, err)
-		}
-	})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 	putWorkerTask(t, pool, token, 1, stands, true)
 	return token
 }
@@ -201,11 +196,11 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 				Failing: []string{}}); err != nil {
 				t.Fatalf("seed the pull request of %s: %v", waiter, err)
 			}
-			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: waiter, Role: claim.RoleImplementer,
-				Claim: "implementer", Entry: seededEntry, EntryTask: seededEntryTask(waiter), EntryRaisedAt: fixedNow}); err != nil {
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: waiter, Role: claim.RoleImplementer, Claim: "implementer"}); err != nil {
 				t.Fatalf("seed the implementer's phases row of %s: %v", waiter, err)
 			}
 		})
+		seedEntryRun(t, pool, waiter, claim.RoleImplementer, record.RunEntry{Entry: seededEntry, Task: seededEntryTask(waiter)}, fixedNow)
 
 		tick(t, pool, admission, "the-wait-begins")
 		if holdsSlot(t, pool, waiter) {

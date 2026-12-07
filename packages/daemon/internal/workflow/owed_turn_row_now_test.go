@@ -1,8 +1,6 @@
 package workflow
 
 import (
-	"context"
-	"reflect"
 	"testing"
 	"time"
 
@@ -13,46 +11,91 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// phaseRowsStore is a record.Store whose Phases answers rows for every issue, so a reader of an
-// issue's phases rows can be handed several rows of one role in any order. Every other method is
-// the embedded store's, nil here: a reader that calls one fails the test.
-type phaseRowsStore struct {
-	record.Store
-	rows []record.PhaseRow
-}
-
-func (s phaseRowsStore) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, error) {
-	return s.rows, nil
-}
-
-// The silence repair reads whether a worker is owed a turn off its role's row now
-// (record.PhaseRowOf), the row with the highest entry: a completion recorded on any other row of
-// the role is no completion of the entry the worker serves. Here the tester's row on entry 3 holds
-// no completion, between two rows on lower entries that hold one, so the worker is owed its turn,
-// and the row answered is the one on entry 3. A role with no row is answered the empty row naming
-// the issue and the role, and is owed its turn.
+// The silence repair reads whether a worker is owed a turn off its role's row now, the row of the
+// step of the run whose start raised the role's highest entry (roleRowNow, record.RoleRowNow over
+// the issue's entry runs): a completion recorded on any other row of the role is no completion of
+// the entry the worker serves. The tester works the three steps of task a; its run at step 2
+// raised entry 3, above its runs at step 1 (entry 1) and at step 3 (entry 2, the step the task
+// stands at). Where the rows of steps 1 and 3 hold a completion and step 2's none, the worker is
+// owed its turn; where step 2's holds one and the other two none, it is owed none. So the row read
+// is step 2's in both: neither the row of the step the task stands at nor the later step. A role
+// with no row and no run is read the empty row, and is owed its turn.
 func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 	t.Parallel()
-	issue := record.Issue{Key: "LEGION-208", Phase: phase.Testing, Generation: 1}
 	done := time.Date(2026, 11, 22, 7, 0, 0, 0, time.UTC)
-	store := phaseRowsStore{rows: []record.PhaseRow{
-		{Issue: issue.Key, Role: claim.RoleTester, StepTask: "a", StepPlace: 1, Entry: 1, CompletedAt: done},
-		{Issue: issue.Key, Role: claim.RoleTester, StepTask: "a", StepPlace: 3, Entry: 3},
-		{Issue: issue.Key, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 2, CompletedAt: done},
-	}}
-	row, owed, err := PhaseWorkerOwedTurn(context.Background(), store, nil, issue, claim.RoleTester)
-	if err != nil {
-		t.Fatalf("PhaseWorkerOwedTurn(tester): %v", err)
-	}
-	if !owed || row.Entry != 3 || row.StepPlace != 3 {
-		t.Fatalf("PhaseWorkerOwedTurn(tester) = the row on entry %d at place %d, owed %t; want the row on entry 3 at place 3, owed its turn",
-			row.Entry, row.StepPlace, owed)
-	}
-	row, owed, err = PhaseWorkerOwedTurn(context.Background(), store, nil, issue, claim.RoleReviewer)
-	if err != nil {
-		t.Fatalf("PhaseWorkerOwedTurn(reviewer): %v", err)
-	}
-	if !owed || !reflect.DeepEqual(row, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer}) {
-		t.Fatalf("PhaseWorkerOwedTurn(reviewer) = %+v, owed %t; want the empty row of %s's reviewer, owed its turn", row, owed, issue.Key)
+	for _, tc := range []struct {
+		name      string
+		completed map[int]bool
+		owed      bool
+	}{
+		{name: "the row now holds no completion, the rows of the steps around it one each", completed: map[int]bool{1: true, 3: true}, owed: true},
+		{name: "the row now holds a completion, the rows of the steps around it none", completed: map[int]bool{2: true}, owed: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			root := stepRoot(t, pool, phase.Testing)
+			tester := wakeTokenOf(t, root.Key, claim.RoleTester)
+			seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleTester, claim.RoleTester, claim.RoleTester}, 3, tester)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				ctx, records := t.Context(), record.NewStore()
+				// The open run of step 3 the seed started raised no entry; the start of each step
+				// raises the tester's entry as written here, step 2's last but one.
+				open, _, err := records.LatestRun(ctx, tx, root.Key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 3})
+				if err != nil {
+					return err
+				}
+				if _, _, err := records.EndRun(ctx, tx, open.Ref); err != nil {
+					return err
+				}
+				for i, raised := range []struct {
+					place int
+					entry int64
+					open  bool
+				}{{place: 1, entry: 1}, {place: 2, entry: 3}, {place: 3, entry: 2, open: true}} {
+					at := stepClock.Add(time.Duration(i) * time.Minute)
+					place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: raised.place}
+					run, err := records.StartRun(ctx, tx, root.Key, place, record.RunStart{Claim: tester, Generation: root.Generation, StartedAt: at,
+						Entry: record.RunEntry{Entry: raised.entry, Task: "test this change"},
+						Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: StepID(root.Key, root.Generation, place, ref.Starts()), Task: "a", Step: raised.place,
+								Kind: record.PlaceStep, Agent: string(tester), Generation: root.Generation, StartedAt: &at}
+						}})
+					if err != nil {
+						return err
+					}
+					if !raised.open {
+						if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+							return err
+						}
+					}
+					row := record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: tester, StepTask: "a", StepPlace: raised.place}
+					if tc.completed[raised.place] {
+						row.CompletedAt = done
+					}
+					if err := records.PutPhase(ctx, tx, row); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				owed, err := PhaseWorkerOwedTurn(t.Context(), record.NewStore(), tx, root, claim.RoleTester)
+				if err != nil {
+					t.Fatalf("PhaseWorkerOwedTurn(tester): %v", err)
+				}
+				if owed != tc.owed {
+					t.Fatalf("PhaseWorkerOwedTurn(tester) = owed %t; want %t, as the row of step 2, the step of the run that raised entry 3, reads", owed, tc.owed)
+				}
+				owed, err = PhaseWorkerOwedTurn(t.Context(), record.NewStore(), tx, root, claim.RoleReviewer)
+				if err != nil {
+					t.Fatalf("PhaseWorkerOwedTurn(reviewer): %v", err)
+				}
+				if !owed {
+					t.Fatalf("PhaseWorkerOwedTurn(reviewer) = owed %t; want the empty row of %s's reviewer, owed its turn", owed, root.Key)
+				}
+				return nil
+			})
+		})
 	}
 }

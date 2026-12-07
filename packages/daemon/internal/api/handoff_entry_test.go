@@ -403,8 +403,8 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 // reviewer's request for changes ask for this phase's work to be done again, at the head that is
 // already there, so the commit the turn reports and the head the record holds read alike and the
 // heads alone would take a verdict the new entry exists to replace. What tells the two cases
-// apart is the move the transition wrote onto the entry it raised
-// (record.PhaseRow.EntryMovedBack), which the fence reads: this completion is refused at the
+// apart is the move the transition wrote onto the entry it raised, on the run it started
+// (record.RunEntry.MovedBack), which the fence reads: this completion is refused at the
 // very head that takes the one above, the refusal says the move is what refused it, and nothing
 // is recorded. Its control is TestABehindCompletionAtTheRecordedHeadIsTaken, the same completion
 // at the same head whose current entry a forward move raised.
@@ -665,7 +665,7 @@ func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
 
 			refused(t, h.complete(HandoffCompleteRequest{GrantID: architect.grant(t), Summary: "spec written"}), http.StatusConflict, tc.code)
 			assertIssuePhase(t, h, tc.at)
-			if entry := rowEntry(t, h, "LEGION-208", claim.RoleArchitect); entry != 2 {
+			if entry := roleEntry(t, h, "LEGION-208", claim.RoleArchitect); entry != 2 {
 				t.Fatalf("the architect's row is on entry %d after the refusal, want 2, where it stood", entry)
 			}
 		})
@@ -690,9 +690,13 @@ func applyEntryFact(t *testing.T, h *harness, engine *workflow.Engine, id string
 	}
 }
 
-// rowEntry is the phase entry role's phases row on issue is on now.
-func rowEntry(t *testing.T, h *harness, issue string, role claim.Role) int64 {
+// roleEntry is the phase entry role of issue stands on now: a phase worker's its run's
+// (entryRunOf), the architect's its own phases row's (record.ArchitectRow).
+func roleEntry(t *testing.T, h *harness, issue string, role claim.Role) int64 {
 	t.Helper()
+	if role != claim.RoleArchitect {
+		return entryRunOf(t, h, issue, role).Entry.Entry
+	}
 	var entry int64
 	if err := h.store.Pool().QueryRow(context.Background(),
 		"select entry from phases where issue = $1 and role = $2", issue, string(role)).Scan(&entry); err != nil {
@@ -713,8 +717,8 @@ func assertIssuePhase(t *testing.T, h *harness, want phase.Phase) {
 	}
 }
 
-// seedEntry puts role's phases row on issue at entry, as a transition that moved the issue
-// forward into the phase and handed that role its task raised it.
+// seedEntry stands role of issue on entry, as a transition that moved the issue forward into the
+// phase and handed that role its task raised it (putEntry).
 func seedEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int64) {
 	t.Helper()
 	putEntry(t, h, issue, role, entry, false)
@@ -722,25 +726,34 @@ func seedEntry(t *testing.T, h *harness, issue string, role claim.Role, entry in
 
 // seedMovedBackEntry is seedEntry for an entry a move back to an earlier phase raised: the
 // architect's move back or the reviewer's request for changes, which hand the role its phase
-// again for work to be done again (record.PhaseRow.EntryMovedBack).
+// again for work to be done again (record.RunEntry.MovedBack).
 func seedMovedBackEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int64) {
 	t.Helper()
 	putEntry(t, h, issue, role, entry, true)
 }
 
-// putEntry is the write both of them make, which they differ in only by the move they name.
+// putEntry is the write both of them make, which they differ in only by the move they name: role's
+// phases row on issue, and the entry where role keeps it, the architect's on that row and a phase
+// worker's on the run of its step (seedEntryRun). Entry 0 is a role no start has handed an entry,
+// whose row alone is written.
 func putEntry(t *testing.T, h *harness, issue string, role claim.Role, entry int64, movedBack bool) {
 	t.Helper()
 	ctx := context.Background()
+	task := ""
+	if entry > 0 {
+		task = "work this phase entry"
+	}
+	row := record.PhaseRow{Issue: issue, Role: role, Claim: claim.Token(string(role) + "-claim")}
+	if role == claim.RoleArchitect {
+		row.Entry, row.EntryTask = entry, task
+	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		task := ""
-		if entry > 0 {
-			task = "work this phase entry"
-		}
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: role,
-			Claim: claim.Token(string(role) + "-claim"), Entry: entry, EntryTask: task, EntryMovedBack: movedBack})
+		return record.NewStore().PutPhase(ctx, tx, row)
 	}); err != nil {
 		t.Fatalf("put the %s's row of %s on entry %d: %v", role, issue, entry, err)
+	}
+	if role != claim.RoleArchitect && entry > 0 {
+		seedEntryRun(t, h, issue, role, record.RunEntry{Entry: entry, Task: task, MovedBack: movedBack})
 	}
 }
 

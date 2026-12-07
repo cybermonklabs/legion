@@ -56,13 +56,14 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}); err != nil {
 			return err
 		}
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer, Entry: 1, EntryTask: "review this change"}); err != nil {
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer}); err != nil {
 			return err
 		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Rounds: 2})
 	}); err != nil {
 		t.Fatalf("seed the issue's pull request and rounds: %v", err)
 	}
+	seedEntryRun(t, pool, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review this change"}, time.Time{})
 	seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
 	tester := recordedReleasedClaim(t, runner, claim.RoleTester)
 	testerTopic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))

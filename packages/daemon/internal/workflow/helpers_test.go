@@ -58,15 +58,15 @@ func reviewBodyOfEntry(said, session, head string, entry int64) string {
 }
 
 // roundReviewBody is the body of session's review of the round that stands, as the reviewer
-// writes it for the task it was given: its footer names the entry LEGION-208's reviewer row holds
-// when the review is built (record.PhaseRow.Entry), the number that task names. It is the one
-// helper of this package through which a fixture of the reviewer's own review ("ses-reviewer",
-// the session seedRoundOneRows records on the reviewer's claim) names its entry, and through which
-// a fixture of another session's review names the same entry, so that only the session tells the
-// two apart. Build the review after the round's entry is raised.
+// writes it for the task it was given: its footer names the entry LEGION-208's reviewer stands on
+// when the review is built, its run's (entryOf, record.RunEntry.Entry), the number that task names.
+// It is the one helper of this package through which a fixture of the reviewer's own review
+// ("ses-reviewer", the session seedRoundOneRows records on the reviewer's claim) names its entry,
+// and through which a fixture of another session's review names the same entry, so that only the
+// session tells the two apart. Build the review after the round's entry is raised.
 func roundReviewBody(t *testing.T, pool *pgxpool.Pool, session, said, head string) string {
 	t.Helper()
-	return reviewBodyOfEntry(said, session, head, phaseRowOf(t, pool, claim.RoleReviewer).Entry)
+	return reviewBodyOfEntry(said, session, head, entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry)
 }
 
 // commentBody is reviewBody for the reviewer's COMMENT: its Legion footer names the reviewer's

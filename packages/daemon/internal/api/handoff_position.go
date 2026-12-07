@@ -88,8 +88,13 @@ func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 // place the role's run of its highest entry. The routes read from it the phase entry the role's
 // current phase is on (record.RunEntry.Entry, 0 for a role that stands on none) and whether the
 // start that raised it moved the issue back (record.RunEntry.MovedBack). A phase worker's entry is
-// its run's, as the workflow reads it (entryRunIn). p holds an issue.
+// its run's, as the workflow reads it (entryRunIn). The architect runs no step, and its entry is
+// its own phases row's (record.ArchitectRow), as the workflow's raise writes it. p holds an issue.
 func (p completionPosition) roleEntry(role claim.Role) record.Run {
+	if role == claim.RoleArchitect {
+		architect := record.ArchitectRow(p.rows)
+		return record.Run{Role: role, Entry: record.RunEntry{Entry: architect.Entry, Task: architect.EntryTask}}
+	}
 	place, placed := record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold))
 	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
 }

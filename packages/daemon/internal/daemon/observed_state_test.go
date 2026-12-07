@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -192,10 +193,11 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	}
 	rows := []record.PhaseRow{
 		// LEGION-300's architect, implementer and planner rows name claims that stand; its tester
-		// row names a claim that is gone, so it shows nothing.
+		// row names a claim that is gone, so it shows nothing. The architect's entry is its row's;
+		// the implementer's, 4, is its run's (below).
 		{Issue: "LEGION-300", Role: claim.RoleArchitect, Claim: "legion-legion-legion-300-architect", Entry: 2},
 		{Issue: "LEGION-300", Role: claim.RoleImplementer, Claim: "legion-legion-legion-300-implementer", HandoffCommit: "c0ffee",
-			Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"testing": 1}, HandoffRecord: "record-300", HandoffVersion: 3, Entry: 4},
+			Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"testing": 1}, HandoffRecord: "record-300", HandoffVersion: 3},
 		{Issue: "LEGION-300", Role: claim.RolePlanner, Claim: "legion-legion-legion-300-planner", Pass: 1},
 		{Issue: "LEGION-300", Role: claim.RoleTester, Claim: "legion-legion-legion-300-tester-retired-long-ago"},
 		{Issue: "LEGION-301", Role: claim.RolePlanner, Claim: "legion-legion-legion-301-planner"},
@@ -226,6 +228,11 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
+		}
+		// LEGION-300's implementer stands on entry 4, raised on the run of its step, where a phase
+		// worker's entry is kept (recordtest.SeedEntry).
+		if _, err := recordtest.SeedEntry(ctx, tx, records, "LEGION-300", claim.RoleImplementer, record.RunEntry{Entry: 4}, opened); err != nil {
+			return err
 		}
 		for _, slot := range []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: observedAt},

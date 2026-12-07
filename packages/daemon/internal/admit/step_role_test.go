@@ -91,12 +91,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: checker, Claim: token,
-				Entry: seededEntry, EntryTask: seededEntryTask(key), EntryRaisedAt: fixedNow}); err != nil {
-				t.Fatalf("record the checker's phases row of %s: %v", key, err)
-			}
-		})
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: checker, Claim: token}, seededEntry, seededEntryTask(key), fixedNow)
 
 		tick(t, pool, quiet(t, 1), "converge-pass-1")
 

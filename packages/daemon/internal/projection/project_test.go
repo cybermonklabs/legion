@@ -56,8 +56,9 @@ type projectionStore struct {
 	// branchRefusals is the refusal of each issue's branch row at the generation it stands in, as
 	// record.Store.BranchRefusals answers them.
 	branchRefusals []record.BranchRefusal
-	// runs is the open runs of the project's issues, as record.Store.OpenRuns answers them; a run is
-	// built only by a read of the store, so a test that gives runs reads them from one (storedRuns).
+	// runs is every run of the project's issues this store holds, open and ended, which its
+	// OpenRuns and EntryRuns read as the real store reads them; a run is built only by a read of the
+	// store, so a test that gives runs reads them from one (storedRuns).
 	runs []record.Run
 }
 
@@ -122,9 +123,37 @@ func (s projectionStore) AllPhases(context.Context, pgx.Tx, string) (map[string]
 	return s.phases, nil
 }
 
-// OpenRuns is the open runs this store holds, which is every run the test gave it.
+// OpenRuns is the open runs this store holds, of every run the test gave it.
 func (s projectionStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
-	return s.runs, nil
+	var open []record.Run
+	for _, run := range s.runs {
+		if run.Mark == record.RunOpen {
+			open = append(open, run)
+		}
+	}
+	return open, nil
+}
+
+// EntryRuns is, of the runs this store holds of issues, each run whose start raised the highest
+// entry its role raised at its place, whatever its mark, as the real store answers them in one
+// statement (record.Postgres.EntryRuns): a run whose start raised no entry is none of them.
+func (s projectionStore) EntryRuns(_ context.Context, _ pgx.Tx, issues []string) ([]record.Run, error) {
+	var raised []record.Run
+	for _, run := range s.runs {
+		if run.Entry.Entry == 0 || !slices.Contains(issues, run.Ref.Issue()) {
+			continue
+		}
+		at := slices.IndexFunc(raised, func(kept record.Run) bool {
+			return kept.Ref.Issue() == run.Ref.Issue() && kept.Role == run.Role && kept.Ref.Place() == run.Ref.Place()
+		})
+		switch {
+		case at < 0:
+			raised = append(raised, run)
+		case run.Entry.Entry > raised[at].Entry.Entry:
+			raised[at] = run
+		}
+	}
+	return raised, nil
 }
 
 // PullRequestsOf is the pull request of each of issues this store holds, by issue, as the real
@@ -1549,23 +1578,26 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 		issues: []record.Issue{issue("LEGION-70", phase.Step, checker), held, issue("LEGION-72", phase.Testing, claim.RoleTester), child},
 		phases: map[string][]record.PhaseRow{
 			"LEGION-70": {
-				{Issue: "LEGION-70", Role: claim.RoleImplementer, Claim: realToken("LEGION-70", claim.RoleImplementer), Entry: 2},
-				{Issue: "LEGION-70", Role: checker, Claim: realToken("LEGION-70", checker), Entry: 3},
+				{Issue: "LEGION-70", Role: claim.RoleImplementer, Claim: realToken("LEGION-70", claim.RoleImplementer)},
+				{Issue: "LEGION-70", Role: checker, Claim: realToken("LEGION-70", checker)},
 			},
-			"LEGION-71": {{Issue: "LEGION-71", Role: checker, Claim: realToken("LEGION-71", checker), Entry: 4}},
-			"LEGION-72": {{Issue: "LEGION-72", Role: claim.RoleTester, Claim: realToken("LEGION-72", claim.RoleTester), Entry: 2}},
-			"LEGION-73": {{Issue: "LEGION-73", Role: checker, Claim: realToken("LEGION-73", checker), Entry: 2}},
+			"LEGION-71": {{Issue: "LEGION-71", Role: checker, Claim: realToken("LEGION-71", checker)}},
+			"LEGION-72": {{Issue: "LEGION-72", Role: claim.RoleTester, Claim: realToken("LEGION-72", claim.RoleTester)}},
+			"LEGION-73": {{Issue: "LEGION-73", Role: checker, Claim: realToken("LEGION-73", checker)}},
 		},
-		// The open run of each issue's running step, whose start raised the entry of its role's row.
+		// The run of each issue's running step, open, whose start raised its role's entry, and
+		// LEGION-70's implementer's run of the step before it, which the move to the checker's ended.
 		runs: storedRuns(t,
-			openRun{key: "LEGION-70", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
+			startedRun{key: "LEGION-70", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 1,
+				token: realToken("LEGION-70", claim.RoleImplementer), entry: 2, ended: true},
+			startedRun{key: "LEGION-70", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
 				token: realToken("LEGION-70", checker), entry: 3},
 			// A hold keeps the run of the step it holds open.
-			openRun{key: "LEGION-71", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
+			startedRun{key: "LEGION-71", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
 				token: realToken("LEGION-71", checker), entry: 4},
-			openRun{key: "LEGION-72", task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2,
+			startedRun{key: "LEGION-72", task: "a", line: []claim.Role{claim.RoleImplementer, claim.RoleTester}, place: 2,
 				token: realToken("LEGION-72", claim.RoleTester), entry: 2},
-			openRun{key: "LEGION-73", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
+			startedRun{key: "LEGION-73", generation: 1, task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 2,
 				token: realToken("LEGION-73", checker), entry: 2},
 		),
 	}

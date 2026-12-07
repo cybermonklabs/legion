@@ -167,7 +167,11 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Reviewing)
 		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, Entry: 1, EntryTask: "review this change"})
+		// The reviewer's step started in this run: entry 1 with its task, on a run of its place on
+		// today's line, the issue holding no plan rows; the step's record of that start follows.
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer})
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4}, reviewer,
+			record.RunEntry{Entry: 1, Task: "review this change"}, stepClock, false)
 		onStored(t, pool, engine, root.Key, engine.StartStepRecord)
 		reviewApprovedNow(t, pool, engine, root.Key)
 		assertPhase(t, pool, phase.Accepting)

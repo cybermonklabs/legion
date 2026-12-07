@@ -231,19 +231,15 @@ type slotRepairRow struct {
 }
 
 // seedSlotRepairRow records row's fixture: its tree, the member holding a slot, the role's phases
-// row and claim, the task the claim holds and the start it already has.
+// row and claim, the role standing on seededEntry (seedStandingEntry), the task the claim holds and
+// the start it already has.
 func seedSlotRepairRow(t *testing.T, pool *pgxpool.Pool, row slotRepairRow) {
 	t.Helper()
 	seedTreeAndMember(t, pool, row.root, row.key, row.stands, row.generation, row.lingers)
 	takeSlot(t, pool, row.key)
 	role := record.TodaysRole(row.stands)
 	token := putWorkerClaim(t, pool, row.root, row.key, role, row.generation, row.state, row.suspendedBy)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: row.key, Role: role,
-			Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(row.key), EntryRaisedAt: fixedNow}); err != nil {
-			t.Fatalf("record the %s's phases row of %s: %v", role, row.key, err)
-		}
-	})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 	if row.given != 0 {
 		markGivenEntry(t, pool, token, row.given)
 	}

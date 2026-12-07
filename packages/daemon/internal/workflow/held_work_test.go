@@ -257,8 +257,9 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 
 // seedSilentWorker records role's claim of issue as the silence repair finds a worker it would
 // prompt (aSilentTester, for any role): the admission slot the issue's phase keeps, or its open
-// tree, the role's phase row naming the entry the claim was last given, and the claim up and
-// between turns, holding no task, its agent's last step two hours before the clock.
+// tree, the role's phase row, the run of its step naming the entry the claim was last given
+// (seedEntry), and the claim up and between turns, holding no task, its agent's last step two
+// hours before the clock.
 func seedSilentWorker(t *testing.T, pool *pgxpool.Pool, issue record.Issue, role claim.Role) {
 	t.Helper()
 	if record.KeepsSlot(issue) {
@@ -267,7 +268,8 @@ func seedSilentWorker(t *testing.T, pool *pgxpool.Pool, issue record.Issue, role
 		seedTreeLifecycle(t, pool, issue.Key)
 	}
 	token := silenceToken(t, role)
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token, Entry: silenceEntry, EntryTask: silenceEntryTask, EntryRaisedAt: silenceStep()})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token})
+	seedEntry(t, pool, issue.Key, role, record.RunEntry{Entry: silenceEntry, Task: silenceEntryTask}, silenceStep())
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, update_round, step_at, activity_background, given_entry, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ($1, 'legion', $2, $2, $3, $4, 'ses', '/sessions/ses.jsonl', 'ready', '', $5, false, $6, 0, 0, 0, 0)`,

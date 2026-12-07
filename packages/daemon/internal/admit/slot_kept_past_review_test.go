@@ -368,7 +368,7 @@ func completeKeptRetro(t *testing.T, pool *pgxpool.Pool, admission *Admission, k
 func sendBackKeptWork(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, from phase.Phase) {
 	t.Helper()
 	role := record.TodaysRole(from)
-	entry := spPhaseRow(t, pool, key, role).Entry
+	entry := roleEntry(t, pool, key, role)
 	accepted(t, pool, "sent-back-"+key, intake.BackwardMove{Issue: key, Requester: role,
 		To: phase.Implementing, Reason: "the change needs another implementation pass", PhaseEntry: entry}, admission.engine)
 	standsIn(t, pool, key, phase.Implementing, "the worker sent the task back to implementing")

@@ -1,0 +1,174 @@
+package workflow
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+)
+
+// A phase worker's entry is its run's (record.RunEntry, spec R17 of dispatch://INFRA-4113): the
+// helpers below seed it there and read it there, as the engine's readers with no walk do, and seed
+// a run of a place the test names, for a seed the role's place where the task stands does not reach
+// (an earlier generation's run, several runs of one role).
+
+// seedEntry seeds entry, raised at raised, as the entry role of key stands on, on the run the raise
+// of a worker's entry starts (recordtest.SeedEntry): the open run role works ends and its place
+// starts again with the entry, or, where role works none, the run of its step where key's task
+// stands starts with it and ends. It answers that run.
+func seedEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, entry record.RunEntry, raised time.Time) record.Run {
+	t.Helper()
+	var run record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		run, err = recordtest.SeedEntry(t.Context(), tx, record.NewStore(), key, role, entry, raised)
+		return err
+	})
+	return run
+}
+
+// seedStandingEntry is seedEntry for an issue whose plan the test wrote with no runs (a plan of
+// its own, standAsRows): where role's step is the step key's one task runs at and no run of that
+// place has started, the start of that step opens its run, under the role's claim (stepClaim),
+// with entry, raised at raised, and the run stays open, as the step it stands for runs; the boot
+// opens no uncounted run of a place a start counted (Engine.OpenUncountedRuns). Every other case is
+// seedEntry's.
+func seedStandingEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, entry record.RunEntry, raised time.Time) record.Run {
+	t.Helper()
+	var run record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("seed the %s's entry of %s: the store holds it %t, error %v", role, key, issue != nil, err)
+		}
+		stored, err := records.Plan(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if stored != nil && len(stored.Tasks) == 1 && stored.Tasks[0].State == record.TaskRunning {
+			task := stored.Tasks[0]
+			merging, merges := stored.MergingTask()
+			place, placed := record.RunPlaceAt(role, task.Task, task.Place, stored.Steps[task.Task], merges && merging == task.Task,
+				record.StandsAtOf(issue.Phase, issue.Hold))
+			_, ran, err := records.LatestRun(ctx, tx, key, place)
+			if err != nil {
+				return err
+			}
+			if placed && place == task.Place.StepPlace(task.Task) && !ran {
+				token, err := stepClaim(*issue, key, role)
+				if err != nil {
+					return err
+				}
+				run, err = records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: issue.Generation, StartedAt: raised, Entry: entry,
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: StepID(key, issue.Generation, place, ref.Starts()), Task: place.Task, Step: place.Place, Kind: place.Kind,
+							Role: string(role), Agent: string(token), Generation: issue.Generation, StartedAt: &raised}
+					}})
+				return err
+			}
+		}
+		run, err = recordtest.SeedEntry(ctx, tx, records, key, role, entry, raised)
+		return err
+	})
+	return run
+}
+
+// entryOf is role's entry on key as a reader with no walk reads it: the run whose start raised the
+// highest entry role holds (record.RoleEntryRun over record.Store.EntryRuns), whatever its step,
+// its mark and its generation, and the zero Run where role raised none.
+func entryOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.Run {
+	t.Helper()
+	var run record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		runs, err := record.NewStore().EntryRuns(t.Context(), tx, []string{key})
+		run, _ = record.RoleEntryRun(runs, key, role)
+		return err
+	})
+	return run
+}
+
+// roleEntryRuns is, of role on key, the run of each place whose start raised that place's highest
+// entry (record.Store.EntryRuns), by the step of the row that place's runs stand on (runStep).
+func roleEntryRuns(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) map[rowStep]record.Run {
+	t.Helper()
+	byStep := map[rowStep]record.Run{}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		runs, err := record.NewStore().EntryRuns(t.Context(), tx, []string{key})
+		for _, run := range runs {
+			if run.Role == role {
+				byStep[runStep(run)] = run
+			}
+		}
+		return err
+	})
+	return byStep
+}
+
+// runStep is the step of the phases row run's step keeps (record.PhaseRow.StepTask, StepPlace):
+// its task and its place, 0 for the retro and the merge.
+func runStep(run record.Run) rowStep {
+	place := run.Ref.Place()
+	return rowStep{task: place.Task, place: place.Place}
+}
+
+// rowNowOf is role's row of key now, read with no walk (record.RoleRowNow): the row of the step of
+// the run whose start raised the role's highest entry, whichever step's, the step the role works
+// now or worked last.
+func rowNowOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.PhaseRow {
+	t.Helper()
+	var row record.PhaseRow
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		rows, err := records.Phases(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		runs, err := records.EntryRuns(ctx, tx, []string{key})
+		row = record.RoleRowNow(rows, runs, key, role)
+		return err
+	})
+	return row
+}
+
+// seedRunAt starts a run of place on key at generation under token at started, as the daemon's
+// start writes it (startStep), with entry, the phase entry that start raised (record.RunStart.Entry,
+// the zero RunEntry for none), and ends it unless open, as the move off that step leaves it. The
+// open run of place, which the store holds one of, is ended first, as the start settles it
+// (settleStart). The run's role is the one its place gives it (record.Run.Role).
+func seedRunAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place record.StepPlace, token claim.Token, entry record.RunEntry,
+	started time.Time, open bool,
+) record.Run {
+	t.Helper()
+	var seeded record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		latest, ran, err := records.LatestRun(ctx, tx, key, place)
+		if err != nil {
+			return err
+		}
+		if ran && latest.Mark == record.RunOpen {
+			if _, _, err := records.EndRun(ctx, tx, latest.Ref); err != nil {
+				return err
+			}
+		}
+		run, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: generation, StartedAt: started, Entry: entry,
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: StepID(key, generation, place, ref.Starts()), Task: place.Task, Step: place.Place, Kind: place.Kind,
+					Agent: string(token), Generation: generation, StartedAt: &started}
+			}})
+		if err != nil || open {
+			seeded = run
+			return err
+		}
+		seeded, _, err = records.EndRun(ctx, tx, run.Ref)
+		return err
+	})
+	return seeded
+}

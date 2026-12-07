@@ -366,6 +366,82 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 	}
 }
 
+// Before the way back of 20261207052831 folds step_starts back to one row for each place, it copies
+// the entry each place's runs raised onto the phases rows the release before reads it from, since
+// this release raises a phase worker's entry on the run its start opens alone and leaves the
+// worker's row as it stood (record.Store.PutPhase). Onto the row of each run's step (its role, task
+// and place) go the facts of the place's latest run that raised an entry, the one of its highest
+// entry: the number, the task sent, the task given with the entry and the generation it was given
+// for, the phase the start moved from, whether that move was a move back, and the moment the run
+// started, when its entry was raised. A role whose runs' highest entry no row of it holds, as a
+// role whose rows a new generation folded into its row of no step, takes that run's facts on its
+// row now as the release before picks it (the highest entry, then the later step). So the release
+// before reads the entry this release raised, and its next raise rises above it. Here LEGION-201's
+// implementer started its step 2 again on entry 5, on a move back from testing, and then its retro
+// on entry 6, beside its rows of both steps, which still hold entry 3 and none; and LEGION-208's
+// planner, whose one row is the row of no step on entry 1, started its step 1 again on entry 2.
+// Run twice, as a second rollback before any roll forward runs it, the way back leaves the rows as
+// the first run left them.
+//
+// The fault it catches is a copy of an earlier run of the place than its latest (its control: the
+// way back's first update of phases reading `order by issue, role, task, place, entry) e` in place
+// of `order by issue, role, task, place, entry desc) e`, under which the row of LEGION-201's
+// implementer's step 2 holds entry 3, 'implement it', its first run's).
+func TestTheStepRunMigrationWayBackCopiesEachPlacesEntryOntoItsPhasesRow(t *testing.T) {
+	t.Parallel()
+	store := stepRunsMigrated(t)
+	execAll(t, store,
+		// LEGION-201's implementer moves back into its step 2 and then on into its retro: each
+		// start ends the run of the place before it and raises its entry on the run it opens alone.
+		`update step_starts set run = 'ended' where issue = 'LEGION-201' and task = 'a' and kind = 'step' and place = 2 and starts = 1`,
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, entry_task, given_task,
+			entry_from, entry_moved_back, branch, role) values
+			('LEGION-201', 1, 'a', 'step', 2, 2, 'legion-legion-legion-201-implementer', '2026-12-02T02:00:00Z', 'ended', '{"generation": 1}',
+				5, 'implement it again', 'the task composed again', 'testing', true, 'legion/LEGION-201', 'implementer'),
+			('LEGION-201', 1, 'a', 'retro', 0, 1, 'legion-legion-legion-201-implementer', '2026-12-02T03:00:00Z', 'open', '{"generation": 1}',
+				6, 'retro it', '', 'implementing', false, 'legion/LEGION-201', 'implementer')`,
+		// The implementer's row of its retro, as this release writes a phase worker's row it
+		// inserts: no entry, and no move back (record.Postgres.PutPhase).
+		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry_moved_back, step_task, step_place)
+			values ('LEGION-201', 'implementer', '', '', 0, '', false, 'a', 0)`,
+		// LEGION-208's planner holds one row, of no step, on entry 1, as a new generation's fold
+		// leaves it, and its step 1 starts again on entry 2.
+		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, entry_task, entry_moved_back)
+			values ('LEGION-208', 'planner', '', '', 0, '', 1, 'plan it', false)`,
+		`update step_starts set run = 'ended' where issue = 'LEGION-208' and task = 'a' and kind = 'step' and place = 1 and starts = 1`,
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, entry_task, given_task,
+			entry_from, entry_moved_back, branch, role) values
+			('LEGION-208', 1, 'a', 'step', 1, 2, 'legion-legion-legion-208-planner', '2026-12-02T04:00:00Z', 'open', '{"generation": 1}',
+				2, 'plan it again', 'the plan composed', '', false, 'legion/LEGION-208', 'planner')`,
+	)
+	// rows is each phases row of the two roles with the entry facts the release before reads of it.
+	const rows = `select concat_ws(' ', issue, role, quote_literal(step_task), step_place, entry, quote_literal(entry_task),
+		quote_literal(entry_given_task), entry_given_entry, entry_given_generation, coalesce(entry_from, '-'), entry_moved_back,
+		coalesce(to_char(entry_raised_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '-'))
+		from phases where (issue, role) in (('LEGION-201', 'implementer'), ('LEGION-208', 'planner')) order by issue, role, step_task, step_place`
+	copied := []string{
+		"LEGION-201 implementer 'a' 0 6 'retro it' '' 0 0 implementing f 2026-12-02T03:00:00Z",
+		"LEGION-201 implementer 'a' 2 5 'implement it again' 'the task composed again' 5 1 testing t 2026-12-02T02:00:00Z",
+		"LEGION-208 planner '' 0 2 'plan it again' 'the plan composed' 2 1 - f 2026-12-02T04:00:00Z",
+	}
+	// now is each role's row now as the release before reads it of the rows of one issue and in its
+	// statements over many: the highest entry, then the later step, by task and then place.
+	const now = `select distinct on (issue, role) concat_ws(' ', issue, role, quote_literal(step_task), step_place, entry) from phases
+		where (issue, role) in (('LEGION-201', 'implementer'), ('LEGION-208', 'planner'))
+		order by issue, role, entry desc, step_task collate "C" desc, step_place desc`
+	wayBack := wayBackOf(t, stepRunsVersion, stepRunsRelease)
+	for run := 1; run <= 2; run++ {
+		execAll(t, store, wayBack)
+		if got := rowsAsText(t, store, rows); !reflect.DeepEqual(got, copied) {
+			t.Fatalf("the phases rows after run %d of the way back =\n%s\nwant the entry of each place's latest run on the row of its step, and the role's highest on its row now where no row held it:\n%s",
+				run, strings.Join(got, "\n"), strings.Join(copied, "\n"))
+		}
+		if got, want := rowsAsText(t, store, now), []string{"LEGION-201 implementer 'a' 0 6", "LEGION-208 planner '' 0 2"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the release before's rows now after run %d of the way back = %q, want %q: the rows of the entries the runs raised last", run, got, want)
+		}
+	}
+}
+
 // The table itself refuses a run of no claim (step_starts_claim_check): every run names the claim
 // that runs it, so a writer that left the claim empty, by any route, is refused at its insert. The
 // same row with a full claim is taken.

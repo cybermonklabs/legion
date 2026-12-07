@@ -110,11 +110,12 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 	})
 }
 
-// The batched read of the phases rows carries the moment each entry was raised and whether a
-// resume raised it beside its number: the admission pass weighs the number, reads how long the
-// role has been owed its work from the moment, and reads whether a resume raised it to tell which
-// roots past admitted its architect reach keeps, in the one statement it makes for the whole
-// pass. A row no entry has been raised on reads as the zero entry at the zero moment, no resume's.
+// The batched read of the architects' phases rows carries the moment each entry was raised and
+// whether a resume raised it beside its number (ArchitectEntries): the admission pass weighs the
+// number, reads how long the architect has been owed its work from the moment, and reads whether a
+// resume raised it to tell which roots past admitted its architect reach keeps, in the one
+// statement it makes for the whole pass. A row no entry has been raised on reads as the zero entry
+// at the zero moment, no resume's.
 func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -138,16 +139,16 @@ func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
 			EntryAwaiting: &Awaiting{Ask: "ask-q", AnsweredBy: AnsweredByAsk, Since: EventMark{Seq: 4}}}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		entries, err := records.PhaseEntries(ctx, tx, []string{raised.Key, unraised.Key, resumed.Key})
+		entries, err := records.ArchitectEntries(ctx, tx, []string{raised.Key, unraised.Key, resumed.Key})
 		must(t, err)
-		got := entries[PhaseRole{Issue: raised.Key, Role: claim.RoleArchitect}]
+		got := entries[raised.Key]
 		if got.Entry != 4 || !got.RaisedAt.Equal(at) || got.Resumed {
 			t.Fatalf("the architect's entry of %s = %+v, want entry 4 raised at %s, no resume's", raised.Key, got, at)
 		}
-		if empty := entries[PhaseRole{Issue: unraised.Key, Role: claim.RoleArchitect}]; empty.Entry != 0 || !empty.RaisedAt.IsZero() || empty.Resumed {
+		if empty := entries[unraised.Key]; empty.Entry != 0 || !empty.RaisedAt.IsZero() || empty.Resumed {
 			t.Fatalf("the architect's entry of the row nothing raised = %+v, want the zero entry at the zero moment, no resume's", empty)
 		}
-		if mark := entries[PhaseRole{Issue: resumed.Key, Role: claim.RoleArchitect}]; mark.Entry != 5 || !mark.Resumed {
+		if mark := entries[resumed.Key]; mark.Entry != 5 || !mark.Resumed {
 			t.Fatalf("the architect's entry of %s = %+v, want entry 5 read as a resume's, as the resume raises it", resumed.Key, mark)
 		}
 	})

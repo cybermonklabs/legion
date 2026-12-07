@@ -81,8 +81,7 @@ func mergedWithItsMergerAtWork(t *testing.T, h *harness, handlers []intake.Handl
 	t.Helper()
 	acceptPhase(t, h, statusRoot, phase.Merging)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: statusRoot, Role: claim.RoleMerger, Claim: merger,
-			EntryTask: "Merge pull request #42.", Entry: 1}); err != nil {
+		if err := record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: statusRoot, Role: claim.RoleMerger, Claim: merger}); err != nil {
 			return err
 		}
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: statusRoot, Repo: "acme/widgets",
@@ -90,6 +89,7 @@ func mergedWithItsMergerAtWork(t *testing.T, h *harness, handlers []intake.Handl
 	}); err != nil {
 		t.Fatalf("stand %s at its merge: %v", statusRoot, err)
 	}
+	seedEntryRun(t, h, statusRoot, claim.RoleMerger, record.RunEntry{Entry: 1, Task: "Merge pull request #42."})
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "github", "merged-"+statusRoot, intake.PullRequestMerged{
 		Repo: "acme/widgets", Number: 42, MergeSHA: strings.Repeat("c", 40), HeadSHA: defectHead,
 		MergedAt: time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC)}, handlers...); err != nil {

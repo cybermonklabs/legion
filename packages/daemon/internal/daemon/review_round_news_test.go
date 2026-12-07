@@ -76,9 +76,9 @@ func TestAReviewersStartThatCarriesNewsKeepsTheRoundsTwoSentencesLast(t *testing
 // A start of the reviewer queued for news alone carries no task, so no queue named its round, and
 // the claim's send would give it the two sentences naming no commit and no entry, though the record
 // holds both. The start executor names them from the record instead (workflow.ReviewerTask): the
-// commit the reviewer's row holds, or `none` where it holds none, and the entry the row stands at,
-// after the news, and the delivery says the task names its round, so its send adds no second pair
-// (supervise's Delivery.message).
+// commit the reviewer's row holds, or `none` where it holds none, and the entry the reviewer's run
+// stands at, after the news, and the delivery says the task names its round, so its send adds no
+// second pair (supervise's Delivery.message).
 func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -93,9 +93,9 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 3)
 			r.inTx(func(tx pgx.Tx) error {
-				return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleReviewer, Claim: token, Entry: 3,
-					EntryTask: "Review the change.", EntryRaisedAt: time.Now().UTC(), ReviewedHead: tc.reviewed})
+				return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleReviewer, Claim: token, ReviewedHead: tc.reviewed})
 			})
+			seedEntryRun(t, r.pool, reconcileRoot, claim.RoleReviewer, record.RunEntry{Entry: 3, Task: "Review the change."}, time.Time{})
 			if err := r.reconcile(0); err != nil {
 				t.Fatalf("reconcile the tree's news: %v", err)
 			}

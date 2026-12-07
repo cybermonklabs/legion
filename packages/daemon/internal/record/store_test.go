@@ -1245,13 +1245,13 @@ func TestTwoStepsOfOneRoleKeepTwoRows(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 0,
-			HandoffCommit: "retro-head", Entry: 3}))
+			HandoffCommit: "retro-head"}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 1,
-			HandoffRecord: "implement-record-1", HandoffVersion: 1, Entry: 1}))
+			HandoffRecord: "implement-record-1", HandoffVersion: 1}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r", StepTask: "t", StepPlace: 2,
-			HandoffRecord: "review-record", HandoffVersion: 1, Entry: 2}))
+			HandoffRecord: "review-record", HandoffVersion: 1}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 1,
-			HandoffRecord: "implement-record-1", HandoffVersion: 1, Entry: 1, Verdict: "pass"}))
+			HandoffRecord: "implement-record-1", HandoffVersion: 1, Verdict: "pass"}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		rows, err := records.Phases(ctx, tx, issue.Key)
@@ -1275,11 +1275,42 @@ func TestTwoStepsOfOneRoleKeepTwoRows(t *testing.T) {
 	})
 }
 
+// raiseFoldEntries raises the entries the fold tests' rows of issue's task stand on: the
+// implementer's on its runs, the start of its step 1 raising 1 and its retro's 3, as the move into
+// the retro raises it above the step before; and the reviewer's on its rows, level on 2, as a
+// release before this one raised a phase worker's entry on its row (PhaseRowsEntry), which no write
+// of this release makes (PutPhase).
+func raiseFoldEntries(t *testing.T, tx pgx.Tx, issue Issue, task string) {
+	t.Helper()
+	for _, raised := range []struct {
+		place StepPlace
+		entry int64
+	}{{stepOf(task, 1), 1}, {StepPlace{Task: task, Kind: PlaceRetro}, 3}} {
+		startEntryRun(t, tx, issue, raised.place, "implementer", raised.entry, planGivenAt.Add(time.Duration(raised.entry)*time.Minute))
+	}
+	_, err := tx.Exec(context.Background(), `update phases set entry = 2 where issue = $1 and role = $2`, issue.Key, string(claim.RoleReviewer))
+	must(t, err)
+}
+
+// foldedEntry is the entry row's role stands on, the number its next raise rises above: the
+// highest of the row's own, which a release before this one raised there, and the highest the
+// role's runs among runs raised (RoleEntryRun).
+func foldedEntry(row PhaseRow, runs []Run) int64 {
+	if run, ran := RoleEntryRun(runs, row.Issue, row.Role); ran && run.Entry.Entry > row.Entry {
+		return run.Entry.Entry
+	}
+	return row.Entry
+}
+
 // A new generation clears the step each row ran, so the rows of one role's steps would share one
-// key: the clear folds them first, keeping the row PhaseRowOf picks, the highest entry and of two
-// on one entry the later step, which holds the number the role's next entry rises above, and then
-// clears its step and its report. The other rows are the last generation's steps, whose reports go
-// with the generation. A tree's new generation folds the rows of each of its issues the same way.
+// key: the clear folds them first, keeping the role's row now (RoleRowNow, rowNowOrder), the row of
+// the step whose run raised the role's highest entry, the number the role's next entry rises
+// above, and where the role's runs raised none above the entry a release before this one raised on
+// its rows, the row of that entry, of two on one entry the later step; and then clears its step
+// and its report. The implementer's runs raised its entries here, its retro's above its step's,
+// and the reviewer's two rows stand level on the entry a release before raised on each
+// (raiseFoldEntries). The other rows are the last generation's steps, whose reports go with the
+// generation. A tree's new generation folds the rows of each of its issues the same way.
 func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1303,19 +1334,23 @@ func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 			records := NewStore()
 			issue := issueFixture(tc.key)
 			inTx(t, st, func(tx pgx.Tx) {
-				seedAt(t, tx, issue, issue.Phase)
+				putLine(t, tx, issue, "t", claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester, claim.RoleReviewer)
+				seeded := seedAt(t, tx, issue, issue.Phase)
 				for _, row := range []PhaseRow{
-					{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 1, HandoffRecord: "implement-1", Entry: 1},
-					{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 0, HandoffCommit: "retro", Entry: 3},
-					{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r-2", StepTask: "t", StepPlace: 2, HandoffRecord: "review", Entry: 2},
-					{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r-4", StepTask: "t", StepPlace: 4, HandoffRecord: "review", Entry: 2},
+					{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a-1", StepTask: "t", StepPlace: 1, HandoffRecord: "implement-1"},
+					{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 0, HandoffCommit: "retro"},
+					{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r-2", StepTask: "t", StepPlace: 2, HandoffRecord: "review"},
+					{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r-4", StepTask: "t", StepPlace: 4, HandoffRecord: "review"},
 				} {
 					must(t, records.PutPhase(ctx, tx, row))
 				}
+				raiseFoldEntries(t, tx, seeded, "t")
 				must(t, tc.clear(tx, issue))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				rows, err := records.Phases(ctx, tx, issue.Key)
+				must(t, err)
+				runs, err := records.EntryRuns(ctx, tx, []string{issue.Key})
 				must(t, err)
 				type kept struct {
 					claim claim.Token
@@ -1326,7 +1361,7 @@ func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 					if row.StepTask != "" || row.StepPlace != 0 || row.Completed() {
 						t.Fatalf("the %s row after the clear = %#v, want no step and no report", row.Role, row)
 					}
-					got[row.Role] = append(got[row.Role], kept{row.Claim, row.Entry})
+					got[row.Role] = append(got[row.Role], kept{row.Claim, foldedEntry(row, runs)})
 				}
 				want := map[claim.Role][]kept{claim.RoleImplementer: {{"a", 3}}, claim.RoleReviewer: {{"r-4", 2}}}
 				if !reflect.DeepEqual(got, want) {
@@ -1337,35 +1372,47 @@ func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 	}
 }
 
-// A pass over many issues reads each role's row as PhaseRowOf reads it from one issue's rows, the
-// row with the highest entry, whichever row the statement reads last: here the implementer's row
-// of step 1, raised above its retro's row by a move back out of the retro.
-func TestPhaseEntriesReadARolesRowNow(t *testing.T) {
+// A pass over many issues reads each role's entry as a reader of one issue reads it
+// (RoleEntryRun): the run whose start raised the role's highest entry, of the runs of every place
+// of the issues (EntryRuns, one statement for many issues), whichever place's run the statement
+// reads last and whichever run started first. Here it is the implementer's run of step 1, raised
+// above its retro's run by a move back out of the retro, of two issues whose two runs started in
+// each order.
+func TestEntryRunsReadARolesEntryNow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	issue := issueFixture("LEGION-295")
 	const first, retro claim.Token = "legion-legion-legion-295-implementer", "legion-legion-legion-295-reviewer"
-	for _, order := range [][]int{{1, 0}, {0, 1}} {
-		inTx(t, st, func(tx pgx.Tx) {
-			seedAt(t, tx, issue, issue.Phase)
-			for _, place := range order {
-				row := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: first, StepTask: "t", StepPlace: 1, Entry: 4}
+	orders := []struct {
+		key   string
+		order []int
+	}{{"LEGION-295", []int{1, 0}}, {"LEGION-305", []int{0, 1}}}
+	inTx(t, st, func(tx pgx.Tx) {
+		keys := make([]string, 0, len(orders))
+		for _, tc := range orders {
+			issue := issueFixture(tc.key)
+			putLine(t, tx, issue, "t", claim.RoleImplementer, claim.RoleReviewer)
+			seeded := seedAt(t, tx, issue, issue.Phase)
+			for i, place := range tc.order {
+				at, token, entry := stepOf("t", 1), first, int64(4)
 				if place == 0 {
-					row = PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: retro, StepTask: "t", StepPlace: 0, Entry: 3}
+					at, token, entry = StepPlace{Task: "t", Kind: PlaceRetro}, retro, 3
 				}
-				must(t, records.PutPhase(ctx, tx, row))
+				startEntryRun(t, tx, seeded, at, token, entry, planGivenAt.Add(time.Duration(i)*time.Minute))
 			}
-			entries, err := records.PhaseEntries(ctx, tx, []string{issue.Key})
-			must(t, err)
-			if got := entries[PhaseRole{Issue: issue.Key, Role: claim.RoleImplementer}]; got.Entry != 4 {
-				t.Fatalf("written in place order %v, PhaseEntries(implementer) = %+v, want step 1's row at entry 4", order, got)
+			keys = append(keys, tc.key)
+		}
+		runs, err := records.EntryRuns(ctx, tx, keys)
+		must(t, err)
+		for _, tc := range orders {
+			got, ran := RoleEntryRun(runs, tc.key, claim.RoleImplementer)
+			if !ran || got.Entry.Entry != 4 || got.Ref.Kind() != PlaceStep || got.Ref.Position() != 1 || got.Claim != first {
+				t.Fatalf("started in place order %v, RoleEntryRun(%s's implementer) = the run %+v at entry %d under %s (%t), want step 1's run at entry 4",
+					tc.order, tc.key, got.Ref, got.Entry.Entry, got.Claim, ran)
 			}
-			_, err = tx.Exec(ctx, "delete from phases where issue = $1", issue.Key)
-			must(t, err)
-		})
-	}
+		}
+	})
 }
 
 // The reviewer's row keeps the commit its newest recorded review read (PhaseRow.ReviewedHead),
@@ -1384,7 +1431,10 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			rows, err := NewStore().Phases(ctx, tx, issue)
 			must(t, err)
-			row = PhaseRowOf(rows, claim.RoleReviewer)
+			var found RowFound
+			if row, found = StepRowOf(rows, claim.RoleReviewer, "", 0); found == NoRowOfTheStep {
+				row = PhaseRow{}
+			}
 		})
 		if row.Role != claim.RoleReviewer {
 			t.Fatalf("%s holds no reviewer's row, want the one the test wrote", issue)
@@ -3971,8 +4021,10 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 // A next change clears the step each phases row of the issue ran (ClearChangeGeneration), and a
 // role keeps a row for each step it ran, the implementer one for its retro beside its step's, so
 // the cleared rows of one role would share one key: the clear folds the rows of each role it
-// clears first, keeping the row PhaseRowOf picks, the highest entry and of two on one entry the
-// later step, and then clears its step and its report, as a new generation's clear does
+// clears first, keeping the role's row now (RoleRowNow, rowNowOrder), the row of the step whose run
+// raised its highest entry, and where its runs raised none above the entry a release before raised
+// on its rows, the row of that entry, of two on one entry the later step (raiseFoldEntries); and
+// then clears its step and its report, as a new generation's clear does
 // (TestANewGenerationFoldsTheRowsOfARole). A tree root's architect runs on the tree's generation,
 // which the change leaves, so the clear keeps every row of it as it stands, each with its step
 // and its report; a child's own architect runs on the child's generation, and its rows fold as
@@ -4010,27 +4062,36 @@ func TestANextChangeFoldsTheRowsOfEachRoleItClears(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			inTx(t, st, func(tx pgx.Tx) {
-				seedAt(t, tx, root, root.Phase)
-				seedAt(t, tx, child, child.Phase)
-				for _, row := range []PhaseRow{
-					{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffRecord: "implement-1", Entry: 1},
-					{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: "retro", Entry: 3},
-					{Role: claim.RoleReviewer, Claim: "reviewer-2", StepTask: "t", StepPlace: 2, HandoffRecord: "review", Entry: 2},
-					{Role: claim.RoleReviewer, Claim: "reviewer-4", StepTask: "t", StepPlace: 4, HandoffRecord: "review", Entry: 2},
-					{Role: claim.RoleArchitect, Claim: "architect-5", StepTask: "t", StepPlace: 5, HandoffRecord: "owner-step", Entry: 4},
-					{Role: claim.RoleArchitect, Claim: "architect-6", StepTask: "t", StepPlace: 6, HandoffRecord: "owner-step", Entry: 5},
-				} {
-					row.Issue = tc.cleared.Key
-					must(t, records.PutPhase(ctx, tx, row))
+				for _, issue := range []Issue{root, child} {
+					if issue.Key != tc.cleared.Key {
+						seedAt(t, tx, issue, issue.Phase)
+						continue
+					}
+					putLine(t, tx, issue, "t", claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester, claim.RoleReviewer)
+					seeded := seedAt(t, tx, issue, issue.Phase)
+					for _, row := range []PhaseRow{
+						{Role: claim.RoleImplementer, Claim: "implementer-1", StepTask: "t", StepPlace: 1, HandoffRecord: "implement-1"},
+						{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: "retro"},
+						{Role: claim.RoleReviewer, Claim: "reviewer-2", StepTask: "t", StepPlace: 2, HandoffRecord: "review"},
+						{Role: claim.RoleReviewer, Claim: "reviewer-4", StepTask: "t", StepPlace: 4, HandoffRecord: "review"},
+						{Role: claim.RoleArchitect, Claim: "architect-5", StepTask: "t", StepPlace: 5, HandoffRecord: "owner-step", Entry: 4},
+						{Role: claim.RoleArchitect, Claim: "architect-6", StepTask: "t", StepPlace: 6, HandoffRecord: "owner-step", Entry: 5},
+					} {
+						row.Issue = issue.Key
+						must(t, records.PutPhase(ctx, tx, row))
+					}
+					raiseFoldEntries(t, tx, seeded, "t")
 				}
 				must(t, records.ClearChangeGeneration(ctx, tx, tc.cleared.Key, tc.cleared.Generation))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				rows, err := records.Phases(ctx, tx, tc.cleared.Key)
 				must(t, err)
+				runs, err := records.EntryRuns(ctx, tx, []string{tc.cleared.Key})
+				must(t, err)
 				got := map[claim.Role][]kept{}
 				for _, row := range rows {
-					got[row.Role] = append(got[row.Role], kept{row.Claim, row.StepTask, row.StepPlace, row.Entry, row.Completed()})
+					got[row.Role] = append(got[row.Role], kept{row.Claim, row.StepTask, row.StepPlace, foldedEntry(row, runs), row.Completed()})
 				}
 				want := map[claim.Role][]kept{claim.RoleArchitect: tc.architect}
 				for role, rows := range folded {

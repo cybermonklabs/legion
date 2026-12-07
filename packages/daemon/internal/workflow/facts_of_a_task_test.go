@@ -15,8 +15,8 @@ import (
 )
 
 // taskKept is what a fact addressed to another task must leave of a task: its state, its place,
-// its counts (record.ReturnCounts) and the entry of the phases row of its step's role
-// (record.PhaseRow.Entry), which each entry into a step of that role raises.
+// its counts (record.ReturnCounts) and the entry its step's role stands on, its run's
+// (entryOf, record.RunEntry.Entry), which each entry into a step of that role raises.
 type taskKept struct {
 	state  record.TaskState
 	place  record.TaskPlace
@@ -32,7 +32,7 @@ func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string, role 
 	if !ok {
 		t.Fatalf("the plan of LEGION-208 holds no task %s", task)
 	}
-	return taskKept{state: row.State, place: row.Place, counts: row.Counts, entry: phaseRowOf(t, pool, role).Entry}
+	return taskKept{state: row.State, place: row.Place, counts: row.Counts, entry: entryOf(t, pool, "LEGION-208", role).Entry.Entry}
 }
 
 // roleAtPlace is the role of task's step at its place: the role its step names, without the step's

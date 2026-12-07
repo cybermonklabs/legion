@@ -164,26 +164,26 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("promote the members of %s: %v", rmRoot, err)
 	}
-	// Each owner's start raises the entry of its role's phases row (workflow's enter), so the rows
-	// say each start ran, whichever start row the outbox keeps of two that the one task the walk
+	// Each owner's start raises its role's entry on the run it starts (workflow's enter), so the
+	// runs say each start ran, whichever start row the outbox keeps of two that the one task the walk
 	// reads places at one step.
-	var rows []record.PhaseRow
+	var runs []record.Run
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if rows, err = record.NewStore().Phases(context.Background(), tx, member); err != nil {
-			t.Fatalf("read the phases rows of %s: %v", member, err)
+		if runs, err = record.NewStore().EntryRuns(context.Background(), tx, []string{member}); err != nil {
+			t.Fatalf("read the entry runs of %s: %v", member, err)
 		}
 	})
 	var got []string
-	for _, row := range rows {
-		if row.Entry > 0 {
-			got = append(got, string(row.Role))
+	for _, run := range runs {
+		if run.Entry.Entry > 0 {
+			got = append(got, string(run.Role))
 		}
 	}
 	slices.Sort(got)
 	if want := []string{string(claim.RoleImplementer), string(claim.RoleReviewer)}; !slices.Equal(got, want) {
-		t.Fatalf("the promotion of %s raised the entries of %v (rows %+v, starts %+v), want %v: the worker of each running step",
-			member, got, rows, memberStarts(t, pool, member), want)
+		t.Fatalf("the promotion of %s raised the entries of %v (runs %+v, starts %+v), want %v: the worker of each running step",
+			member, got, runs, memberStarts(t, pool, member), want)
 	}
 }
 
@@ -210,13 +210,15 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: token,
-			StepTask: "b", StepPlace: 2, Entry: seededEntry, EntryRaisedAt: fixedNow}); err != nil {
+			StepTask: "b", StepPlace: 2}); err != nil {
 			t.Fatal(err)
 		}
-		// The open run of b's reviewer's step, under the claim of its agent, as its start wrote it.
+		// The open run of b's reviewer's step, under the claim of its agent, as its start wrote it,
+		// with the entry that start raised.
 		at := fixedNow
 		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}
 		if _, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+			Entry: record.RunEntry{Entry: seededEntry},
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: "b", Step: 2, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
 			}}); err != nil {

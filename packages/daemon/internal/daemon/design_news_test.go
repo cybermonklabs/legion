@@ -176,15 +176,15 @@ func (r *newsReconcileRig) owesOpening(issue string, audience record.DesignAudie
 	r.inTx(func(tx pgx.Tx) error { return r.records.SettleOpening(r.ctx, tx, issue, audience, "", true) })
 }
 
-// holder records role as the holder of issue's phase at entry 1, and its claim as the record holds
-// it: in state, suspended by by when it is suspended, and given entry given.
+// holder records role as the holder of issue's phase at entry 1, a phase worker's raised on the
+// run of its phase (seedEntryRun), and its claim as the record holds it: in state, suspended by by
+// when it is suspended, and given entry given.
 func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, given int64) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
 	r.inTx(func(tx pgx.Tx) error {
 		if role != claim.RoleArchitect {
-			if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: issue, Role: role, Claim: token, Entry: 1,
-				EntryTask: "Work the phase.", EntryRaisedAt: time.Now().UTC()}); err != nil {
+			if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: issue, Role: role, Claim: token}); err != nil {
 				return err
 			}
 		}
@@ -194,6 +194,9 @@ func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise
 			string(token), reconcileRoot, issue, string(role), string(state), given, string(by))
 		return err
 	})
+	if role != claim.RoleArchitect {
+		seedEntryRun(r.t, r.pool, issue, role, record.RunEntry{Entry: 1, Task: "Work the phase."}, time.Time{})
+	}
 	return token
 }
 

@@ -191,10 +191,11 @@ func seedConvergeRows(t *testing.T, pool *pgxpool.Pool, rows []convergeRow) ([]c
 	return cases, slots
 }
 
-// seedConvergeRow records one row: its tree, the member and its slot, the role's phases row at
-// seededEntry naming the work of that entry, and the claim with the entry it was given and the
-// task it holds. The phases row names the role's claim token whether or not a claim row exists,
-// as a transition writes it.
+// seedConvergeRow records one row: its tree, the member and its slot, the role's phases row, the
+// role standing on seededEntry naming the work of that entry (a phase worker on the run of its
+// step, recordtest.SeedEntry; the architect, which runs no step, on its row), and the claim with
+// the entry it was given and the task it holds. The phases row names the role's claim token
+// whether or not a claim row exists, as a transition writes it.
 func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 	t.Helper()
 	ctx := context.Background()
@@ -225,12 +226,18 @@ func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 			putWorkerTask(t, pool, token, convergeGeneration, row.stands, true)
 		}
 	}
+	stood := record.PhaseRow{Issue: row.key, Role: role, Claim: token}
+	if role == claim.RoleArchitect {
+		stood.Entry, stood.EntryTask, stood.EntryRaisedAt = seededEntry, seededEntryTask(row.key), fixedNow
+	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: row.key, Role: role, Claim: token,
-			Entry: seededEntry, EntryTask: seededEntryTask(row.key), EntryRaisedAt: fixedNow}); err != nil {
+		if err := record.NewStore().PutPhase(ctx, tx, stood); err != nil {
 			t.Fatalf("record the %s's phases row of %s: %v", role, row.key, err)
 		}
 	})
+	if role != claim.RoleArchitect {
+		seedEntryRun(t, pool, row.key, role, record.RunEntry{Entry: seededEntry, Task: seededEntryTask(row.key)}, fixedNow)
+	}
 }
 
 // convergeStart is one start row of a member: its id, which says whether a later run wrote the

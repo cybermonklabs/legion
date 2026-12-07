@@ -84,9 +84,9 @@ func roleStartRows(t *testing.T, pool *store.Pool, issue string, role claim.Role
 	return found
 }
 
-// rolePhaseRow is role's phases row of issue: the record the entry a phase is on and that entry's
-// task are read from (record.PhaseRow.Entry and EntryTask), and the zero row for a role the
-// record holds none of.
+// rolePhaseRow is role's phases row of issue, and the zero row for a role the record holds none
+// of: the architect's holds its entry and that entry's task (record.PhaseRow.Entry and EntryTask),
+// and a phase worker's entry is its run's (roleEntryRun).
 func rolePhaseRow(t *testing.T, pool *store.Pool, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	ctx := context.Background()
@@ -135,11 +135,11 @@ func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine
 }
 
 // A start row carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
-// role's phases row names the entry its phase is on now (record.PhaseRow.Entry). A row below that
-// number carries work a later entry of the same phase has superseded, and that entry's own start
-// carries that entry's task, so the executor finishes the superseded row without delivering
-// anything and without starting the role: running it would hand the worker work the record has
-// moved past.
+// role stands on the entry its latest start raised on the run it started (record.Run.Entry). A
+// row below that number carries work a later entry of the same phase has superseded, and that
+// entry's own start carries that entry's task, so the executor finishes the superseded row without
+// delivering anything and without starting the role: running it would hand the worker work the
+// record has moved past.
 //
 // That fence is what lets a start row be a message with no state of its own. The two rows stand
 // together exactly when a lane holds the earlier one: EnqueueStart writes over the start an issue
@@ -160,7 +160,7 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 	}
 
 	// The promotion of a re-admitted tree's member is a later entry of the same phase: it raises
-	// the number, writes that entry's task on the phases row and writes its own start
+	// the number, writes that entry's task on the run it starts and writes its own start
 	// (workflow.Engine.StartPromotedWorker).
 	issue := readIssue(t, rig.pool, rig.issue.Key)
 	if err := startPromoted(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
@@ -171,9 +171,9 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 		t.Fatalf("the start rows after the promotion = %+v, want the leased row of entry 1 and a second row of entry 2", rows)
 	}
 	second := rows[1]
-	if row := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleImplementer); row.Entry != 2 || row.EntryTask != second.request.Task {
-		t.Fatalf("the implementer's phases row = entry %d with task %q, want entry 2 with the second start's task %q",
-			row.Entry, row.EntryTask, second.request.Task)
+	if run := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer); run.Entry.Entry != 2 || run.Entry.Task != second.request.Task {
+		t.Fatalf("the implementer's run = entry %d with task %q, want entry 2 with the second start's task %q",
+			run.Entry.Entry, run.Entry.Task, second.request.Task)
 	}
 
 	if err := rig.runner.execute(ctx, first.row); err != nil {
@@ -207,9 +207,9 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 }
 
 // A start row is a message, and the work it carries is a fact of the record: the transition wrote
-// the entry and that entry's task on the role's phases row in its own transaction
-// (record.PhaseRow.Entry and EntryTask). A row deleted from the outbox before a lane runs it
-// therefore loses no work — the daemon writes that entry's own task again from the record alone
+// the entry and that entry's task on the run it started, in its own transaction (record.RunEntry's
+// Entry and Task). A row deleted from the outbox before a lane runs it therefore loses no work —
+// the daemon writes that entry's own task again from the record alone
 // (workflow.Engine.SendOwedEntry), and the worker is given what the deleted row carried, at the
 // entry it carried.
 func TestAppendOnlyStartRowsLoseNoWorkWhenOneIsDeletedBeforeTheLaneRunsIt(t *testing.T) {
@@ -228,10 +228,10 @@ func TestAppendOnlyStartRowsLoseNoWorkWhenOneIsDeletedBeforeTheLaneRunsIt(t *tes
 		t.Fatalf("the start rows after the delete = %+v, want none: the case's own premise", left)
 	}
 
-	row := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleImplementer)
-	if row.Entry != deleted.request.Entry || row.EntryTask != deleted.request.Task {
-		t.Fatalf("the implementer's phases row = entry %d with task %q, want entry %d with the deleted row's task %q: the work is the record's, not the row's",
-			row.Entry, row.EntryTask, deleted.request.Entry, deleted.request.Task)
+	run := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer)
+	if run.Entry.Entry != deleted.request.Entry || run.Entry.Task != deleted.request.Task {
+		t.Fatalf("the implementer's run = entry %d with task %q, want entry %d with the deleted row's task %q: the work is the record's, not the row's",
+			run.Entry.Entry, run.Entry.Task, deleted.request.Entry, deleted.request.Task)
 	}
 
 	issue := readIssue(t, rig.pool, rig.issue.Key)
@@ -241,7 +241,7 @@ func TestAppendOnlyStartRowsLoseNoWorkWhenOneIsDeletedBeforeTheLaneRunsIt(t *tes
 		if err != nil {
 			return err
 		}
-		return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, row)
+		return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, run)
 	}); err != nil {
 		t.Fatalf("send the implementer the work its entry names: %v", err)
 	}
@@ -323,9 +323,9 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 			t.Fatalf("the pending delivery after the row ran again = %+v, want the entry 2 task %q of delivery %s the claim holds: the start hands no second prompt",
 				got.Pending, held.Task, held.ID)
 		}
-		if row := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleImplementer); got.GivenEntry != 2 || row.Entry != 2 {
-			t.Fatalf("the claim was given entry %d under a phases row at entry %d, want 2 under 2: the entry of the task the claim holds is the entry recorded as given, so the role is owed nothing",
-				got.GivenEntry, row.Entry)
+		if run := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer); got.GivenEntry != 2 || run.Entry.Entry != 2 {
+			t.Fatalf("the claim was given entry %d under a run at entry %d, want 2 under 2: the entry of the task the claim holds is the entry recorded as given, so the role is owed nothing",
+				got.GivenEntry, run.Entry.Entry)
 		}
 	})
 
@@ -376,9 +376,9 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 			t.Fatalf("the pending delivery after the start row of entry 2 = %+v, want the entry 1 task %q of delivery %s the worker is working: the start hands no second prompt",
 				got.Pending, held.Task, held.ID)
 		}
-		if row := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleImplementer); got.GivenEntry != 1 || row.Entry != 2 {
-			t.Fatalf("the claim was given entry %d under a phases row at entry %d, want 1 under 2: the claim holds entry 1's task, so the start of entry 2 records nothing and the claim stands below its row, owed that entry's work (workflow.OwedEntry)",
-				got.GivenEntry, row.Entry)
+		if run := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer); got.GivenEntry != 1 || run.Entry.Entry != 2 {
+			t.Fatalf("the claim was given entry %d under a run at entry %d, want 1 under 2: the claim holds entry 1's task, so the start of entry 2 records nothing and the claim stands below its entry, owed that entry's work (workflow.OwedEntry)",
+				got.GivenEntry, run.Entry.Entry)
 		}
 	})
 }
@@ -387,12 +387,13 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 // is the ended generation's and goes with that generation's handoffs
 // (workflow.Engine.ClearGeneration, which workflow's Adopt and ReenterChild run for each issue
 // they move), while the number stays, because it counts the entries the role has been handed on
-// this issue and nothing of a re-admission unhands one (record.PhaseRow.Entry and EntryTask).
+// this issue and nothing of a re-admission unhands one (record.RunEntry's Entry and Task, on the
+// run whose start raised the entry, record.Run.StartedAt the moment it was raised).
 //
 // What writes the work again is the promotion of the re-admitted tree's member
 // (workflow.Engine.StartPromotedWorker): it raises the entry, writes that entry's task beside the
-// number in the same transaction and writes the start that carries both, so the worker is started
-// under an entry above every entry a completion still in flight could name.
+// number on the run it starts in the same transaction and writes the start that carries both, so
+// the worker is started under an entry above every entry a completion still in flight could name.
 func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -401,10 +402,10 @@ func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *t
 	if len(rows) != 1 || rows[0].request.Role != claim.RoleImplementer || rows[0].request.Entry != 1 {
 		t.Fatalf("the start rows after the planner's completion = %+v, want the implementer's one row of entry 1", rows)
 	}
-	before := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleImplementer)
-	if before.Entry != 1 || before.EntryTask != rows[0].request.Task || before.EntryRaisedAt.IsZero() {
-		t.Fatalf("the implementer's phases row = entry %d raised at %s with task %q, want entry 1 carrying the start's task %q: the case's own premise",
-			before.Entry, before.EntryRaisedAt, before.EntryTask, rows[0].request.Task)
+	before := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer)
+	if before.Entry.Entry != 1 || before.Entry.Task != rows[0].request.Task || before.StartedAt.IsZero() {
+		t.Fatalf("the implementer's run = entry %d raised at %s with task %q, want entry 1 carrying the start's task %q: the case's own premise",
+			before.Entry.Entry, before.StartedAt, before.Entry.Task, rows[0].request.Task)
 	}
 
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -413,14 +414,14 @@ func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *t
 		t.Fatalf("clear the generation the re-admission ends: %v", err)
 	}
 
-	readmitted := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleImplementer)
-	if readmitted.Entry != before.Entry || !readmitted.EntryRaisedAt.Equal(before.EntryRaisedAt) {
-		t.Fatalf("the implementer's phases row after the re-admission = entry %d raised at %s, want the entry %d raised at %s it stood on",
-			readmitted.Entry, readmitted.EntryRaisedAt, before.Entry, before.EntryRaisedAt)
+	readmitted := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer)
+	if readmitted.Entry.Entry != before.Entry.Entry || !readmitted.StartedAt.Equal(before.StartedAt) {
+		t.Fatalf("the implementer's run after the re-admission = entry %d raised at %s, want the entry %d raised at %s it stood on",
+			readmitted.Entry.Entry, readmitted.StartedAt, before.Entry.Entry, before.StartedAt)
 	}
-	if readmitted.EntryTask != "" {
-		t.Fatalf("the implementer's phases row still names the work %q of the generation that ended, want none: its promotion writes the task it is given",
-			readmitted.EntryTask)
+	if readmitted.Entry.Task != "" {
+		t.Fatalf("the implementer's run still names the work %q of the generation that ended, want none: its promotion writes the task it is given",
+			readmitted.Entry.Task)
 	}
 
 	issue := readIssue(t, rig.pool, rig.issue.Key)
@@ -428,23 +429,23 @@ func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *t
 		t.Fatalf("promote the re-admitted tree's implementer: %v", err)
 	}
 
-	promoted := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleImplementer)
-	if promoted.Entry != before.Entry+1 || promoted.EntryTask == "" {
-		t.Fatalf("the implementer's phases row after the promotion = entry %d with task %q, want entry %d carrying the work it is owed",
-			promoted.Entry, promoted.EntryTask, before.Entry+1)
+	promoted := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer)
+	if promoted.Entry.Entry != before.Entry.Entry+1 || promoted.Entry.Task == "" {
+		t.Fatalf("the implementer's run after the promotion = entry %d with task %q, want entry %d carrying the work it is owed",
+			promoted.Entry.Entry, promoted.Entry.Task, before.Entry.Entry+1)
 	}
 	// The promotion's start takes out the start the issue still owed, whose task the re-admission
 	// cleared, and writes its own in its place (record.Store.EnqueueStart), so one start stands
-	// and it is the one the phases row names.
+	// and it is the one the implementer's run names.
 	rows = entryStartRows(t, rig.pool, rig.issue.Key)
-	if len(rows) != 1 || rows[0].request.Entry != promoted.Entry || rows[0].request.Task != promoted.EntryTask {
-		t.Fatalf("the start rows after the promotion = %+v, want the one row of entry %d carrying the task %q its phases row names",
-			rows, promoted.Entry, promoted.EntryTask)
+	if len(rows) != 1 || rows[0].request.Entry != promoted.Entry.Entry || rows[0].request.Task != promoted.Entry.Task {
+		t.Fatalf("the start rows after the promotion = %+v, want the one row of entry %d carrying the task %q its run names",
+			rows, promoted.Entry.Entry, promoted.Entry.Task)
 	}
 }
 
-// A retry of the phase its worker stands in hands that worker the entry its phases row already
-// names, with a task of its own that names the retry's reason: the held phase's retry, by any
+// A retry of the phase its worker stands in hands that worker the entry its run already stands
+// on, with a task of its own that names the retry's reason: the held phase's retry, by any
 // route into it (workflow.Engine.restart). The claim it reaches here is the one the entry alone
 // cannot decide: its worker confirmed the entry's last task and the turn that worked it ended,
 // so the claim holds that entry as its given one (supervise.Claim.GivenEntry) with no delivery
@@ -507,8 +508,8 @@ func TestAHeldPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 		t.Fatalf("the start rows after the retry = %+v, want one row of entry 1, marked a resend and carrying the retry's own task", rows)
 	}
 	retry := rows[0]
-	if row := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleImplementer); row.Entry != 1 {
-		t.Fatalf("the implementer's phases row = entry %d, want the entry 1 it stood on: a retry of a phase the issue never left raises none", row.Entry)
+	if run := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer); run.Entry.Entry != 1 {
+		t.Fatalf("the implementer's run = entry %d, want the entry 1 it stood on: a retry of a phase the issue never left raises none", run.Entry.Entry)
 	}
 
 	if err := rig.runner.execute(ctx, retry.row); err != nil {
@@ -659,10 +660,10 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	if got := machine.Claim(); got.Pending == nil || got.Pending.ID != worked || got.Pending.Entry != 1 || got.GivenEntry != 1 {
 		t.Fatalf("the claim after the start row of entry 2 = %+v, want it still working entry 1's delivery %s and given entry 1", got, worked)
 	}
-	row := rolePhaseRow(t, rig.pool, rig.issue.Key, claim.RoleTester)
-	if given := givenEntry(); given != 1 || row.Entry != 2 || row.EntryTask != second.request.Task {
-		t.Fatalf("the record holds the tester's claim given entry %d under a phases row at entry %d carrying %q, want 1 under 2 carrying the promotion's task %q: the claim stands below its row, which is what the admission pass reads",
-			given, row.Entry, row.EntryTask, second.request.Task)
+	entry := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleTester).Entry
+	if given := givenEntry(); given != 1 || entry.Entry != 2 || entry.Task != second.request.Task {
+		t.Fatalf("the record holds the tester's claim given entry %d under a run at entry %d carrying %q, want 1 under 2 carrying the promotion's task %q: the claim stands below its entry, which is what the admission pass reads",
+			given, entry.Entry, entry.Task, second.request.Task)
 	}
 
 	// The completion that turn reports is of entry 1, which the phase has moved past.
@@ -728,15 +729,15 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	}
 	sweeper.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Second))
 	owed := testerStart(2)
-	if owed.row.ID == second.row.ID || owed.request.Task != row.EntryTask {
-		t.Fatalf("the start the sweep wrote = row %d carrying %q, want a row of its own carrying the task the tester's phases row names (%q)",
-			owed.row.ID, owed.request.Task, row.EntryTask)
+	if owed.row.ID == second.row.ID || owed.request.Task != entry.Task {
+		t.Fatalf("the start the sweep wrote = row %d carrying %q, want a row of its own carrying the task the tester's run names (%q)",
+			owed.row.ID, owed.request.Task, entry.Task)
 	}
 
 	// The worker is given that task and completes it, which is the completion the daemon takes.
 	run("the start row the sweep wrote", owed)
 	machine.Wait()
-	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != row.EntryTask || got.GivenEntry != 2 {
+	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != entry.Task || got.GivenEntry != 2 {
 		t.Fatalf("the claim after the sweep's start row = %+v, want it queued entry 2's task and given entry 2", got)
 	}
 	testwait.Eventually(t, "entry 2's task to be acknowledged", func() bool {

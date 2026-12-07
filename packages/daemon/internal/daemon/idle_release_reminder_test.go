@@ -301,42 +301,57 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	rig.kube.requireServed(t)
 }
 
-// moveBack leaves the issue's role's phases row as a move back into its phase leaves it: no
-// completion, and an entry one above the one its claim was given, raised now. It queues no task:
+// moveBack leaves the issue's role as a move back into its phase leaves it: its row now with no
+// completion, and an entry one above the one its claim was given, raised now as a move back on the
+// run of its step (seedEntryRun), carrying the work the entry before carried. It queues no task:
 // the daemon's own repair of an owed entry is what sends it.
 func (r *idleWakeRig) moveBack(issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()
+	var given int64
+	var prior record.Run
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var given int64
 		if err := tx.QueryRow(ctx, `select given_entry from claims where token = $1`, string(r.token(issue))).Scan(&given); err != nil {
 			return err
 		}
-		rows, err := r.records.Phases(ctx, tx, issue.key)
+		row, runs, err := r.rowNow(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		row := record.PhaseRowOf(rows, issue.role)
+		prior, _ = record.RoleEntryRun(runs, issue.key, issue.role)
 		row.Issue, row.Role, row.Claim = issue.key, issue.role, r.token(issue)
 		row.HandoffRecord, row.HandoffVersion, row.HandoffCommit = "", 0, ""
-		row.Entry, row.EntryRaisedAt, row.EntryMovedBack = given+1, time.Now().UTC(), true
 		return r.records.PutPhase(ctx, tx, row)
 	}); err != nil {
 		r.t.Fatalf("move %s's %s back into its phase: %v", issue.key, issue.role, err)
 	}
+	seedEntryRun(r.t, r.pool, issue.key, issue.role, record.RunEntry{Entry: given + 1, Task: prior.Entry.Task, MovedBack: true}, time.Now().UTC())
 }
 
-// recordCompletion writes the completion of the issue's role on its phases row, the handoff
+// rowNow is the issue's role's phases row now (record.RoleRowNow) and the issue's entry runs it
+// was read over (record.Store.EntryRuns), read in tx.
+func (r *idleWakeRig) rowNow(ctx context.Context, tx pgx.Tx, issue idleRigIssue) (record.PhaseRow, []record.Run, error) {
+	rows, err := r.records.Phases(ctx, tx, issue.key)
+	if err != nil {
+		return record.PhaseRow{}, nil, err
+	}
+	runs, err := r.records.EntryRuns(ctx, tx, []string{issue.key})
+	if err != nil {
+		return record.PhaseRow{}, nil, err
+	}
+	return record.RoleRowNow(rows, runs, issue.key, issue.role), runs, nil
+}
+
+// recordCompletion writes the completion of the issue's role on its phases row now, the handoff
 // record a completion names, as the workflow records it, and leaves the issue in its phase.
 func (r *idleWakeRig) recordCompletion(issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := r.records.Phases(ctx, tx, issue.key)
+		row, _, err := r.rowNow(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		row := record.PhaseRowOf(rows, issue.role)
 		row.Issue, row.Role, row.Claim = issue.key, issue.role, r.token(issue)
 		row.HandoffRecord, row.HandoffVersion = "tester-completion", 1
 		return r.records.PutPhase(ctx, tx, row)

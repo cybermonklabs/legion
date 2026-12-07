@@ -149,11 +149,11 @@ func (r *startsRig) moves(key string, at phase.Phase, role claim.Role, from phas
 	issue.Phase = at
 	putOutboxIssue(r.t, r.pool, r.records, issue)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, Entry: 1, EntryFrom: from, EntryTask: "Work it.",
-			EntryRaisedAt: r.clock})
+		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role})
 	}); err != nil {
 		r.t.Fatalf("record the %s row of %s: %v", role, key, err)
 	}
+	seedEntryRun(r.t, r.pool, key, role, record.RunEntry{Entry: 1, Task: "Work it.", From: from}, r.clock)
 }
 
 func phaseStart(role claim.Role, at phase.Phase) record.SuperviseRequest {

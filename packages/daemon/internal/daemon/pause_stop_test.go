@@ -1281,9 +1281,10 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 	}
 }
 
-// putPhaseRow writes role's phases row of LEGION-208 standing on entry, with its completion of
-// that entry recorded where completed is set (the handoff record a completion names, as the
-// workflow records it), and leaves the issue in its phase.
+// putPhaseRow writes role's phases row now of LEGION-208 (record.RoleRowNow), with its completion
+// recorded where completed is set (the handoff record a completion names, as the workflow records
+// it), stands role on entry (0 for none) where the role keeps it — the architect on that row, a
+// phase worker on the run of its step (seedEntryRun) — and leaves the issue in its phase.
 func (r *pauseRig) putPhaseRow(role claim.Role, entry int64, completed bool) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -1291,14 +1292,24 @@ func (r *pauseRig) putPhaseRow(role claim.Role, entry int64, completed bool) {
 		if err != nil {
 			return err
 		}
-		row := record.PhaseRowOf(rows, role)
-		row.Issue, row.Role, row.Claim, row.Entry = pauseIssue, role, mustClaimToken(r.t, pauseIssue, role), entry
+		runs, err := r.pauses.records.EntryRuns(r.ctx, tx, []string{pauseIssue})
+		if err != nil {
+			return err
+		}
+		row := record.RoleRowNow(rows, runs, pauseIssue, role)
+		row.Issue, row.Role, row.Claim = pauseIssue, role, mustClaimToken(r.t, pauseIssue, role)
+		if role == claim.RoleArchitect {
+			row.Entry = entry
+		}
 		if completed {
 			row.HandoffRecord, row.HandoffVersion = "implementer-completion", 1
 		}
 		return r.pauses.records.PutPhase(r.ctx, tx, row)
 	}); err != nil {
 		r.t.Fatalf("write the phases row of %s's %s: %v", pauseIssue, role, err)
+	}
+	if role != claim.RoleArchitect && entry > 0 {
+		seedEntryRun(r.t, r.pool, pauseIssue, role, record.RunEntry{Entry: entry}, time.Time{})
 	}
 }
 

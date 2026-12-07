@@ -18,9 +18,9 @@ import (
 
 // runsStep gives issue, at generation 1, a plan of one task whose steps are line, the task running
 // at the step place, and starts the run of that step under token as the daemon's start writes it
-// (workflow's startStep): so the record names token the claim of the open run of the role the plan
-// names at place (record.Run.Role, which OpenRunOfRole reads).
-func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, place int, token claim.Token) {
+// (workflow's startStep), raising entry (0 for none): so the record names token the claim of the
+// open run of the role the plan names at place (record.Run.Role, which OpenRunOfRole reads).
+func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, place int, token claim.Token, entry int64) {
 	t.Helper()
 	types := map[claim.Role]plan.Type{claim.RolePlanner: plan.TypePlanning, claim.RoleImplementer: plan.TypeImplementation,
 		claim.RoleTester: plan.TypeTesting, claim.RoleReviewer: plan.TypeReview}
@@ -40,6 +40,7 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 		}
 		stepPlace := planned.Place.StepPlace(task)
 		_, err := records.StartRun(ctx, tx, issue, stepPlace, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+			Entry: record.RunEntry{Entry: entry},
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
 			}})
@@ -50,18 +51,19 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 }
 
 // keyedTester records LEGION-209, a child of LEGION-208 testing, and the open run of its tester's
-// step, step 2 of task a of `implementer:a tester:a reviewer`, under key a's claim, `…-implementer`:
-// the plan's rows and the run first, and the issue seeded over them (recordtest.SeedAt).
+// step, step 2 of task a of `implementer:a tester:a reviewer`, under key a's claim, `…-implementer`,
+// on the tester's entry 2: the plan's rows and the run first, and the issue seeded over them
+// (recordtest.SeedAt).
 func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 	t.Helper()
 	ctx := context.Background()
 	parent := "LEGION-208"
-	runsStep(t, h, "LEGION-209", "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 2, keyed)
+	runsStep(t, h, "LEGION-209", "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 2, keyed, 2)
 	h.recordIssue(record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parent,
 		Project: testProject, Title: "LEGION-209", Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: keyed,
-			StepTask: "a", StepPlace: 2, Entry: 2})
+			StepTask: "a", StepPlace: 2})
 	}); err != nil {
 		t.Fatalf("seed the tester's row of LEGION-209: %v", err)
 	}
@@ -128,7 +130,7 @@ const acmeImplementer claim.Token = "legion-acme-acme-7-implementer"
 // returns that claim as the store holds it.
 func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	t.Helper()
-	runsStep(t, h, "ACME-7", "default", []claim.Role{claim.RolePlanner, claim.RoleImplementer}, 2, acmeImplementer)
+	runsStep(t, h, "ACME-7", "default", []claim.Role{claim.RolePlanner, claim.RoleImplementer}, 2, acmeImplementer, 0)
 	h.recordIssue(record.Issue{Key: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "ACME-7",
 		Project: "ACME", Title: "ACME-7", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -485,7 +485,8 @@ func slotRuleReaders() []slotRuleReader {
 				pwPullRequest(t, pool, reviewed, record.PullRequestOpen)
 				spSeedPhase(t, pool, record.PhaseRow{Issue: reviewed, Role: claim.RoleReviewer, Claim: "reviewer",
 					Summary: pwReviewSummary, HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1,
-					CompletedAt: fixedNow.Add(-time.Hour), Entry: 1, EntryRaisedAt: fixedNow.Add(-2 * time.Hour)})
+					CompletedAt: fixedNow.Add(-time.Hour)})
+				seedEntryRun(t, pool, reviewed, claim.RoleReviewer, record.RunEntry{Entry: 1}, fixedNow.Add(-2*time.Hour))
 				// Seed an earlier release for a wait. The other issue now fills the cap, so the
 				// reviewed issue cannot get a slot through ordinary promotion.
 				takeSlot(t, pool, reviewed)
@@ -559,13 +560,8 @@ func slotRuleReaders() []slotRuleReader {
 				seedTreeAndMemberForProject(t, pool, acmeProject, root, member, phase.Retro, 1, false)
 				token := putWorkerClaimForProject(t, pool, acmeProject, root, member, claim.RoleImplementer, 1, supervise.StateSuspended,
 					supervise.SuspendedByDaemon)
-				inTx(t, pool, func(tx pgx.Tx) {
-					if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: member,
-						Role: claim.RoleImplementer, Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(member),
-						EntryRaisedAt: fixedNow}); err != nil {
-						t.Fatalf("record the implementer's phases row of %s: %v", member, err)
-					}
-				})
+				seedStandingEntry(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: token},
+					seededEntry, seededEntryTask(member), fixedNow)
 				tickThrough(t, pool, ruledAdmission(t, 2, rule, silent()), "the pass")
 				return startsWord(member, startsOfForProject(t, pool, acmeProject, member))
 			},

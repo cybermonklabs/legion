@@ -27,8 +27,8 @@ const changeGeneration = 2
 const changeBase = "release"
 
 // firstEntryTask is the task the next change's first start handed key's worker, which that start
-// wrote on the role's phases row as the work of the entry it raised and as the task given for that
-// entry in the change's generation (record.PhaseRow.EntryTask and Given, workflow's enter).
+// wrote on the run it started as the work of the entry it raised and as the task given for that
+// entry in the change's generation (record.RunEntry.Task and Given, workflow's enter).
 func firstEntryTask(key string) string { return "Take on the next change of " + key + "." }
 
 // laterEntryTask is the task of the second entry of the same role in key's next change, which the
@@ -45,12 +45,12 @@ func branchStart(key string) record.StartAt {
 
 // nextChangeRecord gives key's record the next change it stands on (record.OnNextChange: the next
 // change it names is its own generation, changeGeneration) and the merge snapshot the change
-// follows, whose base is changeBase, and writes role's phases row on seededEntry, the entry the
-// change's first start raised, holding that start's task as the work of the entry and as the task
-// given for it in the change's generation, which is what the start writes (workflow's enter). The
-// change's start emptied every other row's given task with the rest of the generation it cleared
-// (record.Store.ClearChangeGeneration), so no other row holds one. token is the claim the row
-// names, "" for none.
+// follows, whose base is changeBase, writes role's phases row, and stands role on seededEntry, the
+// entry the change's first start raised, on the run of its step (recordtest.SeedEntry), holding
+// that start's task as the work of the entry and as the task given for it, which is what the start
+// writes (workflow's enter). The change's start emptied every other run's given task with the rest
+// of the generation it cleared (record.Store.ClearChangeGeneration), so no other run holds one.
+// token is the claim the row names, "" for none.
 func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token claim.Token) {
 	t.Helper()
 	recorded := issue(t, pool, key)
@@ -62,12 +62,11 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 		if written, err := store.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: 41, Base: changeBase, Repo: "acme/widgets"}); err != nil || !written {
 			t.Fatalf("record the merge %s's next change follows = %t, %v; want it written", key, written, err)
 		}
-		if err := store.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, Claim: token, Entry: seededEntry,
-			EntryTask: firstEntryTask(key), EntryRaisedAt: fixedNow,
-			Given: record.GivenTask{Task: firstEntryTask(key), Entry: seededEntry, Generation: changeGeneration}}); err != nil {
+		if err := store.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, Claim: token}); err != nil {
 			t.Fatalf("record the %s's phases row of %s: %v", role, key, err)
 		}
 	})
+	seedEntryRun(t, pool, key, role, record.RunEntry{Entry: seededEntry, Task: firstEntryTask(key), Given: firstEntryTask(key)}, fixedNow)
 	if got := issue(t, pool, key); !record.OnNextChange(got) || got.Generation != changeGeneration || got.Merge.Base != changeBase ||
 		got.BranchStartedGeneration != 0 {
 		t.Fatalf("%s stands on next change %d of generation %d with the merge base %q and the branch start of generation %d, want its next change %d open from %s with no start at the branch run: the fixture's own premise",
@@ -120,14 +119,13 @@ func markBranchStarted(t *testing.T, pool *pgxpool.Pool, key string, generation 
 	}
 }
 
-// laterEntry raises role's phases row of key to the entry after seededEntry, as the issue's move
-// back into role's phase raises a second entry of the same role: its work and the task given for
-// it in the change's generation are laterEntryTask (workflow's enter).
+// laterEntry stands role of key on the entry after seededEntry, as the issue's move back into
+// role's phase raises a second entry of the same role on the run it starts: its work and the task
+// given for it are laterEntryTask (workflow's enter).
 func laterEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token claim.Token) {
 	t.Helper()
-	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token, Entry: seededEntry + 1,
-		EntryTask: laterEntryTask(key), EntryRaisedAt: fixedNow, EntryMovedBack: true,
-		Given: record.GivenTask{Task: laterEntryTask(key), Entry: seededEntry + 1, Generation: changeGeneration}})
+	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token})
+	seedEntryRun(t, pool, key, role, record.RunEntry{Entry: seededEntry + 1, Task: laterEntryTask(key), Given: laterEntryTask(key), MovedBack: true}, fixedNow)
 }
 
 // taskedStarts is every start row of key's issue that carries a task, oldest first, each as the
@@ -178,7 +176,7 @@ type nextChangeRetryRow struct {
 //
 // The other row is the rule's control. The rule reads the issue's mark of the generation whose
 // start at the branch ran (record.Issue.BranchStartedGeneration, workflow's started), and not the
-// entry the claim was given or the tasks the other phases rows were given, which the rule it
+// entry the claim was given or the tasks the other runs were given, which the rule it
 // replaced read: so the control is the same fixture with the mark standing at the change's
 // generation, whose retry names no place. It is the case's own fixture but for the one field its
 // why names.
@@ -206,7 +204,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 			markBranchStarted(t, pool, row.key, changeGeneration)
 		}
 		// The change's first start, as the gate's opening wrote it (workflow's started): of the
-		// entry the role's row stands on, carrying the task given for it, held for the slot, and
+		// entry the role's run stands on, carrying the task given for it, held for the slot, and
 		// starting the working copy at the branch. The stop is marked after it, so it stood in the
 		// outbox when the operator stopped the worker.
 		place := branchStart(row.key)
@@ -239,11 +237,11 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			starts := taskedStarts(t, pool, row.key)
-			// The retry's start is the one start of a phase worker that hands the entry its row
-			// already names, at a person's request (workflow's restart): marked a resend.
+			// The retry's start is the one start of a phase worker that hands the entry its run
+			// already stands on, at a person's request (workflow's restart): marked a resend.
 			if len(starts) != 1 || !starts[0].ResendEntry ||
 				starts[0].Entry != seededEntry || starts[0].Generation != changeGeneration {
-				t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a resend of the entry %d its row names in generation %d",
+				t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a resend of the entry %d its run stands on in generation %d",
 					row.key, starts, seededEntry, changeGeneration)
 			}
 			got := starts[0].StartAt
@@ -266,7 +264,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 //
 // The claim the fixture holds was last given an entry of the generation before and holds a task of
 // it alone, and the issue holds its slot with no start queued, so the pass's repair of a slot
-// whose worker has no task sends the role the work its phases row names (workflow's
+// whose worker has no task sends the role the work of the entry its run stands on (workflow's
 // SendOwedEntry). No start at the branch has run in the change's generation, so no start that
 // named the branch ever reached the worker, and the working copy it would work on is the
 // generation that merged.
@@ -287,7 +285,7 @@ func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 
 	starts := taskedStarts(t, pool, key)
 	if len(starts) != 1 || starts[0].Task != firstEntryTask(key) || starts[0].Entry != seededEntry {
-		t.Fatalf("the worker starts of %s after the pass = %+v, want the one the repair wrote, carrying the work %q of the entry %d its row names",
+		t.Fatalf("the worker starts of %s after the pass = %+v, want the one the repair wrote, carrying the work %q of the entry %d its run stands on",
 			key, starts, firstEntryTask(key), seededEntry)
 	}
 	if got, want := starts[0].StartAt, branchStart(key); got == nil || *got != want {
@@ -366,7 +364,7 @@ func TestALaterEntryOfTheSameRoleStartsNowhereOnceTheBranchStartRan(t *testing.T
 					row.key, starts, seededEntry+1, changeGeneration, row.retried)
 			}
 			if !row.retried && starts[0].Task != laterEntryTask(row.key) {
-				t.Fatalf("the send's start of %s carries %q, want the work %q of the entry its row names", row.key, starts[0].Task, laterEntryTask(row.key))
+				t.Fatalf("the send's start of %s carries %q, want the work %q of the entry its run stands on", row.key, starts[0].Task, laterEntryTask(row.key))
 			}
 			if got := starts[0].StartAt; got != nil {
 				t.Fatalf("the start of %s's second entry starts its working copy at %+v, want nowhere: the start at the branch ran in generation %d",

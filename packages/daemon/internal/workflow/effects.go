@@ -1580,6 +1580,17 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		return 0, "", fmt.Errorf("raise the %s's entry on %s: task %q stands at no step a start runs (the task is held, its step waits for its agent, or no step runs where it stands), so no run would keep the entry",
 			role, issue.Key, s.walk.Task)
 	}
+	// The run keeps the entry, so the step the start opens must be the role's: a role whose step is
+	// not where the task stands (another role's step, or none the task gives it) raises nothing,
+	// where the start would put its number on a run another role works.
+	var task string
+	if s.walk.Stored {
+		task = s.walk.Task
+	}
+	if place, placed := record.RunPlaceAt(role, task, s.walk.Place, s.walk.Steps, s.walk.Merges, s.walk.placePhase()); placed && place != step.place || s.walk.Stored && !placed {
+		return 0, "", fmt.Errorf("raise the %s's entry on %s: task %q stands at %s %d, a step the %s does not work, so no run of the %s's would keep the entry",
+			role, issue.Key, s.walk.Task, step.place.Kind, step.place.Place, role, role)
+	}
 	entries, err := e.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return 0, "", err

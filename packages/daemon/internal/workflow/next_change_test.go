@@ -459,12 +459,14 @@ func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 // and its clear leaves the implementer one row. The implementer keeps a phases row for each place
 // of the task it ran, its step's and its retro's at place 0 (record.RoleRowAt), and the change's
 // clear takes the step from each row it clears (record.Store.ClearChangeGeneration), so it folds
-// the two first into the row with the highest entry, the retro's, whose number the role's next
-// entry rises above, and clears its report. A child's own architect is folded the same way. A
-// tree root's architect runs on the tree's run, which the change leaves, so each of its rows
-// stands as it was, with its step and its entry's task. Without the fold the clear fails on the
-// key of phases, and the read that starts the change fails with it; a fold over every row of the
-// root folds its architect's rows too.
+// the two first into its row now, the row of the step whose run raised its highest entry, the
+// retro's (entry 4, on the retro's run, record.RoleRowNow), and clears its report; the row keeps
+// the record it last named, which tells the two apart, and the role's entry stays 4 on its run, the
+// number its next entry rises above. A child's own architect is folded the same way, by the entry
+// its own rows hold. A tree root's architect runs on the tree's run, which the change leaves, so
+// each of its rows stands as it was, with its step and its entry's task. Without the fold the clear
+// fails on the key of phases, and the read that starts the change fails with it; a fold over every
+// row of the root folds its architect's rows too.
 func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 	t.Parallel()
 	type kept struct {
@@ -473,15 +475,25 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		place     int
 		entry     int64
 		entryTask string
+		last      string
 		completed bool
 	}
 	seeded := []record.PhaseRow{
-		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffCommit: headOne, Entry: 2, EntryTask: "Implement the change."},
-		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: headTwo, Entry: 4, EntryTask: "Write the retro."},
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffCommit: headOne, LastHandoff: "implement-t"},
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: headTwo, LastHandoff: "retro-t"},
 		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 3, Entry: 3, EntryTask: "Accept the first step."},
 		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 5, Entry: 5, EntryTask: "Accept the last step."},
 	}
-	implementer := kept{claim.RoleImplementer, "", 0, 4, "", false}
+	// The implementer's runs of task t: its step's raised entry 2, its retro's entry 4 (the retro's
+	// run is the implementer's at any task, record.PlaceRole).
+	runs := []struct {
+		place record.StepPlace
+		entry record.RunEntry
+	}{
+		{record.StepPlace{Task: "t", Kind: record.PlaceStep, Place: 1}, record.RunEntry{Entry: 2, Task: "Implement the change."}},
+		{record.StepPlace{Task: "t", Kind: record.PlaceRetro}, record.RunEntry{Entry: 4, Task: "Write the retro."}},
+	}
+	implementer := kept{claim.RoleImplementer, "", 0, 0, "", "retro-t", false}
 	for _, tc := range []struct {
 		name   string
 		issue  string
@@ -490,9 +502,9 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 		want   []kept
 	}{
 		{name: "a child", issue: waitChild, merged: mergedChild, merge: waitChildMerge,
-			want: []kept{{claim.RoleArchitect, "", 0, 5, "", false}, implementer}},
+			want: []kept{{claim.RoleArchitect, "", 0, 5, "", "", false}, implementer}},
 		{name: "a tree root", issue: waitRoot, merged: mergedRoot, merge: waitRootMerge,
-			want: []kept{{claim.RoleArchitect, "t", 3, 3, "Accept the first step.", false}, {claim.RoleArchitect, "t", 5, 5, "Accept the last step.", false}, implementer}},
+			want: []kept{{claim.RoleArchitect, "t", 3, 3, "Accept the first step.", "", false}, {claim.RoleArchitect, "t", 5, 5, "Accept the last step.", "", false}, implementer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -501,6 +513,9 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 			for _, row := range seeded {
 				row.Issue = tc.issue
 				seedPhase(t, rig.pool, row)
+			}
+			for _, run := range runs {
+				seedRunAt(t, rig.pool, tc.issue, waitGeneration, run.place, "implementer", run.entry, stepClock, false)
 			}
 
 			rig.read(tc.issue, answerOf(tc.issue, nil, failing("c-after", tc.merge)))
@@ -515,11 +530,14 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 			var got []kept
 			for _, row := range rows {
 				if row.Role == claim.RoleImplementer || row.Role == claim.RoleArchitect {
-					got = append(got, kept{row.Role, row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.Completed()})
+					got = append(got, kept{row.Role, row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.LastHandoff, row.Completed()})
 				}
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("the implementer's and the architect's rows of %s after its next change = %+v, want %+v", tc.issue, got, tc.want)
+			}
+			if entry := entryOf(t, rig.pool, tc.issue, claim.RoleImplementer); entry.Entry.Entry != 4 {
+				t.Fatalf("the implementer of %s stands on entry %d after its next change, want 4, its retro's run's", tc.issue, entry.Entry.Entry)
 			}
 		})
 	}

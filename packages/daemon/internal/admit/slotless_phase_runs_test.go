@@ -341,15 +341,9 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 	for _, row := range rows {
 		seedTreeAndMember(t, pool, row.root, row.key, row.stands, 1, false)
 		// A worker the daemon suspended holds no task it still works, and its claim was queued no
-		// task of the entry its phases row names, which is the state this repair exists for.
+		// task of the entry its run stands on, which is the state this repair exists for.
 		token := putWorkerClaim(t, pool, row.root, row.key, row.role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: row.key,
-				Role: row.role, Claim: token, Entry: seededEntry, EntryTask: seededEntryTask(row.key),
-				EntryRaisedAt: fixedNow}); err != nil {
-				t.Fatalf("record the %s's phases row of %s: %v", row.role, row.key, err)
-			}
-		})
+		seedStandingEntry(t, pool, record.PhaseRow{Issue: row.key, Role: row.role, Claim: token}, seededEntry, seededEntryTask(row.key), fixedNow)
 		if starts := startsOf(t, pool, row.key); len(starts) != 0 {
 			t.Fatalf("the starts of %s before the pass = %+v, want none: the row's own premise", row.key, starts)
 		}

@@ -810,9 +810,11 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 	}
 }
 
-// phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
-// zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
-// store they migrated and through one reopened as a daemon restart reopens it.
+// phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
+// now where no run raised an entry (record.RoleRowNow over no runs: the row with the highest entry,
+// which the releases these migrations meet raised on the row, of rows level on it the later step),
+// and the zero row stamped with role where it holds none. The migration tests read a row through
+// the store they migrated and through one reopened as a daemon restart reopens it.
 func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	ctx := context.Background()
@@ -824,7 +826,7 @@ func phaseRowOf(t *testing.T, st *Store, issue string, role claim.Role) record.P
 	}); err != nil {
 		t.Fatalf("read the phases rows of %s: %v", issue, err)
 	}
-	return record.PhaseRowOf(rows, role)
+	return record.RoleRowNow(rows, nil, issue, role)
 }
 
 // A daemon upgraded in place has workers holding tasks delivered before the delivery carried its

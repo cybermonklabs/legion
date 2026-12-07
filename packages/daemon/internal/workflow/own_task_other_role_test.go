@@ -67,8 +67,9 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 		return records.MoveTask(t.Context(), tx, root.Key, root.Generation, "b", stepPlace(step), record.TaskRunning)
 	})
 	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester}[:step] {
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: "b", StepPlace: i + 1, Entry: 1})
-		seedRun(t, pool, root.Key, root.Generation, "b", i+1, agentClaim(t, root.Key, claim.Agent(role)), i+1 == step)
+		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: i + 1}
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: "b", StepPlace: i + 1})
+		seedRunAt(t, pool, root.Key, root.Generation, place, agentClaim(t, root.Key, claim.Agent(role)), record.RunEntry{Entry: 1}, stepClock, i+1 == step)
 	}
 	standAsRows(t, pool, root.Key)
 	for _, row := range []struct {
@@ -319,9 +320,9 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
 		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "b",
-		StepPlace: 1, Entry: 1})
-	seedRun(t, pool, root.Key, root.Generation, "b", 1, agentClaim(t, root.Key, "reviewer"), true)
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "b", StepPlace: 1})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}, agentClaim(t, root.Key, "reviewer"),
+		record.RunEntry{Entry: 1}, stepClock, true)
 	standAsRows(t, pool, root.Key)
 	apply := applyFacts(t, pool, engine)
 

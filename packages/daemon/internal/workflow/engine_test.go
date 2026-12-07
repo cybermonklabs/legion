@@ -378,7 +378,7 @@ func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
 	}
 	assertNamesTheHandoff(t, task, "LEGION-208", "test", 3)
 	if want := " Tester's verdict: pass. Pull request: #42." +
-		reviewedPartOf("none") + reviewEntryPartOf(phaseRowOf(t, pool, claim.RoleReviewer).Entry); !strings.HasSuffix(task, want) {
+		reviewedPartOf("none") + reviewEntryPartOf(entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry); !strings.HasSuffix(task, want) {
 		t.Fatalf("reviewer task %q, want it to end with %q", task, want)
 	}
 	if strings.Contains(task, "Where a later version") {
