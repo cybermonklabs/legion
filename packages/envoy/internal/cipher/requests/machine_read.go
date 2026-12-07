@@ -769,18 +769,13 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var enrollmentID, requestID string
-	err = tx.QueryRow(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null returning enrollment_id, request_id`, grantID, GrantEndedActor).
-		Scan(&enrollmentID, &requestID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return reason
-	}
+	rowDetail := auditDetail{"reason": reason.Error()}
+	enrollmentID, requestID, revoked, err := revokeGrantTx(ctx, tx, grantID, GrantEndedActor, rowDetail)
 	if err != nil {
 		return err
 	}
-	rowDetail := auditDetail{"reason": reason.Error()}
-	if err := audit(ctx, tx, "grant.revoked", enrollmentID, requestID, &grantID, GrantEndedActor, rowDetail); err != nil {
-		return err
+	if !revoked {
+		return reason
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
@@ -790,6 +785,28 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 	// (grantLogEvent).
 	m.logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: enrollmentID}, requestID, grantID, rawJSON(rowDetail))
 	return reason
+}
+
+// revokeGrantTx revokes grantID inside tx as actor, writing its grant.revoked audit row with
+// detail, and answers the enrollment and the request the grant names. A grant another writer
+// revoked first is left as it is, with no second audit row: revoked is false and nothing is
+// written. It is the one revoke of one grant, which each writer of one calls in its own
+// transaction and follows with the row's grant-log line once that transaction commits
+// (logGrantRow): a session's own revoke (RevokeGrant), the end a release writes (endGrant), and a
+// raise of a Legion epoch (RevokeBelow).
+func revokeGrantTx(ctx context.Context, tx pgx.Tx, grantID, actor string, detail auditDetail) (enrollmentID, requestID string, revoked bool, err error) {
+	err = tx.QueryRow(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null returning enrollment_id, request_id`, grantID, actor).
+		Scan(&enrollmentID, &requestID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	if err := audit(ctx, tx, "grant.revoked", enrollmentID, requestID, &grantID, actor, detail); err != nil {
+		return "", "", false, err
+	}
+	return enrollmentID, requestID, true, nil
 }
 
 // release is one granted name's value, and when that value stops working for a type whose

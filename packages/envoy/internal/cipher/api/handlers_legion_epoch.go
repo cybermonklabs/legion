@@ -1,0 +1,98 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
+	"github.com/sjawhar/envoy/internal/cipher/machine"
+)
+
+// legionEpochRaiseBound is how long a raise of a Legion epoch works before it gives up: 25
+// seconds, below the 30 the daemon's client gives each call to the broker
+// (packages/daemon/internal/daemon/kubernetes.go, secretsBrokerClient). The handler holds it on its
+// own context rather than through bounded, whose rows TestEachBoundedRouteEndsBeforeItsCallersGiveUp
+// holds to a caller's timeout that a constant of this module names, where the daemon's is another
+// module's.
+const legionEpochRaiseBound = 25 * time.Second
+
+// legionEpochRaised is POST /v1/legion-epoch/raise's answer: the fence the caller's account holds
+// for the project now, and what the raise revoked and ended of the older epochs.
+type legionEpochRaised struct {
+	// The project whose fence the raise moved, as the Legion-Epoch header named it.
+	Project string `json:"project"`
+	// The epoch the caller's fence for the project holds after the raise: the one it sent.
+	Epoch int64 `json:"epoch"`
+	// The ids of the live grants of a lower epoch of the caller's account and project that the
+	// raise revoked; empty for a retry, which revokes nothing.
+	GrantsRevoked []string `json:"grants_revoked"`
+	// The ids of the pending requests of a lower epoch of the caller's account and project that
+	// the raise ended, each cancelled; empty for a retry.
+	RequestsEnded []string `json:"requests_ended"`
+	// The ids of the airlock's writes of a lower epoch that the raise waited for before it
+	// answered; this broker's airlock registers no write, so the list is empty.
+	WaitedFor []string `json:"waited_for"`
+}
+
+// raiseLegionEpoch is POST /v1/legion-epoch/raise: a deployment's Legion daemon, logging in as the
+// service BROKER_SERVICE_LOGINS names its account (serviceAuth), raises its account's fence for a
+// project to the epoch it leads that project at, which its one Legion-Epoch field line names as
+// <project>/<epoch> (epochfence.FromHeader). The account is the caller's ServiceAccount,
+// <namespace>/<name> (epochfence.Account), the one every fenced write of the daemon's is checked
+// under. The class answers before the handler: 401 for the token, 403 ACCOUNT_NOT_LISTED for an
+// account the logins do not name, and 403 PERSON_ACCOUNT for an account BROKER_POD_OPERATORS maps
+// to a person (serviceCaller), whose pod raises no fence.
+//
+// A missing header, two field lines, and a value that is not a project key, a slash and a decimal
+// epoch from 1 to 2^63-1 are 400 EPOCH_INPUT, and so is a login whose subject is no ServiceAccount;
+// none of them moves a fence. A raise below the account's fence for the project is 409
+// STALE_EPOCH, naming the project, the sent epoch and the fence's, and moves nothing. A raise to
+// the epoch the fence holds is a retry of one that committed: it moves and revokes nothing, and
+// answers 200 as the first did, with no grant or request.
+//
+// Every other raise moves the fence in one transaction (epochfence.Raise) that also revokes each
+// live grant and ends each pending request of a lower epoch of that account and project, with the
+// audit rows and grant-log lines a session's own revoke and cancel write, under the actor
+// legion-epoch:<project>/<epoch>, and one legion_epoch.raised row. The answer is 200
+// legionEpochRaised. The raise works for at most 25 seconds (legionEpochRaiseBound) and is then a
+// 500, which a retry with the same epoch repeats safely. Each raise is logged at Info, naming the
+// service, the account, the project, the epoch and what it revoked and ended.
+func (s *server) raiseLegionEpoch(w http.ResponseWriter, r *http.Request, caller machine.ServiceAccount) {
+	epoch, err := epochfence.FromHeader(r.Header)
+	switch {
+	case errors.Is(err, epochfence.ErrInput):
+		writeError(w, http.StatusBadRequest, "EPOCH_INPUT", err.Error())
+		return
+	case epoch == nil:
+		writeError(w, http.StatusBadRequest, "EPOCH_INPUT", "a raise names the epoch it raises to in one Legion-Epoch field line of <project>/<epoch>")
+		return
+	}
+	account, ok := epochfence.Account(caller.Subject)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "EPOCH_INPUT", fmt.Sprintf("the login %s proved no Kubernetes ServiceAccount, so it holds no Legion epoch fence", caller.Subject))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), legionEpochRaiseBound)
+	defer cancel()
+	raised, err := epochfence.Raise(ctx, s.deps.Machine.Store.Pool, account, *epoch, s.deps.Machine)
+	var refusal *epochfence.Refusal
+	switch {
+	case errors.As(err, &refusal):
+		writeError(w, http.StatusConflict, "STALE_EPOCH", refusal.Error())
+		return
+	case err != nil:
+		writeInternal(w, "raise the Legion epoch", err)
+		return
+	}
+	slog.Info("broker: raised a Legion epoch", "service", caller.Service, "account", account, "project", raised.Project, "epoch", raised.Epoch,
+		"retry", raised.Retry, "grants_revoked", len(raised.GrantsRevoked), "requests_ended", len(raised.RequestsEnded))
+	writeJSON(w, http.StatusOK, legionEpochRaised{
+		Project: raised.Project, Epoch: raised.Epoch,
+		GrantsRevoked: append([]string{}, raised.GrantsRevoked...), RequestsEnded: append([]string{}, raised.RequestsEnded...),
+		WaitedFor: []string{},
+	})
+}

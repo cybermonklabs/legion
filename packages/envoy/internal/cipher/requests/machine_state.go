@@ -456,6 +456,12 @@ type Machine struct {
 	// (ApplyDecision), a revoke (RevokeByApprover) and the lists of a member's pending records
 	// and grants (PendingForApprover, GrantsForApprover). A nil reader admits nobody to a group.
 	Groups record.Directory
+	// DecisionHook, when set, is called by each attempt of a decision (applyDecisionAttempt) with
+	// DecisionBeforeRequestLock just before its transaction locks the request's row, and with
+	// DecisionRequestLocked once it holds that lock, before it writes the decision or its grant.
+	// It exists only so a test of another package can hold a decision in either gap while a raise
+	// of a Legion epoch (RevokeBelow) runs; no production caller sets it.
+	DecisionHook func(stage string)
 	// missRereads is MissRereads' per-enrollment buckets, built on first use (missRereadLimiter).
 	missRereads     *ratelimit.Keyed
 	missRereadsOnce sync.Once
@@ -2696,11 +2702,17 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if m.testAdoptionHook != nil {
 		m.testAdoptionHook()
 	}
+	if m.DecisionHook != nil {
+		m.DecisionHook(DecisionBeforeRequestLock)
+	}
 	var requestID, holder, state string
 	var expired, held bool
 	if err := tx.QueryRow(ctx, `select id, enrollment_id, state, pending_expires_at <= now(), coalesce(judge_until > now(), false) from requests where record_id=$1 for update`, recordID).
 		Scan(&requestID, &holder, &state, &expired, &held); err != nil {
 		return Decision{}, false, err
+	}
+	if m.DecisionHook != nil {
+		m.DecisionHook(DecisionRequestLocked)
 	}
 	if holder != enr.ID || enr.ID != pre.holder.ID {
 		return Decision{}, true, nil
@@ -3191,22 +3203,16 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var owner, requestID string
-	if err := tx.QueryRow(ctx, `select enrollment_id, request_id from grants where id=$1 for update`, grantID).Scan(&owner, &requestID); err != nil {
+	var owner string
+	if err := tx.QueryRow(ctx, `select enrollment_id from grants where id=$1 for update`, grantID).Scan(&owner); err != nil {
 		return err
 	}
 	if owner != enrollmentID {
 		return ErrNotYours
 	}
 	actor := "session:" + enrollmentID
-	tag, err := tx.Exec(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null`, grantID, actor)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return nil
-	}
-	if err := audit(ctx, tx, "grant.revoked", owner, requestID, &grantID, actor, auditDetail{}); err != nil {
+	_, requestID, revoked, err := revokeGrantTx(ctx, tx, grantID, actor, auditDetail{})
+	if err != nil || !revoked {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -3298,8 +3304,10 @@ func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 // auditDetail is an audit row's non-secret detail object; audit writes it as JSON.
 type auditDetail map[string]any
 
+// audit appends one audit row of kind inside tx. An enrollmentID or requestID of "" is a row that
+// names none, as a raise's own legion_epoch.raised row (NoteRaised) names neither.
 func audit(ctx context.Context, tx pgx.Tx, kind, enrollmentID, requestID string, grantID *string, actor string, detail auditDetail) error {
-	_, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail) values ($1,$2,$3,$4,$5,$6)`, kind, enrollmentID, requestID, grantID, actor, detail)
+	_, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail) values ($1,$2,$3,$4,$5,$6)`, kind, nullable(enrollmentID), nullable(requestID), grantID, actor, detail)
 	return err
 }
 
