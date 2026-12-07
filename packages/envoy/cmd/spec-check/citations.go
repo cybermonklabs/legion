@@ -134,11 +134,7 @@ func runCitations(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	code := specgraph.RunnerCode{
-		"go":     &specgraph.GoCode{Dir: *repo},
-		"models": &specgraph.ModelCode{Dir: *repo},
-	}
-	faults := specgraph.Citations(j.tree, specgraph.CitationInput{Code: code, Jobs: jobs, Reports: reports})
+	faults := specgraph.Citations(j.tree, specgraph.CitationInput{Code: &specgraph.GoCode{Dir: *repo}, Jobs: jobs, Reports: reports})
 	if !writeFaults(stderr, *jsonFile, faults) {
 		return 2
 	}
