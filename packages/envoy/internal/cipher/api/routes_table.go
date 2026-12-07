@@ -415,10 +415,13 @@ func routes() []apiRoute {
 		// Raise the caller's Legion epoch fence for a project to the epoch its one Legion-Epoch
 		// field line names, <project>/<epoch>. In the transaction that moves the fence it revokes
 		// each live grant and ends each pending request of a lower epoch of the caller's account and
-		// project, and it answers their ids. A raise to the epoch the fence holds is a retry, which
-		// revokes nothing; a lower one is 409 STALE_EPOCH, and a missing or malformed header 400
-		// EPOCH_INPUT. Its caller is a Legion daemon's own service login, as for the pod-session
-		// routes.
+		// project, and it answers their ids. Then it waits for the airlock's writes of a lower epoch
+		// of that account and project, which any broker process registered, to drain: each answered
+		// by its service or 10 s past its cut. It answers the writes it waited for, or 503
+		// EPOCH_DRAIN_INCOMPLETE where any is still open at its 25 s bound. A raise to the epoch the
+		// fence holds is a retry, which revokes nothing and waits for the drain again; a lower one
+		// is 409 STALE_EPOCH, and a missing or malformed header 400 EPOCH_INPUT. Its caller is a
+		// Legion daemon's own service login, as for the pod-session routes.
 		{http.MethodPost, "/v1/legion-epoch/raise", serviceAuth((*server).raiseLegionEpoch)},
 		// Extend the calling session's lease.
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
