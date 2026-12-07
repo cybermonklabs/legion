@@ -154,7 +154,7 @@ function placeAfter(view: EditorView, word: string): void {
 }
 
 /**
- * One shared Undo by the writer; the reader then shows the same items, and the writer's caret sits
+ * One shared Undo by the reader; the peer then shows the same items, and the reader's caret sits
  * at `caret`: the words of the paragraph that holds its anchor, and its offset in them.
  */
 function undoTo(
@@ -171,7 +171,7 @@ function undoTo(
 
 for (const spaced of [false, true]) {
   test(`shared Undo reverses Tab and Shift-Tab one key at a time, pressed ${spaced ? "further apart than Yjs's capture time" : "at once"}`, async () => {
-    const flat: Item[] = [
+    const before: Item[] = [
       ["A", null],
       ["B", "A"],
       ["C", null],
@@ -190,13 +190,13 @@ for (const spaced of [false, true]) {
         placeAfter(alice, "D");
         expect(pressKey(alice, "Tab").defaultPrevented).toBe(true);
         expect(itemsOf(alice.state.doc)).toEqual(nested);
-        // Yjs groups a writer's edits within 500 ms into one step unless something closes it.
+        // Yjs groups the reader's edits within 500 ms into one step unless something closes it.
         if (spaced) setSystemTime(Date.now() + 1000);
         try {
           expect(pressKey(alice, "Shift-Tab").defaultPrevented).toBe(true);
-          expect(itemsOf(alice.state.doc)).toEqual(flat);
+          expect(itemsOf(alice.state.doc)).toEqual(before);
           undoTo(room, nested, ["D", 1]);
-          undoTo(room, flat, ["D", 1]);
+          undoTo(room, before, ["D", 1]);
         } finally {
           setSystemTime();
         }

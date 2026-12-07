@@ -7,7 +7,7 @@ import { yDocToProsemirrorJSON, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import type { FileInsertion, PendingPicture, ProofEditorHandle } from "../src/lib";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { keyEvent } from "./marks-editor";
+import { pressKey } from "./marks-editor";
 import { pasteHtml, placeCaret, withDomGlobals } from "./paste";
 import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
@@ -116,10 +116,8 @@ function start(handle: ProofEditorHandle, file = png(), at = GAP) {
   return { calls, picture: calls[0][0].picture };
 }
 
-function key(view: EditorView, chord: Parameters<typeof keyEvent>[0]): void {
-  const event = keyEvent(chord);
-  withDomGlobals(["KeyboardEvent"], () => view.dispatchEvent(event));
-  expect(event.defaultPrevented).toBe(true);
+function key(view: EditorView, chord: Parameters<typeof pressKey>[1]): void {
+  expect(pressKey(view, chord).defaultPrevented).toBe(true);
 }
 
 function expectGap(doc: Node, picture: PendingPicture, block = 0, before = "catXha", after = "t") {
