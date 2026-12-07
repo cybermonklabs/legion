@@ -277,7 +277,7 @@ export function AgentConversationPage({
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, hasReplayOrCommands, replays, responding, status } =
+  const { conversation, hasReplayOrCommands, replayedIds, replays, responding, status } =
     useAgentStream(sessionId);
   const { turn } = conversation;
   let stopUnavailable: string | undefined;
@@ -470,14 +470,14 @@ export function AgentConversationPage({
   // A Send again from the live view is a live-view send too, so both paths name the live view as
   // the message's source.
   const onSend = useCallback(
-    (body: string, again?: string) => {
+    (body: string, again?: string, press?: Event) => {
       setStopPress((press) => (press?.result === undefined ? press : null));
       if (again === undefined) {
-        sends.send(["agent-live", sessionId], body, mode, {
+        sends.send(["agent-live", sessionId], body, mode, press, {
           messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
         });
       } else {
-        sends.send(["agent-live", sessionId, "send-again", again], body, mode, {
+        sends.send(["agent-live", sessionId, "send-again", again], body, mode, press, {
           messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
           singleFlight: true,
         });
@@ -618,6 +618,7 @@ export function AgentConversationPage({
           commands={commands}
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}
+          firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
           front={front}
           modes={modes}
           notice={texts?.notice}
@@ -631,6 +632,7 @@ export function AgentConversationPage({
               : `Message ${label} — delivered as ${MODE_LABELS[mode]}${shellHint}${slashHint(commands !== undefined)}…`
           }
           replayCount={replays}
+          replayedIds={replayedIds}
           resetKey={sessionId}
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
@@ -647,6 +649,8 @@ export function AgentConversationPage({
             unavailable: stopUnavailable,
           }}
           stored={stored.data}
+          storedPending={stored.isPending}
+          streamStatus={status}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>

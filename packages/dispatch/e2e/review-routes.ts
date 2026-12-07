@@ -2,9 +2,9 @@
  *  open against `e2e/review-seed.ts`'s corpus, and the locator that says the page is drawn. Two
  *  layers read it - an accessibility pass and a containerised visual review - so the count of
  *  pages each covers is a program's answer rather than a sentence in a plan, and
- *  `e2e/__tests__/review-routes.test.ts` holds every row to the router in `web/src/app.tsx`
- *  through `e2e/two-builds-routes.ts`: a page the router adds is reviewed or excluded with a
- *  reason, never silently unreviewed.
+ *  `e2e/__tests__/review-routes.test.ts` holds every row to the router's route list, `ROUTES` in
+ *  `web/src/route-data.ts`, through `e2e/two-builds-routes.ts`: a page the router adds is reviewed
+ *  or excluded with a reason, never silently unreviewed.
  *
  *  This module holds data, locators, the one wait built from them, and the two sources that wait
  *  reads requests in flight from: `listedRequests`, Playwright's own list, and
@@ -12,7 +12,7 @@
  *  runs in a container that carries no `psql` binary, so nothing here may reach `./psql`,
  *  `./seed` or `./delivery-seed`: its only imports are `@playwright/test` - its types and
  *  `expect`, which `waitForRouteSettled` asserts with - and `./two-builds-routes`'s route paths,
- *  and that module imports nothing at all. */
+ *  a type, from a module whose one import, `web/src/route-data.ts`, imports nothing. */
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import type { WalkRoutePath } from "./two-builds-routes";
@@ -71,10 +71,10 @@ export type ReviewRoute =
       readonly kind: "reviewed";
       /** The entry's own name, which a row's title and a snapshot's file name are built from. */
       readonly name: string;
-      /** The router path this entry stands for, exactly as `e2e/two-builds-routes.ts` writes
-       *  it: typed as that list's own paths, so a pattern no router route has is a compile
-       *  error and `e2e/__tests__/review-routes.test.ts` is left the direction no type can
-       *  express - that every router route is covered. */
+      /** The router path this entry stands for, exactly as `ROUTES` (`web/src/route-data.ts`)
+       *  writes it: typed as that list's own paths (`WalkRoutePath`), so a pattern no router
+       *  route has is a compile error and `e2e/__tests__/review-routes.test.ts` is left the
+       *  direction no type can express - that every router route is covered. */
       readonly pattern: WalkRoutePath;
       readonly path: (seed: ReviewSeed) => string;
       /** Everything that has to be on the screen before this page has settled, one locator per
@@ -341,24 +341,20 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
-    // Not shot: under "Shaped in the spec:" the panel lists every block a decision shaped, and
-    // a block the reference graph answers with no text of its own is drawn as `Block <uuid>`
-    // (`DecisionsPanel.tsx`). That id is fresh in every seeded corpus and no wait resolves it,
-    // because there is nothing for it to resolve to; a mask does not hold it either, since a
-    // uuid is a fixed count of characters and not a fixed width, so the painted rectangle
-    // moves with the glyphs. Three container runs measured it at 153, 781 and 794 pixels. A
-    // scan reads the DOM and does not care, so this page is reviewed by that layer alone.
+    // Not shot: under "Shaped:" the panel intentionally draws each shaped block link as
+    // `Block <id>` (`DecisionsPanel.tsx`, #3125), never by the block's words. That id is a
+    // minted UUID fresh in every seeded corpus; a mask does not hold it either, since a uuid is
+    // a fixed count of characters and not a fixed width, so the painted rectangle moves with the
+    // glyphs. Three container runs measured it at 153, 781 and 794 pixels. A scan reads the DOM
+    // and does not care, so this page is reviewed by that layer alone.
     layers: ["scan"],
     name: "issue-decisions",
     path: (seed) => `/issues/${seed.issue}/decisions`,
     pattern: "/issues/:key/*",
     // The panel's region, and the link to the spec block the decision shaped once the
-    // reference graph has answered. Until it does, `DecisionsPanel.tsx` draws that link as
-    // `Block <uuid>`, and a uuid is fresh in every seeded corpus - so a page read on the
-    // region alone was captured sometimes with the words and sometimes with the id. Masking
-    // the id does not settle it either: a uuid is a fixed count of characters and not a fixed
-    // width, so the painted rectangle moves with the glyphs. Waiting for the words settles it
-    // and needs no mask, because the words are the spec block `e2e/review-seed.ts` names.
+    // reference graph has answered. Until it does, the shared decision card draws the statement
+    // by its fallback word, and waiting for the spec block's words settles the card with no
+    // mask, because the words are the spec block `e2e/review-seed.ts` names.
     ready: (page) => [
       page.getByRole("region", { name: "Waiting for your review" }),
       page
@@ -614,7 +610,8 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     kind: "excluded",
     name: "credentials",
     pattern: "/credentials/*",
-    reason: "It draws InboxPage, the same component as / (web/src/app.tsx).",
+    reason:
+      "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts).",
   },
   {
     kind: "reviewed",
@@ -648,7 +645,7 @@ export const shotRoutes: readonly ReviewedRoute[] = reviewed.filter((route) =>
  *  and the `visual-phone` project runs. Derived from the layer each entry carries, as
  *  `shotRoutes` is, so a page joins this set by saying so in its own row.
  *
- *  A phone width is one under 768 px (`packages/dispatch/README.md`, "Projects"), where
+ *  A phone width is one under 768 px (`packages/dispatch/e2e/README.md`, "Projects"), where
  *  the shell hides the sidebar behind the navigation drawer and shows the compact top bar. That
  *  alone changes every page, so the entries that carry `shoot-phone` are those whose own content
  *  the width rearranges rather than only its frame: the Inbox becomes the compact row list with
