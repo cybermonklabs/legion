@@ -16,12 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// Each of the four requests the request helper does not bind ends when its reply never comes: a
-// hold withholds the reply (testnats.ReplyHold), and the row times how long the request waits
-// before it answers. Each must answer, and within its bound and a margin; none may wait on. The
-// first three end at a bound of their own; the replay ends with the context its caller gives it,
+// Each of the five requests below ends when its reply never comes: a hold withholds the reply
+// (testnats.ReplyHold), and the row times how long the request waits before it answers. Each must
+// answer, and within its bound and a margin; none may wait on. Four are the requests the request
+// helper does not bind: a KV watch's create, the durable consumer's bind and the consumer-name
+// lister end at a bound of their own, and the replay ends with the context its caller gives it,
 // and the relay's own bound for it, agentStreamReplayTimeout, is internal/dispatch/api's row
-// (TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout).
+// (TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout). The fifth is the KV watch's create
+// under its caller's deadline: a watch made with a context that has a deadline, as a scan's is,
+// ends at that bound, its caller's, and not at nats.go's 5 s request wait, which bounds the create
+// of a watch whose context has none.
 func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T) {
 	const margin = 3 * time.Second
 	// ended times call, which makes the request whose reply held withholds, and requires three
@@ -72,6 +76,32 @@ func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T)
 		held := hold.Hold("$JS.API.CONSUMER.CREATE")
 		ended(t, "a KV watch's create", 5*time.Second, held, func() error {
 			w, err := kv.WatchKeys(context.Background(), ">")
+			if err == nil {
+				_ = w.Stop()
+				return fmt.Errorf("%w: the create answered no error", errWrongAnswer)
+			}
+			return err
+		})
+	})
+
+	t.Run("a KV watch's create under its caller's deadline", func(t *testing.T) {
+		hold := testnats.StartReplyHold(t, testnats.URL(t))
+		client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1))
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(client.Close)
+		kv, err := bus.EnsureKeyValue(t.Context(), client.Connection(), client.JS(), &nats.KeyValueConfig{Bucket: "withheld_watch_deadline", Storage: nats.MemoryStorage})
+		if err != nil {
+			t.Fatalf("ensure the bucket: %v", err)
+		}
+		held := hold.Hold("$JS.API.CONSUMER.CREATE")
+		// The watch is made under a context whose deadline is 1 s away, as a scan's watch is made
+		// under its caller's, so its create ends at that bound, well before nats.go's 5 s.
+		ended(t, "a KV watch's create under its caller's deadline", time.Second, held, func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			w, err := kv.WatchKeys(ctx, ">")
 			if err == nil {
 				_ = w.Stop()
 				return fmt.Errorf("%w: the create answered no error", errWrongAnswer)
