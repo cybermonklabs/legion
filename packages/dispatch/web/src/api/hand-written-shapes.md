@@ -117,25 +117,25 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
   its own row's kind takes and refuses it in its own words, so Go holds them unparsed
   (`inboxDismissRequest.SeenReplies` is a `map[string]json.RawMessage`) and the document can only
   say the map's values are bytes; these three are what each one must be.
-- **`IDCandidate` and `ID_AMBIGUOUS`** are a refusal body that stays hand-written, and the one
-  entry here that is a wire shape rather than a helper. `writeAmbiguousID` (`id_prefix.go`)
-  answers 409 with `{error, code, candidates}` when an id written as a prefix names two items or
-  more, and it is written from the **prefix layer that wraps every route taking an id**, not
-  from one route's handler — so no route's `Shape` owns it, nothing names it among a route's
-  `Refusals`, and the emitter has no route to attach it to. The dashboard reads it from this
-  hand-written type, and `scripts/gen-go.ts` renders the code into Go. Giving it a Go type and
-  attaching it to the `Refusals` of every route that takes an id would generate it; that is a
-  change to which routes declare which refusals, which this issue does not make. Its
+- **The `ID_AMBIGUOUS` candidate's narrowing** — `IDCandidate`. `writeAmbiguousID`
+  (`id_prefix.go`) answers 409 with `{error, code, candidates}` when an id written as a prefix
+  names two items or more, and both documents declare that body, `AmbiguousIDError` with its
+  `Candidate` rows (`refs.Candidate`, `refs/prefix.go`), on every route that resolves an id
+  written short, in its path or its query (`apiRoute.answersAmbiguousID`, `id_prefix.go`).
+  `Candidate` carries `kind` as the open string the Go field holds; `IDCandidate` narrows it to
+  the five kinds an id prefix is resolved for, which the match list (`ItemMatchList.tsx`) names
+  one by one. It declares no field the generated row does not; it is a refinement of it, as
+  `MyReplyThreadRow` is of `MyReplyRow`, so a field the Go candidate gains reaches the dashboard
+  through the generated row. `scripts/gen-go.ts` renders the code into Go. Its
   `first_line_tree` is the display tree of `first_line`, which the server sends beside it under
   `Dispatch-Trees: 1` as it does for every other stored text the dashboard draws, so the list
   of candidates draws each line from the server's tree rather than the page's own parse; a
-  document candidate, whose first line is its file's name, has none. Since the type is written
-  by hand, a field the Go candidate (`refs.Candidate`, `refs/prefix.go`) gains is added to it by
-  hand too: `edited_at`, and `deleted_at` with `deleted_by`, are the marks of a candidate comment
-  or message its author edited or deleted, which the match list (`ItemMatchList.tsx`) prints as
-  every other surface prints them, the deleted line in place of the `first_line` the delete
-  cleared. Each is absent on a post that stands unedited, on every other kind, and from a
-  Dispatch older than the fields. `question_document` is the document a `#id` in a candidate's
+  document candidate, whose first line is its file's name, has none. `edited_at`, and
+  `deleted_at` with `deleted_by`, are the marks of a candidate comment or message its author
+  edited or deleted, which the match list prints as every other surface prints them, the
+  deleted line in place of the `first_line` the delete cleared. Each is absent on a post that
+  stands unedited, on every other kind, and from a Dispatch older than the fields.
+  `question_document` is the document a `#id` in a candidate's
   `first_line` resolves against for the caller, null where that text belongs to no document for
   them, which the match list hands the line's reader as its source's document
   (`TextSource.document`). An ask, comment or message candidate names its own scope, a document
@@ -145,9 +145,12 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
 
 ## What is not generated, and is not an exception either
 
-The error **code** strings. The route table records a route's codes only in its prose, so making
-them machine-readable is a change to the table's own content, which dispatch://INFRA-1406 puts
-out of scope. The error **bodies** are generated, the six refusals richer than `{error, code}`
+The error **code** strings of a `/api/v1` operation. The `/api/v2` document lists the codes each
+operation can answer, with their statuses (`x-refusal-codes`, which `openAPIOperationCodes` builds
+from the route table), and every code of the version once (`components.x-refusal-codes`); the
+`/api/v1` document lists none, so a `/api/v1` route's codes stay in its prose, and making them
+machine-readable there is a change to the table's own content, which dispatch://INFRA-1406 puts
+out of scope. The error **bodies** are generated, each refusal richer than `{error, code}`
 included.
 
 Headers are not in the document either — `Idempotency-Key`, `Dispatch-Login`,
