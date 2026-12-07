@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthwire",
