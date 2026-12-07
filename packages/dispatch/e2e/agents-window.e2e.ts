@@ -1,3 +1,6 @@
+/** @stack real six hundred sessions come from the fake registry, and the one group the page counts
+ *  all six hundred under, Idle, is their last_seen against the wall clock, which a recording
+ *  freezes */
 import {
   agentGroupToggle,
   agentRow,

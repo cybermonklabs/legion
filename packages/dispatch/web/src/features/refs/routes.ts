@@ -8,8 +8,13 @@
 import { shortSessionId } from "@legion/contracts/actor-label";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
-import { isSessionId, SESSION_ID_PATTERN } from "@legion/contracts/dispatch-text-rules";
+import {
+  isPendingPictureAddress,
+  isSessionId,
+  SESSION_ID_PATTERN,
+} from "@legion/contracts/dispatch-text-rules";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
+import type { DOMOutputSpec } from "@legion/proof-editor/display";
 
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
@@ -17,20 +22,18 @@ import type { Artifact } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { INBOX_ROW_TYPES } from "../inbox/list-row";
-import { EVERYONE_FILTER_VALUE } from "../inbox/sections";
+import { artifactSlugPattern } from "./artifact-slug";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
 import {
   artifactRoute,
+  buildAgentLivePath,
   buildIssuePath,
   buildProjectPath,
   type DispatchRoute,
   decodedSegment,
   decodedSlugAndVersion,
-  INBOX_FILTER_FIELDS,
   type InboxFilterField,
-  type InboxRoute,
   type IssueRoute,
-  inboxItemOf,
   isPlainIssueRoute,
   issueKeyPattern,
   type ProjectDocumentRoute,
@@ -83,11 +86,8 @@ export type PagedReferenceRoute = Exclude<DispatchReferenceRoute, { kind: "perso
  * The five fields the Inbox filters, sorts and groups by. Assignee is one of them, but it keeps
  * a vocabulary of its own in the address - repeated `?assignee=`, with `everyone` and
  * `unassigned` - because a person's email is not a word this page invented, so it rides in
- * `InboxRoute.assignees` rather than in that type's `filters` (`page-routes.ts`). These are the
- * words the Inbox's address reads and writes: the Inbox block of this file and `page-routes.ts`
- * (`InboxRoute` and `buildInboxPath` there, `parseInboxSearch` here) is the grammar the Inbox
- * runs until the later piece of INFRA-3135 that converts the Inbox, and
- * `features/inbox/inbox-route.ts` holds the same grammar for the Agents page's link to the Inbox.
+ * `InboxRoute.assignees` rather than in that type's `filters` (`features/inbox/inbox-route.ts`,
+ * which holds the Inbox's address grammar; these are the words it reads and writes).
  */
 export const INBOX_DIMENSIONS = ["priority", "urgency", "type", "project", "assignee"] as const;
 export type InboxDimension = (typeof INBOX_DIMENSIONS)[number];
@@ -113,37 +113,26 @@ export type InboxShow = (typeof INBOX_SHOWS)[number];
  *  priority, a thread with no urgency, a row belonging to no project. */
 export const NO_FILTER_VALUE = "none";
 
-/** The values the priority, urgency and type fields offer, in the order the control lists
- *  them. */
+/** The values the priority and urgency fields offer, in the order the controls list them. */
 export const INBOX_PRIORITY_VALUES = ["P0", "P1", "P2", "P3", NO_FILTER_VALUE] as const;
 export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const;
-export const INBOX_TYPE_VALUES = INBOX_ROW_TYPES;
 
-/** Each filter field's vocabulary, the table the address reads: the words the address keeps for
- *  the field. The Filter panel reads the lists above directly (`features/inbox/InboxBar.tsx`'s
- *  `fieldOptions`), and this table holds them, so the field's control lists them in the same
- *  order. The address drops any other word, which would match no row: this file's Inbox block
- *  (`parseInboxSearch`), the grammar the Inbox runs until the later piece of INFRA-3135 that
- *  converts the Inbox, drops it, and so does `features/inbox/inbox-route.ts`, which holds the
- *  same grammar for the Agents page's link to the Inbox. `project` has no vocabulary, because a
- *  project key is whatever somebody created: the address keeps any non-empty word, and the
- *  control lists the keys its rows carry and then `none`. */
+/** Each filter field's vocabulary, the one table both the address and the Filter panel read:
+ *  the words the address keeps for the field (`features/inbox/inbox-route.ts` drops any other,
+ *  which would match no row), and the values the field's control lists, in that order. `project`
+ *  has none, because a project key is whatever somebody created: the address keeps any
+ *  non-empty word, and the control lists the keys its rows carry and then `none`. */
 export const INBOX_FILTER_VOCABULARY: Readonly<
   Record<InboxFilterField, readonly string[] | undefined>
 > = {
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
-  type: INBOX_TYPE_VALUES,
+  type: INBOX_ROW_TYPES,
   urgency: INBOX_URGENCY_VALUES,
 };
 
-/** The slug of an issue's `decisions.md`, the document its Decisions tab is a view of. */
-export const DECISIONS_DOCUMENT_SLUG = "decisions-md";
-
 const issueKeyOnlyPattern = new RegExp(`^${issueKeyPattern}$`);
 const projectKeyOnlyPattern = new RegExp(`^${projectKeyPattern}$`);
-/** The slug Dispatch gives a document, the one a reference can name. */
-const artifactSlugPattern = "[a-z0-9]+(?:-[a-z0-9]+)*";
 const artifactSlugOnlyPattern = new RegExp(`^${artifactSlugPattern}$`);
 const issueArtifactReferencePattern = new RegExp(
   `^artifact/(${artifactSlugPattern})(?:@v([1-9]\\d*))?$`
@@ -447,14 +436,6 @@ function pageRoutes(
   if (route.kind === "threads") {
     return undefined;
   }
-  // The Decisions tab is a view of the issue's decisions.md, so its page names that document,
-  // whatever its fragment, as the server's `text` and the agent client read the page.
-  if (route.kind === "decisions") {
-    return {
-      block: undefined,
-      page: { key: route.key, kind: "artifact", slug: DECISIONS_DOCUMENT_SLUG },
-    };
-  }
   if ("slug" in route && !artifactSlugOnlyPattern.test(route.slug)) {
     return undefined;
   }
@@ -516,7 +497,8 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   // An issue's tabs are the issue: the grammar lets only `spec`, `artifact/…`, `ask/…`,
   // `comment/…` and `message/…` follow an issue key, so the eight forms this once wrote -
   // verification, plan, steps, activity, children, artifacts, collaborators and the
-  // conversation's `log` - were references the server refused to read.
+  // conversation's `log` - were references the server refused to read. The Decisions tab, whose
+  // `decisions` the server reads as the issue, is written as the issue too.
   if (isPlainIssueRoute(route) || route.kind === "conversation") {
     return issue;
   }
@@ -531,9 +513,6 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
   // Threads' pages are the issue too, and no reference names them.
   if (route.kind === "threads") {
     return issue;
-  }
-  if (route.kind === "decisions") {
-    return `${issue}/artifact/${DECISIONS_DOCUMENT_SLUG}`;
   }
   if (route.kind === "artifact") {
     return `${issue}/artifact/${encodeURIComponent(route.slug)}${
@@ -658,6 +637,21 @@ export function pictureReference(attrs: {
   return { caption: alt === "" ? (named?.slug ?? "") : alt, named, route, source };
 }
 
+export function pendingPictureSpec(attrs: {
+  readonly alt?: unknown;
+  readonly src?: unknown;
+}): DOMOutputSpec | undefined {
+  if (!isPendingPictureAddress(String(attrs.src ?? ""))) return;
+  const alt = String(attrs.alt ?? "").trim();
+  const caption = alt === "" ? "picture" : alt;
+  const name = `Uploading ${caption}`;
+  return [
+    "span",
+    { "data-dispatch-pending-picture": "", role: "img", "aria-label": name },
+    `${name}…`,
+  ];
+}
+
 /** The project document an item with no issue belongs to: what `itemRoute` needs to name that
  *  item's reference, and what every surface carrying one down to a header passes. One type
  *  rather than a hand-written `{ project: string; slug: string }` at each of them. */
@@ -749,8 +743,6 @@ export function shortForm(route: DispatchReferenceRoute): string {
       return `${route.key} log`;
     case "handoff":
       return `${route.key} handoff`;
-    case "decisions":
-      return `${route.key} decisions`;
     case "dashboard":
       return `${route.key} dashboard`;
     case "threads":
@@ -852,7 +844,7 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
         : addressPath(artifact, new URLSearchParams({ v: String(route.version) }));
     }
     case "agent-session":
-      return `/agents/${encodeURIComponent(route.session)}/live`;
+      return buildAgentLivePath({ left: route.session, right: null });
     case "role":
       // The Agents page narrowed to the role, written by that page's own address grammar
       // (`agentsAddress`), so the link is the address its role picker writes. A role token is
@@ -892,87 +884,4 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
         buildIssuePath({ key: route.key, kind: "artifact", slug }),
         new URLSearchParams({ v: target.pin })
       );
-}
-
-/**
- * The page's `?assignee=` deliberately spells its default the opposite way round from the
- * server's own `?assignee=` on `GET /api/v1/inbox`
- * (`packages/envoy/internal/dispatch/api/inbox.go`), where an absent parameter means everybody:
- * here absent means the reader alone and `assignee=everyone` means everybody, so the same name
- * now means different things on the two sides and neither reads the other's URL.
- *
- * Every other field is absent while it holds its default, so the Inbox as it opens is `/` and a
- * link says only what the reader changed. A value this build does not know - an older link, a
- * typo - is dropped rather than refused: the list is a client-side split of what the two reads
- * answered, so an unknown word would match no row anyway.
- */
-export function parseInboxSearch(search: string): InboxRoute {
-  const params = new URLSearchParams(search);
-  const agent = params.get("agent");
-  const route: InboxRoute = {};
-  if (agent !== null && agent !== "") {
-    route.agent = agent;
-  }
-  const item = inboxItemOf(params);
-  if (item !== undefined) {
-    route.item = item;
-  }
-  if (params.get("section") === "needs-you") {
-    route.section = "needs-you";
-  }
-  // Neither trimmed nor cut: a reader mid-word has a trailing space that is part of what they
-  // typed, and the box rewrites no address a link arrived with.
-  const q = params.get("q");
-  if (q !== null && q !== "") {
-    route.q = q;
-  }
-  // Nothing refuses an email the page has never heard of: the filter is a client-side split of
-  // one inbox response, so an unlisted or misspelled person simply matches no row.
-  const assignees: string[] = [];
-  let everyone = false;
-  for (const raw of params.getAll("assignee")) {
-    const value = raw.trim().toLowerCase();
-    if (value === "") continue;
-    if (value === EVERYONE_FILTER_VALUE) {
-      everyone = true;
-      continue;
-    }
-    if (!assignees.includes(value)) assignees.push(value);
-  }
-  if (assignees.length > 0 || everyone) {
-    route.assignees = assignees;
-  }
-  if (params.get("show") === "dismissed") {
-    route.show = "dismissed";
-  }
-  const sort = params.get("sort");
-  if (sort !== null && sort !== "newest" && (INBOX_SORTS as readonly string[]).includes(sort)) {
-    route.sort = sort as InboxSort;
-  }
-  const group = params.get("group");
-  if (
-    group !== null &&
-    group !== "priority" &&
-    (INBOX_GROUP_BYS as readonly string[]).includes(group)
-  ) {
-    route.group = group as InboxGroupBy;
-  }
-  const filters: Partial<Record<InboxFilterField, readonly string[]>> = {};
-  for (const field of INBOX_FILTER_FIELDS) {
-    const vocabulary = INBOX_FILTER_VOCABULARY[field];
-    const chosen: string[] = [];
-    for (const raw of params.getAll(field)) {
-      for (const part of raw.split(",")) {
-        const value = part.trim();
-        if (value === "" || chosen.includes(value)) continue;
-        if (vocabulary !== undefined && !vocabulary.includes(value)) continue;
-        chosen.push(value);
-      }
-    }
-    if (chosen.length > 0) filters[field] = chosen;
-  }
-  if (Object.keys(filters).length > 0) {
-    route.filters = filters;
-  }
-  return route;
 }

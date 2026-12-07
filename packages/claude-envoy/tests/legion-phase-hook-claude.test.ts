@@ -15,7 +15,6 @@ type Block =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "tool_use"; readonly name: string; readonly input: Record<string, unknown> }
 
-/** One request the stand-in served. */
 interface Request {
   readonly path: string
   readonly body: Record<string, unknown>
@@ -220,7 +219,6 @@ const QUIET_LIMITS: Record<string, string> = {
   LEGION_STALL_ARCHITECT_AFTER: "9",
 }
 
-/** What each case undoes afterwards, run last first. */
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
@@ -252,7 +250,6 @@ function loggedText(log: string): string[] {
   return texts
 }
 
-/** Every hook Claude Code ran and answered, in order (`Hook <matcher> (<event>) success:`). */
 function hookRuns(log: string): HookRun[] {
   const runs: HookRun[] = []
   for (const text of loggedText(log)) {
@@ -286,19 +283,14 @@ function settleLines(paneLog: readonly string[]): {
   return { stopHookActive, backgroundWork }
 }
 
-/** What one worker run left behind. */
 interface WorkerRun {
   /** Every stream-json line Claude Code wrote, in order. */
   readonly events: readonly Record<string, unknown>[]
   /** The Messages requests the stand-in gateway answered, in order. */
   readonly turns: readonly Request[]
-  /** Every daemon route this run asked for, in order. */
   readonly daemonPaths: readonly string[]
-  /** Every hook Claude Code ran, in order. */
   readonly hooks: readonly HookRun[]
-  /** The `<server>/<tool>` each `mcp_tool` hook call named, in order. */
   readonly mcpHookCalls: readonly string[]
-  /** `${stop_hook_active}` as the real server received it, in order. */
   readonly stopHookActive: readonly string[]
   /** Whether the real server read each settling turn as leaving background work of the worker's
    * own running (`${background_tasks}`), in order. */
@@ -536,7 +528,6 @@ async function runWorker(options: {
   return {
     events,
     turns: requests.filter((request) => request.path === "/v1/messages"),
-    /** Every daemon route this run asked for, in order. */
     daemonPaths: requests
       .map(({ path }) => path)
       .filter((path) => path.startsWith("/legion/") || path === "/healthz"),
@@ -646,8 +637,6 @@ test.skipIf(claude === undefined)(
       lastMessage: "Still going.",
     })
 
-    // 5. The owed check the server wires asks the daemon what this claim owes and never reads
-    // the whole project body (dispatch://INFRA-2694).
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
     expect(run.daemonPaths).not.toContain("/legion/v1/state")
   },

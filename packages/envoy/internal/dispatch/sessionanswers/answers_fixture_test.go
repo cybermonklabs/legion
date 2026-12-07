@@ -508,7 +508,7 @@ func (f *answersFixture) answer(ask *fixtureAsk, person model.Actor, text string
 	ask.Answer = &model.AskAnswer{User: person.ID, Selected: []string{}, Text: &text, At: at}
 	f.exec(`update asks set state = 'answered', answer = $2 where id = $1`, ask.ID, f.encode(ask.Answer))
 	f.event(ask.owner, "ask.answered", person, model.AskAnsweredEventPayload{
-		AskEventPayload: model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}),
+		AskEventPayload: model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""),
 		PreviousAnswer:  previous,
 	}, at, topics...)
 }
@@ -522,7 +522,7 @@ func (f *answersFixture) decline(ask *fixtureAsk, person model.Actor, note strin
 		Kind: model.AskResolutionDeclined, Reason: note, DispatchWords: model.DeclineDispatchWords, Actor: person, At: at,
 	}
 	f.exec(`update asks set state = 'resolved', resolution = $2 where id = $1`, ask.ID, f.encode(ask.Resolution))
-	f.event(ask.owner, "ask.resolved", person, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}), at, topics...)
+	f.event(ask.owner, "ask.resolved", person, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }
 
 // fixtureComment is a comment the fixture writes: on the issue it names, or on document; in the
@@ -707,5 +707,5 @@ func (f *answersFixture) rewordAsk(ask *fixtureAsk, question string, at time.Tim
 	ask.Question = question
 	ask.EditedAt = new(at.Format(time.RFC3339Nano))
 	f.exec(`update asks set question = $2, edited_at = $3 where id = $1`, ask.ID, question, at)
-	f.event(ask.owner, "ask.edited", ask.Author, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}), at, topics...)
+	f.event(ask.owner, "ask.edited", ask.Author, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }
