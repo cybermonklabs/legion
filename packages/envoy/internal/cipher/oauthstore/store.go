@@ -28,6 +28,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -874,13 +877,34 @@ type TokenSession struct {
 	Err     error
 }
 
+// maxTokenDecoders is the most goroutines one GetAccessTokenSessions call decodes its rows on.
+const maxTokenDecoders = 8
+
 // GetAccessTokenSessions is GetAccessTokenSession for each of signatures, in one statement: an
 // array parameter read with its ordinality, joined to the same read of each signature
 // (accessTokenRow), so the rows of both tables and each liveness rule are the ones a single
 // token's read reads. Its answer holds one TokenSession for each signature, at the signature's
-// position, each row decoded into a session of its own (newSession, called once a row) through
-// the store's one decode (hydrate). A failure of the statement itself is its error, with no
-// answer: a reader that sent many tokens learns of none rather than of some.
+// position, each row decoded into a session of its own (newSession, called once a row, on the
+// caller's goroutine) through the store's one decode (tokenOf), and a row that does not decode is
+// that position's own error.
+//
+// The rows are decoded while the statement is still read, on min(GOMAXPROCS, maxTokenDecoders)
+// goroutines, and on no more than there are signatures: one after another, the decode of a call of
+// 21,700 tokens took about half a second of CPU. The read hands each row on through a channel that
+// holds one row per goroutine, so a call holds few undecoded rows at once however many it reads.
+// The statement answers a position with one row at most (its ordinality, and the read's limit 1),
+// and the read refuses a position it was already given, so each goroutine writes only the
+// TokenSession of the row it took, and no decode writes what another reads: the row's bytes are
+// its own copy (pgx copies a jsonb value it scans into a []byte), tokenOf allocates the request
+// and the storedRequest it fills, the session is that row's own (newSession), and GetClient builds
+// each client afresh from the types ExchangeTypes set before the provider served. No HTTP server
+// recovers a panic on these goroutines, so each decode recovers its own (decodeTokenRow): a decode
+// that panics is its own position's error, and every other position keeps its answer.
+//
+// A failure of the statement itself, of reading a row (rows.Scan, rows.Err), or a position the
+// statement could not have answered or answered twice, is its error, with no answer: a reader that
+// sent many tokens learns of none rather than of some. It returns, either way, only once every
+// goroutine has ended.
 func (s *Store) GetAccessTokenSessions(ctx context.Context, signatures []string, newSession func() oauth2.Session) ([]TokenSession, error) {
 	read := make([]TokenSession, len(signatures))
 	for i := range read {
@@ -896,6 +920,56 @@ func (s *Store) GetAccessTokenSessions(ctx context.Context, signatures []string,
 		return nil, fmt.Errorf("read token sessions: %w", err)
 	}
 	defer rows.Close()
+	decoders := min(runtime.GOMAXPROCS(0), maxTokenDecoders, len(signatures))
+	undecoded := make(chan tokenRow, decoders)
+	var decoding sync.WaitGroup
+	for range decoders {
+		decoding.Go(func() {
+			for row := range undecoded {
+				s.decodeTokenRow(ctx, row)
+			}
+		})
+	}
+	err = readTokenRows(rows, read, newSession, undecoded)
+	decoding.Wait()
+	if err != nil {
+		return nil, err
+	}
+	return read, nil
+}
+
+// tokenRow is one row of GetAccessTokenSessions's statement on its way to a decoder: the
+// position's TokenSession it is decoded into, and the row and session it is decoded from.
+type tokenRow struct {
+	at      *TokenSession
+	raw     []byte
+	active  bool
+	session oauth2.Session
+}
+
+// decodeTokenRow decodes row into its position's TokenSession (tokenOf). It runs on one of
+// GetAccessTokenSessions's goroutines, where no HTTP server recovers a panic, so it recovers its
+// own: a decode that panics is that position's error, naming the panic's value, with no request,
+// and wrapping no sentinel the library reads as an answer; the panic is logged once at ERROR with
+// its stack.
+func (s *Store) decodeTokenRow(ctx context.Context, row tokenRow) {
+	defer func() {
+		if p := recover(); p != nil {
+			err := fmt.Errorf("decode stored OAuth request: the decode panicked: %v", p)
+			slog.Error("broker: decoding a stored token row panicked", "error", err, "stack", string(debug.Stack()))
+			row.at.Request, row.at.Err = nil, err
+		}
+	}()
+	row.at.Request, row.at.Err = s.tokenOf(ctx, row.raw, row.active, row.session)
+}
+
+// readTokenRows reads GetAccessTokenSessions's rows into undecoded, each with the TokenSession of
+// its position in read and a session of newSession's, and closes undecoded once it stops: at the
+// last row, or at the first failure, which is its error. A position it was already given is such a
+// failure: two rows of one position would have two goroutines write one TokenSession.
+func readTokenRows(rows pgx.Rows, read []TokenSession, newSession func() oauth2.Session, undecoded chan<- tokenRow) error {
+	defer close(undecoded)
+	given := make([]bool, len(read))
 	for rows.Next() {
 		var (
 			position int64
@@ -903,18 +977,21 @@ func (s *Store) GetAccessTokenSessions(ctx context.Context, signatures []string,
 			active   bool
 		)
 		if err := rows.Scan(&position, &raw, &active); err != nil {
-			return nil, fmt.Errorf("read token sessions: %w", err)
+			return fmt.Errorf("read token sessions: %w", err)
 		}
 		if position < 1 || position > int64(len(read)) {
-			return nil, fmt.Errorf("read token sessions: the statement answered position %d of %d signatures", position, len(read))
+			return fmt.Errorf("read token sessions: the statement answered position %d of %d signatures", position, len(read))
 		}
-		at := &read[position-1]
-		at.Request, at.Err = s.tokenOf(ctx, raw, active, newSession())
+		if given[position-1] {
+			return fmt.Errorf("read token sessions: the statement answered position %d twice", position)
+		}
+		given[position-1] = true
+		undecoded <- tokenRow{at: &read[position-1], raw: raw, active: active, session: newSession()}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read token sessions: %w", err)
+		return fmt.Errorf("read token sessions: %w", err)
 	}
-	return read, nil
+	return nil
 }
 
 // DeleteAccessTokenSession removes an access token's session from either table, in one statement;

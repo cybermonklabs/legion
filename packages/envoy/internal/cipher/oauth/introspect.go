@@ -65,11 +65,12 @@ import (
 // any broker build made ends it, and the library then reports it inactive.
 //
 // Every active answer, a held one included, says how long it holds (ValidFor, validFor), counted
-// on the broker's clock once the token's checks and the hold's are done, so the not-held deadline
-// the hold answered bounds it: at most oauthwire.MaxValidFor, no later than a second before the
-// token expires or than that deadline, rounded down, and 0 for an answer that names no expiry. A
-// hold revokes nothing, so a held answer is counted as any other. An answer that is not active,
-// and a failure, carry none.
+// from one reading of the broker's clock (validityNow) taken once the token's checks and the
+// hold's are done, so the not-held deadline the hold answered bounds it: at most
+// oauthwire.MaxValidFor, no later than a second before the token expires or than that deadline,
+// rounded down, and 0 for an answer that names no expiry. A hold revokes nothing, so a held answer
+// is counted as any other. An answer that is not active, and a failure, carry none, and read no
+// clock.
 //
 // It pins the issuer ring first (pinIssuer). An unreadable ring is
 // *oauthstore.IssuerUnavailableError, never an answer: the library would answer a token it could
@@ -80,23 +81,32 @@ func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Intr
 		return oauthwire.Introspection{}, err
 	}
 	answer, err := p.introspect(ctx, token)
-	if err != nil {
+	if err != nil || !answer.Active {
 		return answer, err
 	}
-	return p.withValidity(answer), nil
+	return withValidity(answer, p.validityNow()), nil
 }
 
-// withValidity counts validity only after the token and hold checks. Both introspection routes
-// use this computation and the provider's configured clock.
-func (p *Provider) withValidity(answer oauthwire.Introspection) oauthwire.Introspection {
+// validityNow is one reading of the clock introspection counts validity on:
+// Config.IntrospectionNow, or the system's where it is nil.
+func (p *Provider) validityNow() time.Time {
+	if p.introspectionNow != nil {
+		return p.introspectionNow()
+	}
+	return time.Now()
+}
+
+// withValidity is answer with how long it holds from now (validFor) where it is active, and answer
+// unchanged where it is not. now is a reading of the provider's clock (validityNow) taken after
+// every check of the token and of its person's hold: Introspect takes one for its one answer, and
+// IntrospectBatch one for every position of its call. A reading taken after the checks keeps the
+// answer within MaxValidFor, the token's expiry less validForSkew and the not-held deadline from
+// that reading, and the holder counts it from its own send, which came before any of them.
+func withValidity(answer oauthwire.Introspection, now time.Time) oauthwire.Introspection {
 	if !answer.Active {
 		return answer
 	}
-	now := p.introspectionNow
-	if now == nil {
-		now = time.Now
-	}
-	answer.ValidFor = new(validFor(answer, now()))
+	answer.ValidFor = new(validFor(answer, now))
 	return answer
 }
 
