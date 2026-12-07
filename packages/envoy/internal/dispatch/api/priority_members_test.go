@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -289,7 +288,7 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 func TestThePriorityMembersCarryTheProjectsOfEachChain(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	bootFill(&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersChainFill)(t, database)
+	fillPriorityMembers(t, database)
 	createTestProject(t, handler, "OPEN", "HUSH")
 	const priority = "compiler"
 	createTestPriority(t, handler, map[string]any{"id": priority, "title": "Compiler"}, "alice")

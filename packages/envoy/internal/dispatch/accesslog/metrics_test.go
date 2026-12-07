@@ -110,7 +110,7 @@ func newObservedRig() observedRig {
 
 // serve serves request through route's line, observed, on w.
 func (rig observedRig) serve(w http.ResponseWriter, request *http.Request, route string, handler http.HandlerFunc) {
-	Observed(rig.observer, HandlerOn(route, handler, rig.clock)).ServeHTTP(w, request)
+	Served(rig.observer, "", HandlerOn(route, handler, rig.clock)).ServeHTTP(w, request)
 }
 
 // TestAPrioritiesReadThatFailsIsTimedUnderItsForm holds that a failure still uses the form

@@ -101,7 +101,7 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 
 // A request that waits on nothing writes its four timings as 0: they are on every line, right
 // after bytes and before the commit and the fields a line may leave out, so status, elapsed_ms and
-// bytes stay next to each other. A request no Committed handler served writes the commit as "".
+// bytes stay next to each other. A request no Served handler served writes the commit as "".
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -116,16 +116,16 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 commit="" credential=shared-token`)
 }
 
-// TestEveryRequestLineNamesTheCommitItsProcessServes serves requests through Committed, which
-// cmd/dispatch wraps around every route with the commit its process registers under, as it wraps
-// them in Observed: a route that answers, one that answers 500, one whose handler panics with
-// http.ErrAbortHandler, and a request refused before any route read it (Refused). Given a commit,
-// each request's line writes commit=<commit> once, as a field of its own right after
-// roster_wait_ms, so a reader that filters the lines of one release finds every line of it; given
-// "", as a build that carries none writes it, each writes commit="". The commit is the request
-// line's alone: a line the process writes through the default logger while it serves the request,
-// as its announcement that every process serves one build writes its own commit, carries that one
-// commit and no other.
+// TestEveryRequestLineNamesTheCommitItsProcessServes serves requests through Served, which
+// cmd/dispatch wraps around every route with its Observer and the commit its process registers
+// under, here with no Observer: a route that answers, one that answers 500, one whose handler
+// panics with http.ErrAbortHandler, and a request refused before any route read it (Refused).
+// Given a commit, each request's line writes commit=<commit> once, as a field of its own right
+// after roster_wait_ms, so a reader that filters the lines of one release finds every line of it;
+// given "", as a build that carries none writes it, each writes commit="". The commit is the
+// request line's alone: a line the process writes through the default logger while it serves the
+// request, as its announcement that every process serves one build writes its own commit, carries
+// that one commit and no other.
 //
 // Negative control: a request line that writes no commit fails every row with `access-log line
 // ... does not carry commit=0123456789abcdef0123456789abcdef01234567 once, right after
@@ -154,7 +154,7 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 			mux.HandleFunc("POST /refused", func(w http.ResponseWriter, r *http.Request) {
 				Refused(w, r, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) })
 			})
-			served := Committed(row.commit, mux)
+			served := Served(nil, row.commit, mux)
 			for _, request := range []*http.Request{
 				httptest.NewRequest(http.MethodGet, "/answers", nil),
 				httptest.NewRequest(http.MethodGet, "/fails", nil),

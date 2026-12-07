@@ -49,7 +49,7 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 		where hashtext(issue_key) % 2 = 0`); err != nil {
 		t.Fatalf("write half the rows' fields null: %v", err)
 	}
-	resetFieldsFill(t, corpus.database)
+	resetFill(t, corpus.database, &store.PriorityMembersFieldsFill)
 	nulled := fieldsDiffering(t, corpus.database)
 	t.Logf("%d rows of priority_members hold fields that are not their issue's before the fill", nulled)
 	if nulled == 0 {
@@ -150,7 +150,7 @@ func TestThePrioritiesReadWalksUntilTheChainFillIsDone(t *testing.T) {
 		want[r.target] = filled.read(t, r.target, fieldsFillText(r.summary, true))
 	}
 
-	resetChainFill(t, database)
+	resetFill(t, database, &store.PriorityMembersChainFill)
 	walking := newFieldsFillReader(t, database)
 	for _, r := range reads {
 		if got := walking.read(t, r.target, chainFillWalkText(r.summary)); !bytes.Equal(got, want[r.target]) {
@@ -220,7 +220,7 @@ func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFi
 		limit 1`); err != nil {
 		t.Fatalf("write a row of an issue that is gone: %v", err)
 	}
-	resetFieldsFill(t, corpus.database)
+	resetFill(t, corpus.database, &store.PriorityMembersFieldsFill)
 	if _, err := corpus.database.FillPriorityMembersFields(ctx); err != nil {
 		t.Fatalf("FillPriorityMembersFields: %v", err)
 	}
@@ -264,24 +264,14 @@ func fieldsFillReads(t *testing.T, database *store.Store) []fieldsFillRead {
 	return reads
 }
 
-// resetFieldsFill sets the record of the fill of the fields (priority_members_fields_fill) back to
-// its start: no cursor, not done, never completed, and a migration_xid of 0, so the next
-// store.FillPriorityMembersFields waits for no transaction before its first batch.
-func resetFieldsFill(t *testing.T, database *store.Store) {
+// resetFill sets the record of fill (its progress row, fill.Table()) back to its start: no cursor,
+// not done, never completed, and a migration_xid of 0, so the next fill.Run waits for no
+// transaction before its first batch.
+func resetFill(t *testing.T, database *store.Store, fill *store.CursorFill) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		update priority_members_fields_fill set cursor = '', done = false, completed_at = null, migration_xid = '0'::xid8`); err != nil {
-		t.Fatalf("set the fill of the fields back to its start: %v", err)
-	}
-}
-
-// resetChainFill sets the record of the fill of the chains (priority_members_chain_fill) back to
-// its start, as resetFieldsFill sets the fields' record back.
-func resetChainFill(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		update priority_members_chain_fill set cursor = '', done = false, completed_at = null, migration_xid = '0'::xid8`); err != nil {
-		t.Fatalf("set the fill of the chains back to its start: %v", err)
+		update `+fill.Table()+` set cursor = '', done = false, completed_at = null, migration_xid = '0'::xid8`); err != nil {
+		t.Fatalf("set the record of the %s fill back to its start: %v", fill.Name(), err)
 	}
 }
 

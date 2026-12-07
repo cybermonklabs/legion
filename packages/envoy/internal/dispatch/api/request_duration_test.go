@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,7 +46,7 @@ func (w *slowWriter) Flush() {
 }
 
 // durationRig is a test server on a held clock (the wall clock plus what the slow writer adds)
-// under the request series, as cmd/dispatch mounts it (accesslog.Observed), with a file store, a
+// under the request series, as cmd/dispatch mounts it (accesslog.Served), with a file store, a
 // document socket and a real listener for the websockets.
 type durationRig struct {
 	handler  http.Handler
@@ -61,7 +62,7 @@ func newDurationRig(t *testing.T) durationRig {
 	registry := metrics.New()
 	handler, _, _ := newTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
-	observed := accesslog.Observed(accesslog.NewObserver(registry, methods), handler)
+	observed := accesslog.Served(accesslog.NewObserver(registry, methods), "", handler)
 	server := httptest.NewServer(observed)
 	t.Cleanup(server.Close)
 	return durationRig{handler: handler, observed: observed, registry: registry, clock: clock, url: server.URL}
@@ -153,22 +154,14 @@ func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
 	t.Parallel()
 	rig := newDurationRig(t)
 	const metric = accesslog.PrioritiesRequestDurationMetric
-	forms := []struct {
-		api, form, query string
-	}{
-		{"v1", "full", ""},
-		{"v1", "summary", "?summary=true"},
-		{"v2", "full", "?limit=200&include=fault_issues"},
-		{"v2", "summary", "?limit=0"},
-	}
-	for i, request := range forms {
-		t.Run(request.api+"/"+request.form, func(t *testing.T) {
+	for i, request := range prioritytest.RouteForms {
+		t.Run(request.API+"/"+request.Form, func(t *testing.T) {
 			before := string(rig.registry.Text(metric))
-			route := "/api/" + request.api + "/priorities"
-			took := rig.timed(t, route, "2xx", route+request.query, "alice")
+			route := "/api/" + request.API + "/priorities"
+			took := rig.timed(t, route, "2xx", request.Target, "alice")
 			after := string(rig.registry.Text(metric))
-			for j, series := range forms {
-				labels := `{api="` + series.api + `",form="` + series.form + `",code="2xx"}`
+			for j, series := range prioritytest.RouteForms {
+				labels := `{api="` + series.API + `",form="` + series.Form + `",code="2xx"}`
 				beforeCount, beforeSum := durationSample(t, before, metric, labels)
 				afterCount, afterSum := durationSample(t, after, metric, labels)
 				var wantCount int64

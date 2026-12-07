@@ -44,12 +44,12 @@ func seriesCount(t *testing.T, text, sample string) float64 {
 }
 
 // observedRouter is the router main serves for overrides, under the request series as main
-// mounts it (accesslog.Observed), with the series' registry.
+// mounts it (accesslog.Served), with the series' registry.
 func observedRouter(t *testing.T, overrides map[string]string, database *store.Store) (http.Handler, *metrics.Registry) {
 	t.Helper()
 	registry := metrics.New()
 	router := routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: database})
-	return accesslog.Observed(accesslog.NewObserver(registry, mountedMethods()), router), registry
+	return accesslog.Served(accesslog.NewObserver(registry, mountedMethods()), "", router), registry
 }
 
 // agentGet is GET target from handler under the deployment's shared agent token.
@@ -306,7 +306,7 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 	registry := metrics.New()
 	requests := clocktest.New(time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC))
 	entered, release := make(chan struct{}), make(chan struct{})
-	handler := accesslog.Observed(accesslog.NewObserver(registry, []string{http.MethodGet}), accesslog.HandlerFuncOn("/slow", func(w http.ResponseWriter, _ *http.Request) {
+	handler := accesslog.Served(accesslog.NewObserver(registry, []string{http.MethodGet}), "", accesslog.HandlerFuncOn("/slow", func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
 		<-release
 		requests.Advance(20 * time.Second)

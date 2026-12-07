@@ -67,5 +67,5 @@ loadgen mix-redact -in raw/requestlines/<capture>.json -entry <entry> -out testd
   (`host-tailnet.json`); both hosts are placeholders.
 - **`priorities-commit.json` is written, not captured.**
   Its line is `priorities-full.json`'s with `commit=<sha>` right after `roster_wait_ms`, as a build
-  stamped with its commit writes it (`accesslog.Committed`), so the tests read the field before a
+  stamped with its commit writes it (`accesslog.Served`), so the tests read the field before a
   capture of production can hold it.

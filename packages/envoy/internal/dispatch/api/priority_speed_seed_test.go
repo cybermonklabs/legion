@@ -269,8 +269,10 @@ var (
 // where members is set and not done where it is not, so its reads take the stored membership or
 // walk the issues (priorityMembersFilled); and, where members is set, unless it reads the fill of
 // the fields priority_members stores done where fields is set and not done where it is not, so
-// those reads take the fields from the table or from issues (priorityMembersFieldsFilled). over
-// names the store s serves, for the message.
+// those reads take the fields from the table or from issues (priorityMembersFieldsFilled), and
+// reads the fill of the chains priority_members stores done, so those reads take the stored
+// membership rather than walk (priorityMembersChainFilled). over names the store s serves, for the
+// message.
 func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, over string) {
 	t.Helper()
 	if got := s.priorityMembersFilled(context.Background()); got != members {
@@ -281,6 +283,9 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 	}
 	if got := s.priorityMembersFieldsFilled(context.Background()); got != fields {
 		t.Fatalf("the server over %s reads the fill of the fields of priority_members done = %t, want %t", over, got, fields)
+	}
+	if !s.priorityMembersChainFilled(context.Background()) {
+		t.Fatalf("the server over %s reads the fill of the chains of priority_members not done, want done, so it reads the stored membership rather than walk", over)
 	}
 }
 

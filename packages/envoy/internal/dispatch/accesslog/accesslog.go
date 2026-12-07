@@ -11,7 +11,7 @@
 // it writes the same line (Refused).
 //
 // Each line names the commit its process registers under, which cmd/dispatch gives every route
-// through Committed, so a reader of the log keeps the lines of one release apart from another's
+// through Served, so a reader of the log keeps the lines of one release apart from another's
 // while two builds serve one database; a build that carries none writes commit="".
 //
 // A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
@@ -140,7 +140,7 @@ type recorder struct {
 	cut CutSource
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
-	// observer times the request into the request histograms (Observed), nil when nothing does,
+	// observer times the request into the request histograms (Served), nil when nothing does,
 	// and clock, start, route and method are what it reads, set only beside it. committed is set
 	// once the response's status and headers are fixed, by a WriteHeader of a final status or by
 	// its first byte, and streaming then says whether the response streams (streams). lastWrite
@@ -368,28 +368,40 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
 	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real())
 }
 
-// commitKey carries the commit the process that serves the request registers under (Committed).
-type commitKey struct{}
+// servedKey carries what Served gives each request it serves (serving).
+type servedKey struct{}
 
-// Committed serves next with commit on every request's context, so each line under it (Handler,
-// Refused) names that commit. cmd/dispatch wraps its routes in it, beside Observed, with the
-// commit its process registers under (processes.Instance), so a reader of the log keeps one
-// release's lines apart from another's while a release rolls. The line writes commit as it is
-// given, "" for a build that carries none; a request no Committed handler served, which is how
-// this package's tests and every handler outside cmd/dispatch run, writes "" too. The commit is
-// the request line's alone, not an attribute of the default logger: a line the process writes
-// through that logger, such as its announcement that every process serves one build, names only
-// the commit it is given.
-func Committed(commit string, next http.Handler) http.Handler {
+// serving is what the process that serves a request gives each line under it (Served): the
+// Observer that times the request, nil when nothing does, and the commit the process registers
+// under.
+type serving struct {
+	observer *Observer
+	commit   string
+}
+
+// Served serves next with observer and commit on every request's context, as one value, so each
+// route's line under it (Handler, Refused) times its request with observer and names commit, and
+// the request is copied once for both. cmd/dispatch wraps its routes in it with its Observer and
+// the commit its process registers under (processes.Instance), so a reader of the log keeps one
+// release's lines apart from another's while a release rolls. A nil observer times nothing. The
+// line writes commit as it is given, "" for a build that carries none; a request no Served handler
+// served, which is how this package's tests and every handler outside cmd/dispatch run, is timed
+// by nothing and writes "" too. The commit is the request line's alone, not an attribute of the
+// default logger: a line the process writes through that logger, such as its announcement that
+// every process serves one build, names only the commit it is given.
+func Served(observer *Observer, commit string, next http.Handler) http.Handler {
+	given := &serving{observer: observer, commit: commit}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), commitKey{}, commit)))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), servedKey{}, given)))
 	})
 }
 
-// commitOf is the commit ctx carries (Committed), "" for none.
-func commitOf(ctx context.Context) string {
-	commit, _ := ctx.Value(commitKey{}).(string)
-	return commit
+// servingOf is what ctx carries (Served), the zero serving for none.
+func servingOf(ctx context.Context) serving {
+	if given, _ := ctx.Value(servedKey{}).(*serving); given != nil {
+		return *given
+	}
+	return serving{}
 }
 
 // serveLogged serves r with next through a recorder the authentication layer names the caller on
@@ -398,7 +410,7 @@ func commitOf(ctx context.Context) string {
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock) {
 	start := clk.Now()
 	rec := &recorder{ResponseWriter: w, kind: KindAnonymous, request: r.Context()}
-	if observer := observerOf(r.Context()); observer != nil {
+	if observer := servingOf(r.Context()).observer; observer != nil {
 		rec.observer, rec.clock, rec.start, rec.route, rec.method = observer, clk, start, route, r.Method
 	}
 	completed := false
@@ -682,7 +694,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// every line: a production look reads user_agent, status, elapsed_ms and bytes as one run of
 	// adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes
 	// between them. The commit follows them, on every line too, so a reader that keeps the lines
-	// of one release (Committed) finds it at one place.
+	// of one release (Served) finds it at one place.
 	attrs := []any{
 		"method", Clip(r.Method),
 		"route", route,
@@ -700,7 +712,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		"db_calls", rec.timing.statements.Load(),
 		"db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		"roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
-		"commit", commitOf(r.Context()),
+		"commit", servingOf(r.Context()).commit,
 	}
 	if credential != "" {
 		attrs = append(attrs, "credential", credential)

@@ -1,7 +1,6 @@
 package accesslog
 
 import (
-	"context"
 	"mime"
 	"net/http"
 	"strconv"
@@ -126,24 +125,6 @@ func NewObserver(registry *metrics.Registry, methods []string) *Observer {
 		priorities: series,
 		methods:    mounted,
 	}
-}
-
-// observerKey carries the request's Observer.
-type observerKey struct{}
-
-// Observed serves next with observer on every request's context, so each route's line under it
-// (Handler, Refused) also times its request. A request no Observed handler served is timed by
-// nothing, which is how this package's tests and every handler outside cmd/dispatch run.
-func Observed(observer *Observer, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), observerKey{}, observer)))
-	})
-}
-
-// observerOf is the Observer ctx carries, nil for none.
-func observerOf(ctx context.Context) *Observer {
-	observer, _ := ctx.Value(observerKey{}).(*Observer)
-	return observer
 }
 
 // observe records one request and its noted priorities form, if any, with the same time and

@@ -303,12 +303,15 @@ func (w sourceWrite) send(p *dispatchProcess) ([]byte, error) {
 	return answer.body, nil
 }
 
-// newIssue makes an issue of project titled title, under parent where parent is not empty
-// (POST /api/v1/issues).
-func newIssue(project, title, parent string) sourceWrite {
+// newIssue makes an issue of project titled title, under parent where parent is not empty, that
+// states each of advances as its own where any is given (POST /api/v1/issues).
+func newIssue(project, title, parent string, advances ...string) sourceWrite {
 	body := map[string]any{"project": project, "title": title, "force": true}
 	if parent != "" {
 		body["parent"] = parent
+	}
+	if len(advances) > 0 {
+		body["advances"] = advances
 	}
 	return sourceWrite{what: "make " + title, method: http.MethodPost, path: "/api/v1/issues", body: body, status: http.StatusCreated}
 }

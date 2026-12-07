@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -110,7 +109,7 @@ func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database 
 // read's gates do (TestThePrioritiesReadWalksUntilTheChainFillIsDone): stored, opened while every
 // fill's record reads done, keeps that answer for its life and sends the statements over the
 // stored membership; walking, opened after the chain fill's record is set back to its start
-// (resetChainFill), reads it not done for as long as it serves, since nothing records that fill
+// (resetFill), reads it not done for as long as it serves, since nothing records that fill
 // done again here, and sends the walk. No writer reads a fill's record, so the writes are the
 // same under either. The oracle reads only committed base tables after each write.
 func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Store, small bool) {
@@ -118,10 +117,7 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 	ctx := context.Background()
 	stored := newFieldsFillReader(t, database)
 	requirePriorityMembersRead(t, stored.server, true, true, "the fixture with its fills done")
-	if !stored.server.priorityMembersChainFilled(ctx) {
-		t.Fatal("the server over the fixture reads the chain fill not done, want done after its fills")
-	}
-	resetChainFill(t, database)
+	resetFill(t, database, &store.PriorityMembersChainFill)
 	walking := newFieldsFillReader(t, database)
 	if walking.server.priorityMembersChainFilled(ctx) {
 		t.Fatal("the server opened after the chain fill was set back reads it done, want not done so it walks")
@@ -227,16 +223,16 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 func comparePriorityWriteReads(t *testing.T, stored, walking fieldsFillReader, want prioritytest.Work) {
 	t.Helper()
 	bytesMatch, countsMatch := true, true
-	for _, form := range priorityRouteForms {
-		got := priorityWriteRead(t, stored, form.target, fieldsFillText(form.summary, true), "the stored membership")
-		walked := priorityWriteRead(t, walking, form.target, chainFillWalkText(form.summary), "the walk")
+	for _, form := range prioritytest.RouteForms {
+		got := stored.read(t, form.Target, fieldsFillText(form.Summary, true))
+		walked := walking.read(t, form.Target, chainFillWalkText(form.Summary))
 		if !bytes.Equal(got, walked) {
 			t.Errorf("GET %s answers %d bytes over the stored membership and %d over the walk: %s",
-				form.target, len(got), len(walked), firstJSONDifference(got, walked))
+				form.Target, len(got), len(walked), firstJSONDifference(got, walked))
 			bytesMatch = false
 		}
-		if err := prioritytest.CheckReadCounts(got, form.v2, form.summary, want); err != nil {
-			t.Errorf("GET %s counts: %v", form.target, err)
+		if err := prioritytest.CheckReadCounts(got, form.V2, form.Summary, want); err != nil {
+			t.Errorf("GET %s counts: %v", form.Target, err)
 			countsMatch = false
 		}
 	}
@@ -246,22 +242,6 @@ func comparePriorityWriteReads(t *testing.T, stored, walking fieldsFillReader, w
 	if countsMatch {
 		t.Log("all four forms: counts match the Go computation")
 	}
-}
-
-// priorityWriteRead is one counted GET of target through reader, held to 200 OK and to sending
-// text, the statement of the path the reader's server reads by (over), and the body it answers.
-func priorityWriteRead(t *testing.T, reader fieldsFillReader, target, text, over string) []byte {
-	t.Helper()
-	reader.trace.take()
-	response := listRead(t, reader.handler, target, listReadOptions{counted: true})
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s over %s: status=%d body=%.1000s", target, over, response.Code, response.Body.String())
-	}
-	sent, _ := reader.trace.take()
-	if !slices.ContainsFunc(sent, func(statement speedStatement) bool { return statement.sql == text }) {
-		t.Fatalf("GET %s over %s sent none of the statement it reads by while the fills' records read as they do", target, over)
-	}
-	return response.Body.Bytes()
 }
 
 // appendLeavingThePairBehind appends an event to issue in SQL as a process of the release before

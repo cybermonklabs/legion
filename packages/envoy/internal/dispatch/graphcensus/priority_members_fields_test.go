@@ -610,9 +610,10 @@ func TestTheCensusNamesARowWhoseChainIsNotItsWalks(t *testing.T) {
 // TestPriorityMembersChainFillWritesTheRowsStoredBeforeItsMigration seeds a database through the
 // stored fields' migrations and their fills but before the chain's (openBefore 20261207080700),
 // across two projects, so every row of priority_members is one the recompute wrote without a
-// chain, holds an older transaction with a transaction id open across the chain's migrations, and
-// applies them. Every row then holds its chain null, and the census reads no difference, since the
-// chain fill's record reads not done. The fill (store.PriorityMembersChainFill) waits for the older
+// chain, and drives the chain fill (store.PriorityMembersChainFill) through
+// fillWhileWritesContinue, which holds an older transaction with a transaction id open across the
+// chain's migrations and applies them. Every row then holds its chain null, and the census reads no
+// difference, since the chain fill's record reads not done. The fill waits for the older
 // transaction, logging that it waits once, and its record reads not done while it waits; once the
 // transaction ends, it runs in batches of fewer issues than the store holds while another
 // connection moves the status of, claims, closes, reparents, moves to the other project and asserts
@@ -675,11 +676,6 @@ func TestPriorityMembersChainFillWritesTheRowsStoredBeforeItsMigration(t *testin
 		}
 	}
 
-	oldTx := holdOlderTransaction(t, database)
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply the chain's migrations: %v", err)
-	}
 	nullChains := func(stage string) (null, rows int) {
 		t.Helper()
 		if err := database.Pool.QueryRow(ctx, `
@@ -688,81 +684,43 @@ func TestPriorityMembersChainFillWritesTheRowsStoredBeforeItsMigration(t *testin
 		}
 		return null, rows
 	}
-	if null, rows := nullChains("before the fill"); null != rows || rows == 0 {
-		t.Fatalf("before the fill %d of the %d rows of priority_members hold a null chain, want every row and at least one", null, rows)
-	}
-	requirePriorityMembersEqual(t, database, "before the chain fill, its record not done")
-	if done, err := database.PriorityMembersChainFillDone(ctx); err != nil || done {
-		t.Fatalf("PriorityMembersChainFillDone = %t (%v) before the fill ran, want false", done, err)
-	}
-
-	fill := func(ctx context.Context) (int64, error) { return store.PriorityMembersChainFill.Run(ctx, database) }
-	fillResult, returned, returnedErr := startFillUntilWaiting(t, fill, priorityMembersChainFillWaitingLine,
-		"the chain fill to reach its wait for the older transaction, or to return")
-	if done, err := database.PriorityMembersChainFillDone(ctx); err != nil || done {
-		t.Fatalf("PriorityMembersChainFillDone = %t (%v) while a transaction older than the migration was still open, want false", done, err)
-	}
-	if returned {
-		t.Fatalf("the chain fill returned (%v) while a transaction older than the migration was still open", returnedErr)
-	}
-
-	if err := oldTx.Commit(ctx); err != nil {
-		t.Fatalf("end the transaction older than the migration: %v", err)
-	}
-	var writers sync.WaitGroup
-	writeErrs := make(chan error, 1)
-	writers.Add(1)
-	go func() {
-		defer writers.Done()
-		for i := range 25 {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				writeErrs <- fmt.Errorf("begin write %d: %w", i, err)
-				return
+	fillWhileWritesContinue(t, database, fillRace{
+		name: "PriorityMembersChainFill",
+		fill: func(s *store.Store, ctx context.Context) (int64, error) {
+			return store.PriorityMembersChainFill.Run(ctx, s)
+		},
+		done:        (*store.Store).PriorityMembersChainFillDone,
+		waitingLine: priorityMembersChainFillWaitingLine,
+		migrated: func() {
+			if null, rows := nullChains("before the fill"); null != rows || rows == 0 {
+				t.Fatalf("before the fill %d of the %d rows of priority_members hold a null chain, want every row and at least one", null, rows)
 			}
-			for _, write := range []struct {
-				sql  string
-				args []any
-			}{
-				{`update issues set status = 'needs_review' where key = $1`, []any{fmt.Sprintf("CHF-%04d", 100+i)}},
-				{`update issues set claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now() where key = $1`, []any{fmt.Sprintf("CHF-%04d", 300+i)}},
-				{`update issues set status = 'done', closed_at = now() where key = $1`, []any{fmt.Sprintf("CHF-%04d", 900+i)}},
-				{`update issues set parent_key = $1 where key = $2`, []any{fmt.Sprintf("CHF-%04d", 1+i%10), fmt.Sprintf("CHF-%04d", 700+i)}},
-				{`update issues set project_key = case when project_key = 'CHFA' then 'CHFB' else 'CHFA' end where key = $1`,
-					[]any{fmt.Sprintf("CHF-%04d", 30+i)}},
-				{`insert into issues (key, project_key, number, title, parent_key, status, created_by, rank)
-				  values ($1, 'CHFB', $2, 'Made while the fill runs', $3, 'in_progress', '{"kind":"user","id":"alice"}', $4)`,
-					[]any{fmt.Sprintf("CHF-%04d", 2000+i), 2000 + i, fmt.Sprintf("CHF-%04d", 1+i%10), fmt.Sprintf("%08d", 2000+i)}},
-			} {
-				if _, err := tx.Exec(ctx, write.sql, write.args...); err != nil {
-					_ = tx.Rollback(ctx)
-					writeErrs <- fmt.Errorf("write %d: %w", i, err)
-					return
-				}
-			}
-			if err := prioritystore.Advance(ctx, tx, fmt.Sprintf("CHF-%04d", 61+i), "chf-p1", priorityMembersActor, time.Now().UTC()); err != nil {
-				_ = tx.Rollback(ctx)
-				writeErrs <- fmt.Errorf("assert %d: %w", i, err)
-				return
-			}
-			if err := tx.Commit(ctx); err != nil {
-				writeErrs <- fmt.Errorf("commit write %d: %w", i, err)
-				return
+			requirePriorityMembersEqual(t, database, "before the chain fill, its record not done")
+		},
+	}, func(ctx context.Context, tx pgx.Tx, i int) error {
+		for _, write := range []struct {
+			sql  string
+			args []any
+		}{
+			{`update issues set status = 'needs_review' where key = $1`, []any{fmt.Sprintf("CHF-%04d", 100+i)}},
+			{`update issues set claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now() where key = $1`, []any{fmt.Sprintf("CHF-%04d", 300+i)}},
+			{`update issues set status = 'done', closed_at = now() where key = $1`, []any{fmt.Sprintf("CHF-%04d", 900+i)}},
+			{`update issues set parent_key = $1 where key = $2`, []any{fmt.Sprintf("CHF-%04d", 1+i%10), fmt.Sprintf("CHF-%04d", 700+i)}},
+			{`update issues set project_key = case when project_key = 'CHFA' then 'CHFB' else 'CHFA' end where key = $1`,
+				[]any{fmt.Sprintf("CHF-%04d", 30+i)}},
+			{`insert into issues (key, project_key, number, title, parent_key, status, created_by, rank)
+			  values ($1, 'CHFB', $2, 'Made while the fill runs', $3, 'in_progress', '{"kind":"user","id":"alice"}', $4)`,
+				[]any{fmt.Sprintf("CHF-%04d", 2000+i), 2000 + i, fmt.Sprintf("CHF-%04d", 1+i%10), fmt.Sprintf("%08d", 2000+i)}},
+		} {
+			if _, err := tx.Exec(ctx, write.sql, write.args...); err != nil {
+				return fmt.Errorf("write %d: %w", i, err)
 			}
 		}
-		writeErrs <- nil
-	}()
-
-	if err := testwait.Receive(t, "the chain fill to finish", fillResult); err != nil {
-		t.Fatalf("the chain fill failed: %v", err)
-	}
-	writers.Wait()
-	if err := <-writeErrs; err != nil {
-		t.Fatalf("a write while the fill ran failed: %v", err)
-	}
-	if done, err := database.PriorityMembersChainFillDone(ctx); err != nil || !done {
-		t.Fatalf("PriorityMembersChainFillDone = %t (%v) after the fill, want true", done, err)
-	}
+		if err := prioritystore.Advance(ctx, tx, fmt.Sprintf("CHF-%04d", 61+i), "chf-p1", priorityMembersActor, time.Now().UTC()); err != nil {
+			return fmt.Errorf("assert %d: %w", i, err)
+		}
+		return nil
+	})
 	if null, rows := nullChains("after the fill"); null != 0 {
 		t.Fatalf("%d of the %d rows of priority_members hold a null chain after the chain fill, want 0", null, rows)
 	}

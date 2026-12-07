@@ -2381,12 +2381,14 @@ def by_name_job(path: Path) -> str:
 
 # The priorities read's tests over its corpus of production's counts (internal/dispatch/api,
 # INFRA-5791, INFRA-7285), keyed by path as TEXT_CHECK_TESTS is. Each carries `//go:build !race`,
-# so the walk below puts them in the plain run the race build cannot make. They assert no time: the
-# bound's test holds the answers of the reads it times, their shape under each plan (the
+# so the walk below puts them in the plain run the race build cannot make. They assert no time in
+# CI: the bound's test holds the answers of the reads it times, their shape under each plan (the
 # statements, the round trips and the event probes) and each form's buffers on the generic plan
 # against the plan for its values, and prints their times, which c-both-forms' step, outside CI,
 # holds to the bound; the others hold answers against the merge base's read and against the walk,
-# before and after each kind of write, walks, and buffer ratios. So they stay in that run's rows
+# before and after each kind of write, walks, and buffer ratios.
+# TestThePrioritiesReadAtTenTimesTheMembers holds its p90 bound only under
+# DISPATCH_PRIORITIES_HEAVY=1, which only its build Job sets. So they stay in that run's rows
 # that hold no bound on the wall clock, in envoy-go-race-impossible (RACE_IMPOSSIBLE_STEP). The
 # bound's test reads each statement's database time from pg_stat_statements and stops where the
 # server does not preload it, and the others clone the corpus the first of them builds once per

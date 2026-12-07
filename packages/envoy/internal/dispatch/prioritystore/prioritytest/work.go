@@ -1,6 +1,7 @@
 package prioritytest
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -82,6 +84,47 @@ func ExpectedWork(raw RawRows, members []Member, now time.Time) Work {
 		}
 	}
 	return want
+}
+
+// Execer runs one statement and answers its command tag, as a pool, a connection or a
+// transaction does: what HoldClosesFromTheWeekEdge writes on.
+type Execer interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+// HoldClosesFromTheWeekEdge moves each close of the issues q holds within 12 hours of the seven-day
+// edge to 12 hours past it, and answers how many it moved, so no close leaves the seven days before
+// now (Work's ClosedLast7Days) between two reads of one fixture; a run of a test takes less than
+// those 12 hours, and Dispatch has no clock setting a test could hold instead. what names the
+// database, for the message.
+func HoldClosesFromTheWeekEdge(t testing.TB, q Execer, what string) int64 {
+	t.Helper()
+	moved, err := q.Exec(context.Background(), `
+		update issues set closed_at = now() - interval '7 days 12 hours'
+		where closed_at between now() - interval '7 days 12 hours' and now() - interval '6 days 12 hours'`)
+	if err != nil {
+		t.Fatalf("hold the closes of %s away from the seven-day edge: %v", what, err)
+	}
+	return moved.RowsAffected()
+}
+
+// RouteForm is one of the four forms of the priorities read as a client requests it: Name is how a
+// test names it, Target the request, API and Form the labels of the series that times it
+// (accesslog.PrioritiesRequestDurationMetric), V2 whether it is GET /api/v2/priorities, whose
+// envelope counts the live priorities (CheckReadCounts), and Summary whether it answers no
+// priority's row.
+type RouteForm struct {
+	Name, Target, API, Form string
+	V2, Summary             bool
+}
+
+// RouteForms are the four forms, each version's full read before its summary, v1's before v2's:
+// the reads the tests of the priorities read send, whether in one binary or under two builds.
+var RouteForms = []RouteForm{
+	{Name: "v1-full", Target: "/api/v1/priorities", API: "v1", Form: "full"},
+	{Name: "v1-summary", Target: "/api/v1/priorities?summary=true", API: "v1", Form: "summary", Summary: true},
+	{Name: "v2-full", Target: "/api/v2/priorities?limit=200&include=fault_issues", API: "v2", Form: "full", V2: true},
+	{Name: "v2-summary", Target: "/api/v2/priorities?limit=0", API: "v2", Form: "summary", V2: true, Summary: true},
 }
 
 // CheckReadCounts holds every count body, the answer of one read of the priorities, gives to

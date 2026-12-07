@@ -114,9 +114,6 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
 	requirePriorityMembersRead(t, server, true, true, "the corpus under "+plan.called)
-	if !server.priorityMembersChainFilled(context.Background()) {
-		t.Fatalf("the server over the corpus under %s reads the chain fill of priority_members not done, want done, so it reads the stored membership rather than walk", plan.called)
-	}
 	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
 }
 

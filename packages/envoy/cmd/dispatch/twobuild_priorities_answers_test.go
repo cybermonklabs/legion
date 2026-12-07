@@ -50,23 +50,10 @@ const prioritiesCopyVariable = "DISPATCH_PRIORITIES_FIXTURE_URL"
 // production's database.
 var prioritiesFixtures = []string{"small", "corpus", "existing"}
 
-// priorityAnswerForms are the four reads both builds answer, in T2's order (the api package's
-// priorityRouteForms): v2 is whether the read is GET /api/v2/priorities, whose envelope counts the
-// live priorities, and summary whether it answers no priority's row.
-var priorityAnswerForms = []struct {
-	target      string
-	v2, summary bool
-}{
-	{"/api/v1/priorities", false, false},
-	{"/api/v1/priorities?summary=true", false, true},
-	{"/api/v2/priorities?limit=200&include=fault_issues", true, false},
-	{"/api/v2/priorities?limit=0", true, true},
-}
-
-// priorityFillRecords are the records of the boot fills of priority_members, each one row whose
-// done says whether its fill has finished: the membership's and its fields', which main's
-// migrations add, and its chains', which this tree's add.
-var priorityFillRecords = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_chain_fill"}
+// priorityFills are the boot fills of priority_members, each with one progress row whose done says
+// whether it has finished: the membership's and its fields', which main's migrations add, and its
+// chains', which this tree's add.
+var priorityFills = []*store.CursorFill{&store.PriorityMembersFill, &store.PriorityMembersFieldsFill, &store.PriorityMembersChainFill}
 
 // TestTwoBuildsAnswerThePrioritiesReadAlike is c-same-answers: a server built at the base and one
 // built at the head read the priorities on the same fixture with its times held fixed, as a reader
@@ -164,7 +151,7 @@ func TestTwoBuildsAnswerThePrioritiesReadAlike(t *testing.T) {
 		{"advance", func() { sides.send(t, stateAdvances(target.Subtree, target.Priority)) }},
 		{"retract", func() { sides.send(t, stateAdvances(target.Subtree)) }},
 		{"advance-on-create", func() {
-			newOrigin = sides.create(t, advancingIssue(target.Project, "New own relation", "", target.Priority))
+			newOrigin = sides.create(t, newIssue(target.Project, "New own relation", "", target.Priority))
 		}},
 		{"create-under-member", func() { sides.create(t, newIssue(target.Project, "New inherited relation", newOrigin)) }},
 		{"move-to-another-project", func() {
@@ -270,36 +257,42 @@ func copiedDatabase(t *testing.T, admin, template string, binaries ...string) *s
 	return database
 }
 
-// awaitTheFills waits for the boot fills of priority_members that side's schema holds a record of
-// (priorityFillRecords) to record themselves done, so each build's first read of the priorities
-// reads the stored membership as a filled deployment's does. every is whether the schema must hold
-// all three, as this tree's does; the base's holds main's two.
+// awaitTheFills waits for the boot fills of priority_members whose progress table that side's
+// schema holds (priorityFills) to record themselves done, so each build's first read of the
+// priorities reads the stored membership as a filled deployment's does. every is whether the schema
+// must hold all three, as this tree's does; the base's holds main's two.
 func awaitTheFills(t *testing.T, side answerSide, every bool) {
 	t.Helper()
 	ctx := context.Background()
+	tables := make([]string, 0, len(priorityFills))
+	byTable := make(map[string]*store.CursorFill, len(priorityFills))
+	for _, fill := range priorityFills {
+		tables = append(tables, fill.Table())
+		byTable[fill.Table()] = fill
+	}
 	var held []string
 	if err := side.database.Pool.QueryRow(ctx, `
 		select coalesce(array_agg(name order by name), '{}')
 		from unnest($1::text[]) as name
-		where to_regclass('public.' || name) is not null`, priorityFillRecords).Scan(&held); err != nil {
+		where to_regclass('public.' || name) is not null`, tables).Scan(&held); err != nil {
 		t.Fatalf("read which records of the fills of priority_members the %s's database holds: %v", side.name, err)
 	}
 	want := "at least one of"
 	if every {
 		want = "all of"
 	}
-	if len(held) == 0 || every && len(held) != len(priorityFillRecords) {
-		t.Fatalf("the %s's database holds the records %q of the fills of priority_members, want %s %q", side.name, held, want, priorityFillRecords)
+	if len(held) == 0 || every && len(held) != len(tables) {
+		t.Fatalf("the %s's database holds the records %q of the fills of priority_members, want %s %q", side.name, held, want, tables)
 	}
 	testwait.Until(t, "the "+side.name+"'s boot fills of priority_members to record themselves done", func() (string, bool) {
 		var pending []string
-		for _, record := range held {
-			var done bool
-			if err := side.database.Pool.QueryRow(ctx, "select done from public."+record).Scan(&done); err != nil {
-				t.Fatalf("read the record %s on the %s's database: %v", record, side.name, err)
+		for _, table := range held {
+			done, err := byTable[table].Done(ctx, side.database)
+			if err != nil {
+				t.Fatalf("read the record %s on the %s's database: %v", table, side.name, err)
 			}
 			if !done {
-				pending = append(pending, record)
+				pending = append(pending, table)
 			}
 		}
 		return "not done: " + strings.Join(pending, ", "), len(pending) == 0
@@ -330,7 +323,7 @@ func writeTheSmallFixture(t *testing.T, sides answerSides) {
 	// issue.updated event the parked fault reads.
 	issue := func(project, title, status, parent string, advances ...string) string {
 		t.Helper()
-		key := sides.create(t, advancingIssue(project, title, parent, advances...))
+		key := sides.create(t, newIssue(project, title, parent, advances...))
 		if status != "" {
 			sides.send(t, moveStatus(key, status))
 		}
@@ -422,20 +415,14 @@ func writeTheCorpusFixture(t *testing.T, sides answerSides) {
 }
 
 // holdClosesFromTheWeekEdge moves each close within 12 hours of the seven-day edge to 12 hours past
-// it, on both databases, so no close of the corpus or the copy leaves the last seven days between
-// the two builds' reads of one case; a run takes less than those 12 hours. Dispatch has no clock
-// setting both builds read.
+// it, on both databases (prioritytest.HoldClosesFromTheWeekEdge), so no close of the corpus or the
+// copy leaves the last seven days between the two builds' reads of one case; a run takes less than
+// those 12 hours. Dispatch has no clock setting both builds read.
 func holdClosesFromTheWeekEdge(t *testing.T, sides answerSides) {
 	t.Helper()
-	ctx := context.Background()
 	for _, side := range sides {
-		moved, err := side.database.Pool.Exec(ctx, `
-			update issues set closed_at = now() - interval '7 days 12 hours'
-			where closed_at between now() - interval '7 days 12 hours' and now() - interval '6 days 12 hours'`)
-		if err != nil {
-			t.Fatalf("hold the closes of the %s's database away from the seven-day edge: %v", side.name, err)
-		}
-		t.Logf("moved %d closes of the %s's database to 12 hours past the seven-day edge", moved.RowsAffected(), side.name)
+		moved := prioritytest.HoldClosesFromTheWeekEdge(t, side.database.Pool, "the "+side.name+"'s database")
+		t.Logf("moved %d closes of the %s's database to 12 hours past the seven-day edge", moved, side.name)
 	}
 }
 
@@ -544,19 +531,6 @@ func (s answerSides) eventMarks(t *testing.T) [2]string {
 	return marks
 }
 
-// advancingIssue makes an issue of project titled title, under parent where parent is not empty,
-// that states each of advances as its own (POST /api/v1/issues).
-func advancingIssue(project, title, parent string, advances ...string) sourceWrite {
-	body := map[string]any{"project": project, "title": title, "force": true}
-	if parent != "" {
-		body["parent"] = parent
-	}
-	if len(advances) > 0 {
-		body["advances"] = advances
-	}
-	return sourceWrite{what: "make " + title, method: http.MethodPost, path: "/api/v1/issues", body: body, status: http.StatusCreated}
-}
-
 // askIDOf is the id of the ask an ask's create answered.
 func askIDOf(t *testing.T, created []byte) string {
 	t.Helper()
@@ -580,7 +554,7 @@ type sameAnswers struct {
 }
 
 // priorityAnswerReading is one read of the four forms from each build (bodies, by side and then in
-// priorityAnswerForms' order) and the counts prioritytest computes from each database's base
+// prioritytest.RouteForms' order) and the counts prioritytest computes from each database's base
 // tables (work).
 type priorityAnswerReading struct {
 	bodies [2][][]byte
@@ -614,16 +588,16 @@ func (c *sameAnswers) compare(t *testing.T, after string) {
 			return read, c.sides.eventMarks(t) == marks
 		})
 	alike := true
-	for f, form := range priorityAnswerForms {
+	for f, form := range prioritytest.RouteForms {
 		base, head := reading.bodies[baseSide][f], reading.bodies[headSide][f]
 		if !bytes.Equal(base, head) {
 			t.Errorf("after %s, GET %s answers %d bytes from the %s and %d from the %s: %s",
-				after, form.target, len(base), c.sides[baseSide].name, len(head), c.sides[headSide].name, firstByteDifference(base, head))
+				after, form.Target, len(base), c.sides[baseSide].name, len(head), c.sides[headSide].name, firstByteDifference(base, head))
 			alike = false
 		}
 		for i, side := range c.sides {
-			if err := prioritytest.CheckReadCounts(reading.bodies[i][f], form.v2, form.summary, reading.work[i]); err != nil {
-				t.Errorf("after %s, GET %s from the %s answers counts its database's base tables do not give: %v", after, form.target, side.name, err)
+			if err := prioritytest.CheckReadCounts(reading.bodies[i][f], form.V2, form.Summary, reading.work[i]); err != nil {
+				t.Errorf("after %s, GET %s from the %s answers counts its database's base tables do not give: %v", after, form.Target, side.name, err)
 				alike = false
 			}
 		}
@@ -641,10 +615,10 @@ func (c *sameAnswers) read(t *testing.T) priorityAnswerReading {
 	var reading priorityAnswerReading
 	now := time.Now()
 	for i, side := range c.sides {
-		for _, form := range priorityAnswerForms {
-			answer := side.process.send(t, http.MethodGet, form.target, "", agentBearer())
+		for _, form := range prioritytest.RouteForms {
+			answer := side.process.send(t, http.MethodGet, form.Target, "", agentBearer())
 			if answer.status != http.StatusOK {
-				t.Fatalf("GET %s from the %s: %s", form.target, side.name, answer)
+				t.Fatalf("GET %s from the %s: %s", form.Target, side.name, answer)
 			}
 			reading.bodies[i] = append(reading.bodies[i], answer.body)
 		}

@@ -102,18 +102,20 @@ func TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes(t *testi
 }
 
 // requirePriorityMembersReadThroughItsIndexes holds plan, an analyzed plan of subject, to reading
-// priority_members through priorityMembersReadIndexes alone: each node that reads the table or one
-// of its indexes is an Index Scan or Index Only Scan of one of them, or a Bitmap Heap Scan over
-// such a bitmap, whose Index Cond names priority_id, the key each read is bounded by. It records
-// each index it finds in read. Each failure names subject and prints the plan through t.Errorf,
-// which is what a control reads (explaintest.RequireControlFails).
+// priority_members through priorityMembersReadIndexes alone: each node that reads the table
+// (explaintest.ScanReads, which reads a Bitmap Index Scan as a read of its bitmap heap scan's
+// relation) is an Index Scan or Index Only Scan of one of them, or a Bitmap Heap Scan over such a
+// bitmap, whose Index Cond names priority_id, the key each read is bounded by. It records each
+// index it finds in read. Each failure names subject and prints the plan through t.Errorf, which is
+// what a control reads (explaintest.RequireControlFails).
 func requirePriorityMembersReadThroughItsIndexes(t testing.TB, plan json.RawMessage, subject string, read map[string]bool) {
 	t.Helper()
 	reads := 0
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "priority_members" && !strings.HasPrefix(node.Index, "priority_members_") {
+	for _, scan := range explaintest.ScanReads(t, plan) {
+		if scan.Relation != "priority_members" {
 			continue
 		}
+		node := scan.Node
 		reads++
 		if node.Type == "Bitmap Heap Scan" {
 			continue

@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// priorityRouteForms lists the full and summary requests for both API versions.
-var priorityRouteForms = [...]struct {
-	name, target string
-	v2, summary  bool
-}{
-	{"v1-full", "/api/v1/priorities", false, false},
-	{"v1-summary", "/api/v1/priorities?summary=true", false, true},
-	{"v2-full", "/api/v2/priorities?limit=200&include=fault_issues", true, false},
-	{"v2-summary", "/api/v2/priorities?limit=0", true, true},
-}
-
 // requireHeavyPrioritiesFixture skips a test whose fixture, what, is a build Job's work: it
 // runs where DISPATCH_PRIORITIES_HEAVY=1, which that Job sets.
 func requireHeavyPrioritiesFixture(t *testing.T, what string) {
@@ -55,12 +44,7 @@ func openPrioritiesFixtureCopy(t *testing.T) *store.Store {
 	if err := database.Migrate(t.Context()); err != nil {
 		t.Fatalf("migrate the disposable priorities fixture: %v", err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `
-		update issues set closed_at = now() - interval '7 days 12 hours'
-		where closed_at between now() - interval '7 days 12 hours' and now() - interval '6 days 12 hours'
-	`); err != nil {
-		t.Fatalf("hold the copy's closed times away from the seven-day edge: %v", err)
-	}
+	prioritytest.HoldClosesFromTheWeekEdge(t, database.Pool, "the copy")
 	fillPriorityMembers(t, database)
 	return database
 }
@@ -226,29 +210,29 @@ func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
 	t.Helper()
 	served := newPrioritiesReadServer(t, database, prioritiesReadPlans[0])
 	ctx := context.WithValue(t.Context(), countedRead{}, true)
-	out := make([]flatCostForm, len(priorityRouteForms))
-	for i, form := range priorityRouteForms {
-		warm, statements, _ := served.warm(t, form.target)
-		stored := fieldsFillText(form.summary, true)
+	out := make([]flatCostForm, len(prioritytest.RouteForms))
+	for i, form := range prioritytest.RouteForms {
+		warm, statements, _ := served.warm(t, form.Target)
+		stored := fieldsFillText(form.Summary, true)
 		if !slices.ContainsFunc(statements, func(s prioritiesReadStatement) bool { return s.sql == stored }) {
-			t.Fatalf("%s sends no statement over the stored membership and its fields, so it does not read what every fill wrote", form.name)
+			t.Fatalf("%s sends no statement over the stored membership and its fields, so it does not read what every fill wrote", form.Name)
 		}
 		answer := warm.Body.Bytes()
 		head := measureFlatCostReads(t, served, func() []prioritiesReadStatement {
-			response, sent, _ := served.counted(t, form.target)
+			response, sent, _ := served.counted(t, form.Target)
 			if !bytes.Equal(answer, response.Body.Bytes()) {
-				t.Fatalf("%s answer changed between warm and measured reads: %s", form.name, firstJSONDifference(answer, response.Body.Bytes()))
+				t.Fatalf("%s answer changed between warm and measured reads: %s", form.Name, firstJSONDifference(answer, response.Body.Bytes()))
 			}
 			return prioritiesReadStatements(sent)
 		})
 		readBase := func() []prioritiesReadStatement {
 			served.trace.take()
-			if err := walkBaseReadPriorities(ctx, served.store.Pool, form.summary); err != nil {
-				t.Fatalf("frozen %s read: %v", form.name, err)
+			if err := walkBaseReadPriorities(ctx, served.store.Pool, form.Summary); err != nil {
+				t.Fatalf("frozen %s read: %v", form.Name, err)
 			}
 			sent, _ := served.trace.take()
 			if len(sent) == 0 {
-				t.Fatalf("the trace saw no statement for the frozen %s read", form.name)
+				t.Fatalf("the trace saw no statement for the frozen %s read", form.Name)
 			}
 			statements := prioritiesReadStatements(sent)
 			for i, statement := range statements {
@@ -265,7 +249,7 @@ func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
 			readBase()
 		}
 		base := measureFlatCostReads(t, served, readBase)
-		out[i] = flatCostForm{name: form.name, answer: answer, head: head, base: base}
+		out[i] = flatCostForm{name: form.Name, answer: answer, head: head, base: base}
 	}
 	return out
 }

@@ -851,21 +851,26 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 }
 
 // fillRace is a projection's boot fill as fillWhileWritesContinue drives it: its name, the fill, the
-// read of whether its record reads done, and the line it logs once it begins to wait for the
-// transactions older than the migration.
+// read of whether its record reads done, the line it logs once it begins to wait for the
+// transactions older than the migration, and migrated, the checks of the rows the migrations left,
+// where a test has them.
 type fillRace struct {
 	name        string
 	fill        func(*store.Store, context.Context) (int64, error)
 	done        func(*store.Store, context.Context) (bool, error)
 	waitingLine string
+	// migrated runs once the migrations are applied and the record reads not done, before the fill
+	// starts; nil runs nothing.
+	migrated func()
 }
 
 // fillWhileWritesContinue holds an older transaction open across the migrations database has yet
-// to apply, applies them, and requires fill's record to read not done before the fill runs; it
-// then starts the fill and requires that it waits for the older transaction (it has not returned,
-// and its record still reads not done), ends that transaction, and runs 25 live writes on another
-// connection while the batched fill runs, each write (live) in a transaction of its own. It fails
-// the test unless the fill and every write succeed and the record then reads done.
+// to apply, applies them, requires fill's record to read not done before the fill runs, and runs
+// fill.migrated where it is set; it then starts the fill and requires that it waits for the older
+// transaction (it has not returned, and its record still reads not done), ends that transaction,
+// and runs 25 live writes on another connection while the batched fill runs, each write (live) in
+// a transaction of its own. It fails the test unless the fill and every write succeed and the
+// record then reads done.
 func fillWhileWritesContinue(t *testing.T, database *store.Store, fill fillRace, live func(context.Context, pgx.Tx, int) error) {
 	t.Helper()
 	ctx := context.Background()
@@ -888,6 +893,9 @@ func fillWhileWritesContinue(t *testing.T, database *store.Store, fill fillRace,
 	}
 	if done("right after the migrations") {
 		t.Fatalf("%sDone = true before the fill ran, want false", fill.name)
+	}
+	if fill.migrated != nil {
+		fill.migrated()
 	}
 
 	// Start the fill and wait until it has reached its wait for oldTx, which it says by the line

@@ -105,11 +105,12 @@ begin
 
   -- Climb at most 32 links along issues.parent_key from every target issue. Because each issue has
   -- at most one parent_key, every target produces at most 33 rows even in the presence of a cycle,
-  -- and matches the walk's 32-link depth bound (depth 0 = own, depth 1..32 = inherited). Each step
-  -- reads the issue it climbs to, whose parent is the next step's and whose project ends the
-  -- step's projects: the projects of the issues from the target up to that issue, in climb order.
-  -- A chain is the projects of the step at the nearest issue that states its priority (nearest),
-  -- distinct and in byte order.
+  -- one at each depth, and matches the walk's 32-link depth bound (depth 0 = own, depth 1..32 =
+  -- inherited). Each step reads the issue it climbs to, whose parent is the next step's and whose
+  -- project ends the step's projects: the projects of the issues from the target up to that issue,
+  -- in climb order. Each pair of a priority and a target (pairs) takes own and inherited from every
+  -- step at an issue that states the priority, and the depth of the nearest such step; its chain is
+  -- the projects of the target's one step at that depth, distinct and in byte order.
   with recursive above (issue_key, ancestor_key, ancestor_parent, depth, projects) as (
     select i.key, i.key, i.parent_key, 0, array[i.project_key]
     from public.issues i
@@ -137,19 +138,21 @@ begin
     ) newest
     where newest.asserted
   ),
-  nearest as materialized (
-    select distinct on (s.priority_id, a.issue_key) s.priority_id, a.issue_key,
-           array(select distinct p.project collate "C" from unnest(a.projects) as p (project) order by 1) as chain_projects
+  pairs as materialized (
+    select s.priority_id, a.issue_key,
+           bool_or(a.depth = 0) as own,
+           bool_or(a.depth > 0) as inherited,
+           min(a.depth) as nearest
     from above a
     join seeds s on s.issue_key = a.ancestor_key
-    order by s.priority_id, a.issue_key, a.depth
+    group by 1, 2
   )
   insert into public.priority_members (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
                                        last_seq, last_event_at, last_event_at_seq, chain_projects)
-  select s.priority_id,
-         a.issue_key,
-         bool_or(a.depth = 0) as own,
-         bool_or(a.depth > 0) as inherited,
+  select p.priority_id,
+         p.issue_key,
+         p.own,
+         p.inherited,
          i.project_key,
          i.status,
          i.closed_at,
@@ -157,12 +160,10 @@ begin
          i.last_seq,
          i.last_event_at,
          i.last_event_at_seq,
-         n.chain_projects
-  from above a
-  join seeds s on s.issue_key = a.ancestor_key
-  join nearest n on n.priority_id = s.priority_id and n.issue_key = a.issue_key
-  join public.issues i on i.key = a.issue_key
-  group by s.priority_id, a.issue_key, i.key, n.chain_projects;
+         array(select distinct x collate "C" from unnest(a.projects) as x order by 1) as chain_projects
+  from pairs p
+  join above a on a.issue_key = p.issue_key and a.depth = p.nearest
+  join public.issues i on i.key = p.issue_key;
 end $$;
 
 -- issues_priority_members_project recomputes, after an update that moved an issue to another

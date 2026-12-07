@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The three migrations of the chain of projects each row of priority_members stores: the column,
@@ -54,19 +56,6 @@ func TestPriorityMembersChainMigrationsLockOneTableEach(t *testing.T) {
 		priorityMembersChainMigrationFiles, []string{"issues", "priority_tuples"})
 }
 
-// censusStatements is a census file's text with its comments and its line breaks taken out: what
-// the census runs.
-func censusStatements(text string) string {
-	var statements []string
-	for _, line := range strings.Split(text, "\n") {
-		code, _, _ := strings.Cut(line, "--")
-		if code = strings.TrimSpace(code); code != "" {
-			statements = append(statements, code)
-		}
-	}
-	return strings.Join(statements, " ")
-}
-
 // chainTrigger is one trigger on issues as TestThePriorityMembersChainMigrationsStandAtTheirVersions
 // reads it: the function it runs, the columns of an update it fires on, its WHEN condition as
 // pg_get_triggerdef deparses it, its tgtype, and whether it is a constraint trigger and deferred.
@@ -104,7 +93,7 @@ func TestThePriorityMembersChainMigrationsStandAtTheirVersions(t *testing.T) {
 			t.Errorf("read %s: %v", censusFile, err)
 			continue
 		}
-		if got := censusStatements(string(text)); got != "select 0;" {
+		if got := pgmigrate.Statements(string(text)); !slices.Equal(got, []string{"select 0"}) {
 			t.Errorf("%s runs %q, want select 0;", censusFile, got)
 		}
 	}

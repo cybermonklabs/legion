@@ -3876,15 +3876,16 @@ line runs the seven of PG_STAT_STATEMENTS_TESTS on the
 Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
 (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
 pg_stat_statements, which a server loads only at its start, and the service starts on the one
-command line every Postgres service is held to, which preloads nothing. The seven assert no time:
-the bound's test holds the answers of the reads it times, their shape under each plan (the
+command line every Postgres service is held to, which preloads nothing. The seven assert no time
+in CI: the bound's test holds the answers of the reads it times, their shape under each plan (the
 statements, the round trips and the event probes) and each form's buffers on the generic plan
 against the plan for its values, and prints their times, which c-both-forms' step, outside CI,
 holds to the bound, and the others hold answers, against the merge base's read and against the
 walk before and after each kind of write, walks and buffer ratios, most on clones of the corpus
 the first of them builds once per test binary (storetest.OpenFrom), so they run in its go test, on
-the same server. The three whose fixtures are a build Job's work skip those fixtures there unless
-DISPATCH_PRIORITIES_HEAVY=1, which their build Jobs set:
+the same server. TestThePrioritiesReadAtTenTimesTheMembers holds its p90 bound only under
+DISPATCH_PRIORITIES_HEAVY=1, which only its build Job sets. The three whose fixtures are a build
+Job's work skip those fixtures there unless DISPATCH_PRIORITIES_HEAVY=1, which their build Jobs set:
 TestThePrioritiesReadCostDoesNotGrowWithTheIssues, over the corpus grown to ten times its issues,
 and TestThePrioritiesReadAtTenTimesTheMembers, over the corpus at ten times its members, skip
 whole, and TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite runs its small fixture,
