@@ -1417,15 +1417,21 @@ test.skipIf(skip)("a Send of `!sleep 600` is stopped at the limit and says when"
 
 // One command runs for a session at a time: a second is answered naming the first rather than
 // queued behind it. The first runs until the case releases it, on a session whose limit is the
-// default two minutes, so it is still running when the second is taken however long that takes.
-// On the shell session's 2 s limit the first `!sleep 600` could end before the second was taken,
-// and the second then ran; the limit's own answer is the row above's. The case releases the
-// first in a `finally`, and its loop also ends once the workspace is gone with the `holding` it
-// wrote, so a case that fails leaves no shell spinning after the binary is stopped.
+// time the row has left as the session starts, so it is still running when the second is taken
+// however long that takes: from the first command's own start that limit runs past the row's
+// deadline, so the session never stops it while the row waits, and a row that runs long fails at
+// the wait it ran out on. The default two minutes stopped the first once the row took longer than
+// that, and its reply then read as stopped. On the shell session's 2 s limit the first
+// `!sleep 600` could end before the second was taken, and the second then ran; the limit's own
+// answer is the row above's. The case releases the first in a `finally`, and its loop also ends
+// once the workspace is gone with the `holding` it wrote, so a case that fails leaves no shell
+// spinning after the binary is stopped.
 test.skipIf(skip)(
   "a second `!` sent while one runs is answered naming the command still running",
   async () => {
-    const session = await startSession();
+    const session = await startSession({
+      env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(Math.ceil(timeLeft())) },
+    });
     const released = path.join(session.workspace, "released");
     const command =
       "!: > holding; while [ ! -f released ] && [ -f holding ]; do sleep 0.05; done; printf released";
@@ -1615,8 +1621,7 @@ test.skipIf(skip)(
     expect(frameText(messages[card] ?? {})).toBe(`Envoy message from envoy:\n\n${brief}`);
     const reply = messages.findIndex((message) => frameText(message) === "ready");
     expect(reply).toBeGreaterThan(card);
-  },
-  120_000
+  }
 );
 
 // A pod's restart ends the session's omp and starts another on the same session with
@@ -1684,8 +1689,7 @@ test.skipIf(skip)(
     const after = await conversationOf();
     // A card the new process shows as it starts comes after every turn before it.
     expect(after.slice(0, before.length)).toEqual(before);
-  },
-  120_000
+  }
 );
 
 // A take-up of a session this process is already serving — a `/new` and a `/resume` back onto it
@@ -1735,6 +1739,5 @@ test.skipIf(skip)(
     // A card the take-up shows comes after every frame the view held before it: nothing the ring
     // held was dropped, replaced or said twice.
     expect(after.slice(0, before.length)).toEqual(before);
-  },
-  120_000
+  }
 );
