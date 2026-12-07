@@ -1656,12 +1656,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // or a member of a lingering tree tells nobody, as below.
 //
 // A phase role that finished its phase stays live until its issue closes, so its claim can fail
-// while another role works the issue's phase, or while the issue waits on a person: the architect
-// is told in a worker-died of that role, its reason saying the role does not work the issue's phase,
-// and nothing is held, since the phase is not that role's. A later start of the role relaunches its
-// session (the outbox executor's retry of a failed claim). An issue that left the workflow
-// suspended its claims (a parked child) or closed them (a child closed as done), and a lingering
-// tree holds its members where they stood, so neither tells anyone.
+// while another role works the issue's phase, or while the issue waits on a person: the owner of
+// the task whose step the claim is of (scopeOfRole, noticeOwner: the sub-owner of a part, else the
+// architect the issue's notices reach) is told in a worker-died of that role, its reason saying
+// the role does not work the issue's phase, and nothing is held, since the phase is not that
+// role's; so is a claim of the role that does not work the step of that task. A later start of
+// the role relaunches its session (the outbox executor's retry of a failed claim). An issue that
+// left the workflow suspended its claims (a parked child) or closed them (a child closed as done),
+// and a lingering tree holds its members where they stood, so neither tells anyone.
 //
 // The checking role of a closed issue failing inside a look of its production check ends that look
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
@@ -1793,7 +1795,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		reason := fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
+		return intake.Result{}, e.noticeOwner(ctx, tx, *issue, s.Task(), record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
 			Reason: reason + owed})
 	}
 	// Two claims of one issue can hold one role (record.WorkerClaim): only the failure of the claim
@@ -1808,7 +1810,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		reason := fmt.Sprintf("%s, a claim of the %s, does not work %s's phase %s, and nothing is held", failed, fact.Role, issue.Key, working)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
+		return intake.Result{}, e.noticeOwner(ctx, tx, *issue, s.Task(), record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
 			Reason: reason})
 	}
 	if view.Phase == phase.Held {
@@ -2398,16 +2400,22 @@ func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.S
 }
 
 // claimWriteRefused tells who must know that the store refused a claim write for good
-// (intake.ClaimWriteRefused): the architect the notice's walk reaches, unless the claim is the
-// tree root's own architect, and the controller, in a row of its own (noticeWithController, or
-// that row alone where no architect is told). The roles told are those a run of provider errors
+// (intake.ClaimWriteRefused): the owner of the claim's task the notice reaches, unless the claim
+// is the tree root's own architect, and the controller, in a row of its own (noticeWithController,
+// or that row alone where no owner is told). The roles told are those a run of provider errors
 // tells (the daemon's providerErrorRunReached):
 //
-//   - a phase worker's claim tells the architect that owns the issue and the controller;
+//   - a phase worker's claim tells the owner of the task whose step that claim's agent works
+//     (scopeOfRole on the fact's claim, as a failed claim and a lost session read theirs;
+//     noticeOwner: a part's sub-owner, else the architect that owns the issue) and the controller;
 //   - the tree root's architect's own claim tells the controller alone, since its notice would
 //     reach the claim it is about;
-//   - a child's own architect's claim tells the architect above that child, where the walk of
-//     the notice's kind starts (record.NoticeStartsAtParent), and the controller.
+//   - a child's own architect's claim tells the architect above that child, where the walk of the
+//     notice's kind starts (record.NoticeStartsAtParent), and the controller;
+//   - a task's sub-owner's claim tells the architect that owns the issue and the controller.
+//
+// An owner's claim, an architect's or a sub-owner's (OwnerRole), works no task's step, so its
+// notice is about no one task ("").
 //
 // The fact's event id keeps the telling to once for each claim, generation, SQLSTATE and
 // constraint (the daemon's workflowRuntime.claimWriteRefused), so nothing here counts. An issue
@@ -2420,10 +2428,18 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	tellsArchitect := !claim.IsTreeArchitect(fact.Role, issue.Key, fact.Tree)
 	notice := record.Notice{Kind: record.ClaimWriteRefusedNotice, Role: fact.Role,
 		Reason: claimWriteRefusedReason(issue.Key, fact, tellsArchitect)}
-	if tellsArchitect {
-		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, notice)
+	if !tellsArchitect {
+		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
 	}
-	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
+	task := ""
+	if recordsSteps(*issue) && !OwnerRole(fact.Role) {
+		s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		task = s.Task()
+	}
+	return intake.Result{}, e.noticeWithController(ctx, tx, *issue, task, notice)
 }
 
 // claimWriteRefusedReason is the reason of a claim-write-refused notice, built from the fact's
@@ -2869,7 +2885,9 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 // every start, so an escalation made while none ran still reaches it. The held task takes the
 // reason too (holdTask), so its hold reads as its issue's, and the issue is written where its tasks
 // put it (putScope). The held notice names the task and its step where the plan holds several
-// (heldSummary).
+// (heldSummary), and goes to the owner of s's task, a part's sub-owner, else the architect the
+// issue's notices reach, and to the controller in a row of its own that names no claim
+// (noticeWithController).
 func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why string) error {
 	escalated := *s.issue.Hold
 	escalated.Reason = record.HoldEscalated
@@ -2895,7 +2913,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 	// controller must act on this hold, and why the architect escalated it is what it acts on.
 	// They travel in a field of their own, since Reason is the word `escalated` both agents' texts
 	// branch on (record.Notice.Escalation).
-	return e.noticeWithController(ctx, tx, s.issue.Key, record.Notice{Kind: "held", Phase: escalated.From,
+	return e.noticeWithController(ctx, tx, s.issue, s.Task(), record.Notice{Kind: "held", Phase: escalated.From,
 		Reason: string(record.HoldEscalated), Escalation: why, Summary: heldSummary(s)})
 }
 
@@ -3980,7 +3998,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // what the start tells and raises (record.WaitedStart: the report of the step that ended with the
 // pull request, the move's reason, the phase the move left and whether it went back,
 // Walk.MovesBack), which a step that waits for its agent keeps whole for the start after the wait;
-// notice, the notice of the move, which Engine.notice sends after the news and which the zero
+// notice, the notice of the move, which noticeOwner sends after the news to the owner of the
+// moved task (a part's sub-owner, else the architect the issue's notices reach) and which the zero
 // Notice leaves unsent; and skipsMergeForward, a move that leaves the record's merge forward as it
 // stands, where every other move applies the merge policy of the phase it entered
 // (mergeForwardOnEntry).
@@ -4055,7 +4074,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.notice(ctx, tx, issue.Key, move.notice); err != nil {
+	if err := e.noticeOwner(ctx, tx, issue, w.Task, move.notice); err != nil {
 		return err
 	}
 	if !move.skipsMergeForward {
@@ -4266,10 +4285,15 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 // task moves to its retro's place and the issue stands in held for its children
 // (record.HoldForChildren) instead. The hold writes no status, since held has none, starts no
 // retro, which starts once none of the three holds it (StartHeldRetro), and keeps the last step's
-// handoff for the retro's task, which no clear of a handoff takes. The architect is told the move
-// and the hold, naming what holds the parent and the move that entered the hold (tellRetroHeld,
-// trigger). The hold asks nothing of the merge forward: the retro is where the merge comes next
-// (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
+// handoff for the retro's task, which no clear of a handoff takes. The owner of the moved task is
+// told the move (noticeOwner), and the architect the hold, naming what holds the parent and the
+// move that entered the hold (tellRetroHeld, trigger). The moved task is always the task that
+// merges, so both reach the architect the issue's notices reach, and no part's hold names a
+// sub-owner: only a line that merges holds the retro (walkLine: a task that does not merge walks
+// its steps alone), the task that merges is the plan's one sink (record.StoredPlan.MergingTask),
+// and no part is a sink (plan.Sinks), so a part's last step passes to done and retroHeld answers
+// no hold for it. The hold asks nothing of the merge forward: the retro is where the merge comes
+// next (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
 // implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
 // again, and the move into merging asks the merger. On the line of the retro beside the merge, to
 // is merging, which the pass of the last step moves into: the task moves to its merge's place, the
@@ -4284,7 +4308,7 @@ func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	issue, w := s.issue, s.walk
 	e.logOnCommit(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
 		"task", w.Task, "hold", held.code, "holding", held.names)
-	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, to, handoff, reason, ended)); err != nil {
+	if err := e.noticeOwner(ctx, tx, issue, w.Task, noticeFor(trigger, issue, from, to, handoff, reason, ended)); err != nil {
 		return err
 	}
 	return e.tellRetroHeld(ctx, tx, issue, w, held, trigger)

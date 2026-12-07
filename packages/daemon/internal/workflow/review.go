@@ -789,12 +789,12 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	// For a task of the top level, acceptance stays with the issue's own architect, even with no
 	// claim, and in other phases the ordinary owner walk selects the architect. If this settlement
 	// already woke the owner, the wake delivers its task.
-	taskOwner, err := record.OwnerClaim(issue, stored, task)
+	taskOwner, part, err := record.OwnerClaim(issue, stored, task)
 	if err != nil {
 		return err
 	}
 	var recipients []roleRecipient
-	if record.IsSubOwnerClaim(taskOwner) {
+	if part {
 		recipients = []roleRecipient{{issue: issue.Key, role: claim.RoleSubOwner, row: issue.Key, claim: taskOwner}}
 	} else {
 		owner := issue.Key
@@ -1791,8 +1791,10 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // role holder with something to read): the reviewer approved that head and would otherwise watch
 // a round it decided go nowhere, and it is the role reading the head's checks on GitHub, which
 // is where what the notice names is answered. The architect's notice names no role topic, since
-// no decision of the reviewer's would move this round.
-// Only an issue with a reviewer claim sends the role message.
+// no decision of the reviewer's would move this round. It goes to the owner of the copy's task
+// (noticeOwner over issue.ViewTask: a part's sub-owner, else the architect the issue's notices
+// reach; a copy with no task is about no one task). Only an issue with a reviewer claim sends the
+// role message.
 func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, r round, by string) error {
 	if told(row, r) {
 		return nil
@@ -1828,7 +1830,7 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue recor
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
 		return err
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
+	return e.noticeOwner(ctx, tx, issue, issue.ViewTask, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
 		Summary: by, Reason: r.reason})
 }
 

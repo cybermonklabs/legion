@@ -4605,8 +4605,9 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 //
 // `worker-stalled` is what the daemon's stall backstop did to a worker whose agent stopped
 // stepping, with the task it was serving still owed (internal/daemon's backstopStalledTurns),
-// which is a fact of that worker's issue and so the issue's architect's to read, as
-// `worker-died` is. What it did is usually the turn ended and the session brought back; where
+// which is a fact of that worker's issue and so the issue's architect's to read, as the
+// `worker-died` of a task of the top level is (a part's goes to its task's sub-owner, which the
+// notice names in To). What it did is usually the turn ended and the session brought back; where
 // the wake pacing parked the relaunch, it is the task taken back with that launch queued and
 // the stalled process still running until the launch's turn, which the notice names. The notice
 // says what became of that stalled process as well, where the end let it go: that it was
@@ -4616,17 +4617,21 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // `worker-silent` is the worker that stopped between turns rather than inside one: its process
 // is up, it holds no task, and its agent has not stepped for longer than the bound the
 // deployment sets (`worker_silence_minutes`), so nothing in the daemon and nothing in that
-// process will prompt it (workflow's SilentPhaseWorker, workerSilent). It is that worker's
-// issue's architect's to read, as `worker-stalled` is, and it says what the daemon wrote about
-// it, by the phase entry the role's phases row names: the start row that sends that entry's own
-// work to a claim behind it, or the phase's task again to a claim level with it (workflow's
-// repairSilence, workerSilentDid).
+// process will prompt it (workflow's SilentPhaseWorker, workerSilent). It is the owner's to read of
+// the task whose step that worker works (OwnerClaim: for a part, its task's sub-owner, which the
+// notice names in To; else the issue's architect, as `worker-stalled` is), and it says what the
+// daemon wrote about it, by the phase entry the role's phases row names: the start row that sends
+// that entry's own work to a claim behind it, or the phase's task again to a claim level with it
+// (workflow's repairSilence, workerSilentDid), or, for an issue that gave its slot back to wait on
+// another, that it wrote none (workflow's workerSilentWaiting).
 //
-// `worker-background-stalled` tells the issue's architect about a prolonged activity hold.
-// Workflow's workerBackgroundStalled writes it when a worker waits on its own background
-// work. Daemon's adoptionBackgroundStalled writes it when a phase task waits to adopt. In
-// the adoption case Role names the waiting role and Reason names the holding claim. The
-// notice does not release either hold.
+// `worker-background-stalled` tells the owner of a task about a prolonged activity hold.
+// Workflow's workerBackgroundStalled decides it, and tellBackgroundStalled writes it, when a
+// worker waits on its own background work: to the owner of the task whose step that worker works
+// (OwnerClaim: for a part, its task's sub-owner, which the notice names in To; else the issue's
+// architect). Daemon's adoptionBackgroundStalled writes it, to the issue's architect, when a phase
+// task waits to adopt. In the adoption case Role names the waiting role and Reason names the
+// holding claim. The notice does not release either hold.
 //
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
@@ -4640,13 +4645,15 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // claimWriteRefused applies once for each claim, generation, SQLSTATE and constraint, so a second
 // refusal of the same claim with the same key tells nobody, also after a restart. It reaches the
 // architects a provider-errors notice reaches, and the controller in a row of its own
-// (ClaimWriteRefusedNotice): a phase worker's claim tells the architect that owns the issue, the
-// tree root's architect's own claim tells no architect, and a child's own architect's claim tells
-// the architect above that child (NoticeStartsAtParent). Its reason names the claim, the store
-// call, the stored and the refused state, the SQLSTATE and the constraint, or the store's rule word
-// where the store refused the write itself — before it sent a statement, or as a retirement over
-// another delivery in the claim's row — and says what the architect and the controller do. No
-// earlier release decodes it, so a rollback deletes its unsent rows first.
+// (ClaimWriteRefusedNotice): a phase worker's claim tells the owner of the task whose step its
+// agent works (OwnerClaim: for a part, its task's sub-owner, which the notice names in To; else the
+// architect that owns the issue), the tree root's architect's own claim tells no architect, and a
+// child's own architect's claim tells the architect above that child (NoticeStartsAtParent). Its
+// reason names the claim, the store call, the stored and the refused state, the SQLSTATE and the
+// constraint, or the store's rule word where the store refused the write itself — before it sent a
+// statement, or as a retirement over another delivery in the claim's row — and says what the
+// architect and the controller do. No earlier release decodes it, so a rollback deletes its unsent
+// rows first.
 //
 // The three basis notices (basisNoticeKinds) are of a root's design-gate step on an ancestor's
 // approval (dispatch://INFRA-3320): `basis-ended` tells a root's architect that its step's wait on

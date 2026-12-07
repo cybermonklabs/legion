@@ -14,12 +14,8 @@ import (
 // of OwnerClaim and RunOwnerClaim read.
 var ownerIssue = Issue{Key: "LEGION-210", Project: "legion", Generation: 1}
 
-// ownerArchitect stands for the end of the reader's owner walk in the tests of RunOwnerClaim: the
-// architect of LEGION-209, an issue above the run's own, LEGION-210.
-const ownerArchitect claim.Token = "legion-legion-legion-209-architect"
-
 // issueArchitect is the architect of LEGION-210 itself, the owner OwnerClaim names for each task of
-// its top level by rule.
+// its top level by rule, and the architect that gave the plan RunOwnerClaim's test reads.
 const issueArchitect claim.Token = "legion-legion-legion-210-architect"
 
 // runOfTasks is the plan of LEGION-210's run at generation 1, holding tasks.
@@ -34,8 +30,8 @@ func runOfTasks(tasks ...PlanTask) *StoredPlan {
 // task of the top level of a plan, the plan's one task among them and a task with a sub-owner, for
 // a reader that acts for no one task, and for the task of a run with no plan rows, which walks the
 // default steps. The answer is the issue's own architect, whatever architect runs now, as the
-// start record of the acceptance names it. A task the plan does not hold is an error, naming it.
-// The owner of a part is TestThePartsOwnerIsItsTasksSubOwner's.
+// start record of the acceptance names it, and no part's owner. A task the plan does not hold is an
+// error, naming it. The owner of a part is TestThePartsOwnerIsItsTasksSubOwner's.
 //
 // The fault is a task outside the plan answered with anyone. The control is an OwnerClaim that
 // answers the architect for every task: the missing task's check fails.
@@ -55,23 +51,24 @@ func TestTheOwnerOfATaskIsTheArchitectOfItsIssue(t *testing.T) {
 		{name: "no one task of a plan with parts", run: withParts, task: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := OwnerClaim(ownerIssue, tc.run, tc.task); err != nil || got != issueArchitect {
-				t.Fatalf("the owner of task %q = %q, %v; want the architect of its issue, %s", tc.task, got, err, issueArchitect)
+			if got, part, err := OwnerClaim(ownerIssue, tc.run, tc.task); err != nil || got != issueArchitect || part {
+				t.Fatalf("the owner of task %q = %q (a part's: %t), %v; want the architect of its issue, %s, no part's owner", tc.task, got, part, err, issueArchitect)
 			}
 		})
 	}
 
-	got, err := OwnerClaim(ownerIssue, withParts, "g")
-	if err == nil || got != "" || !strings.Contains(err.Error(), "task g") {
-		t.Fatalf("the owner of task g, which the plan does not hold = %q, %v; want no claim and an error naming g", got, err)
+	got, part, err := OwnerClaim(ownerIssue, withParts, "g")
+	if err == nil || got != "" || part || !strings.Contains(err.Error(), "task g") {
+		t.Fatalf("the owner of task g, which the plan does not hold = %q (a part's: %t), %v; want no claim and an error naming g", got, part, err)
 	}
 }
 
 // The owner of a part of task P is the sub-owner of P (OwnerClaim): the claim of the agent of P's
-// sub-owner (plan.SubOwnerAgent) on the run's issue, LEGION-210, in that issue's project. Each part
-// of P has that one owner. A part of a part is owned by the sub-owner of the part it stands under,
-// and the agent of a task of a long id is named for its hash. An issue whose project spells no
-// claim token gives no claim, and the answer is then an error naming the part and its task.
+// sub-owner (plan.SubOwnerAgent) on the run's issue, LEGION-210, in that issue's project, answered
+// as a part's owner. Each part of P has that one owner. A part of a part is owned by the sub-owner
+// of the part it stands under, and the agent of a task of a long id is named for its hash. An issue
+// whose project spells no claim token gives no claim, and the answer is then an error naming the
+// part and its task.
 //
 // The faults are a part answered with the architect, which would hand the sub-owner's work to the
 // issue's owner, and a sub-owner's claim spelled on another issue. The control is an OwnerClaim
@@ -92,26 +89,26 @@ func TestThePartsOwnerIsItsTasksSubOwner(t *testing.T) {
 		{name: "a part of a task of a long id", task: "g1", want: "legion-legion-legion-210-sub-owner-t-d6796c45cce5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := OwnerClaim(ownerIssue, run, tc.task); err != nil || got != tc.want {
-				t.Fatalf("the owner of the part %s = %q, %v; want its task's sub-owner, %s", tc.task, got, err, tc.want)
+			if got, part, err := OwnerClaim(ownerIssue, run, tc.task); err != nil || got != tc.want || !part {
+				t.Fatalf("the owner of the part %s = %q (a part's: %t), %v; want its task's sub-owner, %s, a part's owner", tc.task, got, part, err, tc.want)
 			}
 		})
 	}
 
 	noProject := ownerIssue
 	noProject.Project = "--"
-	got, err := OwnerClaim(noProject, run, "f1")
-	if err == nil || got != "" || !strings.Contains(err.Error(), "part f1 of task f ") {
-		t.Fatalf("the owner of the part f1 of an issue whose project spells no claim = %q, %v; want no claim and an error naming f1 and f", got, err)
+	got, part, err := OwnerClaim(noProject, run, "f1")
+	if err == nil || got != "" || part || !strings.Contains(err.Error(), "part f1 of task f ") {
+		t.Fatalf("the owner of the part f1 of an issue whose project spells no claim = %q (a part's: %t), %v; want no claim and an error naming f1 and f", got, part, err)
 	}
 }
 
-// RunOwnerClaim is the claim a reader reaches for the task it names, over the plan the store holds
-// for the issue at its generation: on a stored plan of several tasks, one of them a part, the
-// architect the reader's walk ended at for each task of the top level, the sub-owner of its task
-// for the part (OwnerClaim), and that architect for "", a reader that acts for no one task. A
-// generation with no plan rows answers the architect for its default task, and a task the plan
-// does not hold is an error naming it.
+// RunOwnerClaim is OwnerClaim of the task its reader names, over the plan the store holds for the
+// issue at its generation: on a stored plan of several tasks, one of them a part, the issue's own
+// architect for each task of the top level, the sub-owner of its task for the part, answered as a
+// part's owner, and the architect for "", a reader that acts for no one task, whose plan is not
+// read. A generation with no plan rows answers the architect for its default task, and a task the
+// plan does not hold is an error naming it.
 //
 // The fault is a reader of the owner's claim that infers the run's one task, which a plan of
 // several tasks does not have. The control is RunOwnerClaim reading the plan's one task
@@ -120,7 +117,7 @@ func TestTheRunsOwnerIsTheOwnerOfTheTaskItsReaderNames(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	run := runOfTasks(PlanTask{Task: "f", OwnerRole: "architect"}, PlanTask{Task: "f1", PartOf: "f"}, PlanTask{Task: "h", Needs: []string{"f"}})
-	run.Version.GivenBy, run.Version.GivenAt = ownerArchitect, planGivenAt
+	run.Version.GivenBy, run.Version.GivenAt = issueArchitect, planGivenAt
 	for i := range run.Tasks {
 		run.Tasks[i].PlanVersion, run.Tasks[i].State = run.Version.Version, TaskWaiting
 	}
@@ -131,29 +128,31 @@ func TestTheRunsOwnerIsTheOwnerOfTheTaskItsReaderNames(t *testing.T) {
 		generation uint64
 		task       string
 		want       claim.Token
+		part       bool
 	}{
-		{name: "a task of the top level", generation: 1, task: "f", want: ownerArchitect},
-		{name: "another task of the top level", generation: 1, task: "h", want: ownerArchitect},
-		{name: "a part", generation: 1, task: "f1", want: "legion-legion-legion-210-sub-owner-f"},
-		{name: "no one task", generation: 1, task: "", want: ownerArchitect},
-		{name: "a run with no plan rows", generation: 2, task: "default", want: ownerArchitect},
+		{name: "a task of the top level", generation: 1, task: "f", want: issueArchitect},
+		{name: "another task of the top level", generation: 1, task: "h", want: issueArchitect},
+		{name: "a part", generation: 1, task: "f1", want: "legion-legion-legion-210-sub-owner-f", part: true},
+		{name: "no one task", generation: 1, task: "", want: issueArchitect},
+		{name: "a run with no plan rows", generation: 2, task: "default", want: issueArchitect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := ownerIssue
 			issue.Generation = tc.generation
 			inTx(t, st, func(tx pgx.Tx) {
-				got, err := RunOwnerClaim(ctx, NewStore(), tx, issue, ownerArchitect, tc.task)
-				if err != nil || got != tc.want {
-					t.Fatalf("the owner of task %q of LEGION-210 at generation %d = %q, %v; want %s", tc.task, tc.generation, got, err, tc.want)
+				got, part, err := RunOwnerClaim(ctx, NewStore(), tx, issue, tc.task)
+				if err != nil || got != tc.want || part != tc.part {
+					t.Fatalf("the owner of task %q of LEGION-210 at generation %d = %q (a part's: %t), %v; want %s (a part's: %t)",
+						tc.task, tc.generation, got, part, err, tc.want, tc.part)
 				}
 			})
 		})
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := RunOwnerClaim(ctx, NewStore(), tx, ownerIssue, ownerArchitect, "g")
-		if err == nil || got != "" || !strings.Contains(err.Error(), "task g") {
-			t.Fatalf("the owner of task g, which the plan does not hold = %q, %v; want no claim and an error naming g", got, err)
+		got, part, err := RunOwnerClaim(ctx, NewStore(), tx, ownerIssue, "g")
+		if err == nil || got != "" || part || !strings.Contains(err.Error(), "task g") {
+			t.Fatalf("the owner of task g, which the plan does not hold = %q (a part's: %t), %v; want no claim and an error naming g", got, part, err)
 		}
 	})
 }

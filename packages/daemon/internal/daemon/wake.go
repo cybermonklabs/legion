@@ -769,9 +769,10 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 // acceptance and wakes it only where the owner is silent by the rule the periodic pass reads, and
 // arms it again otherwise (workflow's ownerBackstopFired), so an owner whose report explains its
 // wait is not woken for nothing. A claim with an open resume gets none, as a worker's does not.
-// The row holds the role architect for either owner: a backstop of that role fires as an owner's
-// (workflow's podBackstopDue), and the role sub-owner makes no claim token of its own
-// (claim.NewToken), so the row names a sub-owner's claim beside it (store.ArmPodBackstop).
+// The row holds the role the owner's released claim holds, architect or sub-owner: a backstop of
+// an owner's role fires as an owner's (workflow's podBackstopDue, workflow.OwnerRole), and the role
+// sub-owner makes no claim token of its own (claim.NewToken), so the row names a sub-owner's claim
+// beside it (store.ArmPodBackstop).
 func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error {
 	var owner claim.Token
 	var owns bool
@@ -789,10 +790,11 @@ func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(released, func(c supervise.Claim) bool { return c.Token == owner }) {
+	at := slices.IndexFunc(released, func(c supervise.Claim) bool { return c.Token == owner })
+	if at < 0 {
 		return nil
 	}
-	return r.armReleasedBackstop(ctx, issue.Key, owner, claim.RoleArchitect,
+	return r.armReleasedBackstop(ctx, issue.Key, owner, released[at].Role,
 		"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
 		"wake: the release of an issue's pod arms the backstop of the owner of its acceptance")
 }

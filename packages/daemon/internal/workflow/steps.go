@@ -485,7 +485,8 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	issue := s.issue
 	switch at {
 	case phase.Accepting:
-		return acceptanceOwner(s)
+		owner, _, err := acceptanceOwner(s)
+		return owner, err
 	case phase.Merging:
 		standing := issue
 		standing.Phase = at
@@ -520,7 +521,8 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 // its owner is the issue's own architect (record.OwnerClaim of no one task).
 func stepRunsOn(issue record.Issue, w Walk, place record.TaskPlace, role claim.Role) (claim.Token, error) {
 	if place.Kind == record.PlaceRetro && ownersRetro(w) {
-		return record.OwnerClaim(issue, nil, "")
+		owner, _, err := record.OwnerClaim(issue, nil, "")
+		return owner, err
 	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {

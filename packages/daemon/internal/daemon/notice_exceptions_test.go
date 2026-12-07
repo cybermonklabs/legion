@@ -1377,6 +1377,59 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	}
 }
 
+// A notice about a part names its task's sub-owner (record.Notice.To), and is held for that
+// sub-owner as a notice is held for an owning architect: its claim failed, and a start of that
+// claim that brings it work is queued, read on its role run of the role sub-owner (ownerComing), so
+// the notice waits for it (errNoticeWaits, a routine wait) rather than finishing as delivered to
+// nobody. With no start queued it finishes undelivered, as an architect's does. No start of a
+// sub-owner exists yet, so the test queues the start row itself.
+//
+// The control is ownerComing matching an architect's claim alone (claim.NewToken of each issue's
+// architect, as architectComing did): the sub-owner's notice finishes undelivered with its start
+// queued, and the first check fails.
+func TestANoticeWaitsForAFailedSubOwnerWhoseStartIsQueued(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	root := record.Issue{Key: "LEGION-2", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-2",
+		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A"}
+	putOutboxIssue(t, pool, records, root)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	runner := &outbox{supervisor: sup, records: records, pool: pool, log: quietLogger()}
+	subOwner := agentClaimToken(t, root.Key, "sub-owner-f")
+	generation := root.GenerationOf("start", claim.RoleSubOwner)
+	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: subOwner, Project: "legion", Tree: root.Key, Issue: root.Key,
+		Role: claim.RoleSubOwner, Generation: generation, State: supervise.StateFailed}, ""); err != nil {
+		t.Fatalf("make the sub-owner's failed claim: %v", err)
+	}
+	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
+	notice := record.Notice{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, To: subOwner}
+	row := mustOutboxRow(t, root.Key, notice, time.Now())
+	row.ID = 75
+	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
+
+	start := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleSubOwner, Claim: subOwner,
+		Generation: generation, Task: "Write the parts of f."}, time.Now())
+	var startID int64
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		startID, err = records.EnqueueID(ctx, tx, start)
+		return err
+	}); err != nil {
+		t.Fatalf("queue the sub-owner's start: %v", err)
+	}
+	if held := runner.noticeAnswered(context.Background(), row, notice, tree, subOwner, noHolder); !errors.Is(held, errNoticeWaits) || !routineWait(held) {
+		t.Fatalf("answer for a failed sub-owner whose start is queued = %v, want the notice held for it as a routine wait (errNoticeWaits)", held)
+	}
+
+	if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, startID); err != nil {
+		t.Fatalf("finish the sub-owner's start: %v", err)
+	}
+	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, subOwner, noHolder); finished != nil {
+		t.Fatalf("answer for a failed sub-owner with no start queued = %v, want the notice finished undelivered", finished)
+	}
+}
+
 // startBetweenReads is the record store with the run of the owning architect's start landing
 // inside the notice's read of the architect's role run: land runs once, at the first RoleRun,
 // before the store reads the run, and makes the start's claim and finishes its row, in the order

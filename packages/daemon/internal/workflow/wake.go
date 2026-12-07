@@ -636,7 +636,8 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	// Each wake brings back the worker of one of the role's steps the settlement reaches:
 	// ScopeWorker on that task's scope, using this read of the issue's full phases rows and plan.
 	// Two tasks of one role can have two workers, and a claim that works two steps is woken once.
-	// The owner of an acceptance has no step that takes work: a part's is its task's sub-owner's
+	// The owner of an acceptance has no step that takes work, so the owners are woken in a loop of
+	// their own, over the tasks at their acceptance: a part's owner is its task's sub-owner's
 	// claim, and the issue's own architect's worker is read at the role level.
 	workers, err := e.workersOf(ctx, tx, *issue)
 	if err != nil {
@@ -646,67 +647,69 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
-	steps := ownSteps(OpenStepsOf(reached), task)
 	var woke, asked []claim.Token
-	for _, role := range roles {
-		var tasks []string
-		if role == claim.RoleArchitect {
-			tasks = acceptingTasks(reached, task)
-		} else {
-			tasks = tasksOfRole(steps, role)
+	// wake wakes worker's released pod, once for each claim, and tells it the settlement in detail.
+	// A step's worker must serve the current run (serving); the owner of an acceptance need not
+	// serve the accepting task's generation. The settlement is the role's to tell only when this
+	// call is what woke it: a wake another pass took is already bringing the pod back with a task of
+	// its own, and a claim this settlement did not wake is told as any live role is (tellChecks).
+	wake := func(worker claim.Token, serving bool, detail string) error {
+		if slices.Contains(asked, worker) {
+			return nil
 		}
-		for _, of := range tasks {
-			var worker claim.Token
-			switch {
-			case role == claim.RoleArchitect:
-				// The owner of the acceptance of task of: a part's is its task's sub-owner
-				// (record.OwnerClaim), and every other acceptance's is the issue's own architect,
-				// read at the role level.
-				var owner claim.Token
-				if owner, err = record.OwnerClaim(*issue, stored, of); err == nil && record.IsSubOwnerClaim(owner) {
-					worker = owner
-				} else if err == nil {
-					worker, err = workers.of(role)
-				}
-			case of == "":
-				worker, err = workers.of(role)
-			default:
-				scope, ok := scopeOrNoPlan(*issue, stored, of)
-				if !ok {
-					return nil, fmt.Errorf("read the settlement worker of %s at generation %d for task %s: its plan holds no such task", issue.Key, issue.Generation, of)
-				}
-				worker, err = ScopeWorker(scope, role, workers.rows)
+		asked = append(asked, worker)
+		released, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(worker))
+		if err != nil {
+			return err
+		}
+		if !found || !released.Released() || (serving && released.ServingGeneration != issue.Generation) {
+			return nil
+		}
+		woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
+		if err != nil {
+			return err
+		}
+		if woken {
+			woke = append(woke, worker)
+		}
+		return nil
+	}
+	steps := ownSteps(OpenStepsOf(reached), task)
+	for _, role := range roles {
+		// settlementWakeRoles names the owner of an acceptance as the architect, last; the loop
+		// below wakes each such owner at its own claim.
+		if role == claim.RoleArchitect {
+			continue
+		}
+		for _, of := range tasksOfRole(steps, role) {
+			scope, ok := scopeOrNoPlan(*issue, stored, of)
+			if !ok {
+				return nil, fmt.Errorf("read the settlement worker of %s at generation %d for task %s: its plan holds no such task", issue.Key, issue.Generation, of)
 			}
+			worker, err := ScopeWorker(scope, role, workers.rows)
 			if err != nil {
 				return nil, err
 			}
-			if slices.Contains(asked, worker) {
-				continue
-			}
-			asked = append(asked, worker)
-			// Workers must serve the current run. Acceptance belongs to the owner of the accepting
-			// task, whose claim need not serve the accepting task's generation.
-			released, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(worker))
-			if err != nil {
+			if err := wake(worker, true, settlementDetail(fact)); err != nil {
 				return nil, err
 			}
-			if !found || !released.Released() || (role != claim.RoleArchitect && released.ServingGeneration != issue.Generation) {
-				continue
-			}
-			// The role is the settlement's to tell only when this call is what woke it: a wake another
-			// pass took is already bringing the pod back with a task of its own, and a claim this
-			// settlement did not wake is told as any live role is (tellChecks).
-			detail := settlementDetail(fact)
-			if role == claim.RoleArchitect {
-				detail = acceptanceSettled(fact, pr.Number, issue.Key)
-			}
-			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail)
-			if err != nil {
-				return nil, err
-			}
-			if woken {
-				woke = append(woke, worker)
-			}
+		}
+	}
+	if !slices.Contains(roles, claim.RoleArchitect) {
+		return woke, nil
+	}
+	// The owner of the acceptance of each task there (record.OwnerClaim): a part's is its task's
+	// sub-owner, and every other acceptance's is the issue's own architect, read at the role level.
+	for _, of := range acceptingTasks(reached, task) {
+		owner, part, err := record.OwnerClaim(*issue, stored, of)
+		if err == nil && !part {
+			owner, err = workers.of(claim.RoleArchitect)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := wake(owner, false, acceptanceSettled(fact, pr.Number, issue.Key)); err != nil {
+			return nil, err
 		}
 	}
 	return woke, nil
@@ -748,18 +751,16 @@ func acceptingTasks(issue record.Issue, task string) []string {
 	return tasks
 }
 
-// tasksOfRole is the task of each of steps whose role is role, in their order, and the one task ""
-// where none is: a role the settlement wakes with no step of its own there, the owning architect,
-// is read on the issue (settlementWakeRoles).
+// tasksOfRole is the task of each of steps whose role is role, in their order. Every role
+// wakeOnSettlement reads it for is a role of one of these steps (settlementWakeRoles names the
+// roles of the same steps, and the owner of an acceptance, which acceptingTasks reads instead), so
+// each has one task at least.
 func tasksOfRole(steps []record.RunningStep, role claim.Role) []string {
 	var tasks []string
 	for _, step := range steps {
 		if step.Role == role {
 			tasks = append(tasks, step.Task)
 		}
-	}
-	if len(tasks) == 0 {
-		return []string{""}
 	}
 	return tasks
 }
@@ -926,9 +927,11 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 // back, with its task. An issue the daemon records as waiting on another issue owes no such start
 // while that mark stands, so its backstop is read by the bound above first.
 //
-// The backstop of an architect is an owner's: the release of its pod armed it while its
-// acceptance waits (internal/daemon's armBackstops), and its fire tells the owner its acceptance
-// and wakes it only where the owner is silent (ownerBackstopFired).
+// The backstop of an owner's claim (OwnerRole: an architect's or a task's sub-owner's, the role its
+// row holds) is an owner's: the release of its pod armed it while its acceptance waits
+// (internal/daemon's armBackstops), and its fire tells the owner its acceptance and wakes it only
+// where the owner is silent (ownerBackstopFired), as the periodic pass reads an owner's silence
+// (workerSilent).
 func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodBackstopDue) (intake.Result, error) {
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil
@@ -960,7 +963,7 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 			"issue", fact.Issue, "role", fact.Role)
 		return intake.Result{}, nil
 	}
-	if fact.Role == claim.RoleArchitect {
+	if OwnerRole(fact.Role) {
 		return intake.Result{}, e.ownerBackstopFired(ctx, tx, issue, released)
 	}
 	detail := fmt.Sprintf("the backstop armed for %s's %s came due", fact.Issue, fact.Role)

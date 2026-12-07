@@ -110,7 +110,8 @@ func main() {
 // ownerRole is the role of the owner of issue's acceptance by rule (record.OwnerClaim): the
 // architect claim of issue itself.
 func ownerRole(issue string) (claim.Token, error) {
-	return record.OwnerClaim(record.Issue{Key: issue, Project: project}, nil, "")
+	owner, _, err := record.OwnerClaim(record.Issue{Key: issue, Project: project}, nil, "")
+	return owner, err
 }
 
 // ownerStep is the owner-step notice of issue's acceptance as the daemon's outbox publishes it

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -24,16 +25,40 @@ import (
 // architect or another task of the plan. Siblings share their parent's sub-owner; a nested part
 // reaches its immediate parent's sub-owner, on this issue rather than its tree root. Default and
 // top-level notices leave To empty for the delivery-time owner walk. The controller receives no
-// copy. The control is the producers calling notice directly: every part's To is empty,
-// including the worker-died beside a failed claim's held notice.
+// copy, but of the two notices noticeWithController also tells it, the escalated hold and the
+// refused claim write, whose copy names no claim. The producers: the review cap, a failed claim's
+// hold and worker-died, a lost and a forgotten session, the owner step, the silence wait notice
+// (workerSilentWaiting) and repair (repairSilence), background work stalled
+// (tellBackgroundStalled), the stuck review round of each of its two writers (tellStuckReview,
+// tellStuckMergeState), a move's notice (startMove), the worker-died of a role that does not work
+// the phase and of a claim that does not work the role's step of its task (claimFailed), the
+// escalated hold (escalateHold), checks-red (mergeForward) and the refused claim write
+// (claimWriteRefused), each with the smallest fact or row that reaches its write. A parent held
+// before its retro (holdBeforeRetro) is only ever the task that merges or a run with no plan rows,
+// so that producer runs for the default task alone, where its move's notice and the retro-held
+// notice of the hold both name no claim. The control is the producers calling notice directly:
+// every part's To is empty, including the worker-died beside a failed claim's held notice.
 //
 // The owner step is the owner-step of the acceptance of the recipient's task (`implementer:work
 // acceptance:owner` at step 2), written by its one writer, tellOwner: a part's names its task's
 // sub-owner, the claim the start of that step names (startAgent), and a task of the top level and
 // the default task with no plan rows name none. Its control is a tellOwner that never sets To,
 // which queues each part's owner-step with To empty, and the part rows fail.
+//
+// The confirmed conflict of the recipient's pull request at that acceptance, a phase the
+// architect works, is a role message to the owner of its task (tellConfirmedConflict): a part's
+// sub-owner, and for a task of the top level and the default task the architect the owner walk
+// ends at, the tree root's, since no architect claim holds its role. Its control is
+// tellConfirmedConflict addressing the owning architect at every phase the architect works: each
+// part's message goes to the tree root's architect, and the part rows fail.
 func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 	t.Parallel()
+	producers := []string{"review cap", "failed claim", "lost session", "forgotten session", "owner step",
+		"silent worker waiting", "silent worker", "background stalled", "review stuck", "review stuck at its merge state",
+		"phase move", "retro hold", "worker died off its phase", "worker died on another claim", "escalated hold",
+		"checks red", "claim write refused", "confirmed conflict"}
+	// stuck is the round both writers of a stuck review tell.
+	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-43", state: "blocked", reason: "GitHub answers blocked for head-43"}
 	for _, recipient := range []struct {
 		name, task, parent string
 		owner              claim.Agent
@@ -47,15 +72,22 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 		{name: "default without plan rows", task: defaultTask, noPlan: true},
 	} {
 		t.Run(recipient.name, func(t *testing.T) {
-			for _, producer := range []string{"review cap", "failed claim", "lost session", "forgotten session", "owner step"} {
+			t.Parallel()
+			for _, producer := range producers {
+				// Only a line that merges holds the retro, and no part and no other task of the top
+				// level here merges (holdBeforeRetro).
+				if producer == "retro hold" && !recipient.noPlan {
+					continue
+				}
 				t.Run(producer, func(t *testing.T) {
 					pool := migratedPool(t)
 					engine := stepEngine(nil)
 					stepRoot(t, pool, phase.Implementing)
-					// The owner step stands the recipient at its owner's acceptance; every other
-					// producer acts on its review.
+					// The owner step and the confirmed conflict stand the recipient at its owner's
+					// acceptance; every other producer acts on its review.
+					accepting := producer == "owner step" || producer == "confirmed conflict"
 					at, steps, last := phase.Reviewing, []string{"implementer:work", "reviewer:review"}, claim.Agent("reviewer-2")
-					if producer == "owner step" {
+					if accepting {
 						at, steps, last = phase.Accepting, []string{"implementer:work", "acceptance:owner"}, ""
 					}
 					issue := stepChild(t, pool, "LEGION-209", at, nil)
@@ -95,11 +127,17 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 						seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer,
 							Claim: agentClaim(t, issue.Key, agent)})
 					}
+					onRecipient := func(act func(ctx context.Context, tx pgx.Tx, s TaskScope) error) {
+						t.Helper()
+						onTask(t, pool, engine, issue.Key, recipient.task, act)
+					}
 
 					var wantNotices []record.Notice
+					var wantController []string
+					var wantTold []string
 					switch producer {
 					case "review cap":
-						onTask(t, pool, engine, issue.Key, recipient.task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 							for range 3 {
 								if err := engine.recordRound(ctx, tx, s.issue, s.walk, nil, nil); err != nil {
 									return err
@@ -130,7 +168,7 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 						applyRefusingNothing(t, pool, engine, fact)
 						wantNotices = []record.Notice{{Kind: kind, Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to}}
 					case "owner step":
-						onTask(t, pool, engine, issue.Key, recipient.task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 							step, ok := ownersAcceptance(s.walk, s.issue)
 							if !ok {
 								return fmt.Errorf("task %s of %s stands at no acceptance of its owner's", s.Task(), s.issue.Key)
@@ -138,6 +176,119 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 							return engine.tellOwner(ctx, tx, s.issue, step, 1, "Accept the work of "+s.Task()+".")
 						})
 						wantNotices = []record.Notice{{Kind: record.OwnerStepNotice, Role: "acceptance", Phase: phase.Accepting, To: to}}
+					case "silent worker waiting":
+						// The issue gave its slot back to wait on another issue, so its silent worker
+						// is told of with no start row.
+						if _, err := pool.Exec(t.Context(), "update issues set released_for_wait_at = $1 where key = $2", stepClock, issue.Key); err != nil {
+							t.Fatalf("mark %s released for a wait: %v", issue.Key, err)
+						}
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							return engine.workerSilentWaiting(ctx, tx, s, intake.WorkerSilent{Issue: issue.Key, Role: claim.RoleReviewer,
+								LastStep: stepClock.Add(-25 * time.Hour)}, stepClock)
+						})
+						wantNotices = []record.Notice{{Kind: workerSilentNotice, Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to}}
+					case "silent worker":
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							return engine.repairSilence(ctx, tx, s, s.issue, record.RoleRun{Claim: &record.RoleClaim{}},
+								record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer},
+								intake.WorkerSilent{Issue: issue.Key, Role: claim.RoleReviewer, LastStep: stepClock.Add(-2 * time.Hour)}, stepClock)
+						})
+						wantNotices = []record.Notice{{Kind: workerSilentNotice, Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to}}
+					case "background stalled":
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							return engine.tellBackgroundStalled(ctx, tx, s, intake.WorkerBackgroundStalled{Issue: issue.Key, Role: claim.RoleReviewer,
+								ReportedAt: stepClock.Add(-5 * time.Hour), Kinds: []string{"async-job"}}, stepClock)
+						})
+						wantNotices = []record.Notice{{Kind: record.WorkerBackgroundStalledNotice, Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to}}
+					case "review stuck":
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							return engine.tellStuckReview(ctx, tx, s.issue, stuck, "the reviewer")
+						})
+						wantNotices = []record.Notice{{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to}}
+					case "review stuck at its merge state":
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+							if err != nil {
+								return err
+							}
+							// The round the reviewer approved, whose stuck merge state is told.
+							row.Decision = &record.ReviewDecision{State: "approved", Head: stuck.head}
+							return engine.tellStuckMergeState(ctx, tx, s.issue, row, stuck, "the reviewer")
+						})
+						wantNotices = []record.Notice{{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to}}
+					case "phase move":
+						// The part of a move that tells its notice, with no role to start.
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							return engine.startMove(ctx, tx, s, nil, moveStart{into: s.issue.Phase, skipsMergeForward: true,
+								notice: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}})
+						})
+						wantNotices = []record.Notice{{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing, To: to}}
+					case "retro hold":
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							return engine.holdBeforeRetro(ctx, tx, s, TriggerReviewApproved, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro},
+								record.PhaseRow{}, nil, "", acceptanceHold{code: signOffChildOpen, names: "LEGION-210"}, claim.RoleReviewer)
+						})
+						wantNotices = []record.Notice{
+							{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to},
+							{Kind: "retro-held", Role: phase.RoleFor(phase.Retro), Phase: phase.Retro},
+						}
+					case "worker died off its phase":
+						// The implementer's failure of the claim whose agent runs the recipient's
+						// step, as a keyed agent's claim runs a step of another role: the
+						// implementer does not work the phase, so nothing is held.
+						failed := failedClaim(issue.Key, claim.RoleImplementer)
+						failed.Claim = agentClaim(t, issue.Key, "reviewer-2")
+						applyRefusingNothing(t, pool, engine, failed)
+						wantNotices = []record.Notice{{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Reviewing, To: to}}
+					case "worker died on another claim":
+						// The recipient's reviewer step is worked by another claim than the one
+						// that failed, which its own row names, so nothing is held.
+						if !recipient.noPlan {
+							seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer,
+								Claim: agentClaim(t, issue.Key, "reviewer-3"), StepTask: recipient.task, StepPlace: 2})
+						}
+						applyRefusingNothing(t, pool, engine, failedClaimOf(t, issue.Key, claim.RoleReviewer, "reviewer-2"))
+						wantNotices = []record.Notice{{Kind: "worker-died", Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to}}
+					case "escalated hold":
+						applyRefusingNothing(t, pool, engine, failedClaimOf(t, issue.Key, claim.RoleReviewer, agent))
+						held := recipient.task
+						if recipient.noPlan {
+							held = ""
+						}
+						applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: issue.Key, Decision: intake.EscalateDecision,
+							Task: held, Reason: "the reviewer keeps failing"})
+						wantNotices = []record.Notice{
+							{Kind: "held", Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to},
+							{Kind: "worker-died", Role: claim.RoleReviewer, Phase: phase.Reviewing, To: to},
+							{Kind: "held", Phase: phase.Reviewing, To: to},
+						}
+						wantController = []string{"held"}
+					case "checks red":
+						seedChildPR(t, pool, record.PullRequestOpen)
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							pr := &record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "sjawhar/legion", Number: 43,
+								Branch: "legion/LEGION-209", Base: "main", HeadSHA: "head-43", Failing: []string{}}
+							return engine.mergeForward(ctx, tx, s, pr, record.ConflictRequiresCurrent, nil)
+						})
+						wantNotices = []record.Notice{{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Reviewing, To: to}}
+					case "claim write refused":
+						applyRefusingNothing(t, pool, engine, intake.ClaimWriteRefused{Issue: issue.Key, Role: claim.RoleReviewer,
+							Claim: agentClaim(t, issue.Key, agent), Tree: "LEGION-208", Store: "PutClaim", Stored: supervise.StateReady,
+							Refused: supervise.StateIdle, Generation: issue.Generation, SQLState: "23514", Constraint: "claims_role_check"})
+						wantNotices = []record.Notice{{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleReviewer, To: to}}
+						wantController = []string{string(record.ClaimWriteRefusedNotice)}
+					case "confirmed conflict":
+						pr := record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "sjawhar/legion", Number: 43,
+							Branch: "legion/LEGION-209", Base: "main", HeadSHA: "head-43", ConflictingHead: "head-43", Failing: []string{}}
+						seedPR(t, pool, pr)
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							return engine.tellConfirmedConflict(ctx, tx, s, &pr)
+						})
+						told := string(to)
+						if told == "" {
+							told = treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
+						}
+						wantTold = []string{told}
 					}
 
 					gotNotices := issueNotices(t, pool, issue.Key)
@@ -154,8 +305,19 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 								i, got.Kind, got.Role, got.Phase, got.To, want.Kind, want.Role, want.Phase, want.To, recipient.task)
 						}
 					}
-					if got := controllerNoticesOn(t, pool, issue.Key); len(got) != 0 {
-						t.Errorf("the controller received %v, want no copy of these task notices", got)
+					if got := controllerNoticesOn(t, pool, issue.Key); !slices.Equal(got, wantController) {
+						t.Errorf("the controller received %v, want %v", got, wantController)
+					}
+					for _, row := range issueOutboxOf(t, pool, issue.Key, string(record.OutboxKindControllerNotice)) {
+						if strings.Contains(string(row.payload), `"to"`) {
+							t.Errorf("the controller's copy %s names a claim, want none", row.payload)
+						}
+					}
+					if producer == "confirmed conflict" {
+						told := outboxStrings(t, pool, `select payload->>'role' from outbox where kind = 'role_message' and issue = $1 order by id`, issue.Key)
+						if !slices.Equal(told, wantTold) {
+							t.Errorf("the confirmed conflict of task %s was told to %v, want %v", recipient.task, told, wantTold)
+						}
 					}
 				})
 			}
@@ -646,4 +808,50 @@ func (s *stoppedOwnerPlanStore) Plan(ctx context.Context, tx pgx.Tx, key string,
 		return s.Store.Plan(ctx, tx, key, generation)
 	}
 	return s.noticeOwnerPlanStore.Plan(ctx, tx, key, generation)
+}
+
+// A launch of a task's sub-owner is told again the confirmed conflict it owns a notice of, as a
+// launch of an architect is (conflictNoticesAtLaunch's owner branch): the part f1 of task f stands
+// at its acceptance on a branch of its own, the confirmed conflict of its pull request is told to
+// f's sub-owner (tellConfirmedConflict), that row is delivered and finished, and the ready of the
+// sub-owner's launch 2 queues the notice again, to that claim. The control is claimReady sending a
+// sub-owner's ready down a phase worker's path, where it works no step of a role (readyStepOf) and
+// is told nothing: the second message is missing.
+func TestASubOwnersLaunchIsToldAgainTheConflictItOwns(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	stepRoot(t, pool, phase.Implementing)
+	issue := stepChild(t, pool, "LEGION-209", phase.Accepting, nil)
+	seedTasks(t, pool, issue.Key, issue.Generation,
+		planTask{id: "f", owner: "architect", state: record.TaskWaiting},
+		planTask{id: "f1", partOf: "f", steps: []string{"implementer:work", "acceptance:owner"}, agents: []claim.Agent{"implementer", ""},
+			state: record.TaskRunning, place: stepPlace(2)})
+	var branch string
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, issue.Key, issue.Generation, "f1")
+		return err
+	})
+	pr := record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, Branch: branch,
+		Base: "main", HeadSHA: "head-43", ConflictingHead: "head-43", Failing: []string{}}
+	seedPR(t, pool, pr)
+	onTask(t, pool, engine, issue.Key, "f1", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return engine.tellConfirmedConflict(ctx, tx, s, &pr)
+	})
+	subOwner := agentClaim(t, issue.Key, "sub-owner-f")
+	told := func() []string {
+		return outboxStrings(t, pool, `select payload->>'role' from outbox where kind = 'role_message' and issue = $1 order by id`, issue.Key)
+	}
+	if got := told(); !slices.Equal(got, []string{string(subOwner)}) {
+		t.Fatalf("the confirmed conflict of f1 was told to %v, want f's sub-owner %s", got, subOwner)
+	}
+	if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'role_message' and issue = $1`, issue.Key); err != nil {
+		t.Fatalf("finish the delivered conflict notice: %v", err)
+	}
+
+	applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: issue.Key, Role: claim.RoleSubOwner, Claim: subOwner, Launch: 2})
+	if got := told(); !slices.Equal(got, []string{string(subOwner)}) {
+		t.Errorf("the ready of the sub-owner's launch 2 told the conflict to %v, want it told again to %s", got, subOwner)
+	}
 }

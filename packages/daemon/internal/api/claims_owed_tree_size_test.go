@@ -144,7 +144,7 @@ func milliseconds(d time.Duration) float64 {
 }
 
 // The owed route reads the claim's tree for the architect that owns it on every ask
-// (owningArchitect), and the worker's end-of-turn reminder waits OWED_READ_BOUND_MS, 3 s, for the
+// (owningClaim), and the worker's end-of-turn reminder waits OWED_READ_BOUND_MS, 3 s, for the
 // answer before it nudges with "could not read the record" (packages/pi-shared/src/phase-reminder.ts),
 // so a read that grew with the tree would nudge at every turn's end on a large one. The owner walk
 // reads the tree's issues in one statement and their architects' claims in another

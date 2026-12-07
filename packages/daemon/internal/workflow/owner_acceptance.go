@@ -69,11 +69,12 @@ func ownersAcceptance(w Walk, issue record.Issue) (standing, bool) {
 }
 
 // acceptanceOwner is the owner of the acceptance s stands at, the owner of s's task by the one
-// rule (record.OwnerClaim over s's plan and task): the issue's own architect for a task of the top
-// level and for a run with no plan rows, and for a part its task's sub-owner. It is the claim the
-// start of the step names (startAgent) and the owner-step reaches (tellOwner), and each reader here
-// that weighs a claim against the owner of an acceptance reads it for the scope it acts for.
-func acceptanceOwner(s TaskScope) (claim.Token, error) {
+// rule (record.OwnerClaim over s's plan and task), and whether it is a part's sub-owner (part): the
+// issue's own architect for a task of the top level and for a run with no plan rows, and for a part
+// its task's sub-owner. It is the claim the start of the step names (startAgent) and the owner-step
+// reaches (tellOwner), and each reader here that weighs a claim against the owner of an acceptance
+// reads it for the scope it acts for.
+func acceptanceOwner(s TaskScope) (claim.Token, bool, error) {
 	return record.OwnerClaim(s.issue, s.plan, s.Task())
 }
 
@@ -81,8 +82,8 @@ func acceptanceOwner(s TaskScope) (claim.Token, error) {
 // run in tx (acceptanceOwner): the owner of the task that stands where issue stands
 // (standingScopeOn), whose acceptance the fire of the owner's backstop tells (ownerBackstopFired,
 // owedOwnersStep). The release of an issue's pod arms that owner's backstop (internal/daemon's
-// armOwnerBackstop). owns is false where that owner's claim spells no token, as each reader here
-// reads it.
+// armOwnerBackstop). owns is false where that owner's claim spells no token: this is the one reader
+// of the owner that drops that error, so the release arms no backstop and tells no one.
 func AcceptanceOwner(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (claim.Token, bool, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -92,7 +93,7 @@ func AcceptanceOwner(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 	if err != nil {
 		return "", false, err
 	}
-	owner, err := acceptanceOwner(s)
+	owner, _, err := acceptanceOwner(s)
 	if err != nil {
 		return "", false, nil
 	}
@@ -236,9 +237,9 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 	if told.Session == "" {
 		return told.Launch == launch, nil
 	}
-	owner, err := acceptanceOwner(owed.scope)
+	owner, _, err := acceptanceOwner(owed.scope)
 	if err != nil {
-		return false, nil
+		return false, err
 	}
 	session, _, err := e.store.ClaimSession(ctx, tx, owner)
 	if err != nil {
@@ -346,14 +347,18 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if err != nil {
 		return intake.Result{}, err
 	}
-	owner, err := acceptanceOwner(s)
+	owner, part, err := acceptanceOwner(s)
 	if err != nil {
+		return intake.Result{}, err
+	}
+	if fact.Claim != owner && (fact.Claim != "" || part) {
 		return intake.Result{}, nil
 	}
-	if fact.Claim != owner && (fact.Claim != "" || record.IsSubOwnerClaim(owner)) {
-		return intake.Result{}, nil
+	role := claim.RoleArchitect
+	if part {
+		role = claim.RoleSubOwner
 	}
-	run, err := e.store.RoleRun(ctx, tx, owner, *issue, claim.RoleArchitect)
+	run, err := e.store.RoleRun(ctx, tx, owner, *issue, role)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -407,7 +412,7 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 	}
 	now := e.now()
 	nextReminder, lastStep := released.ActivityNextReminderAt, released.Step.LastStep()
-	run, err := e.store.RoleRun(ctx, tx, released.Token, *issue, claim.RoleArchitect)
+	run, err := e.store.RoleRun(ctx, tx, released.Token, *issue, released.Role)
 	if err != nil {
 		return err
 	}
@@ -415,11 +420,11 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 		nextReminder, lastStep = run.Claim.ActivityNextReminderAt, run.Claim.Step.LastStep()
 	}
 	if nextReminder.After(now) {
-		return e.armOwnerBackstopAgain(ctx, tx, *issue, released.Token, nextReminder, "its last report explains its wait")
+		return e.armOwnerBackstopAgain(ctx, tx, *issue, released, nextReminder, "its last report explains its wait")
 	}
 	since, bound := OwnerSilentSince(lastStep, owed.run), SilenceBound(*issue, e.cfg.WorkerSilence)
 	if !OwnerSilentPast(since, bound, now) {
-		return e.armOwnerBackstopAgain(ctx, tx, *issue, released.Token, since.Add(bound), "its silence is not past its bound")
+		return e.armOwnerBackstopAgain(ctx, tx, *issue, released, since.Add(bound), "its silence is not past its bound")
 	}
 	if err := e.tellOwedStep(ctx, tx, *issue, owed, toldByBackstop); err != nil {
 		return err
@@ -429,11 +434,12 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 	return err
 }
 
-// armOwnerBackstopAgain arms the backstop of issue's owner again, to come due at due, after a
-// fire that told nothing because the owner is not silent yet (ownerBackstopFired); why says
-// which.
-func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token, due time.Time, why string) error {
-	if err := e.cfg.Pods.ArmPodBackstop(ctx, tx, issue.Key, token, claim.RoleArchitect, e.now(), due); err != nil {
+// armOwnerBackstopAgain arms the backstop of issue's owner, released, again, to come due at due,
+// after a fire that told nothing because the owner is not silent yet (ownerBackstopFired); why
+// says which. The row holds the role the owner's claim holds, architect or sub-owner, as the
+// release armed it (internal/daemon's armOwnerBackstop).
+func (e *Engine) armOwnerBackstopAgain(ctx context.Context, tx pgx.Tx, issue record.Issue, released supervise.Claim, due time.Time, why string) error {
+	if err := e.cfg.Pods.ArmPodBackstop(ctx, tx, issue.Key, released.Token, released.Role, e.now(), due); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, ownerBackstopLine, "issue", issue.Key, "why", why, "due", due.UTC().Format(time.RFC3339))
@@ -500,11 +506,11 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if _, ok := ownersAcceptance(s.walk, issue); !ok {
 		return ownerElsewhere, nil
 	}
-	owner, err := acceptanceOwner(s)
+	owner, part, err := acceptanceOwner(s)
 	if err != nil {
-		return ownerElsewhere, nil
+		return ownerLeft, err
 	}
-	if record.IsSubOwnerClaim(owner) {
+	if part {
 		return ownerElsewhere, nil
 	}
 	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
@@ -614,9 +620,9 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		owner, err := acceptanceOwner(s)
+		owner, part, err := acceptanceOwner(s)
 		if err != nil {
-			continue
+			return err
 		}
 		start, err := e.store.StepStarts(ctx, tx, issue.Key, step.place)
 		if err != nil {
@@ -627,7 +633,11 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 		}
-		run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
+		role := claim.RoleArchitect
+		if part {
+			role = claim.RoleSubOwner
+		}
+		run, err := e.store.RoleRun(ctx, tx, owner, issue, role)
 		if err != nil {
 			return err
 		}

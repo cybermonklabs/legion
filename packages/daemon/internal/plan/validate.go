@@ -404,10 +404,12 @@ func partRefusals(tasks []Task, sets [][]string, onCycle map[waitEdge]bool, d De
 // role blocks, whose name is the name Legion gives a second or later agent of another role
 // (claim.NumberedAgentRole), of Legion's (claim.Roles), of the deployment's (d, Legion's roles of a
 // step among them) or of the plan's own, or a second or later agent of which Legion would name as
-// a role of the deployment, or whose name starts as the agent of a task's sub-owner is named
-// (IsSubOwnerAgent): an agent of each role would hold one claim token, and so one slot and one
-// session. The settings loader refuses such a name among the deployment's own roles (config's
-// readRoles), so the deployment's roles alone give no refusal here.
+// a role of the deployment, or whose name is the role of a task's sub-owner's claim
+// (claim.RoleSubOwner), whose second or later agent Legion would name as the agent of a task's
+// sub-owner is named, or starts as that agent is named (IsSubOwnerAgent): an agent of each role
+// would hold one claim token, and so one slot and one session. The settings loader refuses such a
+// name among the deployment's own roles (config's readRoles, which refuses `sub-owner` among
+// Legion's own names), so the deployment's roles alone give no refusal here.
 func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 	if len(p.RoleBlocks) == 0 {
 		return
@@ -423,6 +425,13 @@ func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 		names = append(names, claim.Role(name))
 	}
 	for _, role := range p.RoleBlocks {
+		if role == string(claim.RoleSubOwner) {
+			found.add(numberedRole, "", func() string {
+				return fmt.Sprintf("the plan defines the role %s, the role of a task's sub-owner's claim, whose second or later agent Legion would name %s2, as the agent of a task's sub-owner is named%s",
+					quoted(role), subOwnerPrefix, held)
+			})
+			continue
+		}
 		if IsSubOwnerAgent(claim.Agent(role)) {
 			found.add(numberedRole, "", func() string {
 				return fmt.Sprintf("the plan defines the role %s, which starts with %s as the agent of a task's sub-owner is named%s",

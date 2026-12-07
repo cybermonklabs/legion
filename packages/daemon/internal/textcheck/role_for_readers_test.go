@@ -86,8 +86,9 @@ type roleForReader struct {
 // The owner walk reads no role: where it starts is its caller's to say
 // (record.NoticeStartsAtParent, for a notice).
 // The conflict notice of a confirmed conflict (Engine.tellConfirmedConflict) reads its role
-// through Walk.endingRole and tells the owning architect where that is the architect or no role,
-// an informational notice that starts no worker.
+// through Walk.endingRole and tells the owner of its task where that is the architect or no role
+// (record.OwnerClaim: a part's sub-owner, else the owning architect), an informational notice that
+// starts no worker.
 //
 // A reader this list does not hold fails the test, so a new one is decided rather than taking
 // whatever RoleFor answers at admitted.
@@ -140,8 +141,8 @@ var roleForReaders = map[readerSite]roleForReader{
 	// architect at admitted as at accepting, where the stop ends no process, and the role of a held
 	// or stopped task's step that a fact of a role is read on (heldOrStoppedOf, reached by
 	// scopeOfRole and Engine.completionScope), which picks a task and starts nothing, and the role
-	// the notice of a confirmed conflict is told to (Engine.tellConfirmedConflict), the owning
-	// architect at admitted, which the notice starts no worker for. At step it
+	// the notice of a confirmed conflict is told to (Engine.tellConfirmedConflict), the owner of
+	// its task at admitted, which the notice starts no worker for. At step it
 	// is the role of the deployment the plan names there, which the tests after the first hold: the
 	// move a step of such a role starts and reports (Engine.transition), the stop of its task
 	// (Engine.taskStopped), its start's agent (Engine.startAgent) and the row of its place that a

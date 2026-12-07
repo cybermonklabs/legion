@@ -71,9 +71,23 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if fact.Role == claim.RoleArchitect {
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, "", nil); err != nil {
+	if OwnerRole(fact.Role) {
+		// An owner's ready, an architect's or a task's sub-owner's, replays the conflict notices
+		// its claim owns (conflictNoticesAtLaunch's owner branch): an owner works no step, so the
+		// phase worker's read of its step below would find none and tell it nothing. A sub-owner's
+		// ready names its claim (intake.ClaimReady.Claim, which the role sub-owner always names,
+		// claim.Token.NamedForRole); an architect's names none, and its own token is read there.
+		var owner claim.Token
+		if fact.Role == claim.RoleSubOwner {
+			owner = fact.Claim
+		}
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, owner, nil); err != nil {
 			return intake.Result{}, err
+		}
+		// A sub-owner's ready is told nothing more: it works no step of a role (readyStepOf
+		// finds none for it), and the catch-up below states what an architect owns.
+		if fact.Role == claim.RoleSubOwner {
+			return intake.Result{}, nil
 		}
 	} else {
 		// The ready is of the claim of the worker on a step of its role, read from one read of the

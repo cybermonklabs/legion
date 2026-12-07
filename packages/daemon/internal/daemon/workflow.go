@@ -3950,7 +3950,7 @@ func (w *workflowRuntime) markBranchStarted(ctx context.Context, c supervise.Cla
 func (w *workflowRuntime) claimWriteRefused(r supervise.WriteRefusal) {
 	c := r.Claim
 	w.applySessionFact(c, fmt.Sprintf("claim-write-refused:%s:%d:%s:%s", c.Token, c.Generation, r.SQLState, r.Constraint),
-		intake.ClaimWriteRefused{Issue: c.Issue, Role: c.Role, Tree: c.Tree, Store: r.Store, Stored: r.Stored, Refused: c.State,
+		intake.ClaimWriteRefused{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Tree: c.Tree, Store: r.Store, Stored: r.Stored, Refused: c.State,
 			Generation: c.Generation, SQLState: r.SQLState, Constraint: r.Constraint},
 		"apply a claim write the store refused", true)
 }

@@ -79,7 +79,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// The task of the running step a launched claim's agent works, whose owner the launch's
 	// addressing names and a worker-died about the claim reaches (record.RunOwnerClaim): a part's
 	// sub-owner, else the architect the owner walk ends at.
-	{file: "internal/daemon/specs.go", fn: "workflowRuntime.owningArchitect"}: {calls: 1, tests: []string{
+	{file: "internal/daemon/specs.go", fn: "workflowRuntime.owningClaim"}: {calls: 1, tests: []string{
 		"TestALaunchOfAPartsWorkerIsOwnedByItsTasksSubOwner", "TestTheAddressingNamesTheIssuesOwnArchitect"}},
 	// Whether a released issue has a running step that takes work, before its release arms the
 	// backstop of each released claim that works one (armBackstop, getsBackstop).

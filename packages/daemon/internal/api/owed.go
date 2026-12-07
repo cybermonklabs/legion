@@ -28,7 +28,7 @@ type OwedRequest struct {
 // "the retro after the close of LEGION-208". Work is empty exactly when Owes is false, so a
 // reminder renders the phrase it is given and never one of its own.
 //
-// Architect is the claim that owns the claim's task now (owningArchitect, record.OwnerClaim): for
+// Architect is the claim that owns the claim's task now (owningClaim, record.OwnerClaim): for
 // a part, its task's sub-owner; for a task of the top level, and the run of an issue with no plan
 // rows, the issue's own architect while its claim holds its role, else the nearest one above it
 // whose claim does, else the tree root's. It is named for a phase worker whose issue the workflow
@@ -130,7 +130,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	// An architect's own answer names no architect above it (OwedResponse.Architect).
 	var owner claim.Token
 	if position.issue != nil && !architect {
-		if owner, err = s.owningArchitect(r.Context(), position); err != nil {
+		if owner, err = s.owningClaim(r.Context(), position); err != nil {
 			s.logRequestFailure(r, err, "api: the architect that owns a claim could not be read for what it owes", "claim", req.ClaimToken)
 			s.refuse(w, r, http.StatusInternalServerError, "read the architect that owns the claim: "+err.Error())
 			return
@@ -139,26 +139,23 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerOwed, http.StatusOK, owedBy(c, position, owner))
 }
 
-// owningArchitect is the claim that owns a phase worker on position's issue now (OwedResponse's
+// owningClaim is the claim that owns a phase worker on position's issue now (OwedResponse's
 // Architect): the owner of the task the issue runs (record.OwnerClaim, over position's plan and
 // task, read in handoffPosition's snapshot). A part's owner is its task's sub-owner, which needs no
 // walk. For a task of the top level, for the run of an issue with no plan rows, and for a
 // completion of no task, the answer is the end of the owner walk from the issue itself
 // (record.OwnerWalk.Architect), over the architect claims of the issue's tree as the store records
 // them. That is the walk the daemon's own notices about a phase worker take
-// (workflowRuntime.owningArchitect in internal/daemon/specs.go): the issue's own architect while
+// (workflowRuntime.owningClaim in internal/daemon/specs.go): the issue's own architect while
 // its claim holds its role, else the nearest one above it that does, else the tree root's. It reads
 // the tree's issues and their architect claims, so it grows with the tree and not with the
 // deployment, in a read-only transaction of its own, which the completion route, sharing
 // handoffPosition, does not pay for.
-func (s *server) owningArchitect(ctx context.Context, position completionPosition) (claim.Token, error) {
+func (s *server) owningClaim(ctx context.Context, position completionPosition) (claim.Token, error) {
 	issue := *position.issue
-	owner, err := record.OwnerClaim(issue, position.run, position.task)
-	if err != nil {
-		return "", err
-	}
-	if record.IsSubOwnerClaim(owner) {
-		return owner, nil
+	owner, part, err := record.OwnerClaim(issue, position.run, position.task)
+	if err != nil || part {
+		return owner, err
 	}
 	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		walk, err := record.ReadOwnerWalk(ctx, s.records, tx, s.project, issue.Tree)
@@ -173,7 +170,7 @@ func (s *server) owningArchitect(ctx context.Context, position completionPositio
 
 // owedBy is what claim c owes with its issue's record standing at position, the roles that work
 // the issue's phase read from the issue (record.Issue.RunningAt of its phase: the role of each
-// running step there), and owner the architect that owns c (owningArchitect), which every answer
+// running step there), and owner the claim that owns c (owningClaim), which every answer
 // about a recorded issue names, owed or not, but an architect's own (claimOwed passes it none).
 //
 // The answer reads the record one way (dispatch://INFRA-2746 R1). Every claim it tells it owes a

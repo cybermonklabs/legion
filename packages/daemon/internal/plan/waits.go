@@ -180,10 +180,11 @@ func (w waits) outsideOf(id, need string) (string, bool) {
 // partOfAnother is the reason of id's need need where need is a part of another task, which no task
 // needs: need is a part (its PartOf is not ""), and not of the task id is a part of (a sibling) nor
 // of id itself. A need of a task that id is a part of, directly or through its tasks, is left to
-// the waits (needReasons), with S3's reason of that need. A task outside the task need is a part of
-// needs the whole task, named at the outermost task above need that does not hold id (outsideOf);
-// a part whose task stands under that task needs only the other parts of its own task, or a whole
-// task of the top level. ok is false for each other need.
+// the waits (needReasons), whose reason of that need is the rule that a task is done only after
+// each of its parts. A task outside the task need is a part of needs the whole task, named at the
+// outermost task above need that does not hold id (outsideOf); a part whose task stands under that
+// task needs only the other parts of its own task, or a whole task of the top level. ok is false
+// for each other need.
 func (w waits) partOfAnother(id, need string) (string, bool) {
 	of := w.task[need].PartOf
 	if of == "" || of == w.task[id].PartOf || of == id || w.holds(need, id) {
@@ -318,7 +319,7 @@ func (w waits) causes(component []int, id, need string) bool {
 }
 
 // waitReason is the reason of id's need need, which lies on a cycle of the waits less cut, whose
-// components are component: S3's where need holds id, since the task is done only after each of
+// components are component: where need holds id, the rule that a task is done only after each of
 // its parts, else the need and the fewest waits from its end to id's start (waitPath), searched
 // inside its component when the reason is written.
 func (w waits) waitReason(id, need string, cut map[waitEdge]bool, component []int) func() string {

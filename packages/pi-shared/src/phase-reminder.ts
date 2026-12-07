@@ -185,8 +185,8 @@ export interface PhaseReminder {
  * in `handoff.go`), each by key, so its time does not grow with the deployment: through the real
  * handler over the test PostgreSQL, with 2,300 issues and 300 live claims seeded, 600 requests
  * answered at a median of 1.9 ms to 2.0 ms and a maximum of 9.7 ms to 25.8 ms over two runs. The
- * route has since also come to read, for the architect that owns the claim, the issues of the
- * claim's tree and their architect claims (`owningArchitect` in `owed.go`), which grow with the
+ * route has since also come to read, for the claim that owns the asking claim, the issues of the
+ * claim's tree and their architect claims (`owningClaim` in `owed.go`), which grow with the
  * tree and not with the deployment; that read was not part of the measurement.
  *
  * The worst answer those numbers predict is about 1.03 s: a first connection of 1.0 s, INFRA's

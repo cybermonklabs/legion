@@ -49,11 +49,13 @@ func TestATaskWithASubOwnerNamesNoSteps(t *testing.T) {
 // done: a task starts once each task it needs is done and, for a part, once its task has started,
 // and a task is done only after each of its parts. Each such need is named once, at the need that
 // causes the wait, and not at the needs the wait then holds back:
-//   - a part that needs its own task, directly or through its tasks, with S3's reason;
+//   - a part that needs its own task, directly or through its tasks, with the rule that a task is
+//     done only after each of its parts;
 //   - a part that needs a task whose needs reach its own task, with the chain to that task;
 //   - a task that needs a part of its own, which starts only once the task has started;
-//   - a task that needs a part of a task it stands outside, with S3's reason, named at the
-//     outermost task above the part that does not hold it;
+//   - a task that needs a part of a task it stands outside, with the rule that a task outside a
+//     task needs the whole task and no part of it, named at the outermost task above the part that
+//     does not hold it;
 //   - a part that needs a part of a task above its own task, which is no sibling of it, named at
 //     the task the part it needs is a part of: a part needs only the other parts of its own task,
 //     or a whole task of the top level.

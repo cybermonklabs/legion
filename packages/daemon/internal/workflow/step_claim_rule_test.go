@@ -70,7 +70,7 @@ func claimRuleReads(t *testing.T, issue record.Issue, stored *record.StoredPlan,
 	if agent := agentOf(w, place); agent != "" {
 		reads["agentOf"], err = claim.AgentToken(issue.Project, issue.Key, agent)
 	} else {
-		reads["agentOf"], err = record.OwnerClaim(issue, nil, "")
+		reads["agentOf"], _, err = record.OwnerClaim(issue, nil, "")
 	}
 	if err != nil {
 		t.Fatalf("the claim of the place's agent: %v", err)

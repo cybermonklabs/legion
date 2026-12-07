@@ -19,7 +19,7 @@ import (
 
 // The addressing each launch is told names the architect that owns the claim, as the store records
 // the architect claims of its tree at that launch (specs.ownerOf over the workflow's
-// owningArchitect). A child's planner launched while the child's own architect holds its role is
+// owningClaim). A child's planner launched while the child's own architect holds its role is
 // told that architect, and so is a worker on an issue under the child that has no architect of its
 // own; launched again once the child's architect has failed, the planner is told the architect
 // above it, the root's. An architect on a child owns that child itself, so it is told the architect
@@ -50,7 +50,7 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
 	answers := &workflowRuntime{pool: pool, records: records}
-	s := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners, owner: answers.owningArchitect}
+	s := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners, owner: answers.owningClaim}
 	architect := func(issue string, state supervise.ClaimState) {
 		t.Helper()
 		if err := st.PutClaim(ctx, supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleArchitect), Project: "legion", Tree: root, Issue: issue,
@@ -110,12 +110,12 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 }
 
 // The launch of a phase worker names the owner of the task of the running step its agent works
-// (workflowRuntime.owningArchitect over record.RunOwnerClaim), which is where a worker-died about
+// (workflowRuntime.owningClaim over record.RunOwnerClaim), which is where a worker-died about
 // the claim goes: the sub-owner of task f for the worker of f's part f1, and for the worker of a
 // task of the top level the architect the owner walk ends at, the child's own while its claim holds
 // its role. The child's architect works no task and is owned by the architect above it. The fault
 // is a part's worker owned by the issue's architect, which would send its worker-died there; the
-// control is an owningArchitect that reads no step of the claim's agent, under which the tester's
+// control is an owningClaim that reads no step of the claim's agent, under which the tester's
 // owner is the child's architect.
 func TestALaunchOfAPartsWorkerIsOwnedByItsTasksSubOwner(t *testing.T) {
 	t.Parallel()
@@ -166,7 +166,7 @@ func TestALaunchOfAPartsWorkerIsOwnedByItsTasksSubOwner(t *testing.T) {
 		{role: claim.RoleImplementer, want: mustClaimToken(t, child, claim.RoleArchitect)},
 		{role: claim.RoleArchitect, want: mustClaimToken(t, root, claim.RoleArchitect)},
 	} {
-		got, err := answers.owningArchitect(ctx, "legion", supervise.Claim{Token: mustClaimToken(t, child, tc.role), Project: "legion", Tree: root,
+		got, err := answers.owningClaim(ctx, "legion", supervise.Claim{Token: mustClaimToken(t, child, tc.role), Project: "legion", Tree: root,
 			Issue: child, Role: tc.role})
 		if err != nil || got != tc.want {
 			t.Errorf("the owner of %s's %s = %s, %v; want %s", child, tc.role, got, err, tc.want)

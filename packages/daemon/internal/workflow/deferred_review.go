@@ -99,9 +99,11 @@ func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, issue reco
 	return e.tellStuckReview(ctx, tx, issue, e.reviewRound(issue, row, pr), by)
 }
 
-// tellStuckReview tells the architect a stuck review round, in a notice whose summary is by and
-// whose topic reaches the reviewer of the copy's task (scopeWorkerOf). A copy with no task reads
-// the role's row now. With no reviewer claim, the notice has no topic.
+// tellStuckReview tells the owner of the copy's task a stuck review round (noticeOwner over
+// issue.ViewTask: a part's sub-owner, else the architect the issue's notices reach; a copy with no
+// task is about no one task), in a notice whose summary is by and whose topic reaches the reviewer
+// of the copy's task (scopeWorkerOf). A copy with no task reads the role's row now. With no
+// reviewer claim, the notice has no topic.
 func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Issue, r round, by string) error {
 	var reviewer claim.Token
 	if recordsSteps(issue) {
@@ -122,7 +124,7 @@ func (e *Engine) tellStuckReview(ctx context.Context, tx pgx.Tx, issue record.Is
 	if reviewer != "" {
 		topic = notify.RoleTopicPrefix + string(reviewer)
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
+	return e.noticeOwner(ctx, tx, issue, issue.ViewTask, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
 		Summary: by, Reason: r.reason, Topic: topic})
 }
 

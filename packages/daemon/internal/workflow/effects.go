@@ -446,34 +446,46 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 }
 
 // noticeOwner queues a notice about task, the task of issue's run the notice is about, for that
-// task's owner (record.OwnerClaim over the plan of issue at its generation, which
-// record.RunOwnerClaim reads in tx). Only a part's sub-owner is bound here (record.Notice.To): a
-// task of the top level and a run with no plan rows leave To empty, since noticeOwner names no
-// architect, so delivery keeps the architect owner walk (the daemon's noticeRecipient). A task the
-// plan does not hold, and a read that fails, fail the producer's transaction rather than send a
+// task's owner (record.RunOwnerClaim: record.OwnerClaim over the plan of issue at its generation,
+// read in tx). It is the one writer of record.Notice.To, which it sets for a part's owner alone, the
+// sub-owner of the part's task: a task of the top level, a run with no plan rows and "", a notice
+// that is about no one task, leave To empty, since noticeOwner names no architect, so delivery
+// keeps the architect owner walk (the daemon's noticeRecipient). A notice of no kind is dropped
+// before any read (notice). A notice about no one task, and one of an issue whose key
+// claim.IsIssueKey refuses (recordsSteps), which has no claim token at all, as
+// record.SuperviseClaimNamed names none for it, name no claim and are written with no read. A task
+// the plan does not hold, and a read that fails, fail the producer's transaction rather than send a
 // part's notice to the architect.
 func (e *Engine) noticeOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, notice record.Notice) error {
-	to, err := record.RunOwnerClaim(ctx, e.store, tx, issue, "", task)
+	if notice.Kind == "" || task == "" || !recordsSteps(issue) {
+		return e.notice(ctx, tx, issue.Key, notice)
+	}
+	to, part, err := record.RunOwnerClaim(ctx, e.store, tx, issue, task)
 	if err != nil {
 		return err
 	}
-	notice.To = to
+	if part {
+		notice.To = to
+	}
 	return e.notice(ctx, tx, issue.Key, notice)
 }
 
-// noticeWithController tells the architect that owns the issue and, in an outbox row of its own,
-// the project's controller: the two publishes retry apart, so a controller's role topic that keeps
-// failing never sends the architect the same notice again. Two notices are told this way, each one
-// the controller acts on: the architect's escalation of a hold, which hands the held issue to the
-// controller, and a claim write the store refused, which the controller files as a defect of the
-// daemon (retryOrEscalate, claimWriteRefused). The tree architect's own failed claim reaches both
-// too while its root is not done, since every notice of the tree that no child's own architect
-// takes reaches that architect, but in two rows that differ, which claimFailed writes itself.
-func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
-	if err := e.notice(ctx, tx, issue, notice); err != nil {
+// noticeWithController tells the owner of task, the task of issue's run the notice is about
+// (noticeOwner: a part's sub-owner, else the architect that owns the issue), and, in an outbox row
+// of its own, the project's controller, whose copy names no claim (record.ControllerNotice): the
+// two publishes retry apart, so a controller's role topic that keeps failing never sends the owner
+// the same notice again. Two notices are told this way, each one the controller acts on: the
+// owner's escalation of a hold of a task, which hands the held issue to the controller, and a claim
+// write the store refused, about the task whose step the refused claim works, which the controller
+// files as a defect of the daemon (retryOrEscalate, claimWriteRefused). The tree architect's own
+// failed claim reaches both too while its root is not done, since every notice of the tree that
+// no child's own architect takes reaches that architect, but in two rows that differ, which
+// claimFailed writes itself.
+func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, notice record.Notice) error {
+	if err := e.noticeOwner(ctx, tx, issue, task, notice); err != nil {
 		return err
 	}
-	return e.enqueue(ctx, tx, issue, record.ControllerNotice(notice))
+	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
 }
 
 // logOnCommit writes one Info line once the fact's transaction commits (store.OnCommit), so a

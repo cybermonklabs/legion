@@ -53,7 +53,7 @@ func TestTheRetroAfterACloseKeepsItsMergingTasksOwnImplementer(t *testing.T) {
 	one := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "c"}}, Steps: map[string][]record.PlanStep{
 		"c": {implementation("c", "implementer"), review("c", 2)},
 	}}
-	owner, err := record.OwnerClaim(issue, nil, "")
+	owner, _, err := record.OwnerClaim(issue, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

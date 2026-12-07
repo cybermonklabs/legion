@@ -71,36 +71,38 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 		return intake.Result{}, nil
 	}
 	if fact.Waiting {
-		return intake.Result{}, e.workerSilentWaiting(ctx, tx, issue, fact, now)
+		return intake.Result{}, e.workerSilentWaiting(ctx, tx, read.scope, fact, now)
 	}
 	return intake.Result{}, e.repairSilence(ctx, tx, read.scope, read.root, read.run, read.row, fact, now)
 }
 
 // OwnerRole says whether role is the role of an owner's claim, an architect's or a task's
 // sub-owner's, whose silence is an owner's (ownerSilent): the one rule by which the daemon's
-// silence sweep mints a silence as an owner's (its tellSilentPhaseWorkers) and workerSilent routes
-// it.
+// silence sweep mints a silence as an owner's (its tellSilentPhaseWorkers), workerSilent routes
+// it, and a backstop's fire is read as an owner's (podBackstopDue).
 func OwnerRole(role claim.Role) bool {
 	return role == claim.RoleArchitect || role == claim.RoleSubOwner
 }
 
-// workerSilentWaiting writes the wait notice of a silent worker whose issue the daemon records as
-// waiting on another issue: one `worker-silent` notice to its architect that names
-// WaitSilenceBound, and no start row. workerSilent has already judged the worker silent against
-// that bound (SilentPhaseWorker, SilenceBound). The fact is spent once the notice is written, so
-// the next minute's sweep, which skips an applied id (internal/daemon's applySweepFacts), writes
-// no second notice of the same silence. One fact cannot both wait for the day and tell, because
-// a fact left unspent is applied again at every sweep and Engine.notice writes a notice at every
-// application.
+// workerSilentWaiting writes the wait notice of a silent worker, on s, the scope of its step's
+// task, whose issue the daemon records as waiting on another issue: one `worker-silent` notice to
+// the owner of s's task (noticeOwner: a part's sub-owner, else the architect the issue's notices
+// reach) that names WaitSilenceBound, and no start row. workerSilent has already judged the worker
+// silent against that bound (SilentPhaseWorker, SilenceBound). The fact is spent once the notice is
+// written, so the next minute's sweep, which skips an applied id (internal/daemon's
+// applySweepFacts), writes no second notice of the same silence. One fact cannot both wait for the
+// day and tell, because a fact left unspent is applied again at every sweep and noticeOwner writes
+// a notice at every application.
 //
 // It writes nothing once the mark has cleared: the issue holds a slot again, and the repair fact
 // of the same silence writes the start row and the notice at the next sweep.
-func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.WorkerSilent, now time.Time) error {
+func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.WorkerSilent, now time.Time) error {
+	issue := s.issue
 	if issue.ReleasedForWaitAt == nil {
 		return nil
 	}
 	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), waitSilence, workerSilentWaitDid)
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	if err := e.noticeOwner(ctx, tx, issue, s.Task(), record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
 		return err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker of an issue waiting on another issue was found silent past the day; its architect is told",
@@ -180,11 +182,12 @@ type phaseWorkerReading struct {
 	row   record.PhaseRow
 }
 
-// repairSilence writes the start row that sends the silent worker its work again and the
-// architect's notice, choosing that start by the entry the role's phases row names, as every
-// start path of a phase worker does (catch_up.go's readyWorkerTask, resume.go's booted). row is
-// that row, read once with the record the decision stands on (phaseWorkerRecord), below every
-// skip workerSilent makes, so the row the rule is weighed against is the row whose work is sent.
+// repairSilence writes the start row that sends the silent worker its work again and the notice to
+// the owner of s's task (noticeOwner: a part's sub-owner, else the architect the issue's notices
+// reach), choosing that start by the entry the role's phases row names, as every start path of a
+// phase worker does (catch_up.go's readyWorkerTask, resume.go's booted). row is that row, read
+// once with the record the decision stands on (phaseWorkerRecord), below every skip workerSilent
+// makes, so the row the rule is weighed against is the row whose work is sent.
 //
 // A claim behind that entry — the entry it was given is under the row's, and no queued start
 // carries it (OwedEntry) — is sent the work of that entry at that entry (sendOwedEntry), the
@@ -239,7 +242,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 		return err
 	}
 	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, row.Entry, given))
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	if err := e.noticeOwner(ctx, tx, issue, s.Task(), record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
 		return err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker nothing will prompt was found silent; its architect is told",
@@ -283,8 +286,8 @@ func workerSilentRecord(issue record.Issue, role claim.Role, lastStep time.Time,
 
 // workerBackgroundStalled applies one intake.WorkerBackgroundStalled, deciding on the record read
 // inside the fact's own transaction as workerSilent does, and returning store errors as it does.
-// It writes one notice and no start row: nothing in the daemon tells a long job from a hung one,
-// so the architect decides.
+// It writes one notice and no start row (tellBackgroundStalled): nothing in the daemon tells a long
+// job from a hung one, so the owner of the worker's task decides.
 func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact intake.WorkerBackgroundStalled) (intake.Result, error) {
 	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
 	if err != nil || read == nil {
@@ -301,13 +304,22 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 	if !read.run.Claim.ActivityAt.Equal(fact.ReportedAt) {
 		return intake.Result{}, nil
 	}
+	return intake.Result{}, e.tellBackgroundStalled(ctx, tx, read.scope, fact, now)
+}
+
+// tellBackgroundStalled writes the notice of a worker whose own background work has stood past
+// its bound, on s, the scope of its step's task, at now (workerBackgroundStalled decided it): one
+// `worker-background-stalled` notice to the owner of s's task (noticeOwner: a part's sub-owner,
+// else the architect the issue's notices reach), and its warning line once the fact commits.
+func (e *Engine) tellBackgroundStalled(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.WorkerBackgroundStalled, now time.Time) error {
+	issue := s.issue
 	found := workerBackgroundRecord(issue, fact.Role, fact.Kinds, fact.ReportedAt, now.Sub(fact.ReportedAt))
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
-		return intake.Result{}, err
+	if err := e.noticeOwner(ctx, tx, issue, s.Task(), record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+		return err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker is waiting on background work that has stood past the bound; its architect is told",
 		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "record", found)
-	return intake.Result{}, nil
+	return nil
 }
 
 // BackgroundStalledWorker is whether the record shows a claim unpromptedPhaseWorker holds whose

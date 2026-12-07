@@ -125,7 +125,7 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 0 {
 		t.Fatalf("kept %#v, want nothing kept for the machinery's notice", kept)
 	}
-	if strings.Count(logged.String(), `msg="outbox notice finished undelivered: its architect stopped with its finished tree"`) != 1 ||
+	if strings.Count(logged.String(), `msg="outbox notice finished undelivered: its owner stopped with its finished tree"`) != 1 ||
 		strings.Contains(logged.String(), "parked decision") {
 		t.Fatalf("log %q; want one finished-undelivered line and no parked decision line", logged.String())
 	}

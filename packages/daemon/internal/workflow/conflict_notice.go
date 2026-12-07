@@ -39,8 +39,13 @@ func conflictNoticeOwed(issue record.Issue, pr *record.PullRequest) bool {
 // to a different phase. The notice goes to the role of the phase s's copy stands at, at the claim
 // of that role's step of s's task (scopeWorkerOf), as mergeForward addresses its ask of the same
 // pull request. A task's own row supplies its worker; a run with no plan rows reads the role's
-// row now. A phase that is the architect's, or that no role works, tells
-// the architect that owns the issue. The claim told is the notice's owner
+// row now. A phase that is the architect's, or that no role works, tells the owner of s's task
+// (record.OwnerClaim over s's plan and task): a part's sub-owner, on its own claim, as tellChecks
+// tells it, and for a task of the top level and a run with no plan rows the architect that owns the
+// issue (owningArchitect). An issue whose key claim.IsIssueKey refuses (recordsSteps) spells no
+// claim of a sub-owner, so its notice goes to the architect that owns it, with no owner read. An
+// owner read that fails fails the transaction, as tellChecks's does; a role's worker this daemon
+// cannot name is logged (logUnnamable). The claim told is the notice's owner
 // (record.ConflictNoticeState.Owner), which a later launch of that agent is matched against
 // (conflictNoticesAtLaunch). s's task is the pull request's own (record.PullRequest.Task): its
 // callers read s on that pull request (mergeability, through issueOfPullRequest) or the pull
@@ -61,11 +66,23 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
 	to := roleRecipient{issue: issue.Key, role: s.walk.endingRole(at), row: issue.Key}
 	if to.role == "" || to.role == claim.RoleArchitect {
-		owner, err := e.owningArchitect(ctx, tx, issue)
-		if err != nil {
-			return err
+		var owner claim.Token
+		var part bool
+		if recordsSteps(issue) {
+			var err error
+			if owner, part, err = record.OwnerClaim(issue, s.plan, s.Task()); err != nil {
+				return err
+			}
 		}
-		to.issue, to.role = owner, claim.RoleArchitect
+		if part {
+			to.role, to.claim = claim.RoleSubOwner, owner
+		} else {
+			owning, err := e.owningArchitect(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			to.issue, to.role = owning, claim.RoleArchitect
+		}
 	} else {
 		workers, err := e.workersOf(ctx, tx, issue)
 		if err != nil {
@@ -154,10 +171,13 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 // conflictNoticesAtLaunch tells a launch of the claim fact names the confirmed conflicts it owns a
 // notice of that no row or earlier delivery covers (tellConflictAgain). token is the claim of the
 // worker on a phase worker's ready's role's step, and workers the read of the issue's phases rows
-// that claim was read from, both of which claimReady reads; an architect's ready passes neither,
-// and its claim is the architect's own token, whose row runs no step. A phase worker's notice is of
-// the pull request of the task whose running step its agent holds (agentTask, on stored, the plan
-// of owner's run, and workers, which the architect's ready does not read).
+// that claim was read from, both of which claimReady reads; an owner's ready (OwnerRole) passes no
+// workers, and its claim is the architect's own token, read here, or the task's sub-owner's, which
+// its ready names, neither of whose rows runs a step. A phase worker's notice is of the pull request
+// of the task whose running step its agent holds (agentTask, on stored, the plan of owner's run,
+// and workers, which an owner's ready does not read). An owner's are of any task of its tree whose
+// notice names its claim as the owner (tellConfirmedConflict: an architect's of a phase it works, a
+// part's sub-owner's of its part's acceptance).
 func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, stored *record.StoredPlan, fact intake.ClaimReady,
 	token claim.Token, workers *stepWorkers,
 ) error {
@@ -170,7 +190,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 			return err
 		}
 	}
-	if fact.Role != claim.RoleArchitect {
+	if !OwnerRole(fact.Role) {
 		task, err := agentTask(ctx, e.store, tx, owner, stored, fact.Role, token, workers)
 		if err != nil {
 			return err
@@ -196,7 +216,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, owner.Tree); err != nil || lingers {
 		return err
 	}
-	// An architect can own notices of any task of each issue in its tree, not only the task that
+	// An owner can own notices of any task of each issue in its tree, not only the task that
 	// merges. Each notice is replayed on the scope of its own pull request.
 	members, err := e.store.TreeIssues(ctx, tx, owner.Tree)
 	if err != nil {

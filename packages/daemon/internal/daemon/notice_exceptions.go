@@ -183,10 +183,11 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // (dispatch://INFRA-392). That answer is logged as the wait it is, naming the holder and the
 // state the listener reported it in: a session that will answer for itself is no failure of the
 // row's, so it costs no error line per attempt, where a publish that did fail still costs one.
-// A role no session holds is held for its architect while that architect's claim can hold it
-// again, or while its claim has ended (no claim, failed or retired) and a start that brings it
-// work is queued, or, with no claim, it has just made one (architectComing), and finishes
-// undelivered once nobody will. Any other failure is the row's, retried on its backoff.
+// A role no session holds is held for its owner — an architect, or the task's sub-owner a notice
+// about a part names — while that owner's claim can hold it again, or while its claim has ended (no
+// claim, failed or retired) and a start that brings it work is queued, or, with no claim, it has
+// just made one (ownerComing), and finishes undelivered once nobody will. Any other failure is the
+// row's, retried on its backoff.
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
 	tree treeSnapshot, architect claim.Token, published error,
 ) error {
@@ -247,14 +248,15 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	}
 	state := r.claimState(architect)
 	if ended := architectEnded(tree, state); ended != "" {
-		// An architect whose claim has ended may still be coming: its start can be queued, as a
-		// root's first start waits behind its branch row while that row's notice runs, and a failed
-		// child architect starts again at its child's next phase start. Such a notice is held for
-		// it (errNoticeWaits), never finished as delivered to nobody. The claim is read once above
+		// An owner whose claim has ended may still be coming: its start can be queued, as a root's
+		// first start waits behind its branch row while that row's notice runs, a failed child
+		// architect starts again at its child's next phase start, and a start of a task's
+		// sub-owner queued for its claim brings it back. Such a notice is held for it
+		// (errNoticeWaits), never finished as delivered to nobody. The claim is read once above
 		// and passed to both checks, so they judge one claim, and for a claim this daemon
-		// supervises none of, a start that makes its claim after that read is the second read's to
-		// see (architectComing).
-		coming, err := r.architectComing(ctx, tree, architect, state)
+		// supervises none of, a start that makes its claim after that read is the second read's
+		// to see (ownerComing).
+		coming, err := r.ownerComing(ctx, tree, architect, state)
 		if err != nil {
 			return err
 		}

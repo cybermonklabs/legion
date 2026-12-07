@@ -27,12 +27,12 @@ import (
 // worker of that phase (mergeForwardWorker, record.MergeForwardWorker: the planner, the tester,
 // the reviewer, the merger or, at step, the role of the running step) that is not the role asked
 // to stop writing the workspace the roles share while the merge runs (record.MergeForwardHold),
-// and the architect that owns the issue one checks-red notice whose phase is the phase the issue
-// stays in and whose reason names the head, the base, why, the role asked and that the issue stays
-// in its phase; the outbox routes that notice to the owning architect, as every notice of the
-// issue is routed. In implementing only the ask goes: the implementer's own assignment and its
-// completion stand, and the architect is told nothing, since the work the conflict needs is
-// already where the issue stands.
+// and the owner of s's task one checks-red notice whose phase is the phase the issue stays in and
+// whose reason names the head, the base, why, the role asked and that the issue stays in its phase
+// (noticeOwner: a part's sub-owner, which the notice names; else the architect that owns the
+// issue, to which the outbox routes it, as every notice of the issue is routed). In implementing
+// only the ask goes: the implementer's own assignment and its completion stand, and no owner is
+// told anything, since the work the conflict needs is already where the issue stands.
 //
 // An owed request is not repeated on another read. Entry to testing or reviewing can withdraw
 // it, and a later phase can reconsider the conflict (mergeForwardOnEntry). A merger that still
@@ -140,7 +140,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 		}
 		reason := fmt.Sprintf("the head %s conflicts with %s (%s): the %s is asked to merge %s forward, and the issue %s",
 			pr.HeadSHA, pr.Base, why, asker, pr.Base, stays)
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: at, Reason: reason}); err != nil {
+		if err := e.noticeOwner(ctx, tx, issue, w.Task, record.Notice{Kind: "checks-red", Role: claim.RoleArchitect, Phase: at, Reason: reason}); err != nil {
 			return err
 		}
 	}

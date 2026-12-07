@@ -691,7 +691,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.ensureReviewClone, plan.reviewHead = workflow.ensureReviewClone, workflow.reviewHead
-		plan.owner = workflow.owningArchitect
+		plan.owner = workflow.owningClaim
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
 		// from here: the operator's spawn draws a tree's experiments with no workflow
 		// configured, and the launch that follows it must honour the draw it made.
@@ -1467,7 +1467,7 @@ type plan struct {
 	// Deps.ReviewHead); nil without a workflow.
 	reviewHead func(ctx context.Context, issue string, token claim.Token) (string, error)
 	// owner is the claim that owns a claim, as the store records the architect claims of the
-	// issue's tree and the plan of its run at each launch (workflowRuntime.owningArchitect): the
+	// issue's tree and the plan of its run at each launch (workflowRuntime.owningClaim): the
 	// owning architect, or a part's sub-owner, which the launch's addressing names; nil without a
 	// workflow.
 	owner func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)

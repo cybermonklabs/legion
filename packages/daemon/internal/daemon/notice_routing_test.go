@@ -300,9 +300,9 @@ func TestANoticeGoesToTheClaimItNames(t *testing.T) {
 	// sub-owner of f, a claim a notice goes to (record.NoticeGoesTo) and no case's owner.
 	run := &record.StoredPlan{Version: record.PlanVersion{Issue: "LEGION-3", Generation: 1},
 		Tasks: []record.PlanTask{{Task: "f", OwnerRole: "architect"}, {Task: "f1", PartOf: "f"}}}
-	named, err := record.OwnerClaim(record.Issue{Key: "LEGION-3", Project: "legion", Tree: "LEGION-1"}, run, "f1")
-	if err != nil || named != "legion-legion-legion-3-sub-owner-f" || !record.NoticeGoesTo(named) {
-		t.Fatalf("the owner of the part f1 of task f of LEGION-3 = %q, %v; want the sub-owner of f, a claim a notice goes to", named, err)
+	named, part, err := record.OwnerClaim(record.Issue{Key: "LEGION-3", Project: "legion", Tree: "LEGION-1"}, run, "f1")
+	if err != nil || !part || named != "legion-legion-legion-3-sub-owner-f" || !record.NoticeGoesTo(named) {
+		t.Fatalf("the owner of the part f1 of task f of LEGION-3 = %q (a part's: %t), %v; want the sub-owner of f, a claim a notice goes to", named, part, err)
 	}
 	for _, tc := range ownerWalkCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -812,8 +812,8 @@ func TestATaskStoppedNoticeReachesNoArchitectThatStoppedTheTask(t *testing.T) {
 			if got := deliveredKinds(t, delivered); !slices.Equal(got, tc.want) || outboxRows(t, pool) != 0 {
 				t.Fatalf("delivered %v with %d rows left, want %v and the row finished", got, outboxRows(t, pool), tc.want)
 			}
-			if tc.want == nil && !strings.Contains(logged.String(), "its architect stopped the task itself") {
-				t.Fatalf("log %q, want the line that the row finished because its architect stopped the task itself", logged.String())
+			if tc.want == nil && !strings.Contains(logged.String(), "its owner stopped the task itself") {
+				t.Fatalf("log %q, want the line that the row finished because its owner stopped the task itself", logged.String())
 			}
 		})
 	}

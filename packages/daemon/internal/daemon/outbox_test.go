@@ -3830,7 +3830,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
 		t.Fatalf("published %d notices (%+v), want none to an architect stopped with its finished tree", attempts, delivered)
 	}
-	const undelivered = "outbox notice finished undelivered: its architect stopped with its finished tree"
+	const undelivered = "outbox notice finished undelivered: its owner stopped with its finished tree"
 	told := map[int64]bool{}
 	lines := loggedLines(t, logs.String(), undelivered)
 	for _, line := range lines {

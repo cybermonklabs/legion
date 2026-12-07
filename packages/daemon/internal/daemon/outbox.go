@@ -1122,8 +1122,8 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 // notify.ErrNoHolder), which the role's return or an end of its debt ends (heldMessageOwed), a
 // next change's start waiting for the head its last pull request merged (mergedHeadWait), of which
 // the owning architect is told once and which a merge the record takes or GitHub's answer ends,
-// and a notice held for an owning architect that is coming (noticeAnswered, architectComing),
-// which the queued start that brings the architect back ends.
+// and a notice held for an owner that is coming, an owning architect or a task's sub-owner
+// (noticeAnswered, ownerComing), which the queued start that brings the owner back ends.
 func routineWait(err error) bool {
 	var routine interface{ Routine() bool }
 	return errors.As(err, &routine) && routine.Routine()
@@ -2447,17 +2447,17 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
-	// The notice goes to the claim it names, else to an architect (noticeRecipient). A catch-up
-	// names none and goes to the architect of its own issue and to no other, so it is judged
-	// against that architect's claim and that issue's generation: a child's catch-up is superseded
-	// by the child's architect's later launch, never by its tree root's.
-	architect, err := noticeRecipient(tree.project, tree.issues, issue, payload, r.holdsItsRole)
+	// The notice goes to its owner: the claim it names, else an architect (noticeRecipient). A
+	// catch-up names none and goes to the architect of its own issue and to no other, so it is
+	// judged against that architect's claim and that issue's generation: a child's catch-up is
+	// superseded by the child's architect's later launch, never by its tree root's.
+	owner, err := noticeRecipient(tree.project, tree.issues, issue, payload, r.holdsItsRole)
 	if err != nil {
 		return fmt.Errorf("the recipient of a notice of %s: %w", row.Issue, err)
 	}
 	var withheld bool
 	if payload.CatchUp != nil {
-		held := r.supervisedClaim(architect).Claim
+		held := r.supervisedClaim(owner).Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
 			// A row that published before told what it named and settles after this run
 			// (settleTold); one that never published hands the decisions it names to a fresh
@@ -2492,13 +2492,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		payload.CatchUp, payload.Reason = &delivered, recomposed.reason
 		withheld = recomposed.withheld
 	}
-	// The architect whose stop_task stopped the task is answered by its own call, so a
-	// task-stopped notice that names it finishes here, and the one the issue's notices reach is
-	// told only when that is another claim (record.Notice.StoppedBy). Published keeps the field,
-	// so a re-held copy is judged the same way.
-	if payload.StoppedBy == architect {
-		r.log.Info("outbox notice finished without publishing: its architect stopped the task itself",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
+	// The owner whose stop_task stopped the task is answered by its own call, so a task-stopped
+	// notice that names it finishes here, and the one the issue's notices reach is told only when
+	// that is another claim (record.Notice.StoppedBy). Published keeps the field, so a re-held copy
+	// is judged the same way.
+	if payload.StoppedBy == owner {
+		r.log.Info("outbox notice finished without publishing: its owner stopped the task itself",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "owner", owner)
 		return nil
 	}
 	// An owner-step names the run of the acceptance it tells (record.Notice.OwnerStep), and a run
@@ -2519,7 +2519,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 		if !runs {
-			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
+			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "owner", owner, "phase", payload.Phase,
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
 		}
@@ -2528,32 +2528,32 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 	}
 	notice, key := payload.Published(row.ID)
-	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
+	if held := r.supervisedClaim(owner); stoppedWithTree(tree.root.Lingers(), held) {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, owner, "it stopped with its finished tree"); err != nil {
 			return err
 		}
-		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
+		r.log.Info("outbox notice finished undelivered: its owner stopped with its finished tree",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "owner", owner, "state", held.State, "stopping", held.Stopping)
 		return nil
 	}
-	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
-	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
-	// for an architect that is relaunching, and publishes once the woken session holds its role.
-	// A launch of the architect the wake pacing holds is waited for until it runs, the claim read
-	// again at its turn or parkedWakeBound on, whichever comes first (parkedWait), and the wait is
-	// a notice held for its architect still (errNoticeWaits).
-	if waits, turn, err := r.wakeForDelivery(ctx, architect, "a notice of "+row.Issue, row.HeldByPause); err != nil {
+	// A notice whose owner's pod was released is that owner's still (holdsRole), and this is the
+	// wake that brings it back for it: the row waits on its backoff, as it waits for an owner that
+	// is relaunching, and publishes once the woken session holds its role. A launch of the owner
+	// the wake pacing holds is waited for until it runs, the claim read again at its turn or
+	// parkedWakeBound on, whichever comes first (parkedWait), and the wait is a notice held for its
+	// owner still (errNoticeWaits).
+	if waits, turn, err := r.wakeForDelivery(ctx, owner, "a notice of "+row.Issue, row.HeldByPause); err != nil {
 		return err
 	} else if !turn.IsZero() {
 		return fmt.Errorf("%w: %w", errNoticeWaits, r.parkedWait(turn, fmt.Sprintf("notice row %d waits for %s's launch, which the wake pacing holds until %s",
-			row.ID, architect, turn.UTC().Format(time.RFC3339))))
+			row.ID, owner, turn.UTC().Format(time.RFC3339))))
 	} else if waits {
-		return fmt.Errorf("%w: %s's pod was released and is coming back for notice row %d", errNoticeWaits, architect, row.ID)
+		return fmt.Errorf("%w: %s's pod was released and is coming back for notice row %d", errNoticeWaits, owner, row.ID)
 	}
-	if earlier, due, held := earlierNoticeFor(tree, architect, r.holdsItsRole); earlier != 0 {
+	if earlier, due, held := earlierNoticeFor(tree, owner, r.holdsItsRole); earlier != 0 {
 		// A catch-up the wake pacing still holds in its queue has no moment of its own
 		// (earlierNoticeFor's held, record.CatchUpIsHeld), so this row waits for the pacer's
 		// estimate of its place (catchUpPacing.estimate), or parkedWakeBound where that comes
@@ -2566,20 +2566,20 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				estimate = r.now().Add(parkedWakeBound)
 			}
 			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
-				architect, row.ID, earlier))
+				owner, row.ID, earlier))
 		}
 		// The row the fence holds this one behind is due at a known moment when the wake pacing
 		// holds it: the moment the pacing reserved for a catch-up (record.Notice.PacedAt), or its
 		// next read of the architect's parked launch, at most parkedWakeBound out (parkedWait).
 		// This row runs once, then, rather than climbing its backoff to it — over a hold of tens
 		// of minutes that is a Warn every attempt from the seventh (settle), about one wake's
-		// worth of noise per architect in a wave. The hold itself is right: it keeps the
-		// architect to the one wake its catch-up is.
+		// worth of noise per owner in a wave. The hold itself is right: it keeps the owner to the
+		// one wake its catch-up is.
 		if now := r.now().UTC(); due.After(now) {
 			return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
-				architect, row.ID, earlier, due.Format(time.RFC3339)))
+				owner, row.ID, earlier, due.Format(time.RFC3339)))
 		}
-		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
+		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, owner, row.ID, earlier)
 	}
 	if withheld {
 		if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {
@@ -2591,15 +2591,15 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// ownerStepTold's.
 	var told supervise.Claim
 	if payload.OwnerStep != nil {
-		told = r.supervisedClaim(architect).Claim
+		told = r.supervisedClaim(owner).Claim
 	}
-	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
+	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(owner), noticeSummary(payload.Kind, row.Issue), notice, key)
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err
 		}
 	}
-	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
+	return r.noticeAnswered(ctx, row, payload, tree, owner, published)
 }
 
 // roleMessage publishes one message to a role's topic, keyed by the row so a retried row is one

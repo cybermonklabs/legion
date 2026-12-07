@@ -9,7 +9,7 @@ body: |-
     Each task with a sub-owner has an agent of its own, `sub-owner-` and the task's slug, or the
     slug of the id's hash where the name would pass 32 bytes (`plan.SubOwnerAgent`,
     `plan.IsSubOwnerAgent`, `record.IsSubOwnerClaim`), and the deployment's `roles` refuses a role
-    named so, as `plan.Validate` refuses a role of the plan named so. `plan.Validate` refuses, naming
+    named `sub-owner` or so, as `plan.Validate` refuses such a role of the plan. `plan.Validate` refuses, naming
     the task and the cause: a task with both steps and a
     sub-owner; a sub-owner whose role neither the deployment nor the plan defines; a task that needs
     a part of another task; a part that needs the task it is a part of, directly or through tasks; a
@@ -21,12 +21,14 @@ body: |-
     of the deployment or of the plan.
     One function answers the owner of a task: `record.OwnerClaim(issue, plan, task)` answers the
     issue's own architect for a task of the top level, a run with no plan rows and no one task, and
-    the claim of the sub-owner of task P for a part of P. Each reader of the owner's claim reads it
-    through that function: the accepting step's agent, the owed route's architect, a launch's owner,
-    the checks' role message, the settlement's wake of an acceptance's owner, the backstop the
-    release of the pod arms for that owner (`workflow.AcceptanceOwner`), the owner's silence, the
-    restart of a failed owner, whose restart starts no architect at a part's acceptance, and the
-    boot's repair of an owner's acceptance.
+    the claim of the sub-owner of task P for a part of P, and says which of the two it answered.
+    Each reader of the owner's claim reads it through that function: the accepting step's agent,
+    the owed route's owner, a launch's owner, the checks' role message, the confirmed conflict at a
+    phase the owner works, the settlement's wake of an acceptance's owner, the backstop the release
+    of the pod arms for that owner (`workflow.AcceptanceOwner`, armed with the owner's own role),
+    the owner's silence, the restart of a failed owner, whose restart starts no architect at a
+    part's acceptance, and the boot's repair of an owner's acceptance. Each passes on an owner read
+    that fails, but the backstop's, which then arms none.
     Each task's sub-owner has a slot in the issue's pod: `store.PlanAgents` names it with the role
     `sub-owner`, and its start waits on that slot alone until the pod's update round
     (`runtime.PodLacks`). An idle release names a sub-owner's claim on its stop rows
@@ -40,13 +42,18 @@ body: |-
     says it is ready, as for an architect; a controller notice never holds it.
     Notices about a stored part go to its parent task's sub-owner.
     The recipient claim uses the current project and issue.
-    This covers review-round-cap, held, worker-died, owner-step, and lost or forgotten session
-    notices.
+    This covers review-round-cap, held, escalated hold, worker-died, worker-silent,
+    background-stalled, review-stuck, claim-write-refused, checks-red, the phase-move notices,
+    the confirmed conflict, owner-step, and lost or forgotten session notices; a sub-owner's launch
+    is told again a conflict it owns.
+    A notice for a sub-owner whose claim ended waits while a start of that claim is queued, as one
+    for an architect does (the outbox's ownerComing), and the outbox's lines about a notice name
+    its recipient as `owner`.
     Task-stopped notices about a stored part go to its parent task's sub-owner too.
     This covers `stop_task`, a failed step with no earlier implementation step that can take the
     work, and a task stopped, or kept stopped at a todo, for a role the deployment no longer defines.
     Top-level tasks and runs with no plan rows keep the delivery-time architect owner walk.
-    Issue messages, controller copies and architect-specific failure paths are unchanged.
+    Issue messages and controller copies are unchanged; a controller copy never names a claim.
     A missing task or an owner-read error aborts the producer's transaction.
     `register_plan` still refuses plans with a sub-owner or a part (`plan.Supported`).
     A rollback below this release checks that no queued notice holds `to`, which the release before
