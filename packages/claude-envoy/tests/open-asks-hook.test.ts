@@ -2250,6 +2250,34 @@ const REVIEWED_WAIT_SITES: readonly {
       "hook's bounds it, and a hook whose input never closes is ended by Claude Code's own timeout",
   },
   {
+    file: "packages/claude-envoy/src/session-identity.ts",
+    text: "Bun.spawn(argv, { env: PS_ENV",
+    count: 1,
+    bound:
+      "processReads' default spawn, which only psLater runs: a Codex plugin server's read of a " +
+      "process where there is no /proc (processStartedLater), given as long as ps takes and " +
+      "bounded by its caller's own facts; no module the hook reaches calls psLater or " +
+      "processStartedLater: the open-asks mode does not reach it",
+  },
+  {
+    file: "packages/claude-envoy/src/session-identity.ts",
+    text: "spawnSync",
+    kind: "child_process handed on as a value",
+    count: 1,
+    bound:
+      "processReads' default spawnSync, which only psNow calls, under the call's own `timeout` " +
+      "the scan traces (psTimeoutMs, PS_TIMEOUT_MS where no caller in the hook's modules passes another)",
+  },
+  {
+    file: "packages/claude-envoy/src/session-identity.ts",
+    text: "new Response(ps.stdout)",
+    kind: "stream read",
+    count: 1,
+    bound:
+      "psLater's read of the stdout of the ps it started (processReads.spawn, reviewed above): the " +
+      "open-asks mode does not reach it",
+  },
+  {
     file: "packages/pi-shared/src/jj-attribution.ts",
     text: 'Bun.spawn(["jj", "config", "path", "--user"]',
     count: 1,

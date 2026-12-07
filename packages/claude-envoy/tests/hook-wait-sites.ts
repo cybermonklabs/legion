@@ -18,7 +18,8 @@
  *
  * A site is bounded only by its call's own option, in the object literal it is passed: a `timeout`
  * on a process start that is a positive number no larger than the hook's budget (`maxBoundMs`: a
- * literal, or a constant one names), or a `signal`
+ * literal, a constant one names, or a parameter whose default and every argument a call in the
+ * hook's modules passes it is one; the largest of them counts), or a `signal`
  * on a process start, a fetch or an HTTP request that traces to `AbortSignal.timeout`, through
  * `AbortSignal.any`, conditionals, `??`, constants, the fields of a class it is assigned to, the
  * values a function of this repository returns, and a parameter whose every caller passes one.
@@ -222,8 +223,12 @@ function scanWaitSites(
     if (depth > 12) return undefined
     if (ts.isNumericLiteral(node)) return Number(node.text)
     if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
-      const initializer = constInitializer(resolvedSymbol(ts.isIdentifier(node) ? node : node.name))
-      return initializer === undefined ? undefined : traceNumber(initializer, depth + 1)
+      const symbol = resolvedSymbol(ts.isIdentifier(node) ? node : node.name)
+      const initializer = constInitializer(symbol)
+      if (initializer !== undefined) return traceNumber(initializer, depth + 1)
+      return ts.isIdentifier(node) && symbol !== undefined
+        ? traceParameter(symbol, depth + 1)
+        : undefined
     }
     if (ts.isBinaryExpression(node)) {
       const left = traceNumber(node.left, depth + 1)
@@ -233,6 +238,52 @@ function scanWaitSites(
       if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) return left + right
     }
     return undefined
+  }
+
+  /** The largest value parameter `symbol` can hold in the hook's process: its default and what each
+   *  call in the hook's modules passes it, each a positive number; undefined where any is not, where
+   *  its function is handed on as a value (its callers cannot be listed), or where the function
+   *  assigns it. A call from a module the hook does not reach is never made in the hook's process. */
+  const traceParameter = (symbol: ts.Symbol, depth: number): number | undefined => {
+    const declaration = symbol.valueDeclaration
+    if (
+      declaration === undefined ||
+      !ts.isParameter(declaration) ||
+      !ts.isIdentifier(declaration.name) ||
+      declaration.dotDotDotToken !== undefined
+    )
+      return undefined
+    const assigned = (byName.get(declaration.name.text) ?? []).some((identifier) => {
+      const parent = identifier.parent
+      return (
+        resolvedSymbol(identifier) === symbol &&
+        ((ts.isBinaryExpression(parent) &&
+          parent.left === identifier &&
+          parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
+          ((ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) &&
+            (parent.operator === ts.SyntaxKind.PlusPlusToken ||
+              parent.operator === ts.SyntaxKind.MinusMinusToken)))
+      )
+    })
+    if (assigned) return undefined
+    const owner = declaration.parent
+    const index = owner.parameters.indexOf(declaration)
+    const calls = callsOf(owner)
+    if (calls === undefined) return undefined
+    const values = calls.map((call) =>
+      call.arguments.slice(0, index + 1).some(ts.isSpreadElement)
+        ? undefined
+        : (call.arguments[index] ?? declaration.initializer),
+    )
+    if (declaration.initializer !== undefined) values.push(declaration.initializer)
+    let largest: number | undefined
+    for (const value of values) {
+      const ms = value === undefined ? undefined : traceNumber(value, depth)
+      if (ms === undefined || ms <= 0) return undefined
+      largest = Math.max(largest ?? 0, ms)
+    }
+    return largest
   }
 
   type Bindings = ReadonlyMap<
@@ -397,10 +448,7 @@ function scanWaitSites(
 
   /** The call's own option `name`: a property of the object literal at `index` (or the last
    *  object literal argument where `index` is undefined), spreads left out. An options argument
-   *  given by the name of a constant whose initializer is an object literal written `as const`
-   *  (`PS_OPTIONS`) is read as that literal: its properties are read-only, so no write elsewhere
-   *  (`O.timeout = 99_999`) can change the bound the scan reads. A constant without `as const` is
-   *  not read, and its call stays an unbounded site. */
+   *  given by a name is not read, and its call stays an unbounded site. */
   const ownOption = (
     call: ts.CallExpression | ts.NewExpression,
     name: string,
@@ -409,24 +457,8 @@ function scanWaitSites(
     const literalOf = (
       argument: ts.Expression | undefined,
     ): ts.ObjectLiteralExpression | undefined => {
-      if (argument === undefined) return undefined
-      const node = unwrap(argument)
-      if (ts.isObjectLiteralExpression(node)) return node
-      if (!ts.isIdentifier(node)) return undefined
-      let initializer = constInitializer(resolvedSymbol(node))
-      while (initializer !== undefined && ts.isParenthesizedExpression(initializer)) {
-        initializer = initializer.expression
-      }
-      if (
-        initializer === undefined ||
-        !ts.isAsExpression(initializer) ||
-        !ts.isTypeReferenceNode(initializer.type) ||
-        initializer.type.typeName.getText() !== "const"
-      ) {
-        return undefined
-      }
-      const held = unwrap(initializer.expression)
-      return ts.isObjectLiteralExpression(held) ? held : undefined
+      const node = argument === undefined ? undefined : unwrap(argument)
+      return node !== undefined && ts.isObjectLiteralExpression(node) ? node : undefined
     }
     const args = [...(call.arguments ?? [])]
     const literal =

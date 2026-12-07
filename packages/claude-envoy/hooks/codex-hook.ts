@@ -18,6 +18,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
 import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { commandTimeoutMs } from "@legion/envoy-client/envoy-config"
 import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { z } from "zod"
@@ -30,13 +31,18 @@ import {
   codexHome,
   codexProcessId,
   codexSessionRecordFile,
+  HOOK_WRITES_MS,
+  hookDeadline,
   markSessionEnded,
   markSharedCodexThreadEnded,
   pruneCodexSessionRecords,
   readCodexSessionRecord,
   recordOfProcess,
+  SESSION_END_HOOK_TIMEOUT_MS,
+  SESSION_START_HOOK_TIMEOUT_MS,
   sharedAppServer,
   sharedCodexRecordFile,
+  timeLeft,
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
@@ -48,6 +54,10 @@ const OPEN_ASKS_TIMEOUT_MS = 3_000
 
 /** Limit gate acquisition so the hook can report failure before Codex's 20-second timeout. */
 const SHARED_RECORD_TIMEOUT_MS = 3_000
+
+/** What `SessionStart`'s reads of the codex process leave for the steps after them at their
+ *  least: the record's writes, the shared record's gate and the open-asks read. */
+const AFTER_READS_MS = HOOK_WRITES_MS + SHARED_RECORD_TIMEOUT_MS + OPEN_ASKS_TIMEOUT_MS
 
 /** What every Dispatch request of this hook names it as: the program and the release of the
  *  package a Codex session runs (`codex/package.json`), as Claude Code's session hooks name
@@ -90,13 +100,26 @@ async function sessionEnd(raw: unknown): Promise<void> {
   )
   if (pluginData === undefined) return
   const pid = codexProcessId()
-  const shared = sharedAppServer(pid)
+  // Codex ends this hook at its timeout; each read of the codex process gets what that leaves,
+  // less the marker's writes.
+  const deadline = hookDeadline(SESSION_END_HOOK_TIMEOUT_MS)
+  const shared = sharedAppServer(pid, timeLeft(deadline) - HOOK_WRITES_MS)
   const file = shared
     ? sharedCodexRecordFile(pluginData, pid, input.session_id)
     : codexSessionRecordFile(pluginData, pid)
   const record = await readCodexSessionRecord(file)
   if (record === undefined || record.session_id !== input.session_id) return
-  if (!recordOfProcess(record, pid)) return
+  let failure = ""
+  const started = processStarted(pid, timeLeft(deadline) - HOOK_WRITES_MS, (why) => {
+    failure = why
+  })
+  if (started === undefined) {
+    process.stderr.write(
+      `envoy: the end of session ${input.session_id} was not marked, because the start of codex process ${pid} cannot be read (${failure})\n`,
+    )
+    return
+  }
+  if (!recordOfProcess(record, started)) return
   if (shared) {
     if (record.generation !== undefined) await markSharedCodexThreadEnded(file, record.generation)
   } else await markSessionEnded(pluginData, pid, input.session_id)
@@ -104,6 +127,11 @@ async function sessionEnd(raw: unknown): Promise<void> {
 
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
+  // Codex ends this hook at its timeout and then drops everything it printed, so every step gets
+  // what that leaves: the reads of the codex process leave the steps after them their whole time
+  // (`AFTER_READS_MS`), the token command runs only while its own bound still fits, and the open
+  // asks read gets what is left.
+  const deadline = hookDeadline(SESSION_START_HOOK_TIMEOUT_MS)
   const pluginData = configuredValue(
     process.env["PLUGIN_DATA"] ?? process.env["CLAUDE_PLUGIN_DATA"],
   )
@@ -117,7 +145,11 @@ async function sessionStart(raw: unknown): Promise<void> {
       process.stderr.write(`envoy: could not prune old session records — ${messageFor(error)}\n`)
     }
     try {
-      const started = processStarted(pid)
+      const readMs = (): number => timeLeft(deadline) - AFTER_READS_MS
+      let failure = ""
+      const started = processStarted(pid, readMs(), (why) => {
+        failure = why
+      })
       if (input.transcript_path === null || input.transcript_path === undefined) {
         // A fork (`/side`, `/btw`) or an ephemeral session (`codex exec --ephemeral`): it keeps no
         // transcript, recording a fork would move its session's registration to it, and Codex
@@ -125,7 +157,7 @@ async function sessionStart(raw: unknown): Promise<void> {
         process.stdout.write(`${NO_TRANSCRIPT_NOTE}\n\n`)
       } else if (started === undefined) {
         process.stderr.write(
-          `envoy: this session was not recorded, because the start of codex process ${pid} cannot be read; it gets no Envoy messages\n`,
+          `envoy: this session was not recorded, because the start of codex process ${pid} cannot be read (${failure}); it gets no Envoy messages\n`,
         )
       } else {
         const record = {
@@ -137,7 +169,7 @@ async function sessionStart(raw: unknown): Promise<void> {
           source: input.source ?? null,
           transcript_path: input.transcript_path,
         }
-        if (sharedAppServer(pid)) {
+        if (sharedAppServer(pid, readMs())) {
           const signal = AbortSignal.timeout(SHARED_RECORD_TIMEOUT_MS)
           let recorded = false
           try {
@@ -193,25 +225,37 @@ async function sessionStart(raw: unknown): Promise<void> {
   }
 
   const chosen = sessionConfigFile("codex", process.env)
+  // A `!` command may run for its whole bound; with less left than that and the asks read, the
+  // read takes only an outcome this process already has, and says when it has none.
+  const runs = timeLeft(deadline) >= commandTimeoutMs(process.env) + OPEN_ASKS_TIMEOUT_MS
   const { dispatch, warnings } = await sessionDispatchSettings(chosen, process.env, {
     cwd: input.cwd,
     session: input.session_id,
+    commands: runs ? "run" : "kept",
   })
   for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
   if (!dispatch.enabled) {
     if (dispatch.error !== null) {
-      process.stdout.write(`Dispatch authored-ask summary unavailable: ${dispatch.error}\n`)
+      const why = runs ? "" : " (too little of this hook's time was left to run a command)"
+      process.stdout.write(`Dispatch authored-ask summary unavailable${why}: ${dispatch.error}\n`)
     }
     return
   }
   process.stdout.write(`${CODEX_DISPATCH_NOTE}\n\n`)
+  const asksMs = Math.min(OPEN_ASKS_TIMEOUT_MS, timeLeft(deadline))
+  if (asksMs === 0) {
+    process.stdout.write(
+      "Dispatch authored-ask summary unavailable: this hook's time ran out before it could read the open asks\n",
+    )
+    return
+  }
   try {
     // Under a token that carries a cut, Dispatch answers at that cut: the summary names a person
     // that the answer left out as left out at the cut, as `dispatch open-asks` does, not as
     // `asked of nobody`, and prints no `Left out at <cut>:` line (session-hook.ts's `openAsks`).
     const cut = new AnswerCut()
     const snapshot = await new DispatchClient(dispatch.url, dispatch.credential, fetch, {
-      signal: AbortSignal.timeout(OPEN_ASKS_TIMEOUT_MS),
+      signal: AbortSignal.timeout(asksMs),
       userAgent: CODEX_HOOKS_USER_AGENT,
     }).openAsks(input.session_id, undefined, cut)
     process.stdout.write(

@@ -49,7 +49,8 @@ const COMMAND_TIMEOUT_VARIABLE = "ENVOY_COMMAND_TIMEOUT_MS";
  * at once. */
 const LONGEST_TIMEOUT_MS = 2_147_483_647;
 
-/** How long a `!` command run with `env` may run. */
+/** How long a `!` command run with `env` may run; a caller on a deadline (the Codex plugin's
+ * `SessionStart` hook) runs one only while this still fits. */
 export function commandTimeoutMs(env: EnvoyConfigEnvironment): number {
   const text = env[COMMAND_TIMEOUT_VARIABLE] ?? "";
   const ms = /^[1-9]\d*$/.test(text) ? Number(text) : Number.NaN;
