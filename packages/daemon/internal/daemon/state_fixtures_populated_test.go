@@ -518,14 +518,17 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	// at its pod's release; LEGION-212's tester, retired while its issue stood in its phase;
 	// LEGION-218's tree architect, suspended by the operator after its run took its slot at
 	// 08:14:52; and LEGION-219's tree architect, retired at the close of its run before this one,
-	// which took its slot at 10:27:44 on the 19th. Every other claim's write is stamped with the
-	// wall clock, which no fixture serves.
+	// which took its slot at 10:27:44 on the 19th. LEGION-219's implementer has not stopped: its
+	// start, which a slot holder's `working` is dated by, began at 09:12:00 and has reached its
+	// registration. Every other claim's write is stamped with the wall clock, which no fixture
+	// serves.
 	stopped := map[claim.Token]time.Time{
 		planner208: at(22, 9, 6, 40),
 		token("LEGION-211", claim.RoleImplementer): at(22, 8, 55, 0),
 		token("LEGION-212", claim.RoleTester):      at(22, 8, 52, 0),
 		token("LEGION-218", claim.RoleArchitect):   at(22, 8, 40, 0),
 		token("LEGION-219", claim.RoleArchitect):   at(19, 10, 20, 0),
+		token("LEGION-219", claim.RoleImplementer): at(22, 9, 12, 0),
 	}
 	for _, c := range []supervise.Claim{
 		// The pacing holds this claim's relaunch onto this daemon's plugin: its process registered
