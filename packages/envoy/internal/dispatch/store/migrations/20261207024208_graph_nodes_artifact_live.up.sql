@@ -1,0 +1,45 @@
+-- pgmigrate:non-transactional
+-- 20261207024208_graph_nodes_artifact_live.up.sql: the index through which the object pass's
+-- orphan sweep reads the live document nodes, built concurrently.
+--
+-- Why it exists. After the object pass writes the nodes owed (graphcensus.WriteOwedObjectNodes),
+-- on each process's first tick and once each objectPassInterval, it sweeps the live document
+-- nodes for any that no artifacts row stands behind (graphcensus.OrphanedDocumentNodes). The sweep
+-- reads every node of kind artifact whose state is not gone, in id order, and probes artifacts and
+-- issues for each. Through graph_nodes_pkey, keyed on (kind, id), it read each document node's row
+-- from the table to test its state: at production-10x, 222,360 nodes in 0.361 s to 3.874 s by what
+-- was in memory. This index holds the id of each live document node, and only those, so the sweep
+-- reads them as an index-only scan and reads no row of graph_nodes where the visibility map marks
+-- the row's page all-visible, as vacuum leaves it: 0.094 s to 0.119 s at production-10x
+-- (dispatch://INFRA-7740/comment/cc706e0b-ca5c-40c7-8292-a9ba749e7840,
+-- graphcensus.TestTheObjectPassOrphanSweepReadsNoHeapRowOfGraphNodes).
+--
+-- The predicate must stay the sweep's word for word: OrphanedDocumentNodes names it as
+-- `kind = 'artifact'` and `state <> 'gone'` (orphanedDocumentNode). When they do not agree, the
+-- answer stays correct, but the sweep does not use this index.
+--
+-- What it costs at boot. Dispatch applies its migrations before it serves, and at one replica
+-- the deployment replaces its pod under a Kubernetes Deployment's `strategy: Recreate`
+-- (packages/envoy/infra/README.md). So the build's time is downtime. The build reads graph_nodes
+-- two times. Each insert of a live document node adds one entry. An update that changes a node's
+-- state, of any kind, changes a column this index's predicate reads, which Postgres writes as a
+-- new row version with new entries in every index of graph_nodes (no heap-only update); the entry
+-- it leaves here is dead until vacuum removes it.
+--
+-- Why it is exempt from the census's size limit. A migration whose first line is
+-- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
+-- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction, and
+-- the census does not apply its size limit to it (pgmigrate/nontransactional.go, concurrentIndex,
+-- and pgmigrate/census.go, Census). The build takes SHARE UPDATE EXCLUSIVE on graph_nodes, which
+-- no ordinary read or write of graph_nodes waits on. It waits for each older snapshot between its
+-- two reads of the table.
+--
+-- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
+-- of this name that is marked invalid. The planner does not use an invalid index. The sweep stays
+-- correct, but reads each document node's row, until the index is built. The runner records the
+-- version only after a build that finished. At the next boot it drops the invalid index with
+-- DROP INDEX CONCURRENTLY and builds it again (pgmigrate/nontransactional.go,
+-- ExecNonTransactional and dropOwnLeftover). Do not drop it by hand.
+create index concurrently if not exists graph_nodes_artifact_live
+    on graph_nodes (id)
+    where kind = 'artifact' and state <> 'gone';

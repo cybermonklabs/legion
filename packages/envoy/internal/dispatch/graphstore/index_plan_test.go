@@ -1351,11 +1351,16 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // stop the store's writers while it scans: `create index concurrently` in a migration of its own
 // that runs outside the runner's transaction (`-- pgmigrate:non-transactional`,
 // pgmigrate/nontransactional.go). graph_nodes_project is the read of one project's nodes by kind
-// (20261116015042 gave graph_nodes its project_key).
+// (20261116015042 gave graph_nodes its project_key). graph_nodes_artifact_live is the ids of the
+// live document nodes that graphcensus.OrphanedDocumentNodes reads alone (20261207024208).
 var laterGraphNodesIndexes = []requiredGraphIndex{
 	{
 		name: "graph_nodes_project", table: "graph_nodes",
 		keys: "project_key, kind", predicate: "project_key is not null",
+	},
+	{
+		name: "graph_nodes_artifact_live", table: "graph_nodes",
+		keys: "id", predicate: "kind = 'artifact' and state <> 'gone'",
 	},
 }
 

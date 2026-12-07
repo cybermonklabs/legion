@@ -1476,6 +1476,31 @@ func TestCensusAdmitsTheObjectMarkerMigrationsAtAnyTableSize(t *testing.T) {
 	}
 }
 
+// The two partial indexes of dispatch://INFRA-7740/spec R3 through which the object pass's orphan
+// sweep reads the live document nodes (graph_nodes_artifact_live) and the decisions step's
+// catch-up reads the events of its types (events_catch_up).
+const (
+	liveDocumentNodesIndexVersion = 20261207024208
+	catchUpEventsIndexVersion     = 20261207024209
+)
+
+// The census admits both index migrations at any size of their tables. Each is one marked,
+// non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS (concurrentIndexOf), so over a database at the
+// version before them, with the limit at one byte, so graph_nodes and events are each over it,
+// neither has a refusal and each carries the concurrent build's exemption over its own table. Only
+// each entry is read, never the verdict of the whole set, for the reason
+// TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+func TestCensusAdmitsTheLiveDocumentNodesAndCatchUpIndexesAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	for version, table := range map[int]string{liveDocumentNodesIndexVersion: "graph_nodes", catchUpEventsIndexVersion: "events"} {
+		_, entries := indexCensus(t, table, migrationBefore(t, liveDocumentNodesIndexVersion), catchUpEventsIndexVersion, version)
+		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+		}
+	}
+}
+
 // requireCensusAdmitsLateIndexes holds the census to admitting each of versions, the ascending
 // versions of migrations that each build one concurrent, non-unique index, over a database that
 // holds every other migration of the shipped set. That is production once a release without them

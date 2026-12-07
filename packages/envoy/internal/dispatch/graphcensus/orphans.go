@@ -21,9 +21,16 @@ var sweepActor = model.Actor{Kind: "system", ID: "dispatch-block-index"}
 
 // OrphanedDocumentNodes answers, in address order, at most limit of the document nodes the
 // project census reads as orphaned at an issue's address: a node at any state but gone at an
-// address no artifacts row holds, whose address names an issue. It reads through the artifacts
-// table's unique index on ref_key and the issues table's key, so a read with nothing to find costs
-// an index scan of the document nodes alone (README's cost of the pass).
+// address no artifacts row holds, whose address names an issue. It reads the live document nodes
+// through graph_nodes_artifact_live (migration 20261207024208), the partial index of their ids, as
+// an index-only scan, so it reads no row of graph_nodes where vacuum has marked the row's page
+// all-visible (TestTheObjectPassOrphanSweepReadsNoHeapRowOfGraphNodes), and probes each through the
+// artifacts table's unique index on ref_key and the issues table's key, so a read with nothing to
+// find costs that index-only scan of the live document nodes and those probes alone (README's cost
+// of the pass). The index's predicate is this read's `kind = 'artifact'` and `state <> 'gone'`
+// (orphanedDocumentNode) word for word, and must stay so: when the two do not agree, the answer
+// stays correct, but the read does not use the index and reads each document node's row from
+// graph_nodes to test its state.
 //
 // A document is the one kind of the four whose row any build deletes: no build deletes an issue,
 // an ask or a message, and none of the four tables cascades a delete from another. Only an issue's

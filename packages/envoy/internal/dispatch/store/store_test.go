@@ -299,6 +299,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_artifact_created",
 		"issues_node_unmarked",
 		"artifacts_node_unmarked",
+		"graph_nodes_artifact_live",
+		"events_catch_up",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
