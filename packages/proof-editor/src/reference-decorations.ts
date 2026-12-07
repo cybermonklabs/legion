@@ -7,12 +7,7 @@ import {
 } from "@legion/contracts";
 import type { Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
-import {
-  AddMarkStep,
-  RemoveMarkStep,
-  ReplaceAroundStep,
-  ReplaceStep,
-} from "@milkdown/kit/prose/transform";
+import { Mapping, StepMap } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 
@@ -285,23 +280,6 @@ function allCandidates(doc: ProseMirrorNode, references: EditorReferences): Deco
   return DecorationSet.create(doc, candidatesBetween(doc, 0, doc.content.size, references));
 }
 
-function changedRanges(transaction: Transaction): Array<[number, number]> | undefined {
-  const ranges: Array<[number, number]> = [];
-  for (const [index, step] of transaction.steps.entries()) {
-    if (
-      !(step instanceof ReplaceStep) &&
-      !(step instanceof ReplaceAroundStep) &&
-      !(step instanceof AddMarkStep) &&
-      !(step instanceof RemoveMarkStep)
-    ) {
-      return undefined;
-    }
-    const after = transaction.mapping.slice(index);
-    ranges.push([after.map(step.from, -1), after.map(step.to, 1)]);
-  }
-  return ranges;
-}
-
 function candidateKeys(
   candidates: DecorationSet,
   previous: readonly OfferedReference[]
@@ -340,33 +318,47 @@ function answerFor(
   return (spec.mention ? answers.mentions : answers.targets).get(spec.key);
 }
 
-/** The candidates after `transaction`: the previous ones mapped through it, with each text block
- *  an edit touched read again. */
+/** The candidates after `transaction`: the previous ones mapped past the part of the document it
+ *  changed, with each text block that part touches read again. The part is where the document
+ *  before and the document after differ, not the range each step names: y-prosemirror applies a
+ *  peer's change as one step that replaces the whole document (its sync plugin's
+ *  `_typeChanged`), built from the nodes it keeps for each block the peer left alone, so that
+ *  step's range is every block, and mapping through it drops every candidate. The comparison
+ *  steps over each node the two documents share without reading it and stops in the block the
+ *  peer typed in; it finds the part any other kind of step changed as well. */
 function nextCandidates(
   candidates: DecorationSet,
   transaction: Transaction,
   references: EditorReferences
 ): DecorationSet {
-  const { doc } = transaction;
-  const ranges = changedRanges(transaction);
-  if (ranges === undefined) {
-    return allCandidates(doc, references);
-  }
-  let next = candidates.map(transaction.mapping, doc);
-  for (const [rangeFrom, rangeTo] of ranges) {
-    // One position wider each way, so a block a deletion joined or split is read whole.
-    const from = Math.max(0, Math.min(rangeFrom, rangeTo) - 1);
-    const to = Math.min(doc.content.size, Math.max(rangeFrom, rangeTo) + 1);
-    const blocks: Array<[number, number]> = [];
-    doc.nodesBetween(from, to, (node, pos) => {
-      if (!node.isTextblock) return true;
-      blocks.push([pos, pos + node.nodeSize]);
-      return false;
-    });
-    for (const [blockFrom, blockTo] of blocks) {
-      next = next.remove(next.find(blockFrom, blockTo));
-      next = next.add(doc, candidatesBetween(doc, blockFrom, blockTo, references));
-    }
+  const { before, doc } = transaction;
+  const start = before.content.findDiffStart(doc.content);
+  const end = before.content.findDiffEnd(doc.content);
+  if (start === null || end === null) return candidates;
+  // Where the new text repeats the text beside it, as a letter typed after the same letter does,
+  // the comparison from the end runs back past the start the comparison from the front found.
+  // Both ends then move forward by that overlap, as prosemirror-view's own reading of a DOM change
+  // does (`findDiff`), so the part changed starts at `start` in both documents.
+  const overlap = Math.max(0, start - Math.min(end.a, end.b));
+  const endBefore = end.a + overlap;
+  const endAfter = end.b + overlap;
+  // The one replacement the comparison found, so every candidate outside it keeps its place.
+  let next = candidates.map(
+    new Mapping([new StepMap([start, endBefore - start, endAfter - start])]),
+    doc
+  );
+  // One position wider each way, so a block a deletion joined or split is read whole.
+  const from = Math.max(0, start - 1);
+  const to = Math.min(doc.content.size, endAfter + 1);
+  const blocks: Array<[number, number]> = [];
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isTextblock) return true;
+    blocks.push([pos, pos + node.nodeSize]);
+    return false;
+  });
+  for (const [blockFrom, blockTo] of blocks) {
+    next = next.remove(next.find(blockFrom, blockTo));
+    next = next.add(doc, candidatesBetween(doc, blockFrom, blockTo, references));
   }
   return next;
 }
@@ -515,8 +507,8 @@ function dispatchReferenceChange(view: EditorView, change: ReferenceChange): voi
  * target's title, after the host's mark of the status the target names, a link carrying
  * `data-dispatch-href` (words and no link for a target that opens no page), with its stored text
  * hidden; while the focused editor's selection touches it,
- * the stored text shows instead, so an author edits what is stored. An edit re-reads only the
- * text blocks it touched; mapping carries the other candidates.
+ * the stored text shows instead, so an author edits what is stored. An edit, the author's or a
+ * peer's, re-reads only the text blocks it changed; mapping carries the other candidates.
  */
 export const referenceDecorationsPlugin = $prose(
   () =>
