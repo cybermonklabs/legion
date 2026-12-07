@@ -32,7 +32,6 @@ body: |-
   item, which INFRA-4771 carries, and `store_types` and `lens_kinds` on `GET
   /api/v1/schema/blocks` and `kind` and `address` on an issue-reference member, which INFRA-8433
   carries with the eleven routes of #4193 that the awaiting list keeps.
-  As-of read-class metadata keeps the existing rejection of non-GET declarations with only `RefuseReadOnly` set.
 time: 2026-11-30T20:25:20Z
 custom:
     Issue: pr6467
