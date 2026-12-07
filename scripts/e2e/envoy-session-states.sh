@@ -104,9 +104,9 @@
 # inherits no DISPATCH_*, ENVOY_*, NATS_*, OMP*, PI_*, ANTHROPIC_*, CLAUDE_*, PGHOSTADDR,
 # PGSERVICE or PGSERVICEFILE variable of the caller's. natsd listens on a loopback address it
 # claims for this script's process (-claim-for $$; 127.0.0.1 off Linux), read from its log, and
-# check 2's restart is given that address and port back with -a and -p. Nothing removes that
-# claim's file: once this script has exited the address is free, and the next claim on this
-# machine sweeps the file (internal/testport's Claim).
+# check 2's restart (restart_natsd) is given that address and port back with -a and -p. Nothing
+# removes that claim's file: once this script has exited the address is free, and the next claim
+# on this machine sweeps the file (internal/testport's Claim).
 set -Eeuo pipefail
 
 # This script's own three ENVOY_SESSION_STATES_* inputs are read first: the sweep below drops every
@@ -747,6 +747,20 @@ nats_port=${nats_address##*:}
 nats_url=nats://$nats_address
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
 
+# restart_natsd starts natsd again once it has been stopped: on the address and the port its first
+# start reported (-a "$nats_host" -p "$nats_port"), over the same JetStream store. It then waits,
+# as a check waits (wait_until), for natsd's log to hold a second `Server is ready`: the first is
+# the first start's. The address is the one natsd claimed for this script (-claim-for $$ above), so
+# no other stack's server takes it while natsd is down, and the run's clients dial it again
+# (nats_url). It is check 2's restart, a function of its own so that a Bun test drives this code
+# itself: scripts/e2e/lib/envoy-session-states-restart.test.ts holds 127.0.0.1 at natsd's port
+# through the restart, and requires natsd to come back ready on its own address and port.
+restart_natsd() {
+  start_process natsd "$work/bin/natsd" -a "$nats_host" -p "$nats_port" -store_dir "$work/nats-store"
+  wait_until 120 "natsd to be ready again" \
+    log_count_at_least "$evidence/logs/natsd.log" 'Server is ready' 2
+}
+
 # start_listener NAME KEEPER starts one of the two running listeners on the port its keeper holds,
 # so a listener stopped and started again comes back on the same port and nothing can take it in
 # between. Neither is given ENVOY_SESSION_MAX_AGE: both adopt the age the bucket carries, which is
@@ -1196,9 +1210,7 @@ check_bus_outage_keeps_claims() {
   natsd_pid=
   note "stopped NATS for ${outage}s with both sessions stalled and both claims held"
   sleep "$outage"
-  start_process natsd "$work/bin/natsd" -a "$nats_host" -p "$nats_port" -store_dir "$work/nats-store"
-  wait_until 120 "natsd to be ready again" \
-    log_count_at_least "$evidence/logs/natsd.log" 'Server is ready' 2 || return 1
+  restart_natsd || return 1
   wait_until 180 "listener A to serve again after the outage" serving "$port_a" || return 1
   # Still unresponsive, not gone: the records stood through the outage, and so did both claims.
   wait_until 180 "the first session to read unresponsive after the outage" \
