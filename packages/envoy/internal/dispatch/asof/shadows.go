@@ -170,9 +170,11 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 // events_comment_state, events_message_state, events_ask_state or events_ask_follower. Where the
 // index's predicate also holds created_at is not null (events_ask_state), dated is true and the
 // subquery tests created_at > '-infinity', which every event passes: only a comparison of
-// created_at proves that predicate to the planner (AskUnchangedAfter), and a range of the whole
-// log is no cheaper read through events_created_at than the item's own index. Two other indexes
-// can serve a read that names more:
+// created_at in the where clause proves that predicate to the planner (migration
+// 20261120004316). Written as created_at is not null, the test of a column that is not null,
+// PostgreSQL 18.7 dropped it and read all of events for each ask. The range > '-infinity' is the
+// whole log, which is no cheaper read through events_created_at than the item's own index. Two
+// other indexes can serve a read that names more:
 //   - The edit and delete types alone imply the predicate of events_post_text_changes, the index
 //     of every post's text changes in event id order. A read that named them beside the order by
 //     id and the limit could be planned on that index in id order, testing each event for the

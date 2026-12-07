@@ -49,6 +49,32 @@ func countedPool(t *testing.T, pool *pgxpool.Pool, counter *statementCounter) *p
 
 func slottedKey(i int) string { return fmt.Sprintf("LEGION-%d", 1000+i) }
 
+// slottedWorkerKey is the key of the i-th slotted issue seedSlottedWorker seeds.
+func slottedWorkerKey(i int) string { return fmt.Sprintf("LEGION-%d", 3000+i) }
+
+// seedSlottedWorker records key as a running root of its own tree in implementing, as
+// seedSlottedInPhase records one, whose plan holds one task, a, `implementer reviewer`, running at
+// its implementer's step: a candidate whose phase worker the slot repair names from its phases rows
+// and its plan (readSlotHolders, admit's phaseWorkersOf). Its implementer's row names no entry and
+// it holds no claim, so the repair owes it nothing and sends it nothing.
+func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
+	t.Helper()
+	seedSlottedInPhase(t, pool, testProject, key, rank, phase.Implementing, nil)
+	inTx(t, pool, func(tx pgx.Tx) {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
+			GivenBy: "owner", GivenAt: fixedNow}
+		tasks := []record.PlanTask{{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do a.", Merges: true,
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: "reviewer"},
+		}
+		if err := record.NewStore().PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
+			t.Fatalf("seed the plan of %s: %v", key, err)
+		}
+	})
+}
+
 // Every pass the pass rule runs (Admission.Apply) runs under the one fact lock (intake.ApplyFact),
 // the facts of the Dispatch and GitHub consumers, the API and the boot's replay alike, so what
 // admission asks the database is paid by each of them. It asks the same number of statements
@@ -69,6 +95,11 @@ func slottedKey(i int) string { return fmt.Sprintf("LEGION-%d", 1000+i) }
 // that stays stalled costs no statement of its own. The first root's spec is registered after it
 // was told, for the document version, so the smaller of the two stalled runs holds two roots: one
 // that stays stalled beside it.
+//
+// It holds too where beside each root a slotted issue works the step of a plan
+// (seedSlottedWorker): the pass names each one's phase worker from one read of all their phases
+// rows and one of all their plans (readSlotHolders, over record.Store.PhasesOf and PlansOf), so a
+// slotted issue at work costs no statement of its own.
 func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 	t.Parallel()
 	facts := []struct {
@@ -81,11 +112,14 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		{"an observation of an issue Legion does not record", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 			Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}},
 	}
-	run := func(t *testing.T, held int, stalled bool) ([]int64, *pgxpool.Pool) {
+	run := func(t *testing.T, held int, stalled, working bool) ([]int64, *pgxpool.Pool) {
 		t.Helper()
 		pool := migratedPool(t)
 		for i := range held {
 			seedSlotted(t, pool, slottedKey(i), fmt.Sprintf("A%04d", i))
+			if working {
+				seedSlottedWorker(t, pool, slottedWorkerKey(i), fmt.Sprintf("B%04d", i))
+			}
 		}
 		counter := &statementCounter{}
 		counted := countedPool(t, pool, counter)
@@ -126,18 +160,26 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 	}
 
 	const slotsHeld = 40
-	few, _ := run(t, 1, false)
-	many, pool := run(t, slotsHeld, false)
+	few, _ := run(t, 1, false, false)
+	many, pool := run(t, slotsHeld, false, false)
 	for i, tc := range facts {
 		if many[i] != few[i] {
 			t.Errorf("%s: %d statements with %d slots held, %d with 1; want as many", tc.name, many[i], slotsHeld, few[i])
 		}
 	}
-	fewStalled, _ := run(t, 2, true)
-	manyStalled, _ := run(t, slotsHeld, true)
+	fewStalled, _ := run(t, 2, true, false)
+	manyStalled, _ := run(t, slotsHeld, true, false)
 	for i, tc := range facts {
 		if manyStalled[i] != fewStalled[i] {
 			t.Errorf("%s: %d statements with %d stalled roots told already, %d with 2; want as many", tc.name, manyStalled[i], slotsHeld, fewStalled[i])
+		}
+	}
+	fewWorking, _ := run(t, 1, false, true)
+	manyWorking, _ := run(t, slotsHeld, false, true)
+	for i, tc := range facts {
+		if manyWorking[i] != fewWorking[i] {
+			t.Errorf("%s: %d statements with %d slotted issues at work on a plan's step beside as many roots, %d with 1; want as many",
+				tc.name, manyWorking[i], slotsHeld, fewWorking[i])
 		}
 	}
 

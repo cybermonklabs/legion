@@ -291,7 +291,7 @@ func visitTypedBlocks(tree *pmdoc.Node, blockType string, texts map[string]strin
 		if node.Type != blockType {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if id == "" {
 			return true
 		}

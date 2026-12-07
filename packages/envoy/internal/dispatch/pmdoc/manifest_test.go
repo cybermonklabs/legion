@@ -42,7 +42,7 @@ func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read a callout without kind and title: %v", err)
 	}
-	if got := read.Children[0].Attrs; got["kind"] != "note" || got["title"] != "" {
+	if got := read.Children[0].Attrs.Block; got["kind"] != "note" || got["title"] != "" {
 		t.Fatalf("callout attributes = %#v, want kind note and an empty title", got)
 	}
 	if rendered, err := Render(read); err != nil || rendered != want {
@@ -51,7 +51,7 @@ func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 
 	built := &Node{Type: "doc", Children: []*Node{{
 		Type:     "callout",
-		Attrs:    Attrs{BlockIDAttr: "callout-1"},
+		Attrs:    Attrs{BlockID: Some("callout-1")},
 		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
 	}}}
 	if err := built.Validate(); err != nil {
@@ -193,7 +193,7 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 	if err != nil {
 		t.Fatalf("parse a paragraph: %v", err)
 	}
-	_, err = RetypeBlock(plain, plain.Children[0].Attrs[BlockIDAttr].(string), "future", nil)
+	_, err = RetypeBlock(plain, plain.Children[0].ID(), "future", nil)
 	refusesFuture(t, "retype a paragraph as future", err)
 	empty := crdt.New()
 	emptyFragment := empty.GetXmlFragment("prosemirror")
@@ -511,7 +511,7 @@ func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 		t.Fatalf("Parse(%q) = %+v, want one plan_role block", markdown, stored.Children)
 	}
 	role := stored.Children[0]
-	if role.Attrs[BlockIDAttr] != "prober" || role.Attrs["type"] != "testing" || role.Attrs["model"] != "listed-model" {
+	if role.ID() != "prober" || role.Attrs.Block["type"] != "testing" || role.Attrs.Block["model"] != "listed-model" {
 		t.Fatalf("the plan_role block reads attributes %+v, want id prober, type testing and model listed-model", role.Attrs)
 	}
 	body := make([]string, len(role.Children))
@@ -836,7 +836,7 @@ func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("version %d reading a stored check carrying ci_repo: %v", reads, err)
 	}
-	if got := stored.Children[0].Attrs["ci_repo"]; got != "acme/widgets" {
+	if got := stored.Children[0].Attrs.Block["ci_repo"]; got != "acme/widgets" {
 		t.Fatalf("version %d reads the stored check's ci_repo as %#v, want \"acme/widgets\"", reads, got)
 	}
 	refusal := `this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`
@@ -1024,7 +1024,7 @@ func TestAnEnumDefaultANewerStoreMovedInstallsAsThisBuildsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse a %s that writes no %s: %v", block, attribute, err)
 	}
-	if got := read.Children[0].Attrs[attribute]; got != own {
+	if got := read.Children[0].Attrs.Block[attribute]; got != own {
 		t.Errorf("a %s that writes no %s reads %v, want this build's own default %v", block, attribute, got, own)
 	}
 }
@@ -1073,7 +1073,7 @@ func TestABlockAttributeWhoseTargetsANewerStoreAllAddsIsNotInstalled(t *testing.
 	// attribute no installed manifest declares is refused before a tree exists.
 	stored := &Node{Type: "doc", Children: []*Node{{
 		Type:     block,
-		Attrs:    Attrs{BlockIDAttr: "b-c1", attribute: "dispatch://CORE-1/spec#b-x"},
+		Attrs:    Attrs{BlockID: Some("b-c1"), Block: BlockValues{attribute: "dispatch://CORE-1/spec#b-x"}},
 		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
 	}}}
 	if pointers := BlockPointers(stored); len(pointers) != 0 {
@@ -1121,7 +1121,7 @@ func TestAnEnumAttributeWhoseChoicesANewerStoreAllAddsIsNotInstalled(t *testing.
 	}
 	stored := &Node{Type: "doc", Children: []*Node{{
 		Type:     block,
-		Attrs:    Attrs{BlockIDAttr: "b-c1", attribute: choice},
+		Attrs:    Attrs{BlockID: Some("b-c1"), Block: BlockValues{attribute: choice}},
 		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Body."}}}},
 	}}}
 	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), attribute) {

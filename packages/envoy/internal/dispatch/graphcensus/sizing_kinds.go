@@ -418,7 +418,7 @@ func storeKinds() []StoreKind {
 			" owner and that no ask row of its own document names, a copy of that ask: the copy's copied_from, which" +
 			" a settlement claims once and no table projects",
 		count: `(select count(*) from document_blocks b join artifacts d on d.id = b.artifact_id
-			where b.type = 'ask' and b.changed_at > ` + sizingWindow + `
+			where b.type = any($1) and b.changed_at > ` + sizingWindow + `
 			  and not exists (select 1 from asks own where own.block_artifact_id = b.artifact_id and own.block_id = b.block_id)
 			  and exists (select 1 from asks source join artifacts s on s.id = source.block_artifact_id
 			              where source.block_id = b.block_id and source.block_artifact_id <> b.artifact_id
@@ -671,6 +671,9 @@ var sizingWritesWith = `
 // moved parents by replayParents, over a database of form, and an assumed term from the writes it
 // is assumed at.
 func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]StoreKind, error) {
+	if err := installStoreBlockSchema(ctx, tx); err != nil {
+		return nil, err
+	}
 	kinds := storeKinds()
 	counts := make([]string, 0, len(kinds))
 	targets := make([]any, 0, len(kinds))
@@ -681,7 +684,7 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]Store
 		counts = append(counts, kinds[index].count)
 		targets = append(targets, &kinds[index].Writes)
 	}
-	if err := tx.QueryRow(ctx, sizingWritesWith+"\n\tselect "+strings.Join(counts, ",\n\t\t")).Scan(targets...); err != nil {
+	if err := tx.QueryRow(ctx, sizingWritesWith+"\n\tselect "+strings.Join(counts, ",\n\t\t"), censusWaitingTypes()).Scan(targets...); err != nil {
 		return nil, fmt.Errorf("read the writes of each kind inside the window: %w", err)
 	}
 	for index := range kinds {
