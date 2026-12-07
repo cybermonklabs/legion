@@ -1700,6 +1700,7 @@ The command starts no block-index reconciliation loop, so it opens no separate b
 For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 79 }`; keep the same bound when using `--dry-run`.
 `keyword-versions-restore` opens only the shared pool and the migration-phase connections, so declare it with `connections: 66`.
 It starts no document service or permanent listener.
+`lens-kind-add` and `premortem-convert` open only the shared pool and migrate nothing, so declare each with `connections: 64`, though each holds one connection for its one transaction.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
