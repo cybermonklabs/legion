@@ -132,8 +132,8 @@ type SessionEntry struct {
 	// sessionEntryFromSubscribe), and an entry an earlier build wrote decodes it as nil, which
 	// cmd/listener's gainedKeys takes as a record that may list the project, restarting the
 	// session's consumer for it; that only hands the session again what it acknowledged since.
-	// The edge listener reads it to hold a send and a read to the target's projects, and takes
-	// nil as no project's (cmd/listener's project_scope.go). GET /v1/sessions and GET
+	// A held request's scope reads it to hold a send and a read to the target's projects, and
+	// takes nil as no project's (cmd/listener's project_scope.go). GET /v1/sessions and GET
 	// /v1/registry/<session_id> answer it (listenerwire.SessionInfo.Projects), [] included, and
 	// leave the key out for nil, so Dispatch tells a list that names nothing from no list.
 	Projects []string `json:"projects"`
@@ -149,9 +149,11 @@ type SessionEntry struct {
 	// to what its own replica admitted instead. It is the registry's own record: no answer of the
 	// listener's API carries it.
 	Person string `json:"person,omitempty"`
-	// RepositoryGap is the gap mark the session is owed, "" for none: an edge listener withheld a
-	// GitHub event of the session while no fresh repository answer stood, and no frame carrying
-	// the mark has been sent since (cmd/listener's sessionRelays). It lives on the entry so the
+	// RepositoryGap is the gap mark the session is owed, "" for none: the relay noted a withheld
+	// frame's gap for the session (cmd/listener's sessionRelays.noteRepositoryGap, which an edge
+	// listener of an earlier release also set when it withheld a GitHub event while no fresh
+	// repository answer stood), and no frame carrying the mark has been sent since. It lives on the
+	// entry so the
 	// next listener to relay the session, after a move or a restart, sends the mark. Its value is
 	// the id the relay that set it gave it. SetRepositoryGap and ClearRepositoryGap raise and clear
 	// it, and PutClearingGap writes it empty for a claim refresh over a record no writer's stands
@@ -919,6 +921,24 @@ func (r *SessionRegistry) LiveCount() int {
 	return live
 }
 
+// LiveEdgeSessionsOf is how many of the live sessions LiveCount counts are bound to an agent token
+// of owner (SessionEntry.EdgeOwner, Edge().Bound()), except aside, counted under the shared lock
+// with no allocation: the edge-bound sessions a person holds, which a first edge registration of
+// except is about to add to.
+func (r *SessionRegistry) LiveEdgeSessionsOf(owner, except string) int {
+	now := r.now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	held := 0
+	for sessionID, cs := range r.cache.All() {
+		if sessionID != except && cs.entry.EdgeOwner == owner && cs.entry.Edge().Bound() &&
+			!cs.entry.edgePlaceholder() && r.stateOf(cs.entry, now) == Live {
+			held++
+		}
+	}
+	return held
+}
+
 // WatchErr is the cache watcher's terminal error, or nil while it runs, so the listener can tell a
 // rebuildable dead cache from a transient KV timeout.
 func (r *SessionRegistry) WatchErr() error {
@@ -988,8 +1008,8 @@ func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry
 // The first attempt's record, the cache's or a direct get's, cannot be told from a RePublish whose
 // body names the key, a machine, a time and projects, and the write can land at that record's
 // revision on any listener: the copy holds each record at the sequence its watcher delivered it at,
-// the one it is stored at (kvwatch.Copy.FenceFor), and so does an edge listener's direct get, a
-// stream message get. Another listener's direct get reports a RePublish at its source stream's
+// the one it is stored at (kvwatch.Copy.FenceFor). A listener's direct get reports a RePublish
+// at its source stream's
 // sequence, from the Nats-Sequence header it carries first, so a write at that is refused and the
 // next attempt reads the leader, which answers it as no record. Where the write lands, the
 // registration carries that record's gap mark, which every relay reads (cmd/listener's
@@ -1172,7 +1192,7 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 }
 
 // rewriteStoredEntry is the change of sessionID's entry as the bucket holds it that
-// SetRepositoryGap and ClearRepositoryGap share: the entry is read from the stream leader
+// SetRepositoryGap, ClearRepositoryGap and RecheckEdgeWithin share: the entry is read from the stream leader
 // (readEntryFromLeader), handed to change, and written back at the revision read when change
 // reports it changed (writeEntryAt), so a registration or another write that lands between the read
 // and the write is never overwritten: the entry is read again and change asked again, by
@@ -1523,7 +1543,7 @@ func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID strin
 // message is a put the server wrote or that does not decode as sessionID's registration are each no
 // writer's record: the zero entry and false, no error. The entry it returns is the one the leader
 // holds, so a caller judges its scope on the record the key is bound to now, not on a cached entry
-// an older message left. It is the edge listener's confirmation of a session it is about to show,
+// an older message left. It is a held request's confirmation of a session it is about to show,
 // send to or name as a role's holder across what a cached entry says; a role claim's refresh makes
 // the same read itself, with the revision it writes at (PutClearingGap, readForClear). Every other
 // reader has no use for its cost, a read the leader alone answers.

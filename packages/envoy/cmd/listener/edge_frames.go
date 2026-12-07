@@ -22,9 +22,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // withheldProjectNotHeld is the reason a withheld frame is logged under that is of no project the
@@ -292,9 +292,9 @@ func roleMarkOnAgentSubject(projects []string, topic string) bool {
 	}
 	project, session, scoped := strings.Cut(rest, ".")
 	if !scoped {
-		return natsgrant.SessionToken(project)
+		return bus.SubjectToken(project)
 	}
-	return slices.Contains(projects, project) && natsgrant.SessionToken(session)
+	return slices.Contains(projects, project) && bus.SubjectToken(session)
 }
 
 // errAmbiguousFrameKey is exactFrameField's answer for a field that a frame names under more than
@@ -332,8 +332,8 @@ func exactFrameField(data []byte, key string) (string, bool, error) {
 // top-level "payload" key (exactFrameField), and false for a frame that names none or whose
 // payload is no JSON encoding/json reads (json.Valid: text JSON.parse refuses too, which the plugin
 // shows raw for a GitHub event and only as unrecognised for a Dispatch one, or a document nested
-// deeper than 10,000). A GitHub event's and a Dispatch event's payloads are each such a document
-// (eventRepository, dispatchFrameEvent).
+// deeper than 10,000). A Dispatch event's payload is such a document (dispatchFrameEvent), and so
+// is a GitHub event's.
 func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 	payload, named, err := exactFrameField(data, "payload")
 	if err != nil || !named {
@@ -665,13 +665,6 @@ func (a *sessionAdmissions) admit(sessionID string, projects []string, person st
 		a.admitted = map[string]sessionAdmission{}
 	}
 	a.admitted[sessionID] = sessionAdmission{projects: slices.Clone(projects), person: person, at: time.Now()}
-}
-
-// of is the list sessionID's latest admitted registration's token carried, and whether this
-// replica admitted one.
-func (a *sessionAdmissions) of(sessionID string) ([]string, bool) {
-	admission, admitted := a.admission(sessionID)
-	return admission.projects, admitted
 }
 
 // admission is sessionID's latest admission on this replica, and whether this replica admitted one.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -259,6 +260,14 @@ func (v *LazyVerifier) VerifyGoogleIdentity(ctx context.Context, raw string) (Cl
 func (v *LazyVerifier) Issues(raw string) bool {
 	claims, err := decodeUnverifiedClaims(raw)
 	return err == nil && issuerNamed(v.discovery.issuer, claims.Issuer)
+}
+
+// NamesAudience reports whether raw's aud claim, a string or a list of strings, read without
+// verifying anything, names audience. Like Issues it picks which verifier a token is asked of and
+// decides nothing about a caller: Verify still checks the audience with everything else.
+func NamesAudience(raw, audience string) bool {
+	claims, err := decodeUnverifiedClaims(raw)
+	return err == nil && slices.Contains(claims.Audience, audience)
 }
 
 // DiscoveredVerifier is a LazyVerifier whose issuer is discovered already, verifying with v: for a

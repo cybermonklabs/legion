@@ -399,7 +399,7 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // bucket's leader. No test here reads a lagging copy: that takes a cluster, and these tests run
 // one server.
 //
-// A read the stream's leader answers exists, and Get makes none outside an edge listener:
+// A read the stream's leader answers exists, and Get makes none:
 // js.GetLastMsg(stream, subject) without nats.DirectGet is a STREAM.MSG.GET, which the leader
 // answers, and the listener's grant holds $JS.API.STREAM.MSG.GET.KV_<bucket> for every bucket it
 // opens (infra/core's bucketPermissions), so it is this build's choice and not its permissions.

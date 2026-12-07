@@ -178,20 +178,27 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, erro
 // admitsServiceAccount judges raw as a projected service-account token the verifier verifies, of a
 // subject accounts lists when it lists any, and answers that subject,
 // system:serviceaccount:<namespace>:<name>, the principal the request is admitted as
-// (withVerifiedPrincipal), with a nil error. It logs the one line that says why when it is not:
-// oidc.Reason's class, or not_listed naming the subject, and the path, never the token. Its error
-// is the verifier's own, which matches oidc.ErrIssuerUnavailable when no verdict was reached
-// (refuseIdentityToken).
+// (withVerifiedPrincipal), with a nil error (admitsProjectedToken).
 func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, error) {
-	claims, err := identityCheck(r, a.clk(), a.verifier, a.verifier.Verify, raw)
+	return a.admitsProjectedToken(r, raw, a.verifier, a.accounts, "listener: service-account token rejected")
+}
+
+// admitsProjectedToken judges raw as a projected service-account token verifier verifies, with
+// identityBudget armed on the auth's clock (identityCheck), of a subject accounts lists when it
+// lists any, and answers that subject with a nil error. It logs rejected, the one line that says
+// why when it is not: oidc.Reason's class, or not_listed naming the subject, and the path, never
+// the token. Its error is the verifier's own, which matches oidc.ErrIssuerUnavailable when no
+// verdict was reached (refuseIdentityToken).
+func (a listenerAPIAuth) admitsProjectedToken(r *http.Request, raw string, verifier *oidc.LazyVerifier, accounts []string, rejected string) (string, error) {
+	claims, err := identityCheck(r, a.clk(), verifier, verifier.Verify, raw)
 	if err != nil {
-		a.logger.Warn("listener: service-account token rejected",
+		a.logger.Warn(rejected,
 			slog.String("reason", oidc.Reason(err)),
 			slog.String("path", r.URL.Path))
 		return "", err
 	}
-	if len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
-		a.logger.Warn("listener: service-account token rejected",
+	if len(accounts) > 0 && !slices.Contains(accounts, claims.Subject) {
+		a.logger.Warn(rejected,
 			slog.String("reason", "not_listed"),
 			slog.String("path", r.URL.Path),
 			slog.String("account", claims.Subject))
@@ -215,8 +222,8 @@ const identityBudget = 4 * time.Second
 // discoveryRetrySpacingBuild and discoveryRetryFirstBuild are a test build's discovery timings
 // for each identity token verifier the listener builds, as time.ParseDuration reads them, which a
 // test that runs the listener's binary sets with -ldflags (-X main.discoveryRetrySpacingBuild=10ms
-// -X main.discoveryRetryFirstBuild=20ms; every test build takes them, promptListenerBuildFlags), as
-// relaySocketCheckBuild is set. They are empty in every other build, whose verifiers keep oidc's
+// -X main.discoveryRetryFirstBuild=20ms; every test build takes them, promptListenerBuildFlags).
+// They are empty in every other build, whose verifiers keep oidc's
 // own: 5 s between two failed attempts (oidc.WithDiscoveryRetrySpacing), and a first wait of 1 s
 // in the background loop after a failed one (oidc.WithDiscoveryRetryFirst). With them, a test
 // whose issuer cannot be read and then answers again sees the listener's background loop fail
@@ -578,8 +585,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 // same proof, the one Google's load balancer sends after a 503, is judged afresh: the broker is
 // asked before the proof is checked (ciphertoken.Verify), and a spent-proof store that did not
 // answer recorded nothing the listener knows of. That store's create may still land after it
-// stopped waiting, and the retry then meets it as a replay; proofReleasingWriter says why no
-// release follows it.
+// stopped waiting, and the retry then meets it as a replay, which no release follows.
 func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, brokers *brokerTokens, err error) {
 	reason := brokerTokenReason(err)
 	logger.Warn("listener: broker token rejected",
@@ -727,14 +733,24 @@ func resolveListenerOIDCAccounts(getenv func(string) string, issuer string) ([]s
 	if issuer == "" {
 		return nil, errors.New("ENVOY_OIDC_ACCOUNTS needs ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE: it names the projected-token callers that pair's verifier admits")
 	}
+	if err := checkServiceAccountSubjects("ENVOY_OIDC_ACCOUNTS", accounts); err != nil {
+		return nil, err
+	}
+	return accounts, nil
+}
+
+// checkServiceAccountSubjects is the refusal, naming setting, of the first of accounts that is not
+// a system:serviceaccount:<namespace>:<name> subject, the one shape a projected token's subject
+// takes, and nil when each is one: ENVOY_OIDC_ACCOUNTS's rule and ENVOY_EDGE_ACCOUNTS's.
+func checkServiceAccountSubjects(setting string, accounts []string) error {
 	for _, account := range accounts {
 		rest, prefixed := strings.CutPrefix(account, serviceAccountSubjectPrefix)
 		namespace, name, found := strings.Cut(rest, ":")
 		if !prefixed || !found || namespace == "" || name == "" || strings.Contains(name, ":") {
-			return nil, fmt.Errorf("ENVOY_OIDC_ACCOUNTS must be system:serviceaccount:<namespace>:<name> subjects separated by commas or spaces, got %q", account)
+			return fmt.Errorf("%s must be system:serviceaccount:<namespace>:<name> subjects separated by commas or spaces, got %q", setting, account)
 		}
 	}
-	return accounts, nil
+	return nil
 }
 
 // resolveListenerGoogleConfig reads ENVOY_OIDC_GOOGLE_AUDIENCE, the audience a caller's Google

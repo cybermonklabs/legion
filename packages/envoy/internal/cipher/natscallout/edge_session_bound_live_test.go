@@ -12,8 +12,6 @@ package natscallout
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -99,16 +97,6 @@ func (w *edgeWhoami) askedAbout(token string) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.asked[token]
-}
-
-// newEdgeAgentToken is a fresh token of a personal agent token's form: dsp_ and 43 base64url
-// characters.
-func newEdgeAgentToken(t *testing.T) string {
-	t.Helper()
-	raw := make([]byte, 32)
-	_, err := rand.Read(raw)
-	require.NoError(t, err)
-	return "dsp_" + base64.RawURLEncoding.EncodeToString(raw)
 }
 
 // edgeDecision is one connection the auth service admitted, by the agent token it presented.
@@ -201,7 +189,7 @@ func TestEdgeSessionBoundGrantSpellsTheConnectingToken(t *testing.T) {
 		t2ID    = "tok-edge-bound-two"
 	)
 	dispatch := newEdgeWhoami(t)
-	t1, t2 := newEdgeAgentToken(t), newEdgeAgentToken(t)
+	t1, t2 := newAgentToken(t), newAgentToken(t)
 	dispatch.agent(t, t1, person, t1ID, project)
 	dispatch.agent(t, t2, person, t2ID, project)
 

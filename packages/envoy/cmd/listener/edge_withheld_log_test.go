@@ -93,7 +93,7 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReason(t *testing.T) {
 			}
 			m.acknowledgeWithheld(payloadSession, msg, verdict.reason)
 
-			requireWithheldLine(t, logs.String(), "listener withheld a frame from a limited member's session", own, tc.reason)
+			requireWithheldLine(t, logs.String(), relayWithheldLine, own, tc.reason)
 		})
 	}
 }

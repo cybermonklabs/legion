@@ -7,10 +7,10 @@ package main
 // edge-session/<machine>/<session>, and grants it the session's delivery subject spelled with the
 // token's id and the publish of that session's own receipts (natsgrant.EdgeSession), so it can
 // carry no message of a project the token does not see but the frames the shared listener sends
-// that session, which its hold keeps to the token's projects. The user it answers lives a few
-// seconds: the server ends the connection at its expiry and nats.go connects again with the same
-// credential, which the auth service decides again, so a revoked token, or a Dispatch that does
-// not answer, ends the connection's reach within that life.
+// that session, which its hold keeps to the token's projects. The user it answers lives at most
+// 30 s (natscallout's edgeSessionLife): the server ends the connection at its expiry and nats.go
+// connects again with the same credential, which the auth service decides again, so a revoked
+// token, or a Dispatch that does not answer, ends the connection's reach within that life.
 
 import (
 	"errors"
@@ -142,7 +142,7 @@ func (c *edgeSessionConns) closeAll() {
 // refusals (natscred.EdgeSession sets IgnoreAuthErrorAbort), with the reconnect buffer nats.go
 // keeps by default, so a receipt published while it connects again goes out once it is back. A
 // server's asynchronous error, a permission violation among them, is logged, but the end of the
-// user's life, which comes every few seconds, is not.
+// user's life, which comes every 30 s at most, is not.
 func (c *edgeSessionConns) dial(pair edgePair, token string) (*nats.Conn, error) {
 	return nats.Connect(strings.Join(c.urls, ","),
 		natscred.EdgeSession(pair.session, token, c.platform),

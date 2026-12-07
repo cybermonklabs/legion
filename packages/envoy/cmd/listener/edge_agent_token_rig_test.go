@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -84,8 +85,6 @@ const (
 	edgeAgentEnvHopIssuer         = "ENVOY_EDGE_HOP_OIDC_ISSUER"
 	edgeAgentEnvHopAudience       = "ENVOY_EDGE_HOP_OIDC_AUDIENCE"
 	edgeAgentEnvEdgeProjects      = "ENVOY_EDGE_PROJECTS"
-	// edgeAgentHeader is the header the edge forwards the caller's agent token in.
-	edgeAgentHeader = "Envoy-Agent-Token"
 )
 
 const (
@@ -417,7 +416,7 @@ func newEdgeAgentUpstream(t *testing.T) *edgeAgentUpstream {
 	u.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u.mu.Lock()
 		u.forwards = append(u.forwards, edgeAgentForward{method: r.Method, path: r.URL.Path,
-			authorization: r.Header.Get("Authorization"), agentToken: r.Header.Get(edgeAgentHeader), at: time.Now()})
+			authorization: r.Header.Get("Authorization"), agentToken: r.Header.Get(listenerwire.AgentTokenHeader), at: time.Now()})
 		u.mu.Unlock()
 		if proxy := u.target.Load(); proxy != nil {
 			proxy.ServeHTTP(w, r)
@@ -665,12 +664,22 @@ func (c *edgeAgentClient) handOnce(session, eventID string) bool {
 }
 
 // call sends method path with body to the listener at port with header, and answers the status,
-// the response's header and its body.
+// the response's header and its body, failing the test on a request that got no answer.
 func (c *edgeAgentClient) call(t *testing.T, port int, method, path, body string, header http.Header) (int, http.Header, string) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+	status, answered, answer, err := c.send(testwait.Context(t), port, method, path, body, header)
 	if err != nil {
-		t.Fatalf("build %s %s: %v", method, path, err)
+		t.Fatal(err)
+	}
+	return status, answered, answer
+}
+
+// send is call answering the request's failure as an error, for a goroutine that is not the
+// test's own, which may not fail the test (t.FailNow).
+func (c *edgeAgentClient) send(ctx context.Context, port int, method, path, body string, header http.Header) (int, http.Header, string, error) {
+	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+	if err != nil {
+		return 0, nil, "", fmt.Errorf("build %s %s: %w", method, path, err)
 	}
 	for name, values := range header {
 		request.Header[name] = values
@@ -680,11 +689,11 @@ func (c *edgeAgentClient) call(t *testing.T, port int, method, path, body string
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		t.Fatalf("%s %s from %s: %v", method, path, c.source, err)
+		return 0, nil, "", fmt.Errorf("%s %s from %s: %w", method, path, c.source, err)
 	}
 	defer response.Body.Close()
 	answer, _ := io.ReadAll(response.Body)
-	return response.StatusCode, response.Header, string(answer)
+	return response.StatusCode, response.Header, string(answer), nil
 }
 
 // bearer is the header of a request presenting token as its bearer.
@@ -766,7 +775,6 @@ type edgeAgentSocket struct {
 	mu         sync.Mutex
 	deliveries []edgeAgentDelivery
 	resends    int
-	other      []string
 	closeCode  int
 	closeText  string
 	closeErr   error
@@ -825,9 +833,6 @@ func (s *edgeAgentSocket) read() {
 		}
 		var frame relayFrameRead
 		if err := json.Unmarshal(data, &frame); err != nil || frame.Op != "msg" {
-			s.mu.Lock()
-			s.other = append(s.other, string(data))
-			s.mu.Unlock()
 			continue
 		}
 		delivery := edgeAgentDelivery{subject: frame.Subject, at: time.Now()}
@@ -1024,13 +1029,7 @@ type edgeAgentFlow struct {
 func (h *edgeAgentHub) startFlow(t *testing.T, interval time.Duration, issues map[string]string) *edgeAgentFlow {
 	t.Helper()
 	f := &edgeAgentFlow{stop: make(chan struct{}), done: make(chan struct{})}
-	projects := slices.Sorted(func(yield func(string) bool) {
-		for project := range issues {
-			if !yield(project) {
-				return
-			}
-		}
-	})
+	projects := slices.Sorted(maps.Keys(issues))
 	go func() {
 		defer close(f.done)
 		ticker := time.NewTicker(interval)

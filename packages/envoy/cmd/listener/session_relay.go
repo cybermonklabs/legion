@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/privatebucket"
+	"golang.org/x/sync/singleflight"
 )
 
 // The headers of a relay frame, the core message the listener publishes on a session's relay
@@ -286,10 +287,9 @@ type sessionRelays struct {
 	reMarkMu    sync.Mutex
 	reMarking   map[string]bool
 	reMarkAgain map[string]bool
-	// edgeDropsMu guards edgeDrops, the edge-bound sessions whose unserved topics a drop is
-	// removing now (scheduleEdgeTopicDrop), one at a time for each session.
-	edgeDropsMu sync.Mutex
-	edgeDrops   map[string]bool
+	// edgeDrops runs one drop of an edge-bound session's unserved topics at a time for each
+	// session, keyed by its id (scheduleEdgeTopicDrop).
+	edgeDrops singleflight.Group
 
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -1735,11 +1735,11 @@ func (m *sessionRelays) privateForm(subject string) projectAnswer {
 // for it.
 func (m *sessionRelays) acknowledgeWithheld(sessionID string, msg bus.SessionMessage, reason string) {
 	if err := msg.Ack(); err != nil {
-		m.logger.Warn("listener could not acknowledge a frame it withholds from a limited member's session; the consumer delivers it again",
+		m.logger.Warn("listener could not acknowledge a frame it withholds from a held session; the consumer delivers it again",
 			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
 		return
 	}
-	m.logger.Info("listener withheld a frame from a limited member's session",
+	m.logger.Info("listener withheld a frame from a held session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
 }
 
@@ -2234,14 +2234,18 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	// Neither a session id (bus.SessionConsumerName) nor a token id (bus.SubjectToken) holds a dot,
 	// so the rest is the session and the frame's token, or the token id, the session and the
 	// frame's token; a rest of any other count of tokens names no frame.
-	var edgeToken, sessionID, token string
-	switch parts := strings.Split(rest, "."); len(parts) {
-	case 2:
-		sessionID, token = parts[0], parts[1]
-	case 3:
-		edgeToken, sessionID, token = parts[0], parts[1], parts[2]
-	default:
+	first, after, ok := strings.Cut(rest, ".")
+	if !ok {
 		return
+	}
+	var edgeToken, sessionID, token string
+	switch second, third, edge := strings.Cut(after, "."); {
+	case !edge:
+		sessionID, token = first, after
+	case strings.Contains(third, "."):
+		return
+	default:
+		edgeToken, sessionID, token = first, second, third
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
 	switch reply {

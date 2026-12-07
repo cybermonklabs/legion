@@ -31,7 +31,7 @@ const relaySocketOtherPerson = "another-outside-person"
 func TestAReplicaServesOnePersonNoMoreSocketsThanTheirCap(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withMaxSockets(relaySocketMaxPerCaller+1))
-	sessionOf := func(i int) string { return "ses_edge_many_" + strconv.Itoa(i/relaySocketMaxPerSession) }
+	sessionOf := func(i int) string { return "ses_edge_many_" + strconv.Itoa(i/relaySocketMaxPerPair) }
 	for i := range relaySocketMaxPerCaller {
 		rig.open(t, sessionOf(i))
 	}
@@ -108,7 +108,7 @@ func TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget(t *testing.T) {
 func TestAPersonsClosedSocketsGiveTheirPlacesBack(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
-	sessionOf := func(i int) string { return "ses_edge_places_" + strconv.Itoa(i/relaySocketMaxPerSession) }
+	sessionOf := func(i int) string { return "ses_edge_places_" + strconv.Itoa(i/relaySocketMaxPerPair) }
 	var clients []*relaySocketClient
 	for i := range relaySocketMaxPerCaller {
 		client, _ := rig.open(t, sessionOf(i))

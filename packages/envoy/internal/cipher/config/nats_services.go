@@ -130,7 +130,7 @@ const (
 // (natsgrant.ServiceMachineID), and one the listener refuses (bus.CheckListenerMachineID: one
 // holding the escape character '%', or whose durable name is too long), so the auth service takes
 // every machine id a listener starts with, a dotted one among them, whose names the grant escapes
-// as the listener does (bus.ListenerSpelling); a measure entry with -, since its grant holds a KV
+// as the listener does (bus.ListenerDurable, bus.ListenerQueue); a measure entry with -, since its grant holds a KV
 // read no project scope can hold and it reads no project's messages; a jsread entry with -, since
 // its stream reads list every project's subjects and cannot be held to projects; a stepdown entry
 // with -, since its grant holds the leader step-down of the notification stream, which serves every
@@ -237,14 +237,14 @@ func parseNATSService(text string) (NATSService, error) {
 	return entry, nil
 }
 
-// checkEdgeProjects reads an edge listener's scope, the projects it served: project keys separated
-// by commas, at most oauthwire.MaxProjects, each named once. * and - are refused, as they were
-// while the auth service answered an edge listener with a grant of the projects its entry named.
-// Nothing reads the projects now: the scope is checked so a setting that started a broker before
-// starts this one, and no other.
+// checkEdgeProjects reads an edge-listener entry's scope: project keys separated by commas, at
+// most oauthwire.MaxProjects, each named once, with * and - refused. Edge-listener entries keep
+// their load-time checks, this one, the issuer rule of Load and the no-service rule of
+// loadNATSCallout, so a setting that loads today still loads; the auth service refuses their
+// connections, and nothing reads the projects.
 func checkEdgeProjects(text, scope string) error {
 	if scope == allProjectsScope || scope == exchangeScope {
-		return fmt.Errorf("%s entry %q gives an edge listener %s, and an edge listener serves only the projects its entry names: write them as <KEY>[,<KEY>…]", NATSServicesVariable, text, scope)
+		return fmt.Errorf("%s entry %q gives an edge listener %s, and an edge-listener entry's scope is a list of project keys: write them as <KEY>[,<KEY>…]", NATSServicesVariable, text, scope)
 	}
 	projects := strings.Split(scope, ",")
 	slices.Sort(projects)

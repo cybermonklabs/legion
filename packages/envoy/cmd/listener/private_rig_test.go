@@ -847,7 +847,7 @@ func (s *privateSession) takeHeld() {
 // limited-member rule withholds (acknowledgeWithheld).
 const (
 	relayDroppedLine  = "session relay withheld a frame of a closing or private project the session does not see"
-	relayWithheldLine = "listener withheld a frame from a limited member's session"
+	relayWithheldLine = "listener withheld a frame from a held session"
 )
 
 // requireWithheld fails the test unless the relay itself withholds from s the message of event

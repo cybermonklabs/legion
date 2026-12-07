@@ -822,8 +822,8 @@ func TestTheListenerStartConnectsOnceTheServersHaveReloaded(t *testing.T) {
 // (openListenerBus) then ends the process 1 at its last line, which names the credential's public
 // key and the last refusal; a start whose server is not there at all ends after main's ten tries,
 // not at the bound; and the production start's bound is 180 s, which main
-// passes to the start (newNATSStart), whose options connectListenerBus hands to the owning connect
-// and, on an edge listener, to bus.Connect, and startRoleLane and startSessionDelivery hand to the
+// passes to the start (newNATSStart), whose options connectListenerBus hands to the owning
+// connect, and startRoleLane and startSessionDelivery hand to the
 // role lane's and the session consumers' connects: bus.WithCredentialWait has one call outside
 // tests, natsStart.options in cmd/listener, and bus.WithStartClock none, so every start outside a
 // test waits on the process's clock. main hands its step the log package's logger and

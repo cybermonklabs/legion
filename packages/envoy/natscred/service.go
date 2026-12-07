@@ -285,3 +285,38 @@ func (g serviceGoogle) describe() string {
 	}
 	return "this machine's Google identity token for " + audience + " (" + googleidentity.MetadataHostVar + " names the metadata server)"
 }
+
+// ReusedUntil is reader with its last token answered again until within before of that token's
+// expiry (its 'exp', read unverified), and read afresh then, after a read that failed, and after
+// a token that names no expiry: for a reader that mints a token at each read, ServiceGoogle's
+// metadata server, shared by connections that each CONNECT often. Reads wait on one another, so
+// a burst of them makes one read of reader.
+func ReusedUntil(reader TokenReader, before time.Duration) TokenReader {
+	return &reusedToken{reader: reader, before: before}
+}
+
+type reusedToken struct {
+	reader TokenReader
+	before time.Duration
+
+	mu     sync.Mutex
+	token  string
+	expiry time.Time
+}
+
+func (r *reusedToken) Read() (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.token != "" && time.Now().Before(r.expiry.Add(-r.before)) {
+		return r.token, nil
+	}
+	r.token = ""
+	token, err := r.reader.Read()
+	if err != nil {
+		return "", err
+	}
+	if expiry, err := expiryOf(token); err == nil {
+		r.token, r.expiry = token, expiry
+	}
+	return token, nil
+}

@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"unicode"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -228,7 +228,7 @@ func whoamiFieldsDiffer(fields map[string]json.RawMessage, kind string, want who
 		if err := json.Unmarshal(rawID, &id); err != nil || id != want.tokenID {
 			return "token_id is " + string(rawID) + ", want " + strconv.Quote(want.tokenID)
 		}
-		if !oneSubjectToken(id) {
+		if !bus.SubjectToken(id) {
 			return "token_id " + strconv.Quote(id) + " is not one NATS subject token"
 		}
 	}
@@ -246,12 +246,6 @@ func whoamiFieldsDiffer(fields map[string]json.RawMessage, kind string, want who
 	return ""
 }
 
-// oneSubjectToken reports whether s can stand as one token of a NATS subject: not empty, and
-// holding no dot, wildcard or white space.
-func oneSubjectToken(s string) bool {
-	return s != "" && !strings.ContainsAny(s, ".*>") && !strings.ContainsFunc(s, unicode.IsSpace)
-}
-
 // requireWhoamiFixture writes answer, each token id of standIns read as its stand-in and indented
 // with one line feed at its end, to whoami-<row>.json in whoamiFixtures under -update
 // (updateFixtures), and otherwise fails t unless the committed fixture is those bytes.
@@ -259,7 +253,7 @@ func requireWhoamiFixture(t *testing.T, row string, answer []byte, standIns map[
 	t.Helper()
 	held := bytes.TrimSpace(answer)
 	for id, standIn := range standIns {
-		if !oneSubjectToken(standIn) {
+		if !bus.SubjectToken(standIn) {
 			t.Fatalf("the stand-in id %q is not one NATS subject token", standIn)
 		}
 		held = bytes.ReplaceAll(held, []byte(strconv.Quote(id)), []byte(strconv.Quote(standIn)))

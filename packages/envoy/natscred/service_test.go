@@ -421,3 +421,51 @@ func TestIdentityNamesTheTokensAccount(t *testing.T) {
 	_, err = natscred.Identity("not-a-jwt")
 	require.Error(t, err)
 }
+
+// countingReader answers token, or err, at each Read and counts the reads.
+type countingReader struct {
+	token string
+	err   error
+	reads int
+}
+
+func (c *countingReader) Read() (string, error) {
+	c.reads++
+	return c.token, c.err
+}
+
+// ReusedUntil answers its last token again while it lapses later than the margin, and reads
+// afresh once it lapses within it, after a failed read, and for a token that names no expiry.
+func TestReusedUntilReadsAgainOnlyNearTheTokensExpiry(t *testing.T) {
+	far := &countingReader{token: platformToken(daemonAccount, time.Now().Add(time.Hour))}
+	reused := natscred.ReusedUntil(far, time.Minute)
+	for range 3 {
+		token, err := reused.Read()
+		require.NoError(t, err)
+		require.Equal(t, far.token, token)
+	}
+	require.Equal(t, 1, far.reads, "a token an hour from its expiry is read once and answered again")
+
+	near := &countingReader{token: platformToken(daemonAccount, time.Now().Add(30*time.Second))}
+	reused = natscred.ReusedUntil(near, time.Minute)
+	for range 3 {
+		_, err := reused.Read()
+		require.NoError(t, err)
+	}
+	require.Equal(t, 3, near.reads, "a token within the margin of its expiry is read afresh each time")
+
+	opaque := &countingReader{token: "no-expiry-to-read"}
+	reused = natscred.ReusedUntil(opaque, time.Minute)
+	for range 2 {
+		_, _ = reused.Read()
+	}
+	require.Equal(t, 2, opaque.reads, "a token that names no expiry is never kept")
+
+	failing := &countingReader{err: errors.New("the metadata server did not answer")}
+	reused = natscred.ReusedUntil(failing, time.Minute)
+	for range 2 {
+		_, err := reused.Read()
+		require.ErrorIs(t, err, failing.err)
+	}
+	require.Equal(t, 2, failing.reads, "a failed read is tried again at the next Read")
+}

@@ -225,7 +225,7 @@ export interface ChannelInbound {
   /** The move a `/clear` or a `/new` runs before the new id's relay subject opens, where the
    *  connection is admitted as one session at a time: a NATS connection presenting the session's
    *  broker token (`followNatsCredential`), and the relay socket, which is opened for one session,
-   *  with that session's own broker token or the listener's bearer (`ListenerRelay.follow`). */
+   *  with the listener's bearer (`ListenerRelay.follow`). */
   readonly followSession?: () => Promise<void>
   /** Has a refused trade of the connection's own told `outage`, the session's, rather than the
    *  report it was opened with: the relay socket's (`ListenerRelay.reportOutagesTo`); absent for

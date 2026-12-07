@@ -209,10 +209,13 @@ func resolveEdgeSettings(cfg config.Service, lookup func(string) (string, bool),
 		return nil, fmt.Errorf("NATS_URLS: server URL %d of %d cannot be read: %s", position, len(cfg.NATSURLs), why)
 	}
 	if value(bus.AllowRemoteEnvVar) != "1" {
-		for index, raw := range urls {
-			if !bus.LocalNATSURL(raw) {
-				return nil, fmt.Errorf("NATS_URLS: server URL %d of %d names another machine (set %s=1 to reach it)", index+1, len(urls), bus.AllowRemoteEnvVar)
+		// Positions count in the list as configured, blank entries included, as the refusal
+		// above and every listener's bus client count them (bus.refuseRemoteNATS).
+		for index, raw := range cfg.NATSURLs {
+			if strings.TrimSpace(raw) == "" || bus.LocalNATSURL(raw) {
+				continue
 			}
+			return nil, fmt.Errorf("NATS_URLS: server URL %d of %d names another machine (set %s=1 to reach it)", index+1, len(cfg.NATSURLs), bus.AllowRemoteEnvVar)
 		}
 	}
 	return &edgeSettings{upstream: upstreamURL, hopToken: hopToken, dispatchURL: dispatchURL, natsURLs: urls, natsToken: natsToken}, nil
@@ -232,15 +235,17 @@ func edgeOrigin(setting, raw string) (*url.URL, error) {
 
 // edgeNATSToken is the platform token every session connection presents to the NATS auth service,
 // read as a service's: NATS_SERVICE_TOKEN_FILE's file, read once here so a start whose file cannot
-// be read refuses, or this VM's Google identity token for NATS_SERVICE_GOOGLE_AUDIENCE. Exactly one
-// of the two is required.
+// be read refuses, or this VM's Google identity token for NATS_SERVICE_GOOGLE_AUDIENCE, one token
+// every pair's connection presents until edgeGoogleTokenMargin before its expiry
+// (natscred.ReusedUntil), so a replica's reconnects ask the metadata server for one token, not one
+// each. Exactly one of the two is required.
 func edgeNATSToken(value func(string) string) (natscred.TokenReader, error) {
 	file, audience := value(bus.ServiceTokenFileEnvVar), value(bus.ServiceGoogleAudienceEnvVar)
 	switch {
 	case file != "" && audience != "":
 		return nil, fmt.Errorf("%s and %s are both set; an edge's session connections present one platform token, so set one", bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar)
 	case audience != "":
-		return natscred.ServiceGoogle(audience, bus.ServiceGoogleAudienceEnvVar), nil
+		return natscred.ReusedUntil(natscred.ServiceGoogle(audience, bus.ServiceGoogleAudienceEnvVar), edgeGoogleTokenMargin), nil
 	case file == "":
 		return nil, fmt.Errorf("%s or %s is required beside %s: each session connection of the edge presents that platform token to the NATS auth service", bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar, edgeUpstreamURLEnv)
 	}
@@ -250,6 +255,11 @@ func edgeNATSToken(value func(string) string) (natscred.TokenReader, error) {
 	}
 	return reader, nil
 }
+
+// edgeGoogleTokenMargin is how long before its expiry the edge stops presenting a Google identity
+// token it read and reads another: above the 30 s the auth service gives an edge session's user,
+// so a connection admitted on a token reconnects before that token lapses.
+const edgeGoogleTokenMargin = time.Minute
 
 // edgeAddressLimit is the bucket each caller's address has at the edge, spent once by every gated
 // request before Dispatch is asked about its token: the broker-token check's introspection bucket,
@@ -261,15 +271,14 @@ var edgeAddressLimit = ciphertoken.DefaultAddressLimit
 // edgeGate is the edge's admission (R1): the caller's address bucket, then Dispatch's answer for
 // the request's bearer, asked at every request.
 type edgeGate struct {
-	tokens  *agenttoken.Admission
-	bucket  *ratelimit.Keyed
-	logger  *logging.Logger
-	now     func() time.Time
-	healthy func(path string) bool
+	tokens *agenttoken.Admission
+	bucket *ratelimit.Keyed
+	logger *logging.Logger
+	now    func() time.Time
 }
 
 func newEdgeGate(tokens *agenttoken.Admission, logger *logging.Logger) *edgeGate {
-	return &edgeGate{tokens: tokens, bucket: ratelimit.NewKeyed(edgeAddressLimit), logger: logger, now: time.Now, healthy: edgeHealthPath}
+	return &edgeGate{tokens: tokens, bucket: ratelimit.NewKeyed(edgeAddressLimit), logger: logger, now: time.Now}
 }
 
 // edgeCallerKey is the context key the gate carries an admitted caller under (withEdgeCaller).
@@ -310,7 +319,7 @@ func edgeHealthPath(path string) bool {
 // the class, never the token.
 func (g *edgeGate) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if g.healthy(r.URL.Path) {
+		if edgeHealthPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -345,9 +354,7 @@ func (g *edgeGate) wrap(next http.Handler) http.Handler {
 			if errors.As(err, &unavailable) {
 				g.logger.Warn("edge: Dispatch gave no answer about a request's agent token",
 					slog.String("path", r.URL.Path), slog.String("error", err.Error()))
-				w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(unavailable.RetryAfter)))
-				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
-					Error: "Dispatch gave no answer about the agent token; try again shortly", Code: listenerwire.CodeAgentTokenUnanswered})
+				writeAgentTokenUnanswered(w, unavailable)
 				return
 			}
 			g.logger.Warn("edge: request refused: its bearer is no agent token Dispatch accepts",
@@ -432,6 +439,9 @@ type edgeHopKey struct{}
 func newEdgeForward(upstream *url.URL, hopToken natscred.TokenReader, logger *logging.Logger) *edgeForward {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = edgeUpstreamWait
+	// Every forward and every socket's check goes to the one upstream host: keep as many idle
+	// connections to it as a replica holds sockets, not the default two.
+	transport.MaxIdleConnsPerHost = relaySocketMaxPerListener
 	f := &edgeForward{upstream: upstream, hopToken: hopToken, logger: logger, client: &http.Client{Transport: transport, Timeout: edgeUpstreamWait}}
 	f.proxy = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {

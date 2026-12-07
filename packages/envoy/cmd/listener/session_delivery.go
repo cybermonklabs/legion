@@ -649,9 +649,9 @@ func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
 // sequence are this listener's JSON, with its machine_id. stream is the listener's own client,
 // whose read of the deployed stream's subjects decides only which topics a registration's answer
 // warns that no stream subject captures (sessionDelivery.stream); no consumer filter is judged on
-// it (sessionConsumerFilter). options are the connection's own beside its name: in edge mode, the
-// listener's inbox prefix (edgeGrant.connectOptions), and, from main's start, the start's
-// credential wait (startSessionDelivery, natsStart.options). view is the listener's view of
+// it (sessionConsumerFilter). options are the connection's own beside its name: from main's
+// start, the start's credential wait (startSessionDelivery, natsStart.options). view is the
+// listener's view of
 // envoy_private_projects, which decides the private filters of each session (privateFilterProjects)
 // and the relay's rule for each frame (sessionRelays.privateVerdict), and sessions the listener's
 // session registry, whose stored records the private filters of a session this replica has not

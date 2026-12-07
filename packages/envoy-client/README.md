@@ -429,10 +429,11 @@ reaches Envoy over HTTPS alone. `connectListenerRelay(options, signal)`
 is open: a connection of the shape a session plugin holds over NATS (`InboundConnection`:
 `subscribe`, `publish`, `flush`, `isClosed`, `drain`, `close`, `status` and `closed`), so the
 plugin's consumer delivery runs on either. Each open is `GET <listener>/v1/sessions/<session>/relay`,
-a WebSocket of subprotocol `envoy-relay.v1`, with a fresh proof of the session's broker token
-(`Authorization: DPoP`, `DPoP`, `htm` GET, `htu` the socket's https URL), or with the listener's
-bearer as `Authorization: Bearer <token>` and no proof (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or
-`envoy.token`: a Dispatch agent token that an edge listener admits, say). With the setting, a NATS
+a WebSocket of subprotocol `envoy-relay.v1`, with the listener's bearer as
+`Authorization: Bearer <token>` and no proof (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`: a
+Dispatch agent token that an edge listener admits). The session's broker token opens no socket: a
+shared listener serves none and an edge listener admits only an agent token, so on that credential
+alone the setting turns inbound messages off naming why. With the setting, a NATS
 server named or not, a listener at a plain http address of another machine turns Envoy off as a
 whole, its tools included, since the token would cross the network unencrypted (a conflict with a
 NATS server is named first); this machine's own
@@ -841,10 +842,10 @@ listener's relay socket (below); or `{ off }`, `off` saying why: `Envoy has no N
 `dispatch` command, `claude-envoy`'s `envoy-send`, pi-legion's extension). `ENVOY_INBOUND`, else
 `envoy.inbound`, chooses between the first two: `nats`, or nothing set, is NATS, resolved as
 before; `listener` is the relay socket at `<ENVOY_URL>/v1/sessions/<session>/relay`, presenting the
-listener's credential (`relayCredential`): the session's broker credential (`brokerCredential`),
-or the listener's bearer (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`, such as a Dispatch
-agent token), as `Authorization: Bearer <token>`. `listener` is refused, turning off inbound
-messages alone, beside a NATS server
+listener's bearer (`relayCredential`: `ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`, such as a
+Dispatch agent token), as `Authorization: Bearer <token>`. `listener` is refused, turning off inbound
+messages alone, on the session's broker credential alone, which no listener admits on the socket,
+beside a NATS server
 (`ENVOY_INBOUND is listener, and ENVOY_NATS_URL names NATS servers: set one of the two`, or the
 file's `envoy.natsUrls`), with neither a bearer for the listener nor a broker route, and for a
 caller that names no session (`noSessionNamed`); a listener at a plain http address of another

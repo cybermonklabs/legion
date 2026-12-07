@@ -44,7 +44,7 @@ import {
 } from "../listener-relay";
 import { registerWithRelay } from "../relay-registration";
 
-const { tempDir, started, standIn, opened } = relaySocketFixtures("listener-relay");
+const { tempDir, started, standIn, podEnvironment, opened } = relaySocketFixtures("listener-relay");
 
 const encoder = new TextEncoder();
 
@@ -86,14 +86,15 @@ describe("a relay socket", () => {
   });
 
   test("a listener bearer opens it as ENVOY_INBOUND=listener resolves it, presenting Authorization: Bearer, and the host's done goes back", async () => {
-    // A machine outside the deployment: the listener's address and the listener's bearer, such as
-    // a Dispatch agent token that an edge listener admits, and no broker route to trade at.
+    // The listener's bearer, such as a Dispatch agent token that an edge listener admits, beside
+    // a pod's broker route that trades at the same stand-in: the bearer is the socket's credential,
+    // and the broker is asked for nothing, which a session that traded its broker token for the
+    // socket would have asked it.
     const token = fixtureSecret("agent");
     const server = startRelaySocketStandIn({ bearers: [token] });
     started.push(() => server.stop());
     const env = {
-      HOME: tempDir(),
-      ENVOY_URL: server.url,
+      ...podEnvironment(server),
       ENVOY_TOKEN: token,
       ENVOY_INBOUND: "listener",
     };
@@ -127,7 +128,7 @@ describe("a relay socket", () => {
         proof,
       }))
     ).toEqual([{ session: "ses_a", status: 101, authorization: `Bearer ${token}`, proof: "" }]);
-    // A bearer is presented as it is: nothing is traded for it.
+    // A bearer is presented as it is: nothing is traded for it, though a broker route stands.
     expect({ tradesAsked: server.tradesAsked, minted: server.minted.length }).toEqual({
       tradesAsked: 0,
       minted: 0,

@@ -22,10 +22,11 @@ const envoyModule = "github.com/sjawhar/envoy"
 
 // packageInboxCalls lists every call of nats.go's package function NewInbox in the non-test
 // sources of every package of this module the listener's binary links, as file:line from
-// packages/envoy. A connection may name its inboxes under a prefix of its own (bus.WithInboxPrefix,
-// nats.CustomInboxPrefix) that its grant subscribes alone, so an inbox the package function names
-// may be one the server refuses that connection a subscription to: every inbox is named by the
-// connection it is used on (nats.Conn.NewInbox), which applies the connection's prefix.
+// packages/envoy. A connection may name its inboxes under a prefix of its own
+// (nats.CustomInboxPrefix) that its grant subscribes alone, so an inbox the package function names
+// may be one the server refuses that connection a subscription to. No listener connection sets one
+// today, and the rule keeps one that sets it later safe: every inbox is named by the connection it
+// is used on (nats.Conn.NewInbox), which applies the connection's prefix.
 func packageInboxCalls(t *testing.T) []string {
 	t.Helper()
 	list := exec.Command("go", "list", "-deps", "-f", `{{.ImportPath}}{{"\t"}}{{.Dir}}{{"\t"}}{{join .GoFiles " "}}`, ".")

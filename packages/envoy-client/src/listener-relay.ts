@@ -6,10 +6,9 @@
 //
 // The wire. `GET <listener>/v1/sessions/<session>/relay` upgrades to a WebSocket of subprotocol
 // `envoy-relay.v1`, presenting the listener's credential (`ListenerRelayOptions.credential`): the
-// session's own broker token as `Authorization: DPoP <token>`, with a proof of the token's key
-// whose `htm` is GET and whose `htu` is that URL in its http(s) form, a token naming another
-// session refused before the upgrade; or the listener's bearer as `Authorization: Bearer <token>`,
-// with no proof, such as a Dispatch agent token that an edge listener admits. Every frame is
+// listener's bearer as `Authorization: Bearer <token>`, with no proof, a Dispatch agent token that
+// an edge listener admits (the settings refuse the socket on the session's broker token, which no
+// listener admits there: `envoySettings`, `listenerInbound`). Every frame is
 // a text frame of JSON, and the listener reads a socket's frames one at a time, handling each in
 // full before the next. The client sends `{"op":"sub","sid":<int>,"subject":<s>}`, which the
 // listener grants only for the session's own relay subject (`deliverSubject`) and otherwise answers
@@ -352,11 +351,12 @@ export interface ListenerRelayOptions {
   /** The session the socket is for, read at every open: a host that moves to another session
    *  opens its socket under the new one (`ListenerRelay.follow`). */
   readonly session: BrokerSessionName;
-  /** The listener's credential (`EnvoyInbound.relayCredential`): the session's broker credential
-   *  (`brokerCredential`), which each upgrade presents with a fresh proof, and whose token is
-   *  dropped (`stale`) where it was the cause of a close or a refused upgrade, so the next open
-   *  trades; or the listener's bearer (`bearerCredential`), which each upgrade presents as it is,
-   *  under whichever session the socket is for. */
+  /** The listener's credential (`EnvoyInbound.relayCredential`): the listener's bearer
+   *  (`bearerCredential`), which each upgrade presents as it is, under whichever session the
+   *  socket is for. A broker credential (`brokerCredential`) is presented with a fresh proof at
+   *  each upgrade, its token dropped (`stale`) where it was the cause of a close or a refused
+   *  upgrade so the next open trades; the settings hand none here, since no listener admits a
+   *  broker token on the socket (`envoySettings`). */
   readonly credential: RequestCredential;
   /** Told a failed trade, and a refusal of the session's own relay subject, once per outage: the
    *  host's own report (`inboundUnavailable`), which its registrations share and whose accepted

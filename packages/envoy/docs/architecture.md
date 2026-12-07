@@ -944,7 +944,8 @@ runs no pass and reads no record. Its grant probe uses a bounded consumer list, 
 a refusal after ten minutes. A role release, a reaper's delete of its claim, or a claim no read
 answers leaves its records where they are.
 
-An edge listener's frame rule (`edgeFrameVerdict`, `cmd/listener/edge_frames.go`) tells a role
+A held session's frame rule (`limitedFrameVerdict`, and `agentFrameVerdict` for an edge-bound
+session, `cmd/listener/edge_frames.go` and `edge_bound.go`) tells a role
 message by the same read, inside a rule of its own. Before it reads the role, it withholds a frame
 that names `topic` or `role` under more than one key or under a key that differs from the name
 only in case (`ambiguous_key`), so a later `"TOPIC"` or `"ROLE"` key withholds the frame there

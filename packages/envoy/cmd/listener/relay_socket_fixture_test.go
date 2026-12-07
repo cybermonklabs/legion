@@ -46,36 +46,14 @@ const (
 	relaySocketTestCheck = 100 * time.Millisecond
 )
 
-// relaySocketClock is the socket's reading of now for an answer's age, so a row moves the answer a
-// socket was held open on past agenttoken.AnswerLife without sleeping through it: the edge asks
-// Dispatch on the real clock (an answer's AskedAt), and the socket reads the answer's age on this
-// one. It starts at the real clock and only moves forward.
-type relaySocketClock struct {
-	mu     sync.Mutex
-	offset time.Duration
-}
-
-func (c *relaySocketClock) now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return time.Now().Add(c.offset)
-}
-
-func (c *relaySocketClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.offset += d
-}
-
 // relaySocketUpstream is a stand-in shared listener at the edge's ENVOY_EDGE_UPSTREAM_URL, which
-// answers the edge check of a session (POST /v1/sessions/<session>/edge-check) 200, or the
-// refusal a row set for that session, and records each check's agent token.
+// answers the edge check of a session (POST /v1/sessions/<session>/edge-check) 200 bound, as
+// edgeCheckHandler writes it, or the refusal a row set for that session.
 type relaySocketUpstream struct {
 	server *httptest.Server
 
 	mu       sync.Mutex
 	refusals map[string]relaySocketRefusal
-	checks   []string
 }
 
 // relaySocketRefusal is the answer the stand-in shared listener refuses an edge check with.
@@ -91,16 +69,15 @@ func newRelaySocketUpstream(t *testing.T) *relaySocketUpstream {
 	routes.HandleFunc("POST "+edgeCheckPattern, func(w http.ResponseWriter, r *http.Request) {
 		session := r.PathValue("session")
 		upstream.mu.Lock()
-		upstream.checks = append(upstream.checks, r.Header.Get(listenerwire.AgentTokenHeader))
 		refusal, refused := upstream.refusals[session]
 		upstream.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
 		if refused {
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(refusal.status)
 			_, _ = w.Write([]byte(refusal.body))
 			return
 		}
-		_, _ = w.Write([]byte(`{"status":"bound"}`))
+		writeJSON(w, http.StatusOK, listenerwire.EdgeCheckAnswer{Bound: true})
 	})
 	upstream.server = httptest.NewServer(routes)
 	t.Cleanup(upstream.server.Close)
@@ -112,13 +89,6 @@ func (u *relaySocketUpstream) refuse(session string, status int, body string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.refusals[session] = relaySocketRefusal{status: status, body: body}
-}
-
-// checked is how many edge checks the stand-in has answered.
-func (u *relaySocketUpstream) checked() int {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return len(u.checks)
 }
 
 // relaySocketNotBoundBody is the body the shared listener refuses a session another token
@@ -138,7 +108,7 @@ type relaySocketRig struct {
 	server   *httptest.Server
 	dispatch *edgeAgentDispatch
 	upstream *relaySocketUpstream
-	clock    *relaySocketClock
+	clock    *edgeClock
 	logs     *cmdtest.LockedBuffer
 	// proxy is the replica's way to the server when a row asked for one (withSocketNATSLatency,
 	// withSocketNATSProxy), nil otherwise: a row cuts it to make the replica's connections
@@ -257,7 +227,7 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	}
 
 	rig := &relaySocketRig{owner: owner, proxy: proxy, dispatch: newEdgeAgentDispatch(t), upstream: newRelaySocketUpstream(t),
-		clock: &relaySocketClock{}, logs: &cmdtest.LockedBuffer{}}
+		clock: &edgeClock{}, logs: &cmdtest.LockedBuffer{}}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the edge replica's log:\n%s", rig.logs.String())

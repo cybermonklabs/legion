@@ -346,7 +346,7 @@ func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
 		t.Fatalf("an upgrade whose Origin is the listener's own host = %v (%s), want it opened", err, describeUpgrade(response))
 	}
 	open := []*relaySocketClient{first}
-	for range relaySocketMaxPerSession - 1 {
+	for range relaySocketMaxPerPair - 1 {
 		open = append(open, rig.openWith(t, session, credential))
 	}
 	if _, response, err := rig.dialAs(t, session, upgradeHeader(credential), relaySubprotocol); err == nil || response == nil || response.StatusCode != http.StatusTooManyRequests {

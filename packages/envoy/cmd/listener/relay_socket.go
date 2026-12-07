@@ -65,7 +65,7 @@ package main
 // person's sockets on a replica hold together, at relaySocketCallerPendingBytes, and what all of a
 // replica's sockets hold together, at relaySocketReplicaPendingBytes (relay_socket_queue.go); the
 // frame that would pass any of them closes its socket 1013 slow_consumer. A replica holds at most
-// relaySocketMaxPerSession sockets of one pair of a token and a session and
+// relaySocketMaxPerPair sockets of one pair of a token and a session and
 // relaySocketMaxPerCaller of one person, past which an upgrade is refused 429, and
 // relaySocketMaxPerListener in all, past which it is refused 503.
 
@@ -89,6 +89,7 @@ import (
 	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -104,9 +105,9 @@ const (
 	// relaySocketReadLimit is the largest frame a client may send; a larger one closes the socket
 	// 1009, which gorilla/websocket writes.
 	relaySocketReadLimit = 1 << 20
-	// relaySocketMaxPerSession is how many sockets one pair of a token and a session may hold open
+	// relaySocketMaxPerPair is how many sockets one pair of a token and a session may hold open
 	// on one replica; the next is refused 429.
-	relaySocketMaxPerSession = 4
+	relaySocketMaxPerPair = 4
 	// relaySocketMaxPerCaller is how many sockets one person may hold open on one replica, over all
 	// of the sessions and tokens of theirs, and so how many session connections the person makes
 	// the replica open; the next is refused 429. One person trading many tokens, each for a
@@ -182,7 +183,7 @@ const (
 	relaySocketCloseRefused = 4403
 
 	relaySocketReasonRefused             = "credential_refused"
-	relaySocketReasonNotBound            = "session_not_bound"
+	relaySocketReasonNotBound            = listenerwire.EdgeReasonSessionNotBound
 	relaySocketReasonDispatchUnavailable = "dispatch_unavailable"
 	relaySocketReasonUpstreamUnavailable = "upstream_unavailable"
 	relaySocketReasonNATSUnavailable     = "nats_unavailable"
@@ -199,18 +200,6 @@ const (
 	relayErrSubscriptionLimit = "subscription_limit"
 )
 
-// relaySocketCheckBuild is a test build's check interval, as time.ParseDuration reads it, which a
-// test that runs the listener's binary sets with -ldflags "-X main.relaySocketCheckBuild=1s" so a
-// socket's token is asked about again within a second. It is empty in every other build, whose
-// sockets check every relaySocketCheckDefault.
-var relaySocketCheckBuild string
-
-// relaySocketCheckInterval is relaySocketCheckBuild when a build set it, and relaySocketCheckDefault
-// otherwise. A build that set it to anything but a positive duration is a broken build, and stops.
-func relaySocketCheckInterval() time.Duration {
-	return listenerBuildDuration("relaySocketCheckBuild", relaySocketCheckBuild, relaySocketCheckDefault)
-}
-
 // relaySockets is an edge replica's relay sockets: the route that opens them and every one this
 // replica holds open, so a stop closes each with 1012.
 type relaySockets struct {
@@ -224,7 +213,8 @@ type relaySockets struct {
 	// upgrader upgrades an admitted request to the socket.
 	upgrader websocket.Upgrader
 	// relaySocketCheckEvery is how often an open socket pings its client, asks Dispatch about its
-	// token and forwards its edge check: relaySocketCheckDefault, which only a test lowers.
+	// token and forwards its edge check: relaySocketCheckDefault, which only a test of the package
+	// lowers.
 	relaySocketCheckEvery time.Duration
 	// closeGrace is how long a socket the server closed waits for its close frame to be written
 	// and its client's answer before it drops the connection: relaySocketCloseGrace, which only a
@@ -276,7 +266,7 @@ func newRelaySockets(tokens *agenttoken.Admission, forward *edgeForward, conns *
 			// another origin cannot present, so this fences nothing today; it keeps the socket
 			// safe should a cookie ever admit it.
 		},
-		relaySocketCheckEvery: relaySocketCheckInterval(),
+		relaySocketCheckEvery: relaySocketCheckDefault,
 		closeGrace:            relaySocketCloseGrace,
 		writeWait:             relaySocketWriteWait,
 		maxSockets:            relaySocketMaxPerListener,
@@ -301,7 +291,7 @@ func relaySocketNotServed(w http.ResponseWriter, _ *http.Request) {
 // would otherwise be a wildcard, or reach under another session's, and the upgrade is refused 400
 // without the subprotocol. Then the session's edge check is forwarded, and a refusal of it is the
 // upgrade's answer as the shared listener wrote it; a check that got no answer is 503. Then the
-// caps hold (admit): 429 past relaySocketMaxPerSession or relaySocketMaxPerCaller, and 503 past
+// caps hold (admit): 429 past relaySocketMaxPerPair or relaySocketMaxPerCaller, and 503 past
 // the replica's cap of sockets or once the listener is stopping. Then the pair's connection is
 // taken, a connection that did not open being 503.
 func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
@@ -337,7 +327,6 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	socket := &relaySocket{
 		sockets:  s,
-		pair:     edgePair{token: admitted.caller.TokenID, session: session},
 		session:  session,
 		admitted: admitted.caller,
 		token:    admitted.token,
@@ -354,7 +343,7 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.release(socket)
-	conn, err := s.conns.acquire(socket.pair, admitted.token)
+	conn, err := s.conns.acquire(socket.pair(), admitted.token)
 	if err != nil {
 		s.logger.Warn("edge: the relay socket's session connection did not open; its upgrade is refused 503",
 			slog.String("session_id", session), slog.String("token_id", admitted.caller.TokenID), slog.String("error", err.Error()))
@@ -424,9 +413,6 @@ func (s *relaySockets) stop() {
 type relaySocket struct {
 	sockets *relaySockets
 	conn    *websocket.Conn
-	// pair is the token's id and the session, which the socket's place and connection are kept
-	// under.
-	pair    edgePair
 	session string
 	// admitted is Dispatch's answer the socket was opened on: its token's id, which every later
 	// answer must name, and its person, whose places and bytes the socket is counted against.
@@ -481,6 +467,12 @@ type relaySocket struct {
 	done    chan struct{}
 	// pumped is closed once the pump has returned, after its last settle.
 	pumped chan struct{}
+}
+
+// pair is the socket's token, by Dispatch's id for it, and its session, which its place and its
+// connection are kept under.
+func (s *relaySocket) pair() edgePair {
+	return edgePair{token: s.admitted.TokenID, session: s.session}
 }
 
 // forwardedReply is one receipt subject and when its frame was forwarded.
@@ -1021,7 +1013,7 @@ func (socket *relaySocket) verdict() (int, string) {
 		}
 		unanswered = relaySocketReasonUpstreamUnavailable
 	}
-	if socket.sockets.now().Before(socket.answered().Add(agenttoken.AnswerLife)) {
+	if (agenttoken.Caller{AskedAt: socket.answered()}).Live(socket.sockets.now()) {
 		return 0, ""
 	}
 	logger.Warn("edge: the last answer that held the relay socket open is past its life; it is closed",

@@ -21,7 +21,7 @@ package main
 //     record's answer is edgeRecheckEvery old (recheckEdgeRecord), and the relay sends the session
 //     a frame only while that answer is younger than agenttoken.AnswerLife, of a project it names
 //     (sessionRelays.edgeBoundVerdict), and drops the topics of a project it no longer names
-//     (sessionRelays.dropUnservedTopics).
+//     (sessionRelays.scheduleEdgeTopicDrop, dropUnservedEdgeTopics).
 //   - The bound: one person holds at most edgeSessionsPerPerson live edge-bound sessions, and a
 //     first registration past it is refused 429 edge_sessions_at_bound.
 
@@ -246,7 +246,7 @@ func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, w http.Response
 	entry := sessionEntryFromSubscribe(body, machineID, sessionDeliveryOutcome{}, caller.Projects, "")
 	entry.SetEdge(edgeBindingOf(caller))
 	stored, created, err := d.sessions.BindEdgeWithin(ctx, body.SessionID, entry, func() error {
-		if held := liveEdgeSessionsOf(d.sessions, caller.Owner, body.SessionID); held >= edgeSessionsPerPerson {
+		if held := d.sessions.LiveEdgeSessionsOf(caller.Owner, body.SessionID); held >= edgeSessionsPerPerson {
 			return fmt.Errorf("%w (%d)", errEdgeSessionsAtBound, held)
 		}
 		record, known, err := d.known.Read(ctx, body.SessionID)
@@ -300,23 +300,6 @@ func (d *listenerDeps) releaseEdgeBinding(ctx context.Context, budgetEnds time.T
 	}
 }
 
-// liveEdgeSessionsOf is how many sessions the sessions cache holds live that are bound to a token
-// of owner (session.SessionEntry.EdgeOwner), sessionID aside, which a first registration is about
-// to add.
-func liveEdgeSessionsOf(sessions *session.SessionRegistry, owner, sessionID string) int {
-	entries, err := sessions.List()
-	if err != nil {
-		return 0
-	}
-	held := 0
-	for _, entry := range entries {
-		if entry.SessionID != sessionID && entry.EdgeOwner == owner && entry.Edge().Bound() {
-			held++
-		}
-	}
-	return held
-}
-
 // edgeCheckPattern is the edge's check of a session its relay socket serves: POST
 // /v1/sessions/<session>/edge-check.
 const edgeCheckPattern = "/v1/sessions/{session}/edge-check"
@@ -368,24 +351,20 @@ func edgeCheckHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 }
 
 // edgeAnswerLive reports whether entry, an edge-bound session's record, holds an answer the relay
-// may still act on at now: one asked less than agenttoken.AnswerLife ago.
+// may still act on at now: one asked less than agenttoken.AnswerLife ago (agenttoken.Caller.Live).
 func edgeAnswerLive(entry session.SessionEntry, now time.Time) bool {
-	return now.Before(time.UnixMilli(entry.EdgeCheckedAt).Add(agenttoken.AnswerLife))
+	return agenttoken.Caller{AskedAt: time.UnixMilli(entry.EdgeCheckedAt)}.Live(now)
 }
 
 // agentFrameVerdict is the frame rule for an edge-bound session held to projects, its record's:
-// the limited-member rule (limitedFrameVerdict), but a GitHub frame, which reaches no session at
-// the edge, is withheld.
+// the limited-member rule (limitedFrameVerdict), but a GitHub frame, in either form, which reaches
+// no session at the edge, is withheld (listenerwire.EdgeReasonGitHubNotServed).
 func agentFrameVerdict(view *privateProjects, sessionID string, projects []string, subject string, data []byte) frameVerdict {
-	if _, inner, isPrivate := contracts.SplitPrivate(subject); strings.HasPrefix(subject, contracts.GithubTopicPrefix) || (isPrivate && strings.HasPrefix(inner, contracts.GithubTopicPrefix)) {
-		return frameDrops(withheldGitHubNotServed)
+	if strings.HasPrefix(contracts.PublicForm(subject), contracts.GithubTopicPrefix) {
+		return frameDrops(listenerwire.EdgeReasonGitHubNotServed)
 	}
 	return limitedFrameVerdict(view, sessionID, projects, subject, data)
 }
-
-// withheldGitHubNotServed is the reason a GitHub frame is withheld from an edge-bound session
-// under (agentFrameVerdict).
-const withheldGitHubNotServed = "github_not_served"
 
 // unservedTopics is the topics among topics, an edge-bound session's interest row, that its
 // record's projects no longer serve: every GitHub topic, and each other topic the edge's rule
@@ -414,8 +393,8 @@ func unservedTopics(sessionID string, projects []string, topics []string) []stri
 // the person's loss of access to one, which a request's or an edge check's answer wrote there
 // (recheckEdgeRecord). refollow then brings the session's known-session record and its
 // consumer's filter to what the row holds, as an unsubscribe's do. It answers the topics it
-// removed, none where the row holds none to remove, and an error for a read or a removal that
-// failed, which the caller tries again at the record's next change.
+// removed, none where the row holds none to remove, and an error for a read, a removal or a
+// refollow that failed; a refollow's error comes beside the topics the removal took.
 func dropUnservedEdgeTopics(ctx context.Context, registry *store.Registry, sessionID string, entry session.SessionEntry, refollow func(ctx context.Context) error) ([]string, error) {
 	topics, _, err := storedTopics(ctx, registry, sessionID)
 	if err != nil {
@@ -460,8 +439,12 @@ func (m *sessionRelays) edgeBoundVerdict(sessionID string, entry session.Session
 // the session's interests and its consumer's filter at the record's change, wherever the answer
 // was written. It reads this listener's copies alone to decide whether there is anything to drop,
 // so a record that changed nothing of the session's topics costs no bucket call, and it runs one
-// drop at a time for each session. A drop that fails is logged, and the session's next change
-// tries again; meanwhile the relay withholds each frame of a project the record does not name
+// drop at a time for each session (edgeDrops), a change that comes while one runs joining it. A
+// read or a removal that fails is logged, and the session's next change tries again, since the row
+// still holds the topics. A refollow that fails once the removal took the topics is tried again
+// up to edgeRefollowAttempts times in all, each on a budget of its own; past that it is logged,
+// and the consumer's filter keeps those topics until the session's next registration writes it.
+// Meanwhile the relay withholds each frame of a project the record does not name
 // (edgeBoundVerdict).
 func (m *sessionRelays) scheduleEdgeTopicDrop(sessionID string) {
 	entry, err := m.sessions.Get(sessionID)
@@ -472,36 +455,37 @@ func (m *sessionRelays) scheduleEdgeTopicDrop(sessionID string) {
 	if !cached || len(unservedTopics(sessionID, entry.Projects, row.Topics)) == 0 {
 		return
 	}
-	m.edgeDropsMu.Lock()
-	if m.edgeDrops[sessionID] {
-		m.edgeDropsMu.Unlock()
-		return
-	}
-	if m.edgeDrops == nil {
-		m.edgeDrops = map[string]bool{}
-	}
-	m.edgeDrops[sessionID] = true
-	m.edgeDropsMu.Unlock()
-	go func() {
-		defer func() {
-			m.edgeDropsMu.Lock()
-			delete(m.edgeDrops, sessionID)
-			m.edgeDropsMu.Unlock()
-		}()
-		ctx, cancel := context.WithTimeout(m.ctx, listenerSendRequestBudget)
-		defer cancel()
-		removed, err := dropUnservedEdgeTopics(ctx, m.registry, sessionID, entry, func(ctx context.Context) error {
+	m.edgeDrops.DoChan(sessionID, func() (any, error) {
+		refollow := func(ctx context.Context) error {
 			recordFollowedTopicsOn(ctx, m.sessions, m.registry, m.cfg.known, sessionID, m.logger)
 			return m.delivery.storedFilterWrite(ctx, m.registry, sessionID, filterAfterUnsubscribe)
-		})
-		if err != nil {
+		}
+		ctx, cancel := context.WithTimeout(m.ctx, listenerSendRequestBudget)
+		removed, err := dropUnservedEdgeTopics(ctx, m.registry, sessionID, entry, refollow)
+		cancel()
+		if err != nil && len(removed) == 0 {
 			m.logger.Warn("session relay could not drop the topics of a project the edge-bound session's record no longer names; its next change tries again",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
-			return
+			return nil, nil
+		}
+		for attempt := 2; err != nil && attempt <= edgeRefollowAttempts && m.ctx.Err() == nil; attempt++ {
+			ctx, cancel := context.WithTimeout(m.ctx, listenerSendRequestBudget)
+			err = refollow(ctx)
+			cancel()
+		}
+		if err != nil {
+			m.logger.Warn("session relay dropped the topics of a project the edge-bound session's record no longer names from its interests, but could not narrow its consumer's filter; the filter keeps them until the session registers again, and the relay withholds their frames meanwhile",
+				slog.String("session_id", sessionID), slog.Any("topics", removed), slog.Int("attempts", edgeRefollowAttempts), slog.String("error", err.Error()))
+			return nil, nil
 		}
 		if len(removed) > 0 {
 			m.logger.Info("session relay dropped the topics of a project the edge-bound session's record no longer names",
 				slog.String("session_id", sessionID), slog.Any("topics", removed), slog.Any("projects", entry.Projects))
 		}
-	}()
+		return nil, nil
+	})
 }
+
+// edgeRefollowAttempts is how many times in all scheduleEdgeTopicDrop writes an edge-bound
+// session's known-session record and consumer filter after the removal of its unserved topics.
+const edgeRefollowAttempts = 3

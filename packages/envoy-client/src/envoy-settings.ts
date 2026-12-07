@@ -188,10 +188,9 @@ const NO_NATS_CONNECTION = "this session opens no NATS connection";
  * nkey user a seed names, the session's broker token, or none for a server that asks for no
  * credential; through the listener's relay socket (`relaySetting`, the setting that chose it:
  * `ENVOY_INBOUND`, or `envoy.inbound in <file>`), presenting `relayCredential`, the listener's
- * credential: the session's broker credential, or the listener's bearer (`listenerInbound`,
- * `src/listener-relay.ts`); or not at all, `off` saying why, and `noSessionNamed` set where the
- * reason is a process that names no session, for its broker token (`NoSessionNamedError`) or for
- * its relay socket.
+ * bearer (`listenerInbound`, `src/listener-relay.ts`); or not at all, `off` saying why, and
+ * `noSessionNamed` set where the reason is a process that names no session, for its broker token
+ * (`NoSessionNamedError`) or for its relay socket.
  * `natsServersSetting` names the setting the servers came from (`ENVOY_NATS_URL`, or
  * `envoy.natsUrls in <file>`), which a log names them by (`natsServersForLog`), never by their
  * text. */
@@ -359,16 +358,16 @@ function natsConflictText(source: string, natsSetting: string): string {
 
 /**
  * The relay socket's inbound, which `source` chose (`ENVOY_INBOUND`, or `envoy.inbound in
- * <file>`), or why it is off. The socket presents the listener's credential, under the session
- * this process names: the session's broker token with a fresh proof (`Authorization: DPoP`), or
- * the listener's bearer (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`; a Dispatch agent token
- * that an edge listener admits, say) as `Authorization: Bearer <token>`. Refused beside a NATS
- * server named for the session (`natsSetting`, the setting that named it), naming both rather than
- * one of the two silently winning; with no credential at all, naming why this machine has no
- * broker route; and for a caller that names no session, which has no session to open the socket
- * under, and whose broker token would be the machine's or the signed-in person's, not the
- * session's. A listener at a plain http address of another machine is refused before this, for
- * Envoy as a whole (`plainHttpOffMachine`).
+ * <file>`), or why it is off. The socket presents the listener's bearer (`ENVOY_TOKEN_FILE`,
+ * `ENVOY_TOKEN` or `envoy.token`) as `Authorization: Bearer <token>`, under the session this
+ * process names: a Dispatch agent token that an edge listener admits. Refused beside a NATS server
+ * named for the session (`natsSetting`, the setting that named it), naming both rather than one
+ * of the two silently winning; with no credential at all, naming why this machine has no broker
+ * route; for a caller that names no session, which has no session to open the socket under; and
+ * with the session's broker credential (`DPoP`), which no listener admits on the socket (a shared
+ * listener serves no relay socket, and an edge listener admits only an agent token), so the
+ * session is told why rather than refused at every upgrade. A listener at a plain http address of
+ * another machine is refused before this, for Envoy as a whole (`plainHttpOffMachine`).
  */
 function listenerInbound(
   source: string,
@@ -384,6 +383,11 @@ function listenerInbound(
     return {
       off: `${source} is listener, but this process names no session for its relay socket's token`,
       noSessionNamed: true,
+    };
+  }
+  if (credential.scheme === "DPoP") {
+    return {
+      off: `${source} is listener, but the listener's credential is the session's broker token, and the relay socket admits only the listener's bearer (ENVOY_TOKEN, ENVOY_TOKEN_FILE or envoy.token), a Dispatch agent token that an edge listener admits`,
     };
   }
   return { relaySetting: source, relayCredential: credential };

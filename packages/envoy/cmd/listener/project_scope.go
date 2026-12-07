@@ -141,10 +141,12 @@ func heldProjects(r *http.Request) ([]string, bool) {
 // and each method answers a nil scope as every listener answers, so a read route asks it
 // unconditionally and writes no branch of its own; only the answers a session with no entry gets
 // test the scope itself (hidesConfirmed). logger gets what its answers hide (confirmUnanswered).
+// agent is the answer an agent token's hold carries (withAgentHold), nil for a limited member's.
 type edgeScope struct {
 	projects        []string
 	privateProjects *privateProjects
 	logger          *logging.Logger
+	agent           *agenttoken.Caller
 }
 
 // edgeScopeOf is r's scope, nil for a request that is not held.
@@ -157,6 +159,7 @@ func edgeScopeOf(r *http.Request) *edgeScope {
 		projects:        hold.projects,
 		privateProjects: hold.privateProjects,
 		logger:          hold.logger,
+		agent:           hold.agent,
 	}
 }
 
@@ -234,12 +237,21 @@ func (s *edgeScope) roles(roles []string) []string {
 }
 
 // topics is the topics among topics, those of sessionID's interest record, that the scope shows
-// (limitedShownTopics): topics itself for a nil scope.
+// (limitedShownTopics), and for an agent token's hold none that is a GitHub topic in either form
+// (listenerwire.EdgeReasonGitHubNotServed): an outside agent follows no GitHub topic, and the topics
+// of a session it reads, an in-house one of its projects included, name repositories. topics itself
+// for a nil scope.
 func (s *edgeScope) topics(sessionID string, topics []string) []string {
 	if s == nil {
 		return topics
 	}
-	return limitedShownTopics(s.privateProjects, s.projects, sessionID, topics)
+	shown := limitedShownTopics(s.privateProjects, s.projects, sessionID, topics)
+	if s.agent == nil {
+		return shown
+	}
+	return slices.DeleteFunc(shown, func(topic string) bool {
+		return strings.HasPrefix(contracts.PublicForm(topic), contracts.GithubTopicPrefix)
+	})
 }
 
 // shownProjects is the projects among projects, a shown session's recorded list
@@ -827,8 +839,8 @@ func edgeRoleRefusal(r *http.Request, role string) *edgeRefusal {
 // edgeInterestReadRefusal is the edge's rule for GET /v1/interests/ and GET
 // /v1/interests/<session_id>, or nil: a session at the edge reads its own interest record and no
 // other, and lists none; the record it reads shows the topics of its token's projects alone
-// (edgeShownTopics). An edge-forwarded agent token's own sessions are those whose record, as the
-// sessions cache holds it, is bound to that token (edge_bound.go).
+// (edgeScope.topics, limitedShownTopics). An edge-forwarded agent token's own sessions are those
+// whose record, as the sessions cache holds it, is bound to that token (edge_bound.go).
 func edgeInterestReadRefusal(r *http.Request, sessions *session.SessionRegistry, sessionID string) *edgeRefusal {
 	if _, held := heldProjects(r); !held {
 		return nil

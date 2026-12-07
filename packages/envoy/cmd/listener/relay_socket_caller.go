@@ -25,22 +25,23 @@ type relayCaller struct {
 // Dispatch answers the socket's token acts for (agenttoken.Caller.Owner), whichever of their
 // tokens opened it.
 func relayCallerKey(caller agenttoken.Caller) string {
-	return "person " + caller.Owner
+	return caller.Owner
 }
 
 // admit records socket as open, counted against its pair of a token and a session and against
 // its person, or answers the status it is refused with: 503 once the listener is stopping or holds
 // its cap of sockets (maxSockets), on which the client opens it on another replica, and 429 when
-// its pair already holds relaySocketMaxPerSession or its person relaySocketMaxPerCaller.
+// its pair already holds relaySocketMaxPerPair or its person relaySocketMaxPerCaller.
 func (s *relaySockets) admit(socket *relaySocket) (int, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
 		return http.StatusServiceUnavailable, "the listener is stopping; open the socket again on another replica"
 	}
-	held := s.open[socket.pair]
-	if len(held) >= relaySocketMaxPerSession {
-		return http.StatusTooManyRequests, "this session already holds the most relay sockets a replica serves it"
+	pair := socket.pair()
+	held := s.open[pair]
+	if len(held) >= relaySocketMaxPerPair {
+		return http.StatusTooManyRequests, "this token already holds the most relay sockets of this session a replica serves it"
 	}
 	key := relayCallerKey(socket.admitted)
 	caller := s.callers[key]
@@ -52,7 +53,7 @@ func (s *relaySockets) admit(socket *relaySocket) (int, string) {
 	}
 	if held == nil {
 		held = map[*relaySocket]struct{}{}
-		s.open[socket.pair] = held
+		s.open[pair] = held
 	}
 	if caller == nil {
 		caller = &relayCaller{}
@@ -69,13 +70,14 @@ func (s *relaySockets) admit(socket *relaySocket) (int, string) {
 func (s *relaySockets) release(socket *relaySocket) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, held := s.open[socket.pair][socket]; !held {
+	pair := socket.pair()
+	if _, held := s.open[pair][socket]; !held {
 		return
 	}
 	s.count--
-	delete(s.open[socket.pair], socket)
-	if len(s.open[socket.pair]) == 0 {
-		delete(s.open, socket.pair)
+	delete(s.open[pair], socket)
+	if len(s.open[pair]) == 0 {
+		delete(s.open, pair)
 	}
 	socket.caller.sockets--
 	if socket.caller.sockets == 0 {

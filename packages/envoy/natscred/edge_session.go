@@ -18,24 +18,15 @@ const EdgeSessionUserPrefix = "edge-session/"
 // refuses a session id that is not one subject token, so the caller names the session its relay
 // socket serves, whose id the listener already holds to that rule.
 //
-// The user the auth service answers lives a few seconds: the server closes the connection at its
-// expiry and nats.go reconnects with a fresh CONNECT, platform token read again, which the auth
-// service decides again, asking Dispatch again. So no Keeper is needed. The option sets
-// IgnoreAuthErrorAbort: a refused connection is retried, not given up on, so one that Dispatch did
-// not answer for connects again once it does; the edge closes the connection itself when the
-// socket it serves ends. A token reader cannot read is sent as no password, which the auth service
-// refuses and the client retries.
+// The user the auth service answers lives at most 30 s (natscallout's edgeSessionLife, under
+// agenttoken.AnswerLife): the server closes the connection at its expiry and nats.go reconnects
+// with a fresh CONNECT, platform token read again, which the auth service decides again, asking
+// Dispatch again. So no Keeper is needed. The user and the platform token are presented as a
+// service's are (serviceCredentialOf), with IgnoreAuthErrorAbort: a refused connection is retried,
+// not given up on, so one that Dispatch did not answer for connects again once it does; the edge
+// closes the connection itself when the socket it serves ends. A token reader cannot read is sent
+// as no password, which the auth service refuses and the client retries.
 func EdgeSession(sessionID, agentToken string, reader TokenReader) nats.Option {
-	user := EdgeSessionUserPrefix + sessionID
-	return allOf(
-		nats.UserInfoHandler(func() (string, string) {
-			token, err := reader.Read()
-			if err != nil {
-				token = ""
-			}
-			return user, token
-		}),
-		nats.Token(agentToken),
-		nats.IgnoreAuthErrorAbort(),
-	)
+	credential, _ := serviceCredentialOf(reader, EdgeSessionUserPrefix+sessionID)
+	return allOf(credential, nats.Token(agentToken))
 }

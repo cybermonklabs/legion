@@ -14,13 +14,10 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -55,9 +52,11 @@ type edgeHopSettings struct {
 // the audience of the edge's projected platform token, the edge's accounts that token may name
 // (ENVOY_EDGE_ACCOUNTS, each system:serviceaccount:<namespace>:<name>, separated by commas or
 // white space as splitAccountList reads them), and the Dispatch base URL agent tokens are asked
-// about. Any of them set without the others is a refusal naming the first one missing, and an
-// account of another shape is a refusal naming it: a hop held to no account, or to one no token
-// carries, would admit every pod of the cluster or nobody.
+// about, an http(s) origin as the edge's own is (edgeOrigin). Any of them set without the others
+// is a refusal naming the first one missing, and an account of another shape, or a Dispatch URL
+// that is no origin, is a refusal naming the setting: a hop held to no account, or to one no token
+// carries, would admit every pod of the cluster or nobody, and a Dispatch URL no request can reach
+// would answer every forwarded request 503.
 func resolveEdgeHopSettings(getenv func(string) string) (edgeHopSettings, error) {
 	values := map[string]string{}
 	set := false
@@ -80,12 +79,11 @@ func resolveEdgeHopSettings(getenv func(string) string) (edgeHopSettings, error)
 	if err != nil {
 		return edgeHopSettings{}, err
 	}
-	for _, account := range accounts {
-		rest, prefixed := strings.CutPrefix(account, serviceAccountSubjectPrefix)
-		namespace, name, found := strings.Cut(rest, ":")
-		if !prefixed || !found || namespace == "" || name == "" || strings.Contains(name, ":") {
-			return edgeHopSettings{}, fmt.Errorf("%s must be system:serviceaccount:<namespace>:<name> subjects separated by commas or spaces, got %q", edgeAccountsEnv, account)
-		}
+	if err := checkServiceAccountSubjects(edgeAccountsEnv, accounts); err != nil {
+		return edgeHopSettings{}, err
+	}
+	if _, err := edgeOrigin(agentTokenDispatchURLEnv, values[agentTokenDispatchURLEnv]); err != nil {
+		return edgeHopSettings{}, err
 	}
 	return edgeHopSettings{issuer: values[edgeHopIssuerEnv], audience: values[edgeHopAudienceEnv], accounts: accounts, dispatchURL: values[agentTokenDispatchURLEnv]}, nil
 }
@@ -136,28 +134,11 @@ func (h *edgeHop) describe() string {
 	return "agent tokens the edge forwards, proven by " + redact.URL(h.issuer) + " for " + strings.Join(h.accounts, ", ")
 }
 
-// admitsHop judges raw as the edge's projected platform token, with identityBudget armed on the
-// auth's clock (identityCheck), and answers its subject, an account ENVOY_EDGE_ACCOUNTS lists,
-// with a nil error. It logs the one line that says why when it is not: oidc.Reason's class, or
-// not_listed naming the subject, and the path, never the token. Its error is the verifier's own,
-// which matches oidc.ErrIssuerUnavailable when no verdict was reached (refuseIdentityToken).
+// admitsHop judges raw as the edge's projected platform token of an account ENVOY_EDGE_ACCOUNTS
+// lists (admitsProjectedToken, which every hop's non-empty list holds to its subjects) and
+// answers its subject.
 func (a listenerAPIAuth) admitsHop(r *http.Request, raw string) (string, error) {
-	hop := a.edgeHop
-	claims, err := identityCheck(r, a.clk(), hop.verifier, hop.verifier.Verify, raw)
-	if err != nil {
-		a.logger.Warn("listener: edge hop token rejected",
-			slog.String("reason", oidc.Reason(err)),
-			slog.String("path", r.URL.Path))
-		return "", err
-	}
-	if !slices.Contains(hop.accounts, claims.Subject) {
-		a.logger.Warn("listener: edge hop token rejected",
-			slog.String("reason", "not_listed"),
-			slog.String("path", r.URL.Path),
-			slog.String("account", claims.Subject))
-		return "", identityRefusal(nil, "not_listed")
-	}
-	return claims.Subject, nil
+	return a.admitsProjectedToken(r, raw, a.edgeHop.verifier, a.edgeHop.accounts, "listener: edge hop token rejected")
 }
 
 // admitForwarded is apiAuth's branch for a request that carries an agent token
@@ -196,9 +177,7 @@ func (a listenerAPIAuth) admitForwarded(w http.ResponseWriter, r *http.Request, 
 		if errors.As(err, &unavailable) {
 			a.logger.Warn("listener: Dispatch gave no answer about an edge-forwarded agent token",
 				slog.String("path", r.URL.Path), slog.String("error", err.Error()))
-			w.Header().Set("Retry-After", strconv.Itoa(max(1, ratelimit.RetryAfterSeconds(unavailable.RetryAfter))))
-			writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
-				Error: "Dispatch gave no answer about the agent token; try again shortly", Code: listenerwire.CodeAgentTokenUnanswered})
+			writeAgentTokenUnanswered(w, unavailable)
 			return
 		}
 		a.logger.Warn("listener: edge-forwarded agent token refused",
@@ -207,6 +186,16 @@ func (a listenerAPIAuth) admitForwarded(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	admit(w, r.WithContext(withAgentHold(r.Context(), caller, a.privateProjects, a.logger)), credentialAgentToken)
+}
+
+// writeAgentTokenUnanswered is the answer to a request whose agent token Dispatch gave no answer
+// about, at the edge's gate and on the shared listener alike: 503 with the Retry-After Dispatch
+// named, or 1 (ratelimit.RetryAfterSeconds), and the code listenerwire.CodeAgentTokenUnanswered,
+// since it is not the token's own failure.
+func writeAgentTokenUnanswered(w http.ResponseWriter, unavailable *agenttoken.UnavailableError) {
+	w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(unavailable.RetryAfter)))
+	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+		Error: "Dispatch gave no answer about the agent token; try again shortly", Code: listenerwire.CodeAgentTokenUnanswered})
 }
 
 // edgeAccountOnly reports whether r, which carries no agent token, presents the edge's own
@@ -221,35 +210,9 @@ func (a listenerAPIAuth) edgeAccountOnly(r *http.Request) bool {
 		return false
 	}
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), bearerPrefix)
-	if !ok || !oidc.LooksLikeJWT(raw) || !hop.verifier.Issues(raw) || !jwtNamesAudience(raw, hop.audience) {
+	if !ok || !oidc.LooksLikeJWT(raw) || !hop.verifier.Issues(raw) || !oidc.NamesAudience(raw, hop.audience) {
 		return false
 	}
 	_, err := a.admitsHop(r, raw)
 	return err == nil
-}
-
-// jwtNamesAudience reports whether raw, a compact JWT, names audience in its aud claim, a string
-// or a list of strings, read unverified: a peek that only decides which verifier is asked, never
-// whether a caller is admitted.
-func jwtNamesAudience(raw, audience string) bool {
-	parts := strings.Split(raw, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return false
-	}
-	var claims struct {
-		Audience json.RawMessage `json:"aud"`
-	}
-	if json.Unmarshal(payload, &claims) != nil {
-		return false
-	}
-	var one string
-	if json.Unmarshal(claims.Audience, &one) == nil {
-		return one == audience
-	}
-	var many []string
-	return json.Unmarshal(claims.Audience, &many) == nil && slices.Contains(many, audience)
 }

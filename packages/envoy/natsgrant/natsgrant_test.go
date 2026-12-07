@@ -545,9 +545,9 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	for _, id := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b"} {
 		_, err := natsgrant.Session(id)
 		require.ErrorContains(t, err, strconv.Quote(id), "Session(%q)", id)
-		require.False(t, natsgrant.SessionToken(id), "SessionToken(%q)", id)
+		require.False(t, bus.SubjectToken(id), "bus.SubjectToken(%q)", id)
 	}
-	require.True(t, natsgrant.SessionToken("ses_a"))
+	require.True(t, bus.SubjectToken("ses_a"))
 }
 
 // An edge session's grant is one subscribe, the session's relay subject spelled with its token

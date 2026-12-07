@@ -14,7 +14,7 @@ export interface SessionInbound extends InboundConnection {
   readonly liveView: boolean;
   /**
    * Follows the session the host runs now, within `boundMs`: the relay socket opens again for it
-   * with that session's own broker token or the listener's bearer (`ListenerRelay.follow`); a NATS
+   * with the listener's bearer (`ListenerRelay.follow`); a NATS
    * connection that presents a broker token is admitted again with that session's
    * (`followNatsCredential`); a NATS connection with any other credential has nothing to do.
    */

@@ -164,7 +164,7 @@ func transportAnswers(err error) bool {
 	return errors.As(err, &name) && (name.IsNotFound || !name.IsTimeout && !name.IsTemporary)
 }
 
-// RefusalCode is the code a refusal's body names, cut by Clip, and empty for a body that is cut
+// RefusalCode is the code a refusal's body names, cut by clip, and empty for a body that is cut
 // short, holds more than one value or names none: the status has already decided what the answer
 // is, and the code only adds to its error.
 func RefusalCode(body []byte) string {
@@ -172,18 +172,18 @@ func RefusalCode(body []byte) string {
 		Code string `json:"code"`
 	}
 	_ = json.Unmarshal(body, &refusal)
-	return Clip(refusal.Code)
+	return clip(refusal.Code)
 }
 
-// MaxQuoted bounds how much of a string from Dispatch's answer an error quotes, so that a code, a
+// maxQuoted bounds how much of a string from Dispatch's answer an error quotes, so that a code, a
 // key or a value as long as the answer itself is never logged whole.
-const MaxQuoted = 64
+const maxQuoted = 64
 
-// Clip is text, or its first MaxQuoted bytes when it is longer: the most of a string from
+// clip is text, or its first maxQuoted bytes when it is longer: the most of a string from
 // Dispatch's answer that an error of the broker's quotes.
-func Clip(text string) string {
-	if len(text) > MaxQuoted {
-		return text[:MaxQuoted]
+func clip(text string) string {
+	if len(text) > maxQuoted {
+		return text[:maxQuoted]
 	}
 	return text
 }

@@ -421,9 +421,14 @@ func TestEdgeSessionBoundFirstRegistrationIsFencedAcrossReplicas(t *testing.T) {
 
 	paused := proxy.Withhold("$KV."+bus.InterestBucket+"."+sessionID, "")
 	answered := make(chan string, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		status, _, body := rig.client.call(t, b.port, http.MethodPost, "/v1/interests/subscribe",
+		status, _, body, err := rig.client.send(ctx, b.port, http.MethodPost, "/v1/interests/subscribe",
 			consumerRegistration(sessionID, "epoch-winner", winnerTopic), rig.forwarded(t1))
+		if err != nil {
+			answered <- "no answer: " + err.Error()
+			return
+		}
 		answered <- strconv.Itoa(status) + " " + body
 	}()
 	select {

@@ -1079,8 +1079,8 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 
 // promptReconnectBuild and silentCutPingIntervalBuild are a test build's switches for the
 // listener's own NATS clients, set with -ldflags (-X main.promptReconnectBuild=1,
-// -X main.silentCutPingIntervalBuild=250ms; test_build_test.go builds those binaries), as
-// relaySocketCheckBuild is set. They are empty in every other build, whose clients keep the bus's
+// -X main.silentCutPingIntervalBuild=250ms; test_build_test.go builds those binaries). They are
+// empty in every other build, whose clients keep the bus's
 // own waits. promptReconnectBuild=1 gives every client the listener dials bus.WithPromptReconnect
 // (listenerDialOptions), so a test that restarts its NATS server finds the listener back within
 // milliseconds rather than on nats.go's next 1 s ReconnectWait.

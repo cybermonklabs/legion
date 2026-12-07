@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // TestEdgeForwardedAgentTokenIsAdmittedOnlyFromTheEdge holds R1's second half on two shared
@@ -101,7 +102,7 @@ func TestEdgeForwardedAgentTokenIsAdmittedOnlyFromTheEdge(t *testing.T) {
 	clusterAsHop := cluster.Mint(t, clusterKey, cluster.Claims(edgeAgentAccount(edgeAgentMachineA), edgeAgentHopAudience))
 	clusterCaller := cluster.Mint(t, clusterKey, cluster.Claims(listenerListedSubject, listenerTestAudience))
 	withAgentToken := func(authorization string, credential edgeAgentCredential) http.Header {
-		header := http.Header{edgeAgentHeader: {credential.token}}
+		header := http.Header{listenerwire.AgentTokenHeader: {credential.token}}
 		if authorization != "" {
 			header.Set("Authorization", authorization)
 		}
@@ -139,6 +140,29 @@ func TestEdgeForwardedAgentTokenIsAdmittedOnlyFromTheEdge(t *testing.T) {
 			}
 		})
 
+		// A session of the token's project that an in-house caller registered, following a GitHub
+		// topic, is shown to the agent token's read with none of its GitHub topics, which name a
+		// repository (edgeScope.topics). Control: the in-house caller's own read shows the topic.
+		t.Run("an agent token's read shows no GitHub topic of an in-house session of its project", func(t *testing.T) {
+			const brokerSession, github = "ses_forwarded_broker", "notifications.github.acme.site.pr.>"
+			if status, _, body := client.call(t, closed.port, http.MethodPost, "/v1/interests/subscribe",
+				consumerRegistration(brokerSession, "epoch-"+brokerSession, issueTopic(seen, seen+"-3"), github),
+				brokerHeader(http.MethodPost, "/v1/interests/subscribe")); status != http.StatusOK {
+				t.Fatalf("the in-house registration of %s on a broker token listing %s, following %s, was answered %d %s", brokerSession, seen, github, status, body)
+			}
+			// The answer's JSON escapes the topic's '>', so the control matches the text before it.
+			if _, _, own := client.call(t, closed.port, http.MethodGet, "/v1/sessions", "", brokerHeader(http.MethodGet, "/v1/sessions")); !strings.Contains(own, strings.TrimSuffix(github, ">")) {
+				t.Fatalf("control: the broker token's own GET /v1/sessions does not show %s's topic %s: %s", brokerSession, github, own)
+			}
+			status, _, listed := client.call(t, closed.port, http.MethodGet, "/v1/sessions", "", withAgentToken("Bearer "+edgeHop, token))
+			if status != http.StatusOK || !strings.Contains(listed, brokerSession) {
+				t.Fatalf("the forwarded GET /v1/sessions with token %s was answered %d %s, want 200 naming %s, a session of its project %s", token.id, status, listed, brokerSession, seen)
+			}
+			if strings.Contains(listed, "notifications.github.") {
+				t.Errorf("the forwarded GET /v1/sessions with token %s shows a GitHub topic: %s", token.id, listed)
+			}
+		})
+
 		for _, row := range []struct {
 			name   string
 			header http.Header
@@ -149,7 +173,7 @@ func TestEdgeForwardedAgentTokenIsAdmittedOnlyFromTheEdge(t *testing.T) {
 			{name: "the agent token beside the shared token", header: withAgentToken("Bearer "+listenerTestToken, token)},
 			{name: "the agent token beside a broker token", header: func() http.Header {
 				header := brokerHeader(http.MethodGet, "/v1/sessions")
-				header.Set(edgeAgentHeader, token.token)
+				header.Set(listenerwire.AgentTokenHeader, token.token)
 				return header
 			}()},
 			{name: "the agent token as a plain bearer", header: bearer(token.token)},

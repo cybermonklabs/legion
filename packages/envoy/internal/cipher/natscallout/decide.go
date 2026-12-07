@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/agenttoken"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -492,7 +493,7 @@ const edgeSessionLife = 30 * time.Second
 // password and the Dispatch agent token of the caller its relay socket serves as the token. The
 // platform token is verified as a service's is (serviceCaller), and its account must be one an
 // edge-session entry of services names, or the request is refused edge_account_not_listed; the
-// session's id must be one subject token (natsgrant.SessionToken), or it is refused
+// session's id must be one subject token (bus.SubjectToken), or it is refused
 // edge_bad_session. Then Dispatch is asked about the agent token (Deps.AgentTokens, one ask inside
 // the decision's budget): a token it does not accept, or one of no agent token's shape, is refused
 // edge_token_not_accepted, and an ask Dispatch gave no answer to, or a broker that asks no
@@ -522,7 +523,7 @@ func decideEdgeSession(ctx context.Context, deps Deps, services []config.NATSSer
 		return Decision{}, refuse(labelEdgeAccountNotListed, "edge account not listed: "+caller.Account.Address)
 	}
 	sessionID := strings.TrimPrefix(req.User, natscred.EdgeSessionUserPrefix)
-	if !natsgrant.SessionToken(sessionID) {
+	if !bus.SubjectToken(sessionID) {
 		return Decision{}, refuse(labelEdgeBadSession, "edge session id is not one subject token")
 	}
 	if deps.AgentTokens == nil {

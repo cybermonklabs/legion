@@ -179,7 +179,8 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int) 
 		Replay:    spentProofs{kv: kv},
 		// The listener trusts a forwarding header for this only where it is the edge behind
 		// Google's load balancer, and only from that balancer's own proxies (edgeCallerAddress,
-		// which apiAuth reads): a bucket keyed on a header any caller writes bounds nothing.
+		// which the edge's gate reads, edgeGate.wrap): a bucket keyed on a header any caller
+		// writes bounds nothing.
 		// Everywhere else the connection is what is left, which is right for the listener's other
 		// deployments, where /v1 is reached directly.
 		Address: listenerSourceAddress,

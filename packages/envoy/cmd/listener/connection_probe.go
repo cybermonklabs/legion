@@ -51,11 +51,12 @@ const connectionProbeTimeout = 1 * time.Second
 // an edge-bound session's are its agent token's, which its edge connection holds. The request is
 // one core NATS request bounded by connectionProbeTimeout within ctx (bus.Client.RequestCore),
 // carrying bus.ConnectionProbeHeader and no body, on a reply subject of its own that names the
-// session (under a new inbox of the client's connection, which an edge listener names under its
-// machine's prefix), so its answer never reaches the relay's reply handler, and a session on its
-// own grant (natsgrant.Session), which publishes bus.SessionReplies, its replies under its own id
-// alone, in place of every _INBOX. subject, answers it, as an edge connection answers it under
-// bus.EdgeSessionReplies.
+// session (under a new inbox of the client's connection), so its answer never reaches the relay's
+// reply handler, and a session on its own grant (natsgrant.Session), which publishes
+// bus.SessionReplies, its replies under its own id alone, in place of every _INBOX. subject,
+// answers it. An edge-bound session's probe is answered by nobody: the edge's relay socket drops
+// every probe (relaySocket.forward), and the subscription of the session's edge connection, which
+// holds the relay subject, is what reads as connected (a second of silence, below).
 //
 // Only NATS's no-responders status (nats.ErrNoResponders) is stopped: no subscription on this
 // server's cluster holds the subject, which is what a plugin whose connection closed leaves. A

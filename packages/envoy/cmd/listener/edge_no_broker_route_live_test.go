@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // edgeAgentBrokerStandIn is a stand-in of the secrets broker: it records the path of every request
@@ -108,7 +110,7 @@ func TestEdgeNoBrokerRouteForwardsOnlySessionRoutes(t *testing.T) {
 					map[bool]string{true: "; it is the caller's own", false: ""}[got.authorization == "Bearer "+token.token])
 			}
 			if got.agentToken != token.token {
-				t.Errorf("%s with token %s: the forward's %s header carries %s, want the caller's token", route, token.id, edgeAgentHeader, stack.dispatch.nameOf(got.agentToken))
+				t.Errorf("%s with token %s: the forward's %s header carries %s, want the caller's token", route, token.id, listenerwire.AgentTokenHeader, stack.dispatch.nameOf(got.agentToken))
 			}
 		}
 	})

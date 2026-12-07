@@ -50,7 +50,7 @@ func TestEdgeNoProjectListGrantHoldsNoProject(t *testing.T) {
 		tokenID = "tok-edge-no-list"
 	)
 	dispatch := newEdgeWhoami(t)
-	token := newEdgeAgentToken(t)
+	token := newAgentToken(t)
 	dispatch.agent(t, token, person, tokenID, project)
 
 	keys := testnats.NewCalloutKeys(t)

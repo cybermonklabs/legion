@@ -13,6 +13,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -67,7 +69,7 @@ func (r *boundRig) startShared(t *testing.T, machine, natsURL string) *listenerP
 
 // forwarded is the header of a request the edge forwards with credential's agent token.
 func (r *boundRig) forwarded(credential edgeAgentCredential) http.Header {
-	return http.Header{"Authorization": {"Bearer " + r.hopToken}, edgeAgentHeader: {credential.token}}
+	return http.Header{"Authorization": {"Bearer " + r.hopToken}, listenerwire.AgentTokenHeader: {credential.token}}
 }
 
 // edge sends method path with body to the listener as the edge forwards credential's request.
@@ -131,7 +133,9 @@ func requireNotBound(t *testing.T, status int, body, asked string) {
 }
 
 // record is sessionID's record as the session bucket holds it, read by the hub's admin, and
-// whether the bucket holds one this build reads as the session's registration.
+// whether the bucket holds one: only a key the bucket holds no record of is none
+// (nats.ErrKeyNotFound), and a read that fails or a record this build does not read as the
+// session's registration fails the test, so no "left no record" row passes on a failed read.
 func (r *boundRig) record(t *testing.T, sessionID string) (session.SessionEntry, bool) {
 	t.Helper()
 	kv, err := r.hub.js.KeyValue(bus.SessionBucket)
@@ -139,11 +143,17 @@ func (r *boundRig) record(t *testing.T, sessionID string) (session.SessionEntry,
 		t.Fatalf("open the session bucket as the hub's admin: %v", err)
 	}
 	stored, err := kv.Get(sessionID)
-	if err != nil {
+	if errors.Is(err, natsgo.ErrKeyNotFound) {
 		return session.SessionEntry{}, false
 	}
+	if err != nil {
+		t.Fatalf("read the record of %s as the hub's admin: %v", sessionID, err)
+	}
 	entry, err := session.DecodeEntry(sessionID, stored.Value())
-	return entry, err == nil
+	if err != nil {
+		t.Fatalf("decode the record of %s as its registration: %v", sessionID, err)
+	}
+	return entry, true
 }
 
 // requireBoundTo fails the test unless session's record names credential's token, its person and
@@ -176,7 +186,8 @@ type boundFrame struct {
 }
 
 // frameTap takes the messages one connection receives on one subject, answering each frame's
-// receipt received and done, and each probe done, as a session's client does.
+// receipt received and done, and each probe done, as a session's client does. violations is each
+// permissions violation the server reported on the connection, which none may have (edgeConn).
 type frameTap struct {
 	mu         sync.Mutex
 	frames     []boundFrame
@@ -239,6 +250,8 @@ func (f *frameTap) await(t *testing.T, what string, eventIDs ...string) {
 // service with the edge-session credential, and subscribes the session's relay subject spelled
 // with credential's token (bus.EdgeDeliverSubject), the one subject its grant holds. It
 // reconnects as the edge's does, so a user that reaches the end of its life is decided again.
+// The test fails at its end if the server reported a permissions violation on the connection: a
+// subscribe or a receipt the grant does not hold.
 func (r *boundRig) edgeConn(t *testing.T, credential edgeAgentCredential, session string) *frameTap {
 	t.Helper()
 	tap := &frameTap{}
@@ -247,6 +260,9 @@ func (r *boundRig) edgeConn(t *testing.T, credential edgeAgentCredential, sessio
 		natsgo.Name("edge session "+session+" of token "+credential.id),
 		natsgo.MaxReconnects(-1), natsgo.ReconnectWait(50*time.Millisecond),
 		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+			if !errors.Is(err, natsgo.ErrPermissionViolation) {
+				return
+			}
 			tap.mu.Lock()
 			tap.violations = append(tap.violations, err.Error())
 			tap.mu.Unlock()
@@ -254,7 +270,14 @@ func (r *boundRig) edgeConn(t *testing.T, credential edgeAgentCredential, sessio
 	if err != nil {
 		t.Fatalf("open the edge connection of session %s with token %s: %v", session, credential.id, err)
 	}
-	t.Cleanup(conn.Close)
+	t.Cleanup(func() {
+		conn.Close()
+		tap.mu.Lock()
+		defer tap.mu.Unlock()
+		if len(tap.violations) > 0 {
+			t.Errorf("the edge connection of session %s with token %s met permissions violations: %v", session, credential.id, tap.violations)
+		}
+	})
 	if _, err := conn.Subscribe(bus.EdgeDeliverSubject(credential.id, session), tap.take(conn)); err != nil {
 		t.Fatalf("subscribe the edge connection of session %s with token %s: %v", session, credential.id, err)
 	}

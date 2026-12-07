@@ -61,9 +61,11 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
@@ -90,9 +92,6 @@ const (
 	agentTokenPrefix       = "dsp_"
 	agentTokenSecretLength = 43
 )
-
-// scopeRead is the scope whoami names for a read-only token (model.ScopeRead).
-const scopeRead = "read"
 
 // ErrNotAgentToken is a bearer that is not a Dispatch agent token's shape, `dsp_` and 43 base64url
 // characters. Dispatch is not asked about it.
@@ -134,8 +133,10 @@ type Options struct {
 	// DispatchURL is Dispatch's base URL, the one GET /api/v1/whoami is under, with or without a
 	// trailing slash.
 	DispatchURL string
-	// HTTPClient sends each ask; nil is http.DefaultClient. A test gives a client of a transport of
-	// its own (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+	// HTTPClient sends each ask; nil is a client of the Admission's own, on a copy of
+	// http.DefaultTransport that keeps idleConnsToDispatch idle connections to Dispatch. A test
+	// gives a client of a transport of its own
+	// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 	HTTPClient *http.Client
 	// Clock is what each ask's start (Caller.AskedAt) is read from and its 5 s bound armed on; nil
 	// is clock.Real().
@@ -149,28 +150,35 @@ type Admission struct {
 	clock  clock.Clock
 }
 
+// idleConnsToDispatch is how many idle connections the Admission's own client keeps to Dispatch,
+// where http.DefaultTransport keeps two to a host: every ask of a listener's gate, its sockets'
+// rechecks and the auth service's connects goes to that one host, and past two at once each would
+// otherwise dial, and shake hands, anew.
+const idleConnsToDispatch = 64
+
 // New is an Admission of the Dispatch at o.DispatchURL. It sends on a copy of o.HTTPClient that
-// follows no redirect, so every Admit is exactly one request, to DispatchURL's whoami, and the
-// token is sent nowhere else: a redirect is an answer that is not whoami's (UnavailableError).
+// follows no redirect (redirects.Refused), so every Admit is exactly one request, to DispatchURL's
+// whoami, and the token is sent nowhere else: a redirect is an answer that is not whoami's
+// (UnavailableError).
 func New(o Options) *Admission {
-	client := http.DefaultClient
-	if o.HTTPClient != nil {
-		client = o.HTTPClient
+	client := o.HTTPClient
+	if client == nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.MaxIdleConnsPerHost = idleConnsToDispatch
+		client = &http.Client{Transport: transport}
 	}
-	own := *client
-	own.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	c := o.Clock
 	if c == nil {
 		c = clock.Real()
 	}
-	return &Admission{whoami: strings.TrimRight(o.DispatchURL, "/") + whoamiPath, client: &own, clock: c}
+	return &Admission{whoami: strings.TrimRight(o.DispatchURL, "/") + whoamiPath, client: redirects.Refused(client), clock: c}
 }
 
 // Caller is who Dispatch answered an agent token is, at AskedAt.
 type Caller struct {
 	// TokenID is the id of the token's row in Dispatch (whoami's token_id), never the token nor
-	// anything derived from it, and one NATS subject token: no `.`, `*`, `>` or white space, and
-	// not empty.
+	// anything derived from it, and one NATS subject token (bus.SubjectToken): no `.`, `*`, `>`,
+	// white space or control character, and not empty.
 	TokenID string
 	// Owner is the login of the person the token acts for, in lower case.
 	Owner string
@@ -214,6 +222,9 @@ func (a *Admission) Admit(ctx context.Context, raw string) (Caller, error) {
 		code, _ := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
 		return Caller{}, fmt.Errorf("%w: dispatch answered %d%s", ErrNotAccepted, status, refusalCode(code))
 	case status != http.StatusOK:
+		// Read what a bounded body holds, so the connection goes back to the pool rather than
+		// closing while Dispatch is overloaded or down.
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxAnswerBytes))
 		wait, _ := serverwait.Read(response.Header, a.clock.Now())
 		return Caller{}, &UnavailableError{RetryAfter: wait, reason: fmt.Sprintf("dispatch answered %d", status)}
 	}
@@ -255,7 +266,7 @@ func readAnswer(body []byte, askedAt time.Time) (Caller, error) {
 		return Caller{}, &UnavailableError{reason: "dispatch's answer names no projects field, as a Dispatch older than the field answers"}
 	}
 	projects := slices.Clone(*answer.Projects)
-	if slices.ContainsFunc(projects, func(key string) bool { return !oneSubjectToken(key) }) {
+	if slices.ContainsFunc(projects, func(key string) bool { return !bus.SubjectToken(key) }) {
 		return Caller{}, &UnavailableError{reason: "dispatch's answer names a project key that is not one NATS subject token"}
 	}
 	slices.Sort(projects)
@@ -276,7 +287,7 @@ func refusal(answer whoamiAnswer, projects []string) string {
 		return "the answer names no person"
 	case answer.TokenID == nil:
 		return "the answer names no personal token (token_id is null)"
-	case !oneSubjectToken(*answer.TokenID):
+	case !bus.SubjectToken(*answer.TokenID):
 		return "the answer's token_id is not one NATS subject token"
 	case answer.Service != nil:
 		return "the answer names a service"
@@ -284,7 +295,7 @@ func refusal(answer whoamiAnswer, projects []string) string {
 		return "the answer names a session, as a broker-issued token's does"
 	case answer.ProjectScope != nil:
 		return "the answer names a project scope, as a broker-issued token's does"
-	case slices.Contains(answer.Scopes, scopeRead):
+	case slices.Contains(answer.Scopes, model.ScopeRead):
 		return "the token is read-only"
 	case len(projects) == 0:
 		return "the token sees no project"
@@ -306,12 +317,6 @@ func agentTokenShape(raw string) bool {
 		}
 	}
 	return true
-}
-
-// oneSubjectToken reports whether s is one NATS subject token: not empty, and holding no `.`, no
-// wildcard and no white space.
-func oneSubjectToken(s string) bool {
-	return s != "" && !strings.ContainsAny(s, ".*>") && !strings.ContainsFunc(s, unicode.IsSpace)
 }
 
 // refusalCode is the code a refusal's body names, as ` <CODE>` for the error to add after the

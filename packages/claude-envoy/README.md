@@ -612,12 +612,13 @@ only when it is the file's own. With
 a hub's NATS auth service admits to that session's subjects alone, and a `/clear` moves it to the
 new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=listener` (or
 `"inbound": "listener"`), a Claude Code or Codex session takes its inbound messages through the
-listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`, over HTTPS alone, with the session's
-own broker token, or with the listener's bearer (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or
-`envoy.token`, such as a Dispatch agent token) as `Authorization: Bearer <token>`, rather than over
-NATS, and a `/clear` or `/new` opens the socket again for the new id; it is refused beside
-`ENVOY_NATS_URL` or `envoy.natsUrls`, naming both, with neither a bearer for the listener nor a
-broker route, and for a process that names no session. With the setting, a
+listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`, over HTTPS alone, with the
+listener's bearer (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`, a Dispatch agent token that
+an edge listener admits) as `Authorization: Bearer <token>`, rather than over NATS, and a `/clear`
+or `/new` opens the socket again for the new id; it is refused beside `ENVOY_NATS_URL` or
+`envoy.natsUrls`, naming both, with neither a bearer for the listener nor a broker route, on the
+session's broker token alone, which no listener admits on the socket, and for a process that names
+no session. With the setting, a
 listener at a plain http address of another machine turns Envoy off as a whole, its tools
 included, a NATS server named or not (the token would cross the network unencrypted; a conflict
 with a NATS server is named first; this machine's own listener may be plain http, and a session

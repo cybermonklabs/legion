@@ -924,9 +924,9 @@ type Config struct {
 	// listener's account needs the issuer its identity token comes from, as a BROKER_API_ACCOUNTS
 	// entry of its kind does: BROKER_K8S_OIDC_ISSUER for a Kubernetes account,
 	// BROKER_GOOGLE_OIDC_AUDIENCE for a google: one, which counts as that audience's Google caller;
-	// an entry without its issuer refuses the start, naming the entry. These are the rules a broker
-	// of an earlier release, whose API answered an edge listener, held the entry to, so a setting
-	// that started one starts this one. The auth service refuses an edge listener's connection.
+	// an entry without its issuer refuses the start, naming the entry. That is a load-time check
+	// edge-listener entries keep (checkEdgeProjects), so a setting that loads today still loads;
+	// the auth service refuses an edge listener's connection.
 	// BROKER_NATS_K8S_AUDIENCE is the audience a
 	// service's projected Kubernetes token must carry, verified against BROKER_K8S_OIDC_ISSUER,
 	// which it needs; it is refused at start, naming it and BROKER_K8S_OIDC_ISSUER, when it equals
@@ -2859,8 +2859,8 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	// An edge listener's entry needs the issuer whose identity token its account presents, as a
 	// BROKER_API_ACCOUNTS entry of the same kind does, whether or not the auth service runs, and
-	// counts as a caller of that kind: the rule a broker of an earlier release, whose API answered
-	// an edge listener, held it to, so a setting that started one starts this one. Its provider
+	// counts as a caller of that kind: a load-time check edge-listener entries keep
+	// (checkEdgeProjects). Its provider
 	// says what it needs, in that provider's own words. Every NATS entry is a caller of the auth
 	// service too, which its provider holds to its own NATS audience where that service runs.
 	for _, edge := range cfg.NATS.edgeEntries() {

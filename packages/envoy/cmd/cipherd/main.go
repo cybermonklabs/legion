@@ -7,8 +7,8 @@
 // broker's page, and relays a machine login's decision with its typed code. The broker reads
 // Dispatch in two places, each with its own projected ServiceAccount token: its model judge,
 // whether an issue is open (BROKER_JUDGE_DISPATCH_URL), and its project reads, whether a person
-// may see the projects a token names and which repositories a project's issues resolve to, which
-// it relays to an edge listener (BROKER_PROJECT_ACCESS_URL).
+// may see the projects a token names (BROKER_PROJECT_ACCESS_URL), whose Dispatch the NATS auth
+// service also asks about the agent token an edge session's connection presents.
 package main
 
 import (
@@ -1630,13 +1630,15 @@ func projectAccessClient(baseURL, tokenFile string) *projectaccess.Client {
 // agentTokens is the NATS auth service's admission of the agent token each edge session's
 // connection presents (natscallout.Deps.AgentTokens): every decision asks GET /api/v1/whoami of the
 // Dispatch at baseURL, BROKER_PROJECT_ACCESS_URL, with that agent token as its bearer and never the
-// broker's own account token, and keeps no answer (agenttoken.Admission). It is nil when baseURL is
-// empty, a broker that reads no Dispatch, whose start refuses an edge-session entry (config.Load).
+// broker's own account token, and keeps no answer (agenttoken.Admission), over a client of its own
+// that keeps as many idle connections to that Dispatch as the project reads do
+// (projectAccessHTTPClient). It is nil when baseURL is empty, a broker that reads no Dispatch,
+// whose start refuses an edge-session entry (config.Load).
 func agentTokens(baseURL string) *agenttoken.Admission {
 	if baseURL == "" {
 		return nil
 	}
-	return agenttoken.New(agenttoken.Options{DispatchURL: baseURL})
+	return agenttoken.New(agenttoken.Options{DispatchURL: baseURL, HTTPClient: projectAccessHTTPClient()})
 }
 
 // The broker's group reader answers every question a decision site asks of group members.

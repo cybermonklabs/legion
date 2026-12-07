@@ -397,13 +397,6 @@ func ListenerQueue(machineID string) string {
 	return listenerName("envoy-listener-", machineID)
 }
 
-// ListenerSpelling is machineID in the listener's spelling (listenerName) with no prefix: the token
-// ListenerDurable and ListenerQueue carry after theirs. An id that holds none of the characters
-// listenerName escapes stays as it is.
-func ListenerSpelling(machineID string) string {
-	return listenerName("", machineID)
-}
-
 // listenerNameRefused are the characters NATS refuses in a consumer name: nats-server refuses a
 // space, a tab, a carriage return, a line feed, a form feed, '.', '*', '>', '\' and '/'
 // (server/jetstream.go isValidAssetName), and nats.go refuses '.' and a space (jsm.go
@@ -521,7 +514,7 @@ func SessionReplySubject(inbox, sessionID string) string {
 // id also admits the replies of every id that extends it by a dot (a's entry admits a.b's, and
 // a.b's admits a.b.c's), so no session id may hold a dot. An id such as a* is one plain token and
 // admits nothing extra. The one builder of a session grant checks it first: natsgrant.Session
-// calls natsgrant.SessionToken before it calls SessionReplies, and the NATS auth service refuses
+// calls SubjectToken before it calls SessionReplies, and the NATS auth service refuses
 // such an id as bad_session_id (natscallout's decideSession).
 func SessionReplies(sessionID string) string {
 	return nats.InboxPrefix + "*." + sessionID + ".>"
@@ -531,7 +524,7 @@ func SessionReplies(sessionID string) string {
 // empty, and holding no '.', '*', '>', white space or control character. A dot would make an id
 // two tokens and a wildcard every id, so a subject spelled with such an id could reach another
 // id's subjects. It is the rule a session's subjects hold each id they are spelled with to:
-// natsgrant.SessionToken is this rule, and the builders of an edge-bound session's subjects
+// natsgrant's grants hold each id to it, and the builders of an edge-bound session's subjects
 // (EdgeDeliverSubject, EdgeSessionReplySubject, EdgeSessionReplies) refuse an id it refuses.
 func SubjectToken(id string) bool {
 	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {

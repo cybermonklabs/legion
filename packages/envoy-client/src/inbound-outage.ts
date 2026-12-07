@@ -19,13 +19,13 @@ import { EnvoyApiError, isBusUnanswered } from "./transport";
  *   receives again. An accepted registration is answered only once the listener wrote its
  *   record, so that is true, except on a listener whose known-session store is not open, which
  *   records nothing and answers 200 all the same (the listener's `knownRecordWriteTimeout`).
- * - `github_withheld`: an edge listener refused the registration 503 `repositories_unknown`
- *   (`EnvoyApiError.reason`). The edge could not read the repositories of the session's projects.
- *   So it follows none of the session's GitHub topics and withholds their messages. Where it
- *   already held a registration of the session, it renews that entry and keeps the session's
- *   consumer, which goes on delivering the session's other messages. Where it held none, it
- *   creates none, and the session receives nothing (the listener's `answerRepositoryOutage` and
- *   `renewThroughOutage`). The client cannot tell which case it is in, so the session is told
+ * - `github_withheld`: a listener refused the registration 503 `repositories_unknown`
+ *   (`EnvoyApiError.reason`), which an edge listener of an earlier release answered when it could
+ *   not read the repositories of the session's projects; no listener of this release answers it.
+ *   Such an edge followed none of the session's GitHub topics and withheld their messages. Where it
+ *   already held a registration of the session, it renewed that entry and kept the session's
+ *   consumer, which went on delivering the session's other messages. Where it held none, it
+ *   created none, and the session received nothing. The client cannot tell which case it is in, so the session is told
  *   what it receives in each case. The accepted registration after it is told as the GitHub
  *   topics followed again, and not as a session that receives again: the edge acknowledged each
  *   GitHub message it withheld without delivering it, so such a message may be missing.
@@ -55,9 +55,9 @@ export interface InboundOutage {
 }
 
 /**
- * The reason an edge listener refuses a registration 503 with when it could not read the
- * repositories of the session's projects (`ErrorWireSchema.reason`; the listener's
- * `edgeRepositoriesUnknown`).
+ * The reason an edge listener of an earlier release refused a registration 503 with when it could
+ * not read the repositories of the session's projects (`ErrorWireSchema.reason`); no listener of
+ * this release answers it.
  */
 const REPOSITORIES_UNKNOWN = "repositories_unknown";
 
