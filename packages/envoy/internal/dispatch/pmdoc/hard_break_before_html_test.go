@@ -11,16 +11,14 @@ import "testing"
 // a `<div>` instead and no node after it. A complete tag of an inline name opens a block of HTML of
 // kind 7, which interrupts no paragraph, so both writers write it at the start of the line after
 // the break. A comment or a `<div>` there opens a block of HTML of kind 2 or 6, which does
-// interrupt one, and Go's reader refused the block Go wrote there; the browser editor wrote the
-// break before any HTML as a space instead (mdast-util-to-markdown's containerPhrasing), which
-// reads back as the text `x\ ` and no break. Both writers now write such HTML four columns past
-// the paragraph's content, where no block opens, so the line stays the paragraph's.
+// interrupt one. Both writers write such HTML four columns past the paragraph's content, where
+// no block opens, so the line stays the paragraph's.
 //
 // The same trees with the text `x\` before the break, and the reading of `x\`, a hard break and the
 // text `y`, stand at the top level too. There the text's backslash is written escaped, and a
 // backslash for the break after it makes `x\\\` and a line ending, which the engine reads back
 // with the break but Go reads as text and no break: so both writers write the break there as two
-// spaces and a line ending, as Render always did, before HTML and before plain text alike.
+// spaces and a line ending, before HTML and before plain text alike.
 func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 	t.Parallel()
 	// markdown is read and html, where it is set, replaces the value of the first html node of the

@@ -4,12 +4,10 @@
  * spaces and a line ending.
  *
  * remark-stringify's own break handler writes a backslash and a line ending. Before an `html`
- * node, `containerPhrasing` in mdast-util-to-markdown then replaces that line ending with a space
- * (syntax-tree/mdast-util-to-markdown#15), lest the HTML at the start of its line open a block of
- * HTML. So the text `x`, a hard break and `<!-- c -->` were written `x\ <!-- c -->`, which reads
- * back as the text `x\ ` and no break. Here the break writes itself without its line ending
- * (`breakBeforeHtmlHandler`) and the HTML opens with the line ending (`htmlAfterBreakHandler`), so
- * `containerPhrasing` finds no line ending to replace.
+ * node, `containerPhrasing` in mdast-util-to-markdown then replaces that line ending with a space,
+ * lest the HTML at the start of its line open a block of HTML. Here the break writes itself
+ * without its line ending (`breakBeforeHtmlHandler`) and the HTML opens with the line ending
+ * (`htmlAfterBreakHandler`), so `containerPhrasing` finds no line ending to replace.
  *
  * The danger it guards against is real for some HTML: CommonMark lets a block of HTML of types 1
  * to 6 (a raw tag such as `<script>`, `<!--`, `<?`, `<!` and a letter, `<![CDATA[`, a tag of a
@@ -28,7 +26,8 @@
  *
  * Where a line ending cannot stand (a table cell, an ATX heading), the default writes a space for
  * the break, and both handlers write as the defaults do. Writer only: a parse runs no handler.
- * `./lib` and `./lib-headless` register both in their markdown writer's `handlers`.
+ * `./lib` and `./lib-headless` spread `hardBreakHandlers`, which holds both, in their markdown
+ * writer's `handlers`.
  */
 
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
@@ -93,7 +92,7 @@ function breaksLineBeforeHtml(parent: Parent, index: number, state: State, info:
 /** remark-stringify `break` handler: the default, with two spaces for its backslash after a
  *  backslash, and before inline HTML (`breaksLineBeforeHtml`) without the line ending of either
  *  spelling, which it leaves to the HTML. */
-export function breakBeforeHtmlHandler(
+function breakBeforeHtmlHandler(
   node: Break,
   parent: Parent | undefined,
   state: State,
@@ -117,7 +116,7 @@ breakBeforeHtmlHandler.peek = defaultHandlers.break;
 /** remark-stringify `html` handler: the value, after a hard break that left its line ending to it
  *  (`breaksLineBeforeHtml`) the line ending first, and four spaces before a value that would open
  *  a block of HTML there. */
-export function htmlAfterBreakHandler(
+function htmlAfterBreakHandler(
   node: Html,
   parent: Parent | undefined,
   state: State,
@@ -133,3 +132,7 @@ export function htmlAfterBreakHandler(
   return `\n${interruptsParagraph(value) ? PAST_ANY_BLOCK : ""}${value}`;
 }
 htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
+
+/** The `break` and `html` handlers of a markdown writer, which work only together: before inline
+ *  HTML the break leaves its line ending for the HTML to write. */
+export const hardBreakHandlers = { break: breakBeforeHtmlHandler, html: htmlAfterBreakHandler };

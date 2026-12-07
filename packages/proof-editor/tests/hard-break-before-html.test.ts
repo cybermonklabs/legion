@@ -2,10 +2,8 @@
  * A hard break right before inline HTML, as both of this package's writers write it
  * (`src/hard-break-before-html.ts`): a backslash, a line ending, then the HTML, four spaces in
  * where the HTML would open a block of HTML of types 1 to 6 at the start of the line, as the Go
- * renderer writes it. Before, remark-stringify wrote `x\ <!-- c -->`, which reads back as the text
- * `x\ ` and no break. After text that ends in a backslash, the break is two spaces and a line
- * ending, as the Go renderer writes it, before HTML and before plain text: the default's backslash
- * there made `x\\\` and a line ending, which Go's reader reads back as text and no break.
+ * renderer writes it. After text that ends in a backslash, the break is two spaces and a line
+ * ending, as the Go renderer writes it, before HTML and before plain text.
  *
  * The trees: a paragraph of the text `x`, a hard break and inline HTML, at the top level, in a
  * bullet list item and in a quote, and of the text `x\`, a hard break and inline HTML or the text
