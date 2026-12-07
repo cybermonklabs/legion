@@ -451,23 +451,25 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # This job's result, and ci-ok itself when this job is that run's last, from the step every
-      # ci.yaml job ends with. ci.yaml calls this workflow on every event it runs on, and ci-ok is
-      # required on a pull request and a merge group, so this reports on every call rather than
-      # on pull requests alone. This step and the checkout below run
-      # on every call, whether or not this run built anything: a call that reported nothing
-      # would leave ci-ok waiting on a job of its `needs:` that never answered. The build
+      # ci.yaml job ends with. ci.yaml calls this workflow on every event it runs on and always
+      # passes `ci-ok-changes`, and ci-ok is required on a pull request and a merge group, so this
+      # reports on every call of ci.yaml rather than on pull requests alone. This step and the
+      # checkout below run on every such call, whether or not this run built anything: a call that
+      # reported nothing would leave ci-ok waiting on a job of its `needs:` that never answered. A
+      # dispatch of this workflow passes no `ci-ok-changes`, belongs to no ci.yaml run and so
+      # reports nothing, as worker-image.yaml's report step does. The build
       # checked out the pull request's head, which may predate that step, so the workspace is
       # first checked out again, .github only, at the commit the run itself checked out
       # (github.sha), whose ci.yaml and report step the rest of the run reads. The image is
       # pushed by now, so nothing reads the build's tree.
-      - if: always()
+      - if: always() && inputs.ci-ok-changes != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
       - name: Report ci-ok when this is the run's last job
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: browser-image
