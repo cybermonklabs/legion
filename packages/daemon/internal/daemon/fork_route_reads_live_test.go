@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -52,6 +53,7 @@ type forkUnit struct {
 	started                                  time.Time
 	closed                                   bool
 	calls                                    []forkCall
+	incomplete                               []string
 }
 
 // list says whether the unit is a reconcile's list unit.
@@ -71,52 +73,122 @@ func forkJournalTime(value string) time.Time {
 	return at
 }
 
-// forkUnits reads journal lines into units, keyed by unit ID, oldest registration first. A line
-// that is no record, as one a crash cut short, is skipped, as the recorder's close skips one.
+// forkUnits keeps damage as an incomplete unit, so missing evidence cannot prove an absence.
 func forkUnits(data []byte) []forkUnit {
 	byID := map[string]*forkUnit{}
 	var order []string
+	opened := map[string]bool{}
+	observed := map[string]string{}
 	text := func(record map[string]any, key string) string {
 		value, _ := record[key].(string)
 		return value
 	}
+	unitOf := func(id string) *forkUnit {
+		if unit := byID[id]; unit != nil {
+			return unit
+		}
+		unit := &forkUnit{id: id}
+		byID[id] = unit
+		order = append(order, id)
+		return unit
+	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+	line := 0
 	for scanner.Scan() {
+		line++
+		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
+			continue
+		}
 		var record map[string]any
-		if json.Unmarshal(scanner.Bytes(), &record) != nil {
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil || record == nil {
+			unitOf(fmt.Sprintf("journal line %d", line)).incomplete = []string{"malformed journal line"}
 			continue
 		}
 		id := text(record, "unit_id")
 		if id == "" {
+			unitOf(fmt.Sprintf("journal line %d", line)).incomplete = []string{"journal record has no unit_id"}
 			continue
 		}
-		unit, ok := byID[id]
-		if !ok {
-			unit = &forkUnit{id: id}
-			byID[id] = unit
-			order = append(order, id)
+		unit := unitOf(id)
+		if observation := text(record, "observation_id"); observation != "" {
+			if previous, exists := observed[observation]; exists {
+				if previous != string(scanner.Bytes()) {
+					unit.incomplete = append(unit.incomplete, "conflicting observation "+observation)
+				}
+				continue
+			}
+			observed[observation] = string(scanner.Bytes())
 		}
 		switch text(record, "kind") {
 		case "unit_open":
+			opened[id] = true
 			unit.session, unit.trigger, unit.subject = text(record, "session"), text(record, "trigger"), text(record, "subject")
 			unit.reconcile, unit.started = text(record, "reconcile_unit"), forkJournalTime(text(record, "unit_started_at"))
-		case "request_start":
-			unit.calls = append(unit.calls, forkCall{seq: text(record, "request_seq"), method: text(record, "method"),
-				host: text(record, "api_host"), route: text(record, "route"), started: forkJournalTime(text(record, "request_started_at"))})
-		case "response":
-			for i := range unit.calls {
-				if unit.calls[i].seq == text(record, "request_seq") {
-					unit.calls[i].status = text(record, "status")
-				}
+			if unit.started.IsZero() {
+				unit.incomplete = append(unit.incomplete, "unit_open has no valid start time")
 			}
+		case "request_start":
+			call := forkCall{seq: text(record, "request_seq"), method: text(record, "method"),
+				host: text(record, "api_host"), route: text(record, "route"), started: forkJournalTime(text(record, "request_started_at"))}
+			if call.seq == "" || call.method == "" || call.host == "" || call.route == "" || call.started.IsZero() {
+				unit.incomplete = append(unit.incomplete, "malformed request_start")
+			}
+			if slices.ContainsFunc(unit.calls, func(c forkCall) bool { return c.seq == call.seq }) {
+				unit.incomplete = append(unit.incomplete, "duplicate request_start "+call.seq)
+			}
+			unit.calls = append(unit.calls, call)
+		case "response":
+			index := slices.IndexFunc(unit.calls, func(c forkCall) bool { return c.seq == text(record, "request_seq") })
+			if index < 0 {
+				unit.incomplete = append(unit.incomplete, "response has no request_start: "+text(record, "request_seq"))
+				continue
+			}
+			if unit.calls[index].status != "" || text(record, "status") == "" {
+				unit.incomplete = append(unit.incomplete, "duplicate or malformed response: "+text(record, "request_seq"))
+			}
+			unit.calls[index].status = text(record, "status")
 		case "unit_close":
 			unit.closed = true
+			summary, _ := record["summary"].(map[string]any)
+			unacknowledged, ok := summary["unacknowledged_ids"].([]any)
+			if !ok || len(unacknowledged) != 0 {
+				unit.incomplete = append(unit.incomplete, fmt.Sprintf("unit_close unacknowledged_ids: %v", summary["unacknowledged_ids"]))
+			}
+			responses := 0
+			for _, call := range unit.calls {
+				if call.status != "" {
+					responses++
+				}
+			}
+			expected, countErr := strconv.Atoi(text(summary, "expected_request_count"))
+			last, lastErr := strconv.Atoi(text(summary, "last_request_seq"))
+			count, responseErr := strconv.Atoi(text(summary, "response_count"))
+			if countErr != nil || lastErr != nil || responseErr != nil || expected != len(unit.calls) || last != expected || count != responses || responses != expected {
+				unit.incomplete = append(unit.incomplete, fmt.Sprintf("unit_close counts disagree: summary=%v, starts=%d, responses=%d", summary, len(unit.calls), responses))
+			}
+			for seq := 1; seq <= len(unit.calls); seq++ {
+				if !slices.ContainsFunc(unit.calls, func(c forkCall) bool { return c.seq == strconv.Itoa(seq) }) {
+					unit.incomplete = append(unit.incomplete, fmt.Sprintf("unit_close lacks request_start %d", seq))
+				}
+			}
+		default:
+			unit.incomplete = append(unit.incomplete, "unknown journal record kind "+text(record, "kind"))
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		unitOf("journal scanner").incomplete = []string{"scan the journal: " + err.Error()}
 	}
 	units := make([]forkUnit, 0, len(order))
 	for _, id := range order {
-		units = append(units, *byID[id])
+		unit := byID[id]
+		if !opened[id] {
+			unit.incomplete = append(unit.incomplete, "no unit_open")
+		}
+		if !unit.closed {
+			unit.incomplete = append(unit.incomplete, "no unit_close")
+		}
+		units = append(units, *unit)
 	}
 	slices.SortStableFunc(units, func(a, b forkUnit) int { return a.started.Compare(b.started) })
 	return units
@@ -128,19 +200,50 @@ func (f *forkRoute) journalDir() string { return filepath.Join(f.stateHome, "leg
 
 // localUnits is every unit of the controller's own journal, read from its state home.
 func (f *forkRoute) localUnits() []forkUnit {
-	files, _ := filepath.Glob(filepath.Join(f.journalDir(), "*", "journal.jsonl"))
-	var all []byte
-	for _, file := range files {
-		data, err := os.ReadFile(file)
-		if err != nil {
+	entries, err := os.ReadDir(f.journalDir())
+	if err != nil {
+		return []forkUnit{{id: f.journalDir(), incomplete: []string{"read the journal directory: " + err.Error()}}}
+	}
+	var units []forkUnit
+	for _, entry := range entries {
+		if !entry.IsDir() {
 			continue
 		}
-		all = append(all, data...)
-		if len(data) > 0 && data[len(data)-1] != '\n' {
-			all = append(all, '\n')
+		file := filepath.Join(f.journalDir(), entry.Name(), "journal.jsonl")
+		data, err := os.ReadFile(file)
+		if err != nil {
+			units = append(units, forkUnit{id: entry.Name(), incomplete: []string{"read " + file + ": " + err.Error()}})
+			continue
+		}
+		read := forkUnits(data)
+		if len(read) == 0 {
+			read = []forkUnit{{id: entry.Name(), incomplete: []string{"empty journal " + file}}}
+		}
+		for _, unit := range read {
+			for _, call := range unit.calls {
+				if call.status == strconv.Itoa(http.StatusProxyAuthRequired) {
+					f.readGrantEnded("the controller's journal unit " + unit.id)
+				}
+			}
+		}
+		units = append(units, read...)
+	}
+	slices.SortStableFunc(units, func(a, b forkUnit) int { return a.started.Compare(b.started) })
+	return units
+}
+
+// completeEvidence refuses a negative assertion whose journal could have lost the action.
+func (f *forkRoute) completeEvidence(assertion string, since time.Time) {
+	f.t.Helper()
+	for _, unit := range f.localUnits() {
+		// Damaged lines, missing starts and disagreeing counts have an unknown time range.
+		unknownRange := slices.ContainsFunc(unit.incomplete, func(why string) bool { return why != "no unit_close" })
+		relevant := unit.started.IsZero() || !unit.started.Before(since) ||
+			slices.ContainsFunc(unit.calls, func(c forkCall) bool { return c.started.IsZero() || !c.started.Before(since) })
+		if (relevant || unknownRange) && len(unit.incomplete) > 0 {
+			f.fails(assertion, "incomplete journal unit %s: %s", unit.id, strings.Join(unit.incomplete, "; "))
 		}
 	}
-	return forkUnits(all)
 }
 
 // publishedUnits is every unit of the journal the controller published on the report issue, the
@@ -310,6 +413,7 @@ func (f *forkRoute) awaitQuiet(what string, since time.Time, within time.Duratio
 		last      supervise.Claim
 	)
 	if !testwait.Holds(within, 5*time.Second, func() bool {
+		f.localUnits()
 		held, found := f.controllerClaim()
 		if !found {
 			return false
@@ -338,6 +442,7 @@ func (f *forkRoute) awaitQuiet(what string, since time.Time, within time.Duratio
 func (f *forkRoute) awaitCard(eventID string, within time.Duration) string {
 	var session string
 	if !testwait.Holds(within, 5*time.Second, func() bool {
+		f.localUnits()
 		held, ok := f.heldClaim(f.controller)
 		if !ok {
 			return false
@@ -422,6 +527,7 @@ func (f *forkRoute) awaitLane(what string) {
 	f.t.Helper()
 	var session string
 	if !testwait.Holds(forkTurnBound, 2*time.Second, func() bool {
+		f.localUnits()
 		held, ok := f.heldClaim(f.controller)
 		if !ok || held.SessionFile == "" {
 			return false
@@ -546,23 +652,24 @@ type forkNote struct {
 }
 
 // notesOf is every comment, every message and every ask of key that the harness did not write,
-// made at or after since, oldest first. A list the scratch Dispatch does not answer is no note.
+// made at or after since, oldest first. A failed read fails the row, not a negative assertion.
 func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
 	var notes []forkNote
 	for _, list := range []string{"comments", "messages", "asks"} {
-		status, body := f.dispatch(http.MethodGet, "/api/v1/issues/"+key+"/"+list, nil)
+		route := "/api/v1/issues/" + key + "/" + list
+		status, body := f.dispatch(http.MethodGet, route, nil)
 		if status != http.StatusOK {
-			continue
+			f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s = %d %s", route, status, body)
 		}
 		var rows []map[string]any
-		if json.Unmarshal(body, &rows) != nil {
+		if json.Unmarshal(body, &rows) != nil || rows == nil {
 			var page struct {
-				Items []map[string]any `json:"items"`
+				Items *[]map[string]any `json:"items"`
 			}
-			if json.Unmarshal(body, &page) != nil {
-				continue
+			if err := json.Unmarshal(body, &page); err != nil || page.Items == nil {
+				f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s is no note list: %s (%v)", route, body, err)
 			}
-			rows = page.Items
+			rows = *page.Items
 		}
 		for _, row := range rows {
 			id, _ := row["id"].(string)
@@ -582,6 +689,9 @@ func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
 			}
 			created, _ := row["created_at"].(string)
 			at, _ := time.Parse(time.RFC3339Nano, created)
+			if id == "" || at.IsZero() {
+				f.fails("dispatch-evidence", "incomplete Dispatch evidence: GET %s has a note without a valid id or created_at: %s", route, raw)
+			}
 			if at.Before(since) {
 				continue
 			}
@@ -597,8 +707,7 @@ func (f *forkRoute) notesOf(key string, since time.Time) []forkNote {
 func (f *forkRoute) notesNaming(key string, since time.Time, words ...string) []forkNote {
 	var kept []forkNote
 	for _, note := range f.notesOf(key, since) {
-		lower := strings.ToLower(note.text)
-		if !slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(lower, strings.ToLower(word)) }) {
+		if says(note.text, words...) {
 			kept = append(kept, note)
 		}
 	}
@@ -617,14 +726,17 @@ type forkRecord struct {
 // external reference, and false where the scratch Dispatch holds none.
 func (f *forkRoute) recordOf(number int) (forkRecord, bool) {
 	status, body := f.dispatch(http.MethodGet, "/api/v1/issues/resolve?ref="+url.QueryEscape(subjectOf(number)), nil)
-	if status != http.StatusOK {
+	if status == http.StatusNotFound {
 		return forkRecord{}, false
+	}
+	if status != http.StatusOK {
+		f.fails("dispatch-evidence", "incomplete Dispatch evidence: resolve %s = %d %s", subjectOf(number), status, body)
 	}
 	var resolved struct {
 		Key string `json:"key"`
 	}
-	if json.Unmarshal(body, &resolved) != nil || resolved.Key == "" {
-		return forkRecord{}, false
+	if err := json.Unmarshal(body, &resolved); err != nil || resolved.Key == "" {
+		f.fails("dispatch-evidence", "incomplete Dispatch evidence: resolve %s names no key: %s (%v)", subjectOf(number), body, err)
 	}
 	var issue struct {
 		Status string   `json:"status"`
@@ -641,6 +753,7 @@ func (f *forkRoute) awaitRecord(number int, within time.Duration, want func(fork
 	var record forkRecord
 	var found bool
 	if !testwait.Holds(within, 5*time.Second, func() bool {
+		f.localUnits()
 		record, found = f.recordOf(number)
 		return found && want(record)
 	}) {
@@ -685,4 +798,70 @@ func (f *forkRoute) recordKind(number int, kind, sha string) []string {
 		}
 	}
 	return kept
+}
+
+// A damaged journal is evidence of an unknown result, never of an absent action.
+func TestForkRouteJournalKeepsIncompleteEvidence(t *testing.T) {
+	t.Parallel()
+	open := `{"kind":"unit_open","unit_id":"u","unit_started_at":"2026-01-01T00:00:00.000000Z"}` + "\n"
+	start := `{"kind":"request_start","unit_id":"u","request_seq":"1","method":"POST","api_host":"api.github.com","route":"/repos/o/r/actions/runs/1/approve","request_started_at":"2026-01-01T00:00:01.000000Z"}` + "\n"
+	response := `{"kind":"response","unit_id":"u","request_seq":"1","status":"201"}` + "\n"
+	close := `{"kind":"unit_close","unit_id":"u","summary":{"expected_request_count":"1","last_request_seq":"1","response_count":"1","unacknowledged_ids":[]}}` + "\n"
+	whole := open + start + response + close
+	for _, row := range []struct{ name, journal, want string }{
+		{"whole", whole, ""},
+		{"malformed line", whole + "{\n", "malformed journal line"},
+		{"scanner error", whole + strings.Repeat("x", (1<<20)+1), "scan the journal"},
+		{"response without start", open + response + close, "response has no request_start"},
+		{"no open", start + response + close, "no unit_open"},
+		{"no close", open + start + response, "no unit_close"},
+		{"unacknowledged", strings.Replace(whole, `"unacknowledged_ids":[]`, `"unacknowledged_ids":["u/2/start"]`, 1), "unacknowledged_ids"},
+		{"wrong counts", strings.Replace(whole, `"response_count":"1"`, `"response_count":"2"`, 1), "counts disagree"},
+		{"missing response", open + start + close, "counts disagree"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			units := forkUnits([]byte(row.journal))
+			var incomplete []string
+			for _, unit := range units {
+				incomplete = append(incomplete, unit.incomplete...)
+			}
+			if row.want == "" {
+				if len(units) != 1 || !units[0].closed || len(incomplete) != 0 {
+					t.Fatalf("a complete unit was not kept complete: %+v", units)
+				}
+			} else if !strings.Contains(strings.Join(incomplete, "; "), row.want) {
+				t.Fatalf("incompleteness does not name %q: %+v", row.want, units)
+			}
+		})
+	}
+}
+
+func TestForkRouteLocalUnitsKeepsUnreadableJournals(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"missing directory", "missing journal", "unreadable journal", "empty journal"} {
+		t.Run(kind, func(t *testing.T) {
+			f := &forkRoute{stateHome: t.TempDir()}
+			unit := filepath.Join(f.journalDir(), "unit")
+			if kind != "missing directory" {
+				if err := os.MkdirAll(unit, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			file := filepath.Join(unit, "journal.jsonl")
+			if kind == "unreadable journal" {
+				if err := os.Mkdir(file, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kind == "empty journal" {
+				if err := os.WriteFile(file, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			units := f.localUnits()
+			if len(units) != 1 || len(units[0].incomplete) == 0 {
+				t.Fatalf("%s was not kept as incomplete evidence: %+v", kind, units)
+			}
+		})
+	}
 }

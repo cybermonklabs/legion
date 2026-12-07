@@ -11,6 +11,7 @@ controls prove that curl's raw stream, held in memory, carries all six, and that
 finds each of them in a file a leaking writer leaves.
 """
 
+import errno
 import http.server
 import json
 import os
@@ -284,6 +285,8 @@ class TraceMetadata(unittest.TestCase):
         self.assertEqual(first["client"], second["client"], "curl opened a second connection")
         self.assertEqual(second["route"], LONG_ROUTE)
         answers = self.server.answers[-2:]
+        self.assertEqual(len(objects), 2)
+        self.assertEqual(len(answers), 2)
         self.assertEqual(objects, [expected(answer, entry["time"]) for answer, entry in zip(answers, objects)])
         raw = self.raw_trace(transfers)
         self.assertIn(b"HTTP/1.1 100 Continue", raw)
@@ -353,6 +356,40 @@ class TraceMetadata(unittest.TestCase):
         self.assertEqual(code, 2, stderr)
         self.assertEqual(output.read_bytes(), b"kept\n")
         self.assertFalse(os.path.lexists(self.tmp / "new.fifo"))
+
+    def test_output_write_failure_drains_the_fifo(self):
+        # Import without writing a bytecode file beside the program.
+        namespace = {"__name__": "trace_metadata_test"}
+        exec(compile(PROGRAM.read_bytes(), str(PROGRAM), "exec"), namespace)
+
+        def failing_writer(_):
+            def write(_):
+                raise OSError(errno.ENOSPC, "forced output failure")
+            return write
+
+        namespace["writer"] = failing_writer
+        fifo, output = self.tmp / "write-failure.fifo", self.tmp / "write-failure.jsonl"
+        os.mkfifo(fifo, 0o600)
+        # The first exchange is written before the second request finishes parsing. More than a
+        # pipe buffer remains, so closing instead of draining gives the producer BrokenPipeError.
+        trace = self.raw_trace([[f"{self.base}/first"], [f"{self.base}/second"]]) + b"\n" * (1 << 20)
+        errors = []
+
+        def produce():
+            try:
+                with open(fifo, "wb") as stream:
+                    stream.write(trace)
+            except OSError as error:
+                errors.append(error)
+
+        producer = threading.Thread(target=produce, daemon=True)
+        producer.start()
+        args = namespace["parse_args"](["--input", str(fifo), "--output", str(output)])
+        with self.assertRaisesRegex(OSError, "forced output failure"):
+            namespace["run"](args)
+        producer.join(timeout=SECONDS)
+        self.assertFalse(producer.is_alive(), "the FIFO producer did not finish")
+        self.assertEqual(errors, [], "the output failure also failed the FIFO producer")
 
     def test_malformed_stream_names_no_byte(self):
         canary = CANARIES["authorization"]

@@ -467,7 +467,7 @@ def run(args):
                         raise Malformed(f"line {sanitizer.lineno + 1}: a line longer than {MAX_LINE} bytes")
                     sanitizer.feed(raw)
                 sanitizer.finish()
-            except Malformed:
+            except (Malformed, OSError):
                 drain(stream)
                 raise
     except Refused:
