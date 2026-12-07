@@ -10269,10 +10269,7 @@ Each item below names a status and code, then its meaning.
   Every other block is this refusal, whether or not an earlier version's row stands for it, naming the document and the owed version, with `Retry-After: 30`, the reconciliation's period (`docs.BlockIndexReconcileInterval`).
   The references read answers such a block's text from the owed version's stored markdown (`owedBlockText`) and its last change as the reconciliation will record it (`refs.KeepUnchangedVersion`), but for a block whose text only another renderer version's respelling moved, which answers the owed version until the reconciliation runs.
   A process parses each owed version once and keeps the block texts of the 32 versions it read last (`refs.VersionTexts`), so the first read of each owed version in a process pays the parse and a later read of it reads nothing.
-  A reference pinned to a version (`#b-<id>@v<N>`) reads that version's record of its blocks (`pinnedBlockNode`), so one pinned to the owed version itself is the `404` of a version with no record of its blocks until the reconciliation indexes it, and `GET /api/v1/lenses` answers such a pin, of a block no current row holds, as no node.
-  A caller who may not see the document gets what the route answers for a block nobody holds: `404 NOT_FOUND` on the node routes, the lens and risk writes, `GET /api/v1/lenses` and the references reads, and `400 ARTIFACT_INPUT` on the pre-mortem conversion, whose entry then names no check the caller may see.
-  A caller who may see the document but not the block, or not the node of the decision or the reading it would resolve through, gets what a block id the document does not hold answers, as `refs.Node` answers a node reserved for another author what an address nobody holds answers: this refusal while the index is owed, in the same words but for the block's own address, naming the same document and owed version, and the route's answer for a block nobody holds once it is indexed (`refs.OwedBlockNode`, whose `Stated` binds the block's predicate).
-  A document of another issue than the route's gets that `404` only where the route holds the block to its issue: a node route's `{id}`, a lens's `on` and `triggered_by`, a risk's `lens`, and a pointer's `to` and `from` but for a `prevented_by`; a `prevented_by`'s check, the conversion's checks, the lens read and the references reads take a block of any issue's document, and answer this refusal for it.
+  A pinned reference, and a caller who may not see the document or the block, are answered as [A block of a document whose block index is owed](#a-block-of-a-document-whose-block-index-is-owed) says.
   No request indexes the document itself.
 
 - `400 TARGET_SPANS_BLOCKS`
@@ -10448,6 +10445,18 @@ Each item below names a status and code, then its meaning.
   Nothing was deleted.
   The message names the latest saved version, says that Dispatch rebuilds only a document whose stored history cannot load, and tells the caller to stop and ask a person what to do with the document;
   it offers no repair.
+
+### A block of a document whose block index is owed
+
+These are the answers of the routes that `409 BLOCK_INDEX_OWED` names, for a pinned reference and for a caller who may not see the document or the block.
+
+A reference pinned to a version (`#b-<id>@v<N>`) reads that version's record of its blocks (`pinnedBlockNode`), so one pinned to the owed version itself is the `404` of a version with no record of its blocks until the reconciliation indexes it, and `GET /api/v1/lenses` answers such a pin, of a block no current row holds, as no node.
+
+A caller who may not see the document gets what the route answers for a block nobody holds: `404 NOT_FOUND` on the node routes, the lens and risk writes, `GET /api/v1/lenses` and the references reads, and `400 ARTIFACT_INPUT` on the pre-mortem conversion, whose entry then names no check the caller may see.
+
+A caller who may see the document but not the block, or not the node of the decision or the reading it would resolve through, gets what a block id the document does not hold answers, as `refs.Node` answers a node reserved for another author what an address nobody holds answers: `409 BLOCK_INDEX_OWED` while the index is owed, in the same words but for the block's own address, naming the same document and owed version, and the route's answer for a block nobody holds once it is indexed (`refs.OwedBlockNode`, whose `Stated` binds the block's predicate).
+
+A document of another issue than the route's gets that `404` only where the route holds the block to its issue: a node route's `{id}`, a lens's `on` and `triggered_by`, a risk's `lens`, and a pointer's `to` and `from` but for a `prevented_by`; a `prevented_by`'s check, the conversion's checks, the lens read and the references reads take a block of any issue's document, and answer `409 BLOCK_INDEX_OWED` for it.
 
 ## Comment errors
 
