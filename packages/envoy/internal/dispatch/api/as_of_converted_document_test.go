@@ -102,13 +102,7 @@ func TestAPlanConvertedAfterTheCutReadsAsTheFileItWas(t *testing.T) {
 			conversionCut := databaseCut(t, database)
 			awaitDatabasePast(t, database, conversionCut.Time())
 
-			converted := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]string{
-				"name": "plan.md", "content": "# Plan\n\nThe plan as Markdown.\n", "summary": "The plan as Markdown",
-			}, "alice")
-			if converted.Code != http.StatusCreated {
-				t.Fatalf("a Markdown upload under plan.md onto the plan stored as a file: status=%d body=%s; want 201",
-					converted.Code, converted.Body.String())
-			}
+			convertWithMarkdown(t, handler, owner, "plan.md", "# Plan\n\nThe plan as Markdown.\n")
 			settleServed(t, served)
 			afterConversion := readAll(t, false)
 			requireArtifactKind(t, "the plan after the conversion", afterConversion[0], "doc", model.ArtifactRolePlan)
@@ -190,8 +184,7 @@ func TestAConvertedPlanWhoseKindNoRecordGivesLeavesItOutAtACut(t *testing.T) {
 				{"GET /api/v1/issues/{key}", owner},
 			}
 			if variant.emptyVersion {
-				seedExec(t, database, "plan.md's version 2, which holds neither text nor bytes",
-					`insert into artifact_versions (artifact_id, number, authors) values ($1, 2, '[{"kind":"user","id":"alice"}]')`, plan)
+				seedEmptyVersion(t, database, plan, "plan.md")
 				// Its bytes are missing at the cut as they were then.
 				reads = append(reads, struct{ route, target string }{"GET /api/v1/artifacts/{id}/versions/{number}", planRead + "/versions/2"})
 			} else {
@@ -206,13 +199,7 @@ func TestAConvertedPlanWhoseKindNoRecordGivesLeavesItOutAtACut(t *testing.T) {
 			cut := databaseCut(t, database)
 			awaitDatabasePast(t, database, cut.Time())
 
-			converted := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]string{
-				"name": "plan.md", "content": "# Plan\n\nThe plan as Markdown.\n",
-			}, "alice")
-			if converted.Code != http.StatusCreated {
-				t.Fatalf("a Markdown upload under plan.md onto the plan stored as a %s: status=%d body=%s; want 201",
-					variant.kind, converted.Code, converted.Body.String())
-			}
+			convertWithMarkdown(t, handler, owner, "plan.md", "# Plan\n\nThe plan as Markdown.\n")
 			settleServed(t, served)
 			for index, read := range reads {
 				asOf := documentRead(t, handler, withAsOf(t, read.target, cut))
@@ -248,8 +235,7 @@ func TestAConvertedPlanWhoseKindNoRecordGivesLeavesItOutAtACut(t *testing.T) {
 	}
 }
 
-// TestAConvertedVerificationDocumentWhoseKindNoRecordGivesLeavesItsGateApprovalOutAtACut is the
-// Verification document's case of TestAConvertedPlanWhoseKindNoRecordGivesLeavesItOutAtACut, in a
+// TestAConvertedVerificationDocumentWhoseKindNoRecordGivesLeavesItsGateApprovalOutAtACut in a
 // project that gates criteria: a file at verification-md whose version 2, stored before the cut,
 // holds neither text nor bytes, which a Markdown upload under verification.md made the issue's
 // Verification document after the cut. No record gives whether it was a document at the cut, so
@@ -271,18 +257,11 @@ func TestAConvertedVerificationDocumentWhoseKindNoRecordGivesLeavesItsGateApprov
 	createIssueAsk(t, world.handler, issue.Key, "Do the checks hold?")
 	verification := seedRoleFileAsAnEarlierUpload(t, database, world.served.deps.Events, nil, issue.Key, "verification.md", "file",
 		"text/plain; charset=utf-8", []byte("The checks, typed in an editor.\n"), false, true)
-	seedExec(t, database, "verification.md's version 2, which holds neither text nor bytes",
-		`insert into artifact_versions (artifact_id, number, authors) values ($1, 2, '[{"kind":"user","id":"alice"}]')`, verification)
+	seedEmptyVersion(t, database, verification, "verification.md")
 	cut := takeCut()
 	awaitDatabasePast(t, database, cut.Time())
 
-	converted := dispatchRequest(t, world.handler, http.MethodPost, owner+"/artifacts", map[string]string{
-		"name": "verification.md", "content": "# Verification\n\nThe checks as Markdown.\n",
-	}, "alice")
-	if converted.Code != http.StatusCreated {
-		t.Fatalf("a Markdown upload under verification.md onto the file: status=%d body=%s; want 201",
-			converted.Code, converted.Body.String())
-	}
+	convertWithMarkdown(t, world.handler, owner, "verification.md", "# Verification\n\nThe checks as Markdown.\n")
 	world.settle(t)
 
 	for _, read := range []struct{ target, list, prefix string }{
@@ -388,4 +367,27 @@ func seedRoleFileAsAnEarlierUpload(t *testing.T, database *store.Store, broker *
 		t.Fatalf("commit the upload of %s: %v", name, err)
 	}
 	return id
+}
+
+// seedEmptyVersion stores, by SQL, version 2 of artifactID, the file named name that
+// seedRoleFileAsAnEarlierUpload stored with its version 1: a row that holds neither text nor bytes
+// nor a hash, written by the person alice.
+func seedEmptyVersion(t *testing.T, database *store.Store, artifactID, name string) {
+	t.Helper()
+	seedExec(t, database, name+"'s version 2, which holds neither text nor bytes",
+		`insert into artifact_versions (artifact_id, number, authors) values ($1, 2, '[{"kind":"user","id":"alice"}]')`, artifactID)
+}
+
+// convertWithMarkdown uploads markdown under name to owner as alice: the role-named Markdown
+// upload that makes the file or image stored under name the owner's document of that role
+// (storeArtifact). It fails the test unless the upload answers 201.
+func convertWithMarkdown(t *testing.T, handler http.Handler, owner, name, markdown string) {
+	t.Helper()
+	converted := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]string{
+		"name": name, "content": markdown,
+	}, "alice")
+	if converted.Code != http.StatusCreated {
+		t.Fatalf("a Markdown upload under %s onto the file or image stored under that name: status=%d body=%s; want 201",
+			name, converted.Code, converted.Body.String())
+	}
 }

@@ -7022,7 +7022,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
   So where no such event records the kind, an answer at a cut after the bytes and before the upload leaves out the document's `kind`.
   Where a version at the cut that stores neither text nor bytes follows the newest version that shows a file, that version may be the upload's, and no record gives whether the artifact was a document then.
   Where nothing at the cut shows a file, an image or a document, no record gives that either.
-  In both cases the answer leaves out its `kind`, and its `role` and its `approval` where it has them, which a document can hold and a file cannot.
+  In both cases the answer leaves out its `kind`, and its `role` and its `approval` where it has them, which a document can hold and a file cannot, and the approval of the approval gate's line that copies it, in the issue read and the inbox.
   It also names in `Dispatch-As-Of-Absent` the `token` of each version that stores a SHA256, which that version carries as a file's: the answer reads the artifact as the document its row is now, so it gives no version a token.
   An issue's spec, and a document whose version 1 stores markdown, read with their kind at every cut.
 
@@ -7671,6 +7671,7 @@ Each item below names a path with its method and identity, then its purpose.
   An ask on an issue carries `approval_gate`.
   The field lists a root's configured steps in order, or a single line for the issue's primary document when no steps apply.
   Each line gives the `step` if configured, the `artifact_id` and the document's `approval`; a missing document has null for the last two.
+  At a cut a line leaves out its `approval` where no record at the cut gives its document's kind, and names it in `Dispatch-As-Of-Absent`: the document may have been a file then, whose line gave no approval.
   `assignee=me|unassigned|<email>` filters on the person each ask waits on — whoever it was handed to, the assignee of its issue until somebody hands it on, and the default assignee of its project while the issue holds nobody — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
   an email nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`.
 
