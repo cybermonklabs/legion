@@ -128,6 +128,19 @@ type Config struct {
 	// that never landed is created natively again. Off, the default and the session family's, a
 	// native first create starts by start sequence at the boundary when one is set.
 	NativeFirstCreate bool
+	// NativeMissingCurrent has Ensure create a missing current (a record whose current the server
+	// no longer holds: an outside delete, the server's inactivity removal) by the family's
+	// first-create rule (CreateRequest.First) when that rule answers a native start, rather than at
+	// the start the record proves (safeStart): the listener's durable is created again at deliver
+	// policy new, as its fixed-mode create is. The reservation saves the start the rule answers as
+	// the record's start, as a native first create's does, so a candidate lost before its publish
+	// is created again by start sequence at that start (Step 0, retryNative). Off, the default and
+	// the session family's, and for a rule that answers no native start, a missing current is
+	// created again at the start by sequence the rule answers for the caller's own start when
+	// Ensure is given one (CreateRequest.Lower), else at the start its record proves, or refused
+	// (ErrNoSafeStart). Select with a create, and every other path that creates a missing current,
+	// keep the start the record proves; SelectExisting creates none.
+	NativeMissingCurrent bool
 	// NoDelete says the family's Server cannot delete: at the stream's max_consumers a create is
 	// answered ErrConsumerLimit at once, with none of the retired names read or deleted to free a
 	// slot. Such a family calls no Replace, Delete or Cleanup, each of which needs the server's
@@ -215,7 +228,7 @@ type Selection struct {
 	// call read none (Delete), or when the server does not hold it (Missing).
 	Info *jetstream.ConsumerInfo
 	// Missing says Record.Current names a consumer the server does not hold, on a call that
-	// creates nothing.
+	// creates no missing current (Select with no create, SelectExisting).
 	Missing bool
 	// Created says this call created Record.Current.
 	Created bool
@@ -229,15 +242,18 @@ func (s Selection) with(record Record, revision uint64) Selection {
 // CreateRequest is how Ensure creates a logical name with no current.
 type CreateRequest struct {
 	Create CreateFunc
-	// First is the family's first-create rule, for a key with no record.
+	// First is the family's first-create rule, for a key with no record, and for a missing current
+	// under Config.NativeMissingCurrent or with the caller's own start (Lower).
 	First func(ctx context.Context) (Start, error)
-	// Lower, when above 0, is the caller's own start, honoured when it is below the saved one.
+	// Lower, when above 0, is the caller's own start, honoured when it is below the saved one. A
+	// missing current starts at the start by sequence First answers for it, rather than at the
+	// start the record proves (missingStart).
 	Lower uint64
 }
 
 // MaxConflicts bounds how often one call reads the record again after a refused write. A caller
-// that runs its own loop over Names' steps, as the session family's restart does over Select and
-// Replace, takes the same bound.
+// that runs its own loop over Names' steps, as the session family's restart does over
+// SelectExisting and Replace, takes the same bound.
 const MaxConflicts = 16
 
 // defaultSettleAge is Config.SettleAge when a Config sets none, and the clock skew
@@ -281,16 +297,45 @@ func (n *Names) observeErr(op Operation, err error) {
 // (missing current), and is marked Missing otherwise; with no safe start the call stops with
 // ErrNoSafeStart. Select creates no consumer for a key with no current: Ensure does.
 func (n *Names) Select(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
-	return n.selectRecord(ctx, logical, create, true)
+	return n.selectRecord(ctx, logical, create, nil, 0, createMissing)
+}
+
+// SelectExisting is Select for a caller that settles an open operation with create but creates no
+// missing current: Step 0 runs with create as Select runs it, so an open create's or replace's
+// candidate is adopted when the server holds it and a fresh one is created at the saved start in
+// its place when it does not, and a current the server does not hold is then marked Missing, as
+// Select with no create marks it, rather than created again. The session family's restart calls
+// it: its fixed mode creates a consumer it finds missing only at a start an earlier restart left
+// pending, and the fresh mode's pending start is the record's open operation.
+func (n *Names) SelectExisting(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
+	return n.selectRecord(ctx, logical, create, nil, 0, markMissing)
 }
 
 // Resolve is Select for a call that reads no consumer: it admits the call and runs Step 0 without
 // creating anything, and leaves Info unread, for a caller that holds the current's info already.
 func (n *Names) Resolve(ctx context.Context, logical string) (Selection, error) {
-	return n.selectRecord(ctx, logical, nil, false)
+	return n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
 }
 
-func (n *Names) selectRecord(ctx context.Context, logical string, create CreateFunc, readCurrent bool) (Selection, error) {
+// currentRead is what selectRecord does with the current once Step 0 has settled the record.
+type currentRead int
+
+const (
+	// skipCurrent reads no consumer and leaves Info unread (Resolve, Delete, Cleanup).
+	skipCurrent currentRead = iota
+	// markMissing reads the current and marks one the server does not hold Missing
+	// (SelectExisting).
+	markMissing
+	// createMissing reads the current and creates one the server does not hold again with the
+	// call's create, or marks it Missing when the call gives none (Select, Ensure).
+	createMissing
+)
+
+// selectRecord settles logical's record for every call, as Select documents it; current says what
+// it does with the current after Step 0. first, Ensure's first-create rule, and lower, its
+// caller's own start (CreateRequest.Lower), nil and 0 for every other call, are what a missing
+// current starts by under Config.NativeMissingCurrent or with a caller's own start (missingStart).
+func (n *Names) selectRecord(ctx context.Context, logical string, create CreateFunc, first func(context.Context) (Start, error), lower uint64, current currentRead) (Selection, error) {
 	if err := n.checkKey(logical); err != nil {
 		return Selection{}, err
 	}
@@ -326,7 +371,7 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			}
 			sel = next
 		}
-		if sel.Record.Current == "" || !readCurrent || sel.Info != nil {
+		if sel.Record.Current == "" || current == skipCurrent || sel.Info != nil {
 			return sel, nil
 		}
 		info, err := n.info(ctx, logical, sel.Record.Current)
@@ -338,16 +383,16 @@ func (n *Names) selectRecord(ctx context.Context, logical string, create CreateF
 			n.observeErr(OperationSelect, err)
 			return sel, err
 		}
-		if create == nil {
+		if create == nil || current == markMissing {
 			sel.Missing = true
 			return sel, nil
 		}
-		start, err := n.safeStart(ctx, sel)
+		start, err := n.missingStart(ctx, sel, first, lower)
 		if err != nil {
 			n.observeErr(OperationMissingCurrent, err)
 			return sel, err
 		}
-		created, err := n.reserve(ctx, sel, Start{Seq: start}, create, OperationMissingCurrent)
+		created, err := n.reserve(ctx, sel, start, create, OperationMissingCurrent)
 		if errors.Is(err, ErrConflict) {
 			if conflicts++; conflicts > MaxConflicts {
 				return created, err
@@ -416,10 +461,10 @@ func (n *Names) lastFloorStart(ctx context.Context, record Record, name string) 
 	return lf.Floor + 1, true, nil
 }
 
-// safeStart is the start of a missing current: the sequence after the record's last floor when
-// that was read from the current on this stream (lastFloorStart), else the saved start, else
-// ErrNoSafeStart. It never searches the server's other consumers and never uses a first-create
-// rule.
+// safeStart is the start the record proves for a missing current: the sequence after the record's
+// last floor when that was read from the current on this stream (lastFloorStart), else the saved
+// start, else ErrNoSafeStart. It never searches the server's other consumers and never uses a
+// first-create rule.
 func (n *Names) safeStart(ctx context.Context, sel Selection) (uint64, error) {
 	record := sel.Record
 	if start, ok, err := n.lastFloorStart(ctx, record, record.Current); err != nil || ok {
@@ -431,14 +476,41 @@ func (n *Names) safeStart(ctx context.Context, sel Selection) (uint64, error) {
 	return 0, fmt.Errorf("selection of %s names a missing consumer and no safe start is known: %w", sel.Logical, ErrNoSafeStart)
 }
 
+// missingStart is the start of sel's missing current, from one answer at most of first, the
+// family's first-create rule (Ensure's): with Config.NativeMissingCurrent, the native start it
+// answers; else, with lower, the caller's own start (CreateRequest.Lower), the start by sequence it
+// answers for that start, as the family's fixed-mode create starts a missing consumer at the
+// caller's start; else, a native answer without the option among it, the start the record proves
+// (safeStart).
+func (n *Names) missingStart(ctx context.Context, sel Selection, first func(context.Context) (Start, error), lower uint64) (Start, error) {
+	if first != nil && (n.cfg.NativeMissingCurrent || lower > 0) {
+		start, err := first(ctx)
+		switch {
+		case err != nil:
+			return start, err
+		case start.Native != "":
+			if n.cfg.NativeMissingCurrent {
+				return start, nil
+			}
+		case lower > 0:
+			return start, nil
+		}
+	}
+	start, err := n.safeStart(ctx, sel)
+	return Start{Seq: start}, err
+}
+
 // Ensure returns logical's current consumer, and creates one when the record selects none: at the
 // saved start, or the caller's lower one; for a key with no record at replay_from while the store
 // is in replay mode, else at the family's first-create rule, no later than the cutover boundary
-// unless the rule is native and Config.NativeFirstCreate keeps it. created says this call created
-// the current.
+// unless the rule is native and Config.NativeFirstCreate keeps it. A current the server no longer
+// holds is created again with Config.NativeMissingCurrent at the family's first-create rule when it
+// answers a native start, else at the start by sequence the rule answers for the caller's own start
+// (req.Lower) when there is one, else as Select creates it, at the start the record proves.
+// created says this call created the current.
 func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (Selection, bool, error) {
 	for conflicts := 0; ; {
-		sel, err := n.Select(ctx, logical, req.Create)
+		sel, err := n.selectRecord(ctx, logical, req.Create, req.First, req.Lower, createMissing)
 		if err != nil || sel.Record.Current != "" {
 			return sel, sel.Created, err
 		}
@@ -808,7 +880,7 @@ func (n *Names) Delete(ctx context.Context, logical string, listed *jetstream.Co
 }
 
 func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstream.ConsumerInfo) (uint64, error) {
-	sel, err := n.selectRecord(ctx, logical, nil, false)
+	sel, err := n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
 	if err != nil {
 		return 0, err
 	}
@@ -894,7 +966,7 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 // deletes. A refused write of the record leaves the names for the next cleanup, which finds them
 // gone.
 func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
-	sel, err := n.selectRecord(ctx, logical, nil, false)
+	sel, err := n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
 	if err != nil || len(sel.Record.Retired) == 0 {
 		return 0, err
 	}
