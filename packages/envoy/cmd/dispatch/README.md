@@ -2349,7 +2349,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build reads `math_inline` and `math_block` from manifest version 16 and creates them from version 17.
   Markdown math parsing and typing remain off until creation is allowed; an existing math tree still validates, renders and accepts source edits and adjacent edits.
   Ordinary Markdown keeps the earlier grammar, and a stored `code_block` whose language is `math` stays code in this release, so neither loads KaTeX.
-  A rebuild from a latest version a newer renderer wrote (`renderer_version` above this build's) keeps its formulas as math nodes, and a rebuild from any other version reads its dollars as text, as this build reads Markdown.
+  A rebuild from a latest version whose `renderer_version` is 100 (`pmdoc.MathRendererVersion`, the fixed first version of a renderer that creates math) or above keeps its formulas as math nodes.
+  A rebuild from any other version reads its dollars as text, as this build reads Markdown: one this build or an older one wrote, one no renderer stamped, and one a newer renderer that creates no math wrote, stamped above this build's `renderer_version` and below 100.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):

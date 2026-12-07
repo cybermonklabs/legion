@@ -29,13 +29,25 @@ import (
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
 //
-// A build of this release reads the math nodes and does not create them, and it reads a stored
-// rendering stamped above 4 with its formulas as math nodes (ParseStoredRendering), trusting that
-// such a renderer wrote every text dollar that would read as a formula escaped. Only a renderer
-// that creates math does that, so this number is raised past 4 only by a build that creates both
-// math nodes: one whose block schema version is at least their creatable_since in the manifest.
-// TestRendererVersionPassesFourOnlyOnABuildThatCreatesMath holds this build to that rule.
+// This number is free below MathRendererVersion: a change that alters what the renderer writes and
+// creates no math raises it by one. A build of this release reads the math nodes and does not
+// create them, and it reads a stored rendering with its formulas as math nodes only where that
+// rendering is stamped at or above MathRendererVersion (ParseStoredRendering), trusting that such a
+// renderer wrote every text dollar that would read as a formula escaped. Only a renderer that
+// creates math does that, so this number stands at or above MathRendererVersion exactly on a build
+// that creates both math nodes, one whose block schema version reaches their creatable_since in the
+// manifest: the change that makes them creatable raises it there, and no other change does.
+// TestRendererVersionReachesMathRendererVersionExactlyWhereTheBuildCreatesMath holds this build to
+// that rule.
 const RendererVersion = 4
+
+// MathRendererVersion is the first renderer version whose build creates both math nodes: a stored
+// rendering stamped at or above it is read with its formulas as math nodes, and one stamped below
+// it as ParseRendering reads it (ParseStoredRendering). The number is fixed and never moves: a
+// build already deployed keeps serving beside later ones and reads their stamps against the number
+// it was built with. It stands far above RendererVersion so that the renderer changes that create
+// no math, each a raise of one (RendererVersion's rule), stay below it.
+const MathRendererVersion = 100
 
 type renderer struct {
 	b                bytes.Buffer

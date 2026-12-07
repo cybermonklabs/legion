@@ -127,12 +127,13 @@ func TestMathNodesAreReadAtNAndCreatedAtNPlusOne(t *testing.T) {
 	}
 }
 
-// A build that may only read math reads a stored rendering stamped above RendererVersion, which
-// only a renderer that creates math writes, with its formulas as math nodes, and writes them back
-// as that renderer wrote them. A rendering this renderer wrote, one an older renderer wrote and one
-// no renderer stamped may spell a text dollar bare, so each reads `$x$` as text, as ParseRendering
-// reads it.
-func TestMathStoredRenderingReadsFormulasOnlyPastThisRenderer(t *testing.T) {
+// A build that may only read math reads a stored rendering stamped at or above MathRendererVersion,
+// which only a renderer that creates math writes, with its formulas as math nodes, and writes them
+// back as that renderer wrote them. A rendering this renderer wrote, one an older renderer wrote,
+// one a newer renderer that creates no math wrote, from the next stamp after this renderer's to
+// the last one below MathRendererVersion, and one no renderer stamped may spell a text dollar
+// bare, so each reads `$x$` as text, as ParseRendering reads it.
+func TestMathStoredRenderingReadsFormulasOnlyFromMathRendererVersion(t *testing.T) {
 	const markdown = "Costs $x$ here.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n"
 	formulasOf := func(tree *Node) []string {
 		var formulas []string
@@ -147,28 +148,40 @@ func TestMathStoredRenderingReadsFormulasOnlyPastThisRenderer(t *testing.T) {
 	if createsMath() {
 		t.Fatal("this build creates math, so a stored rendering's stamp decides nothing it reads")
 	}
-	newer := RendererVersion + 1
-	tree, err := ParseStoredRendering(markdown, &newer)
-	if err != nil {
-		t.Fatalf("read the rendering a newer renderer stamped: %v", err)
-	}
-	if want := []string{"math_inline x", `math_block \sum_{i=1}^{n} a_i`}; !slices.Equal(formulasOf(tree), want) {
-		t.Fatalf("the rendering a newer renderer stamped reads the formulas %q, want %q", formulasOf(tree), want)
-	}
-	if written, err := Render(tree); err != nil || written != markdown {
-		t.Fatalf("the rendering a newer renderer stamped writes back as %q (%v), want %q", written, err, markdown)
+	first, later := MathRendererVersion, MathRendererVersion+1
+	for _, row := range []struct {
+		name  string
+		stamp *int
+	}{
+		{"the first renderer that creates math", &first},
+		{"a later renderer that creates math", &later},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tree, err := ParseStoredRendering(markdown, row.stamp)
+			if err != nil {
+				t.Fatalf("read the rendering %s stamped: %v", row.name, err)
+			}
+			if want := []string{"math_inline x", `math_block \sum_{i=1}^{n} a_i`}; !slices.Equal(formulasOf(tree), want) {
+				t.Fatalf("the rendering %s stamped reads the formulas %q, want %q", row.name, formulasOf(tree), want)
+			}
+			if written, err := Render(tree); err != nil || written != markdown {
+				t.Fatalf("the rendering %s stamped writes back as %q (%v), want %q", row.name, written, err, markdown)
+			}
+		})
 	}
 	base, err := ParseRendering(markdown)
 	if err != nil {
 		t.Fatalf("ParseRendering: %v", err)
 	}
-	this, older := RendererVersion, RendererVersion-1
+	this, older, newer, last := RendererVersion, RendererVersion-1, RendererVersion+1, MathRendererVersion-1
 	for _, row := range []struct {
 		name  string
 		stamp *int
 	}{
 		{"this renderer", &this},
 		{"an older renderer", &older},
+		{"a newer renderer that creates no math", &newer},
+		{"the last renderer below MathRendererVersion", &last},
 		{"no renderer", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {

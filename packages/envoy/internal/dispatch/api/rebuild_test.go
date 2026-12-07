@@ -289,15 +289,17 @@ func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T
 	}
 }
 
-// On a Dispatch that may only read math, a rebuild from a latest version that a renderer past its
-// own wrote, as a build that creates math writes it, keeps that version's formulas: the rebuilt
-// room holds the inline and the display formula as math nodes. A change of a word beside each
-// formula in that room, saved through the edit route on the same Dispatch, is taken, and the text
-// `dispatch doc-read` reads holds the changed words and each formula byte for byte; a creating
-// build that then saves the room writes each formula byte for byte. A latest version this
-// Dispatch's renderer wrote, one an older renderer wrote and one no renderer stamped may spell a
-// text dollar bare, so a rebuild from one holding `$x$` holds `$x$` as text, as this build reads it.
-func TestARebuildKeepsTheFormulasOfAVersionANewerBuildWroteAndReadsTheDollarsOfThisBuildsVersionAsText(t *testing.T) {
+// On a Dispatch that may only read math, a rebuild from a latest version stamped
+// pmdoc.MathRendererVersion, as the first build that creates math writes it, keeps that version's
+// formulas: the rebuilt room holds the inline and the display formula as math nodes. A change of a
+// word beside each formula in that room, saved through the edit route on the same Dispatch, is
+// taken, and the text `dispatch doc-read` reads holds the changed words and each formula byte for
+// byte; a creating build that then saves the room writes each formula byte for byte. A latest
+// version this Dispatch's renderer wrote, one an older renderer wrote, one a newer renderer that
+// creates no math wrote (stamped above pmdoc.RendererVersion, and the last stamp below
+// pmdoc.MathRendererVersion) and one no renderer stamped may spell a text dollar bare, so a
+// rebuild from one holding `$x$` holds `$x$` as text, as this build reads it.
+func TestARebuildKeepsTheFormulasOfAVersionAMathRendererWroteAndReadsTheDollarsOfEveryOtherVersionAsText(t *testing.T) {
 	// Not parallel: the creating build's read and save run under pmdoc.CreateStagedForTest, which
 	// the whole process shares.
 	const newer = "Before $x_1$ after.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nBeside the sum.\n"
@@ -397,7 +399,7 @@ func TestARebuildKeepsTheFormulasOfAVersionANewerBuildWroteAndReadsTheDollarsOfT
 		}](t, version).Markdown
 	}
 
-	newerDocument := storeVersion(t, "newer-math.md", newer, new(pmdoc.RendererVersion+1))
+	newerDocument := storeVersion(t, "newer-math.md", newer, new(pmdoc.MathRendererVersion))
 	if rebuilt := rebuild(t, newerDocument); !slices.Equal(formulasOf(rebuilt), formulas) || !rebuilt.Equal(held) {
 		rendered, _ := pmdoc.Render(rebuilt)
 		t.Fatalf("the rebuilt room holds the formulas %q and renders %q, want the newer version's tree with the formulas %q", formulasOf(rebuilt), rendered, formulas)
@@ -438,6 +440,8 @@ func TestARebuildKeepsTheFormulasOfAVersionANewerBuildWroteAndReadsTheDollarsOfT
 	}{
 		{"this renderer", "this-renderer-dollars.md", new(pmdoc.RendererVersion)},
 		{"an older renderer", "older-renderer-dollars.md", new(pmdoc.RendererVersion - 1)},
+		{"a newer renderer that creates no math", "newer-renderer-dollars.md", new(pmdoc.RendererVersion + 1)},
+		{"the last renderer below math", "last-renderer-below-math-dollars.md", new(pmdoc.MathRendererVersion - 1)},
 		{"no renderer", "unstamped-dollars.md", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {

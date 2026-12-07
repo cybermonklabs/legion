@@ -110,27 +110,38 @@ func TestRendererVersionGoldenHoldsTheCorpus(t *testing.T) {
 	}
 }
 
-// A build of this release reads a stored rendering stamped above 4 with its formulas as math nodes
-// (ParseStoredRendering), since only a renderer that creates math stands past 4, and it writes every
-// text dollar that would read as a formula escaped. A build whose block schema version is below
-// either math node's creatable_since does not create math, so its RendererVersion stays at 4: past
-// it, the build would stamp the bare dollars of text as a version that a build of this release reads
-// as formulas. Both numbers are the ones the manifest this build embeds holds.
-func TestRendererVersionPassesFourOnlyOnABuildThatCreatesMath(t *testing.T) {
+// A build of this release reads a stored rendering with its formulas as math nodes only where it is
+// stamped at or above MathRendererVersion (ParseStoredRendering), since only a renderer that creates
+// math stands there, and it writes every text dollar that would read as a formula escaped. So a
+// build's RendererVersion is at or above MathRendererVersion exactly where it creates both math
+// nodes: where its block schema version reaches each one's creatable_since. A build that stood
+// there and did not create them would stamp the bare dollars of text as a version that a build of
+// this release reads as formulas; a build that created them and stood below it would stamp its
+// formulas as a version that a build of this release reads as text. Both numbers are the ones the
+// manifest this build embeds holds.
+func TestRendererVersionReachesMathRendererVersionExactlyWhereTheBuildCreatesMath(t *testing.T) {
 	t.Parallel()
-	// lastWithoutMath is the renderer version of this release, the last one a build that does not
-	// create math may stand at.
-	const lastWithoutMath = 4
 	built := BuiltSchemaVersion()
+	stamped := RendererVersion >= MathRendererVersion
+	creates := true
 	for _, name := range []string{"math_inline", "math_block"} {
 		versions, declared := embedded.versions[Element{Kind: NodeElement, Name: name}]
 		if !declared {
 			t.Fatalf("the embedded manifest declares no %s", name)
 		}
-		if RendererVersion > lastWithoutMath && built < versions.CreatableSince {
-			t.Errorf("RendererVersion is %d, past %d, on a build whose block schema version %d is below %s's creatable_since %d: "+
-				"a build of this release reads this build's text dollars as formulas; leave RendererVersion at %d until the build creates math",
-				RendererVersion, lastWithoutMath, built, name, versions.CreatableSince, lastWithoutMath)
+		if built >= versions.CreatableSince {
+			continue
 		}
+		creates = false
+		if stamped {
+			t.Errorf("RendererVersion is %d, at or above MathRendererVersion %d, on a build whose block schema version %d is below %s's creatable_since %d: "+
+				"a build of this release reads this build's text dollars as formulas; keep RendererVersion below %d until the build creates both math nodes",
+				RendererVersion, MathRendererVersion, built, name, versions.CreatableSince, MathRendererVersion)
+		}
+	}
+	if creates && !stamped {
+		t.Errorf("RendererVersion is %d, below MathRendererVersion %d, on a build whose block schema version %d reaches both math nodes' creatable_since: "+
+			"a build of this release reads this build's formulas as text; raise RendererVersion to %d or above in the change that makes them creatable",
+			RendererVersion, MathRendererVersion, built, MathRendererVersion)
 	}
 }

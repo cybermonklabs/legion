@@ -45,7 +45,13 @@ const rendererVersion = z
     )
   ).renderer_version;
 
-/** The latest version a renderer past this build's writes, holding an inline and a display
+/** The first renderer version whose build creates math (`pmdoc.MathRendererVersion`): a rebuild
+ *  reads a latest version stamped at or above it with its formulas as math nodes, and any other
+ *  version as the base reads it. The number is fixed for every build, so this row takes it as the
+ *  boundary input it is, written here rather than read from the Go source. */
+const mathRendererVersion = 100;
+
+/** The latest version the first renderer that creates math writes, holding an inline and a display
  *  formula, as the Go route test of the same step stores it. These stay strings: every corpus
  *  document holding both formulas also holds a fenced `math` block, which a creating build writes
  *  as a display formula, or text dollars it escapes, so none is a creating build's own writing. */
@@ -56,12 +62,14 @@ const edited = "Earlier $x_1$ after.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n\nUnder the
 const dollars = fixture("math-marks").markdown;
 
 // On a server with no test setting, each document's latest version is stored with its renderer
-// version. Each stored update of the document's history becomes the one byte 0xff, so the history
-// does not decode and the room rebuilds from its latest version. The dashboard's editor changes
-// the words beside the formulas in that rebuilt room, then the CLI reads the saved text.
-// SLOW(>=2s): two rebuilds, a document drawn with math, edited and reloaded, a second document
-// drawn, and two runs of the actual CLI, each a Bun process of its own.
-test("a rebuild keeps the formulas of a newer renderer's version and reads this build's dollars as text", async ({
+// version: the math version at mathRendererVersion, and the dollars both at this build's renderer
+// version and at the next one, as a newer build that creates no math writes them. Each stored
+// update of the document's history becomes the one byte 0xff, so the history does not decode and
+// the room rebuilds from its latest version. The dashboard's editor changes the words beside the
+// formulas in that rebuilt room, then the CLI reads the saved text.
+// SLOW(>=2s): three rebuilds, a document drawn with math, edited and reloaded, two more documents
+// drawn, and three runs of the actual CLI, each a Bun process of its own.
+test("a rebuild keeps the formulas of a math renderer's version and reads the dollars of this build's and a newer ordinary renderer's versions as text", async ({
   browser,
 }, testInfo) => {
   const home = mkdtempSync(join(tmpdir(), "math-rebuild-cli-"));
@@ -122,7 +130,7 @@ test("a rebuild keeps the formulas of a newer renderer's version and reads this 
       );
     };
 
-    const newerDocument = await storeVersion("newer-math.md", newer, rendererVersion + 1);
+    const newerDocument = await storeVersion("newer-math.md", newer, mathRendererVersion);
     const roundTrip = await alice.request.post(`${baseUrl}/api/v1/markdown/round-trip`, {
       data: { markdown: dollars },
       headers: { Origin: dashboardOrigin },
@@ -132,7 +140,10 @@ test("a rebuild keeps the formulas of a newer renderer's version and reads this 
     expect(roundTrip.status(), roundTripBody).toBe(200);
     const written = z.object({ markdown: z.string() }).parse(JSON.parse(roundTripBody)).markdown;
     expect(written).toContain("[$x$](https://example.com/a)");
-    const dollarsDocument = await storeVersion("head-dollars.md", written, rendererVersion);
+    const dollarsDocuments = [
+      await storeVersion("head-dollars.md", written, rendererVersion),
+      await storeVersion("newer-dollars.md", written, rendererVersion + 1),
+    ];
     await rebuild(newerDocument.id);
     const page = await alice.newPage();
     const editor = documentEditor(page);
@@ -158,18 +169,20 @@ test("a rebuild keeps the formulas of a newer renderer's version and reads this 
     const read = await run(["doc-read", "--issue", issue.key, "--artifact", newerDocument.slug]);
     expect(read.stdout.startsWith(edited)).toBe(true);
 
-    await rebuild(dollarsDocument.id);
-    await page.goto(`/issues/${issue.key}/artifact/${dollarsDocument.slug}`);
-    await expect(editor).toContainText("Link $x$ end.");
-    await expect(editor.locator("[data-math]")).toHaveCount(0);
-    const dollarsRead = await run([
-      "doc-read",
-      "--issue",
-      issue.key,
-      "--artifact",
-      dollarsDocument.slug,
-    ]);
-    expect(dollarsRead.stdout.startsWith(written)).toBe(true);
+    for (const dollarsDocument of dollarsDocuments) {
+      await rebuild(dollarsDocument.id);
+      await page.goto(`/issues/${issue.key}/artifact/${dollarsDocument.slug}`);
+      await expect(editor).toContainText("Link $x$ end.");
+      await expect(editor.locator("[data-math]")).toHaveCount(0);
+      const dollarsRead = await run([
+        "doc-read",
+        "--issue",
+        issue.key,
+        "--artifact",
+        dollarsDocument.slug,
+      ]);
+      expect(dollarsRead.stdout.startsWith(written)).toBe(true);
+    }
   } finally {
     await testInfo.attach("math-rebuild-cli-and-routes.txt", {
       body: transcript.join("\n"),

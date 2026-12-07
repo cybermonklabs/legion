@@ -109,20 +109,21 @@ func parseMathRendering(markdown string, readMath bool) (*Node, error) {
 }
 
 // ParseStoredRendering is ParseRendering of a stored rendering whose version's renderer_version is
-// rendererVersion, nil where no renderer stamped it. A rendering stamped above RendererVersion is
-// read with both math nodes whether or not this build may create them, as the read-back of a tree
-// holding math reads them (parseMathRendering): only a renderer that creates math stands past
-// RendererVersion (RendererVersion's rule), so it wrote each text dollar that would read as a
-// formula escaped, and each formula the rendering spells is one its tree held. Read as
+// rendererVersion, nil where no renderer stamped it. A rendering stamped at or above
+// MathRendererVersion is read with both math nodes whether or not this build may create them, as
+// the read-back of a tree holding math reads them (parseMathRendering): only a renderer that
+// creates math stands there (RendererVersion's rule), so it wrote each text dollar that would read
+// as a formula escaped, and each formula the rendering spells is one its tree held. Read as
 // ParseRendering reads it on a build that does not create math, each formula would become text,
-// which a creating build then writes escaped. A rendering this renderer or an older one wrote, or
-// one no renderer stamped, may spell text dollars bare, which the math read would turn into
-// formulas its tree never held, so it is read as ParseRendering reads it. It reads and makes no
-// creation legal: a write of the tree it answers is held to what this build creates as any write
-// is, and keeps a formula only where the document already holds it (refuseUncreatable,
-// UpdateHolding).
+// which a creating build then writes escaped. Every other rendering may spell text dollars bare,
+// which the math read would turn into formulas its tree never held, so it is read as
+// ParseRendering reads it: one this renderer or an older one wrote, one a newer renderer that
+// creates no math wrote (a stamp above RendererVersion and below MathRendererVersion), and one no
+// renderer stamped. It reads and makes no creation legal: a write of the tree it answers is held
+// to what this build creates as any write is, and keeps a formula only where the document already
+// holds it (refuseUncreatable, UpdateHolding).
 func ParseStoredRendering(markdown string, rendererVersion *int) (*Node, error) {
-	if rendererVersion == nil || *rendererVersion <= RendererVersion {
+	if rendererVersion == nil || *rendererVersion < MathRendererVersion {
 		return ParseRendering(markdown)
 	}
 	return parseMathRendering(markdown, true)
