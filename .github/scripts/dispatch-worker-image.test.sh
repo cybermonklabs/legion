@@ -23,6 +23,13 @@
 # the case gives, and the last one answers every read after it. It answers the read of that run's
 # jobs, `repos/cybermonklabs/legion/actions/runs/47550988866/jobs`, the same way from the jobs
 # answers the case gives, and refuses and records such a read in a case that gives none.
+# A case can have the first reads of the run, or of its jobs, answered with GitHub's 404, and the
+# first reads of the run with the 403 of GitHub's secondary rate limit, retry-after: 5. The
+# stand-in writes each as gh 2.98.0 does under GH_DEBUG=api, which gh-read.sh's gh sets for every
+# `gh api` call: the request's trace on stderr, from its `* Request at` line to its `* Request
+# took` line, with the answer's status line and headers, which gh-read.sh reads the answer off,
+# then gh's own line, and the error body on stdout. gh-read.sh reads no status off gh's own line,
+# so an answer without that trace would test no stop.
 # A read of any other run is GitHub's 404, and any other call is refused and recorded, so a case
 # can say the script made none. A call's --jq filter is applied to the answer with jq, as gh
 # applies it, and a refused dispatch prints what gh printed: the error body on stdout, gh's words
@@ -55,10 +62,19 @@
 #   9. a run that completed with failure or cancelled while its jobs list no build job: exit 1
 #      naming the run and its conclusion;
 #  10. a dispatch GitHub refuses with HTTP 422: exit 1 naming it, one attempt, and no run read;
-#  11. an answer with no workflow_run_id (an empty answer, or one without the key): exit 1.
+#  11. an answer with no workflow_run_id (an empty answer, or one without the key): exit 1;
+#  12. the run's first two reads, just after the dispatch, answered 404, as GitHub answers before
+#      it shows a run it has just created: every attempt of that read's ladder runs, and the
+#      third gets the run, after the ladder's waits of 10 and 20 s: exit 0; a read of the run's
+#      jobs answered 404 still ends its ladder at that one attempt: exit 1;
+#  13. the run's read refused for GitHub's secondary rate limit at each of the ladder's five
+#      attempts: gh_wait_reset waits its 5 s retry-after and runs the ladder once more, which
+#      reads the run: exit 0.
 # WAIT_SECONDS is 0 in every case, `sleep` is a stand-in that returns at once (below), and every
 # case runs under `timeout`, so a script that waits for ever fails its case rather than hanging
-# the job.
+# the job. Every case runs the script under a stand-in Runner.Worker, bash under the name GitHub's
+# runner starts each job as, so gh-read.sh reads the job's and the step's start off the process
+# tree, as on a runner, and can wait out a rate limit within those limits.
 #
 # NO CASE REACHES THE NETWORK: every case is the captured files, the stand-in gh and `sleep`, and
 # the script.
@@ -103,6 +119,10 @@ cat > "$work/bin/gh" <<GH
 # many of the first reads of the run it refuses with GitHub's 502 first. <work>/stage/jobs lists
 # the answers to the reads of the run's jobs the same way, and is empty where the case expects no
 # such read; <work>/stage/refuse-jobs is how many of the first such reads it refuses with a 502.
+# <work>/stage/not-found and <work>/stage/limited are how many of the first reads of the run it
+# answers with GitHub's 404, then with the 403 of GitHub's secondary rate limit, before any
+# answer above, and <work>/stage/not-found-jobs how many of the first reads of the run's jobs it
+# answers with a 404, each as gh writes it (traced, below).
 set -euo pipefail
 if [ "\${1:-}" = api ] && [ "\${2:-}" = rate_limit ]; then
   printf '%s\n' "\$*" >> "$work/rate-calls"
@@ -140,6 +160,33 @@ refuse() {
   printf '%s\n' "\$*" >> "$work/unexpected"
   echo "the stand-in gh answers no such call: gh \$*" >&2
   exit 2
+}
+# traced <status> <reason> <message> [<header>]: GitHub's refusal as gh 2.98.0 writes it under
+# GH_DEBUG=api, which gh-read.sh's gh sets for a `gh api` call: the request's trace on stderr,
+# with the answer's status line and headers, then gh's own line; the error body on stdout, which
+# gh prints without applying the --jq filter. No trace without GH_DEBUG=api. Exits 1, as gh does.
+traced() {
+  local body
+  body="{\"message\":\"\$3\",\"documentation_url\":\"https://docs.github.com/rest\",\"status\":\"\$1\"}"
+  if [ "\${GH_DEBUG:-}" = api ]; then
+    {
+      echo "* Request at 2026-12-07 23:19:22.468790012 +0000 UTC m=+0.034117355"
+      echo "* Request to https://api.github.com/\$route\$query"
+      echo "> GET /\$route\$query HTTP/1.1"
+      echo "> Host: api.github.com"
+      echo
+      echo "< HTTP/2.0 \$1 \$2"
+      echo "< Content-Type: application/json; charset=utf-8"
+      [ -z "\${4:-}" ] || echo "< \$4"
+      echo
+      jq . <<<"\$body"
+      echo
+      echo "* Request took 112.5ms"
+    } >&2
+  fi
+  printf '%s' "\$body"
+  echo "gh: \$3 (HTTP \$1)" >&2
+  exit 1
 }
 case \$route in
   repos/$repo/actions/workflows/worker-image.yaml/dispatches)
@@ -182,6 +229,17 @@ case \$route in
     answer "$fixtures/\$(cat "$work/stage/list")"
     ;;
   repos/$repo/actions/runs/$run_id)
+    missing=\$(wc -l < "$work/not-found-run-calls")
+    if [ "\$missing" -lt "\$(cat "$work/stage/not-found")" ]; then
+      printf '%s\n' "\$*" >> "$work/not-found-run-calls"
+      traced 404 'Not Found' 'Not Found'
+    fi
+    limited=\$(wc -l < "$work/limited-run-calls")
+    if [ "\$limited" -lt "\$(cat "$work/stage/limited")" ]; then
+      printf '%s\n' "\$*" >> "$work/limited-run-calls"
+      traced 403 Forbidden 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.' \
+        'Retry-After: 5'
+    fi
     refused=\$(wc -l < "$work/refused-run-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-run-calls"
@@ -196,6 +254,11 @@ case \$route in
     ;;
   repos/$repo/actions/runs/$run_id/jobs)
     [ -s "$work/stage/jobs" ] || refuse "\$@"
+    missing=\$(wc -l < "$work/not-found-jobs-calls")
+    if [ "\$missing" -lt "\$(cat "$work/stage/not-found-jobs")" ]; then
+      printf '%s\n' "\$*" >> "$work/not-found-jobs-calls"
+      traced 404 'Not Found' 'Not Found'
+    fi
     refused=\$(wc -l < "$work/refused-jobs-calls")
     if [ "\$refused" -lt "\$(cat "$work/stage/refuse-jobs")" ]; then
       printf '%s\n' "\$*" >> "$work/refused-jobs-calls"
@@ -232,6 +295,10 @@ printf '%s\n' "\$*" >> "$work/sleeps"
 SLEEP
 chmod +x "$work/bin/sleep"
 
+# The stand-in runner process: bash under the name GitHub's runner starts each job as, which
+# gh-read.sh's deadline reads off the process tree (the header says why every case runs under it).
+ln -s "$(command -v bash)" "$work/bin/Runner.Worker"
+
 # drive <ref> <sha> <dispatch answer> <run answer>...: stages the ref, the SHA and the stand-in's
 # answers, and runs the real script with the stand-in first on PATH, in the environment e2e.yaml's
 # head-worker-image step gives it (its job's and its step's limits for gh-read.sh). RUNS_LIST,
@@ -239,7 +306,10 @@ chmod +x "$work/bin/sleep"
 # fixtures separated by spaces, none unless the case sets it, are the answers to the reads of the
 # run's jobs, in order; REFUSE_LIST_READS, REFUSE_READS and REFUSE_JOBS_READS, 0 unless the case
 # sets them, are how many of the first reads of that list, of the run and of its jobs GitHub
-# refuses. Sets out and status.
+# refuses; NOT_FOUND_READS and LIMITED_READS, 0 unless the case sets them, are how many of the
+# first reads of the run GitHub answers with a 404, then with its secondary rate limit, before
+# those, and NOT_FOUND_JOBS_READS how many of the first reads of its jobs it answers with a 404.
+# Sets out and status.
 drive() {
   local ref=$1 sha=$2
   local -a jobs
@@ -255,20 +325,28 @@ drive() {
   echo "${REFUSE_LIST_READS:-0}" > "$work/stage/refuse-list"
   echo "${REFUSE_READS:-0}" > "$work/stage/refuse"
   echo "${REFUSE_JOBS_READS:-0}" > "$work/stage/refuse-jobs"
+  echo "${NOT_FOUND_READS:-0}" > "$work/stage/not-found"
+  echo "${LIMITED_READS:-0}" > "$work/stage/limited"
+  echo "${NOT_FOUND_JOBS_READS:-0}" > "$work/stage/not-found-jobs"
   : > "$work/list-calls"
   : > "$work/refused-list-calls"
   : > "$work/dispatch-calls"
   : > "$work/run-calls"
   : > "$work/refused-run-calls"
+  : > "$work/not-found-run-calls"
+  : > "$work/limited-run-calls"
   : > "$work/jobs-calls"
   : > "$work/refused-jobs-calls"
+  : > "$work/not-found-jobs-calls"
   : > "$work/rate-calls"
   : > "$work/unexpected"
   : > "$work/sleeps"
   set +e
+  # `; exit` keeps the stand-in worker a process of its own: a `-c` holding one command alone
+  # would exec it, and the worker would be gone from the tree gh-read.sh reads.
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY="$repo" REF="$ref" SHA="$sha" \
     WAIT_SECONDS=0 JOB_TIMEOUT_MINUTES=45 STEP_TIMEOUT_MINUTES=42 \
-    timeout 60 "$dispatch_script" 2>&1)
+    "$work/bin/Runner.Worker" -c '"$@"; exit $?' worker timeout 60 "$dispatch_script" 2>&1)
   status=$?
   set -e
 }
@@ -449,5 +527,45 @@ check "an answer without the key, whose --jq prints null, exits 1" "$(is "$statu
 check "  naming the missing workflow_run_id" "$(error_names '::error::' workflow_run_id)"
 check "  and reads no run" "$(is "$(count run-calls)" 0)"
 check "  and makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+# GitHub can answer the read of a run it has just created with a 404 until it shows the run, so
+# that read keeps every attempt of its ladder for a 404 (dispatch-worker-image.sh says how). Each
+# 404 is traced, as gh writes it under gh-read.sh, whose gh reads a 404 there as an answer no retry
+# changes for every other read, the jobs read among them.
+echo "case: the run, read just after its dispatch, answered 404 twice before GitHub shows it"
+NOT_FOUND_READS=2 JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
+check "exits 0" "$(is "$status" 0)"
+check "dispatches once" "$(is "$(count dispatch-calls)" 1)"
+check "reads the run three times: two 404s, then the run" "$(is "$(count not-found-run-calls) $(count run-calls)" '2 1')"
+check "  with the ladder's waits of 10 and 20 s between them" "$(is "$(waited)" '10 20')"
+check "  and ends no ladder at an answer no retry changes" "$(is "$(contains "$out" 'with an answer no retry changes')" false)"
+check "prints no ::error:: line" "$(is "$(error_count)" 0)"
+check "reads the jobs to the build job's success" "$(is "$(count jobs-calls)" 1)"
+check "  printing the build job's html_url" "$(contains "$out" "$build_job_url")"
+check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+NOT_FOUND_JOBS_READS=1 JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
+check "a read of the run's jobs answered 404 exits 1" "$(is "$status" 1)"
+check "  at the one attempt that got the 404, with no read after it" \
+  "$(is "$(count not-found-jobs-calls) $(count jobs-calls)" '1 0')"
+check "  the ladder's ::error:: naming the answer no retry changes" \
+  "$(contains "$out" "^::error::the jobs of worker-image.yaml run $run_id failed on attempt 1 of 5 with an answer no retry changes (exit 1): GitHub answered HTTP 404 to https://api.github.com/repos/$repo/actions/runs/$run_id/jobs")"
+check "  having waited nothing" "$(is "$(waited)" '')"
+
+# The read of the run keeps gh_wait_reset's wait for a rate limit, which reads each answer's status
+# and headers off gh's request trace: a ladder whose five attempts GitHub's secondary rate limit
+# refuses is waited out for the answer's retry-after and run once more. The wait is the 5 s and a
+# second gh-read.sh adds to the clock it read, less any second that clock moved on since.
+echo "case: the run's read refused for GitHub's secondary rate limit at each of its ladder's five attempts"
+LIMITED_READS=5 JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
+check "exits 0" "$(is "$status" 0)"
+check "reads the run six times: five refused for the limit, then once after the wait, which reads it" \
+  "$(is "$(count limited-run-calls) $(count run-calls)" '5 1')"
+check "  gh_wait_reset naming the wait the answer's retry-after asks for" \
+  "$(contains "$out" "^::warning::GitHub's secondary rate limit asks this call to wait 5 s (its retry-after)")"
+check "  which it read off the answer's headers, asking the rate_limit route nothing" "$(is "$(count rate-calls)" 0)"
+check "  after the ladder's four waits, the wait of up to 6 s" \
+  "$([[ $(waited) =~ ^10\ 20\ 40\ 80\ [1-6]$ ]] && echo true || echo false)"
+check "reads the jobs to the build job's success" "$(is "$(count jobs-calls)" 1)"
+check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 summary "dispatch-worker-image.sh"

@@ -184,7 +184,9 @@ git 2.47.3 ran on its own, not as Go's subprocess, through the pod's own git wra
 
 ## GitHub, artifact and crane captures on 2026-12-07
 
-`gh-read.test.sh` reads the files under `gh/`, and the `.stdout` bodies of its GraphQL cases.
+`gh-read.test.sh` reads every file under `gh/`, one iteration a capture in its case on them.
+A stand-in gh writes each capture of `gh run list`, `gh cache` and `gh workflow run` as gh's stderr.
+For each capture of `gh api`, the real gh must write its words, and the stand-in GitHub answers each GraphQL one with its `.stdout` body, which the harness's other GraphQL cases also read.
 `check-ci-images.test.sh` reads the top-level `crane-config-*` files through a stand-in crane, behind its miniature repository and TLS proxy.
 The files under `fetch-artifact/` are what `dispatch-browser-fetch-artifact.sh` printed when the zip read got a 403 that names no rate limit.
 They were captured at commit `f1622529cb13b7f72ff188ba0ad9a842180c7c61`, whose script made five attempts for each.

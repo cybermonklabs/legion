@@ -7,6 +7,10 @@ GATE = harness("gh_read_test", "Test the wait for a spent API budget and the ret
     (f"{SCRIPTS}/gh-read-stand-in.py", "the stand-in GitHub gh-read.test.sh starts, which every case calls"),
     (f"{SCRIPTS}/testdata/gh-read/**", "`.github/scripts/gh-read.test.sh#run-list-bin` holds a stand-in gh that prints "
                                        "gh's captured `HTTP 404: ` line, read from this directory"),
-    (f"{SCRIPTS}/testdata/permanent-answers/gh/**", "gh-read.test.sh's permanent-answer cases read gh's captured stderr "
-                                                    "and GraphQL bodies from this directory"),
+    (f"{SCRIPTS}/testdata/permanent-answers/gh/**", "the loop over `.github/scripts/gh-read.test.sh#captures` reads "
+                                                    "every file here: `.github/scripts/gh-read.test.sh#capture-bin` "
+                                                    "holds a stand-in gh that prints each capture of a command gh-read.sh "
+                                                    "does not trace, the real gh must print the words of each `gh api` "
+                                                    "capture, and the stand-in GitHub answers with each `.stdout` body, "
+                                                    "which the harness's other GraphQL cases read too"),
 ])

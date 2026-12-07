@@ -390,6 +390,85 @@ for reply in '503 Service Unavailable' '429 Too Many Requests' \
     "$(is "$(calls /graphql)|$(sleeps)" "5|$ladder_slept")"
 done
 
+# EVERY CAPTURE UNDER testdata/permanent-answers/gh/, whose README gives each one's command, answer,
+# gh and capture time, is read here, one iteration a capture: the answer it records ends the ladder
+# at the one attempt that got it and names the status, and a 502 sample of the same command keeps
+# all five attempts and the ladder's four waits. A capture of a command the helper does not trace
+# (gh run list, gh cache, gh workflow run) is the first line gh wrote, the line the helper reads
+# the status off: a stand-in gh first on PATH writes the capture, and for the sample the same line
+# with its status turned into a 502, or, for gh cache delete, whose 404 line names no status, the
+# line gh 2.98.0 writes when that DELETE answers a 502. A capture of `gh api` is gh's own words for
+# an answer whose status the helper reads off gh's request trace, never off those words: the real
+# gh gets that answer from the stand-in GitHub, a 404, or a 200 whose body is the capture's
+# .stdout, and must write the captured words; its sample is the same message under a 502. A
+# capture with no row below fails the case, so one added to the directory is read too.
+echo "case: composed, each capture under testdata/permanent-answers/gh/ is one attempt, and its 502 sample is five"
+captures="$script_dir/testdata/permanent-answers/gh"
+zero=0000000000000000000000000000000000000000
+mkdir -p "$work/capture-bin"
+cat > "$work/capture-bin/gh" <<SH
+#!/usr/bin/env bash
+cat "$work/capture-words" >&2
+exit 1
+SH
+chmod +x "$work/capture-bin/gh"
+for capture in "$captures"/*.permanent.stderr; do
+  name=${capture##*/}
+  words=$(<"$capture")
+  transient=${words/HTTP 404: /HTTP 502: }
+  bin=$work/capture-bin answer=200
+  stop='GitHub answered HTTP 404, as the first line gh wrote says$'
+  case $name in
+    gh-run-list-404.permanent.stderr)
+      command='gh run list --repo cybermonklabs/no-such-repository-acme --limit 1 --json databaseId' ;;
+    gh-cache-list-404.permanent.stderr)
+      command='gh cache list --repo cybermonklabs/no-such-repository-acme --key x --json id,key,ref' ;;
+    gh-workflow-dispatch-404.permanent.stderr)
+      command='gh workflow run ci.yaml --repo o/r --ref main -f migration-base=0000000000000000000000000000000000000001' ;;
+    gh-cache-delete-404.permanent.stderr)
+      command='gh cache delete 123 --repo o/r'
+      transient='X Failed to delete cache: HTTP 502: Bad Gateway (http://api.github.localhost/repos/o/r/actions/caches/123)'
+      ;;
+    gh-api-paginate-404.permanent.stderr)
+      command="gh api --paginate repos/o/r/commits/$zero/check-runs"
+      bin='' answer=404 stop="GitHub answered HTTP 404 to .*/repos/o/r/commits/$zero/check-runs?per_page=100$"
+      ;;
+    gh-api-graphql-pull-not-found.permanent.stderr | gh-api-graphql-repository-not-found.permanent.stderr)
+      command='gh api graphql -f query="{viewer{login}}"'
+      bin='' stop='GitHub GraphQL API answered 200 with every error NOT_FOUND to .*/graphql$'
+      ;;
+    *)
+      check "$name has a row in this case" false
+      continue
+      ;;
+  esac
+  # The traced sample's message: gh writes `gh: <message> (HTTP <status>)` for a REST refusal, and
+  # `gh: <message>` for each GraphQL error.
+  message=${words#gh: }
+  message=${message% (HTTP 404)}
+  [ -n "$bin" ] || transient="gh: $message (HTTP 502)"
+  capture_env=(CI_RETRY_ATTEMPT_LOG="$work/attempts")
+  [ -z "$bin" ] || capture_env+=(PATH="$bin:$PATH")
+
+  github never "$answer"
+  [ ! -f "$capture.stdout" ] || cp "$capture.stdout" "$work/state/body"
+  cp "$capture" "$work/capture-words"
+  rm -f "$work/sleeps" "$work/attempts"
+  drive --no-worker "${capture_env[@]}" -- "$LADDER"'gh_wait_reset retry_fetch "the captured answer" 5 -- '"$command"
+  check "$name: one attempt, no waits, the status named" \
+    "$(is "$status|$(wc -l < "$work/attempts")|$(sleeps)|$(contains "$err" "with an answer no retry changes (exit 1): $stop")" '1|1||true')"
+  check "$name:   gh's own line is the capture's" "$(grep -Fxq -- "$words" <<<"$err" && echo true || echo false)"
+
+  github never
+  [ -n "$bin" ] || printf '502 %s\n' "$message" > "$work/state/reply"
+  printf '%s\n' "$transient" > "$work/capture-words"
+  rm -f "$work/sleeps" "$work/attempts"
+  drive --no-worker "${capture_env[@]}" -- "$LADDER"'gh_wait_reset retry_fetch "the captured answer" 5 -- '"$command"
+  check "$name: its 502 sample keeps five attempts and the ladder's four waits" \
+    "$(is "$status|$(wc -l < "$work/attempts")|$(sleeps)|$(contains "$err" 'with an answer no retry changes')" "1|5|$ladder_slept|false")"
+  check "$name:   gh's own line is the sample's" "$(grep -Fxq -- "$transient" <<<"$err" && echo true || echo false)"
+done
+
 echo "case: composed, a later JSON page's budget refusal is not the first page's 200"
 github 3600
 echo '200 first page' > "$work/state/reply"
@@ -599,7 +678,6 @@ check "returns the bound's 124 after all five attempts" \
   "$(is "$status|$(wc -l < "$work/attempts")|$(sleeps)" "124|5|$ladder_slept")"
 check "each stalled attempt names the bound that ended it" \
   "$(is "$(grep -c '^the stalled pages: attempt [1-5] of 5 reached its 2s bound (exit 124)' <<<"$err")" 5)"
-printf '%s\n' "$err"
 
 echo "case: the validated attempt bound reaches only the buffered or unbuffered command"
 for pattern in '^unused$' ''; do
