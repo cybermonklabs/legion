@@ -9,10 +9,12 @@
 import type { CommentThreadPage, CommentThreadRow } from "@legion/contracts";
 import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { type InfiniteData, infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
+import { pageRetry } from "../../api/query-client";
 import type { CommentWithTrees } from "../../api/types";
-import { pageRetry } from "../issue-page/threads/thread-reads";
+import { compareTimestamps } from "../../lib/timestamps";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { sameObjects } from "./conversation-model";
 
@@ -157,10 +159,54 @@ export function pagedComments(pages: ConversationCommentPages | undefined): Comm
 }
 
 /**
+ * The pages' flat comments, followed by threads a former committed answer held but a refresh
+ * moved beyond the pages read again so far, in their former order. Missing threads at or before
+ * the last successful page's activity frontier, including ties, keep their roots and replies so
+ * their cards and open reply fields stay mounted. A failed next-page read proves no removal:
+ * only a successful page past a thread's activity, or a complete walk, drops it. `carried`
+ * names those roots so the tab counts them as reached while still applying its usual filter.
+ */
+export function useCommentRows(pages: ConversationCommentPages | undefined): {
+  carried: ReadonlySet<string>;
+  comments: CommentWithTrees[];
+} {
+  const held = useRef<readonly CommentThreadRow[]>([]);
+  const rows = useMemo(() => {
+    const threads = (pages?.pages ?? []).flatMap((page) => page.threads ?? []);
+    const carried = new Set<string>();
+    // An error leaves the last successful pages standing; it does not end their frontier.
+    const frontier = activityFrontier(pages, false);
+    if (frontier !== undefined && held.current.length > 0) {
+      const present = new Set(threads.map((thread) => thread.comment.id));
+      for (const thread of held.current) {
+        if (
+          !present.has(thread.comment.id) &&
+          !carried.has(thread.comment.id) &&
+          compareTimestamps(thread.last_activity_at, frontier) <= 0
+        ) {
+          threads.push(thread);
+          carried.add(thread.comment.id);
+        }
+      }
+    }
+    return {
+      carried,
+      comments: threads.flatMap((thread) => [thread.comment, ...(thread.replies ?? [])]),
+      threads,
+    };
+  }, [pages]);
+  useEffect(() => {
+    held.current = rows.threads;
+  }, [rows]);
+  return rows;
+}
+
+/**
  * The newest activity the pages have not read past: while another page follows and the last read
  * of a next page did not fail, the `last_activity_at` of the last thread of the last page read,
- * else undefined. Every thread the route has not answered yet is at or before it, so a card at or
- * after it is in its place for good, and the next page only adds cards below it.
+ * else undefined. Every thread the route has not answered yet is at or before it, including
+ * timestamp ties that pagination orders by id. The tab uses it to place conversations while
+ * older pages are out.
  */
 export function activityFrontier(
   pages: ConversationCommentPages | undefined,

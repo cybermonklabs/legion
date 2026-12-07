@@ -593,6 +593,18 @@ function threadPageNotOffered(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
 }
 
+/** Whether `error` is what a page read rejects with where the build that answered serves no page
+ *  (`threadPageNotOffered`): a read again would reach the same build as likely as not, and
+ *  Threads draws its older-build sentence for it. */
+export function isOlderBuild(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    error.code === "NOT_FOUND" &&
+    error.message === NO_ROUTE_ROLLING_RELEASE_MESSAGE
+  );
+}
+
 /** The query a page read of one of an issue's three thread lists takes: the route's own, from
  *  the document, but `order`, which the read sends itself as `activity`. */
 type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;

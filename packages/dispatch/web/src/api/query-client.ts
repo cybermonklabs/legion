@@ -21,7 +21,13 @@ import {
 } from "@tanstack/react-query";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { ApiError, isEventHeadUnavailable, isRetryableQueryError, isSearchTimeout } from "./client";
+import {
+  ApiError,
+  isEventHeadUnavailable,
+  isOlderBuild,
+  isRetryableQueryError,
+  isSearchTimeout,
+} from "./client";
 import type { DispatchEvent } from "./types";
 
 /** The wait before a failed read's retry when the server asked for none. */
@@ -46,6 +52,13 @@ export const EVENT_HEAD_RETRY_CEILING_MS = 5_000;
  */
 export function queryRetry(failureCount: number, error: unknown): boolean {
   return isEventHeadUnavailable(error) || (failureCount < 2 && isRetryableQueryError(error));
+}
+
+/** A page read of an issue's thread lists is retried as every read is (`queryRetry`), but an
+ *  older build's bare list (`isOlderBuild`), which `queryRetry` would read twice more as a `404`:
+ *  the Threads view's reads and the Conversation's (`conversation/conversation-comments.ts`). */
+export function pageRetry(failureCount: number, error: unknown): boolean {
+  return !isOlderBuild(error) && queryRetry(failureCount, error);
 }
 
 /**

@@ -98,7 +98,7 @@ import { type ReplyTarget, replyParentOf } from "./composer-model";
 import {
   activityFrontier,
   conversationCommentsQuery,
-  pagedComments,
+  useCommentRows,
 } from "./conversation-comments";
 import {
   buildConversations,
@@ -1399,7 +1399,8 @@ export function ConversationTab({
   useEffect(() => {
     if (hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
   }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError]);
-  const commentRows = useMemo(() => pagedComments(comments.data), [comments.data]);
+  const frontier = activityFrontier(comments.data, isFetchNextPageError);
+  const { comments: commentRows, carried: carriedComments } = useCommentRows(comments.data);
   const messages = useQuery({
     queryKey: ["issue-messages", issueKey],
     queryFn: () => api.listIssueMessages(issueKey),
@@ -1492,15 +1493,18 @@ export function ConversationTab({
     [asks.data, commentRows, focusItemId, handoffs.data, messages.data]
   );
   // While older pages of comments are out, the conversations at or after the newest activity the
-  // pages have not read past (`activityFrontier`): every one older than that waits for the pages
-  // to reach it, so each page that lands only adds cards below the ones drawn, never above them.
-  const frontier = activityFrontier(comments.data, isFetchNextPageError);
+  // pages have not read past (`activityFrontier`), plus previously read comment threads a refresh
+  // moved past those pages: their cards stay mounted until the walk reads past them.
   const reached = useMemo(
     () =>
       frontier === undefined
         ? conversations
-        : conversations.filter((conversation) => compareTimestamps(conversation.at, frontier) >= 0),
-    [conversations, frontier]
+        : conversations.filter(
+            (conversation) =>
+              (conversation.kind === "comment" && carriedComments.has(conversation.root.id)) ||
+              compareTimestamps(conversation.at, frontier) >= 0
+          ),
+    [carriedComments, conversations, frontier]
   );
   const shown = useMemo(
     () =>

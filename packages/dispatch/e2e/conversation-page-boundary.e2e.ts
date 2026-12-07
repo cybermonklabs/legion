@@ -14,6 +14,77 @@ import { asUser } from "./users";
  * and its words while the next page is out: the thread is not taken off the page under them.
  */
 
+/*
+ * A root that another person writes while the first page of comments is out reaches the browser
+ * as a live event before that page's answer lands. On an issue of 101 threads the first page holds
+ * the 100 newest, and the Conversation walks to the second page by itself. That walk's read of the
+ * second page refreshes none of the pages already held, so it must not pay the refresh the new
+ * root's event asked for: only a read of the first page again answers the new root.
+ */
+
+// SLOW(>=2s): fills more than one page, then delivers a live event during a held first-page read.
+test("a root created during the first comments read remains reachable after automatic paging", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await createProject({ key: "RACE", name: "Live comment paging" });
+  const issue = await createIssue({ project: "RACE", title: "A root arrives while comments load" });
+  await tenAtATime(101, (index) => createComment(issue.key, { body: `Standing root ${index}` }));
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1_440 } });
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const liveFrames: string[] = [];
+  let first = true;
+  let askedAt = 0;
+  try {
+    const page = await context.newPage();
+    page.on("websocket", (socket) =>
+      socket.on("framereceived", (event) => liveFrames.push(String(event.payload)))
+    );
+    // The first read of the first page holds its answer until the row lets it go, so the new
+    // root's live event lands while that read is out.
+    await page.route(
+      (url) =>
+        url.pathname === `/api/v1/issues/${issue.key}/comments` &&
+        url.searchParams.get("order") === "activity" &&
+        !url.searchParams.has("before"),
+      async (route) => {
+        if (!first) return route.continue();
+        first = false;
+        askedAt = Date.now();
+        const answer = await route.fetch();
+        captured.resolve();
+        await release.promise;
+        await route.fulfill({ response: answer });
+      }
+    );
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await captured.promise;
+    const added = await createComment(
+      issue.key,
+      { body: "The new root must not disappear behind the cursor." },
+      { login: "bob" }
+    );
+    await expect
+      .poll(() => liveFrames.some((frame) => frame.includes(added.id)), { timeout: 10_000 })
+      .toBe(true);
+    const elapsed = Date.now() - askedAt;
+    console.log(`LIVE-PAGING event reached the browser ${elapsed} ms after page one started`);
+    expect(
+      elapsed,
+      "the new root arrives inside the refresh scheduler's one-second interval"
+    ).toBeLessThan(1_000);
+    release.resolve();
+    const addedCard = page.locator(`[data-turn="comment:${added.id}"]`);
+    await expect(addedCard).toHaveCount(1, { timeout: 10_000 });
+    await expect(page.locator('ol[aria-label="Conversation turns"] > li')).toHaveCount(102);
+    await expect(page.getByText("Loading older comments…", { exact: true })).toHaveCount(0);
+  } finally {
+    release.resolve();
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): writes 100 comment threads, then waits for a live refresh after a new root lands.
 test("an open thread keeps its reply's field and focus while a new root pushes it onto the next page of comments", async ({
   browser,
