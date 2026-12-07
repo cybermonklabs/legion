@@ -300,6 +300,76 @@ for (const nested of [false, true]) {
   }
 }
 
+// A host focuses its target again each time the drawing around it grows, with `reveal: false`
+// (Dispatch's `refocusWhenSettled`). A reader who folds the target again after the first focus
+// opened its fold - in a read-only document, where that click moves neither the focus nor the
+// selection and so ends no such watch - keeps the fold: the refocus scrolls to it and pulses.
+for (const target of ["mark", "block"] as const) {
+  test(`focus${target === "mark" ? "Mark" : "Block"} with reveal false keeps a fold the reader closed again after the first focus, and scrolls to that fold`, async () => {
+    await withMarksEditor(
+      "# Heading\n\n- Parent\n  - Target words\n\n# Next\n\nVisible\n",
+      ({ handle, view }) => {
+        const block = paragraph(view.state.doc, "Target words");
+        const blockId = block.node.attrs.blockId;
+        if (typeof blockId !== "string") throw new Error("the target block has no ID");
+        const mark = comment(view, "Target words", "bob", "", {
+          from: block.pos + 1,
+          to: block.pos + 1 + block.node.content.size,
+        });
+        const focus = (options?: { reveal?: boolean }) =>
+          target === "mark"
+            ? handle.focusMark(mark.id, options)
+            : handle.focusBlock(blockId, options);
+        const drawn = () => {
+          const element =
+            target === "mark"
+              ? view.dom.querySelector<HTMLElement>(`[data-id="${mark.id}"]`)
+              : view.dom.querySelector<HTMLElement>(`[data-block-id="${blockId}"]`);
+          if (element === null) throw new Error("the target element is not drawn");
+          return element;
+        };
+        const pulseEnds: (() => void)[] = [];
+        const timer = spyOn(window, "setTimeout").mockImplementation(((callback: () => void) => {
+          pulseEnds.push(callback);
+          return 0;
+        }) as typeof window.setTimeout);
+        try {
+          expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+          const opened = spyOn(drawn(), "scrollIntoView").mockImplementation(() => {});
+          focus();
+          expect(opened).toHaveBeenCalledTimes(1);
+          opened.mockRestore();
+          expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(0);
+
+          // The reader folds the section again.
+          expect(toggleFold(view, paragraph(view.state.doc, "Heading").pos)).toBe(true);
+          const element = drawn();
+          // The first hidden element in document order is the fold's outermost hidden block.
+          const fold = view.dom.querySelector<HTMLElement>(`[${OUTLINE_HIDDEN_ATTR}]`);
+          if (fold === null) throw new Error("the section is not folded");
+          expect(fold.contains(element)).toBe(true);
+          expect(fold.parentElement?.closest(`[${OUTLINE_HIDDEN_ATTR}]`)).toBeNull();
+          const atElement = spyOn(element, "scrollIntoView").mockImplementation(() => {});
+          const atFold = spyOn(fold, "scrollIntoView").mockImplementation(() => {});
+          try {
+            focus({ reveal: false });
+            expect(outlineFoldsKey.getState(view.state)?.folds.size).toBe(1);
+            expect(element.closest(`[${OUTLINE_HIDDEN_ATTR}]`)).not.toBeNull();
+            expect(atFold.mock.calls).toEqual([[{ behavior: "auto", block: "center" }]]);
+            expect(atElement).not.toHaveBeenCalled();
+            expect(pulseEnds).toHaveLength(2);
+          } finally {
+            atElement.mockRestore();
+            atFold.mockRestore();
+          }
+        } finally {
+          timer.mockRestore();
+        }
+      }
+    );
+  });
+}
+
 // happy-dom lays nothing out, so each box is the one stated.
 test("a position a fold hides is measured at its hidden block, without coordsAtPos, and a visible one by coordsAtPos", async () => {
   await withMarksEditor("# First\n\nVisible words\n\n# Last\n\nHidden words\n", ({ view }) => {

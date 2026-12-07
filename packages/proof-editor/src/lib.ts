@@ -444,11 +444,17 @@ export interface ProofEditorHandle extends TypedBlockCommands {
    *  while the document is read-only and takes no comments, where the bar offers no Comment, and
    *  in an editor built with `proofMarks: false`, which has no bar. */
   commentOnSelection(): boolean;
-  /** Scrolls a mark's anchor into view and pulses it. Works for both the
-   *  unified marks system and dispatchAsk marks: both render `data-id`. */
-  focusMark(markId: string): void;
-  /** Scrolls a block into view by its stable `blockId` and pulses it. */
-  focusBlock(blockId: string): void;
+  /** Scrolls a mark's anchor into view and pulses it, and answers true; answers false, and does
+   *  nothing, where the editor draws no such mark (yet). Works for both the
+   *  unified marks system and dispatchAsk marks: both render `data-id`.
+   *  It opens every fold that hides the mark first, unless `reveal` is false: then it opens
+   *  none, and a mark a fold hides is scrolled to at that fold. A host's refocus of a target an
+   *  earlier focus found passes `reveal: false`, so a fold the reader made since stays made. */
+  focusMark(markId: string, options?: { reveal?: boolean }): boolean;
+  /** Scrolls a block into view by its stable `blockId` and pulses it, opening the folds that
+   *  hide it unless `reveal` is false, and answers whether it found the block, as `focusMark`
+   *  does. */
+  focusBlock(blockId: string, options?: { reveal?: boolean }): boolean;
   /** Highlights the marks a host has selected without changing the document. */
   setActiveMarks(markIds: readonly string[]): void;
   setActiveBlocks(blockIds: readonly string[]): void;
@@ -1079,11 +1085,14 @@ async function theConstruction(
       if (view.isDestroyed) return false;
       return commentOnSelection(view);
     },
-    focusMark(markId: string): void {
+    focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
-      if (elements.length === 0) return;
-      revealFoldsAt(view, elements[0]);
+      if (elements.length === 0) return false;
+      // `reveal: false`, a host's refocus of a mark it has found, opens no fold: a mark a fold
+      // still hides is scrolled to at the fold's outermost hidden block (`foldAnchor`), whose box
+      // measures no hidden text.
+      if (reveal) revealFoldsAt(view, elements[0]);
       // The editor's own focus scroll, which does move the box carrying the document: it is the
       // Proof editor placing its own selection inside its own DOM, and a host that keeps a
       // reader's place records it as the page's own doing rather than as the reader taking that
@@ -1091,17 +1100,20 @@ async function theConstruction(
       // has run, records the box it moved as the page's own (`focusInEditor` in
       // `features/doc/ProofDocument.tsx`, `thePageLeftIt` after `refocus()` in
       // `features/doc/refocus-when-settled.ts`).
-      elements[0].scrollIntoView(FOCUS_SCROLL);
+      foldAnchor(elements[0]).scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, "mark", markId);
+      return true;
     },
-    focusBlock(blockId: string): void {
+    focusBlock(blockId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       const escaped = cssEscapeAttrValue(blockId);
       const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
-      if (element === null) return;
-      revealFoldsAt(view, element);
-      // The editor's own focus scroll again, for a block.
-      element.scrollIntoView(FOCUS_SCROLL);
+      if (element === null) return false;
+      // `reveal: false` opens no fold, as for a mark.
+      if (reveal) revealFoldsAt(view, element);
+      // The editor's own focus scroll again, for a block, at its fold where one still hides it.
+      foldAnchor(element).scrollIntoView(FOCUS_SCROLL);
       pulseHighlight(view, "block", blockId);
+      return true;
     },
     setActiveMarks(markIds: readonly string[]): void {
       setActiveHighlights(view, "mark", markIds);
