@@ -722,7 +722,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
 	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
 	"GET /api/v2/merge-bot/groups":                             "a group the merge bot recorded (merge_bot_groups), which only the merge window's evaluator writes",
-	"GET /api/v2/merge-bot/shadow":                             "the merge bot's read, which is not built yet and answers 501 NOT_BUILT",
+	"GET /api/v2/merge-bot/shadow":                             "the merge bot's records (merge_bot_groups, merge_bot_queue_reads, merge_bot_outcomes), which only the merge window writes, beside GitHub's runs, which a server whose App GitHub installs on no repository cannot read: it answers 502 GITHUB_UNREADABLE",
 	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",

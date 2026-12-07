@@ -672,9 +672,6 @@ var (
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
-	// NotBuilt is a request to a route this release declares and does not serve yet
-	// (RouteNotBuilt).
-	NotBuilt = v2Only("NOT_BUILT", http.StatusNotImplemented)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes

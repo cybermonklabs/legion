@@ -784,11 +784,3 @@ var (
 	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
 	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
 )
-
-// The conditions of what a release serves.
-var (
-	// RouteNotBuilt is a request to a route this release declares and does not serve yet: GET
-	// /api/v2/merge-bot/groups and GET /api/v2/merge-bot/shadow, whose reads the merge bot's
-	// change builds.
-	RouteNotBuilt = Condition{"route not built"}
-)

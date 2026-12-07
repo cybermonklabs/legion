@@ -17,9 +17,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"its rank names only that it has an issue, and its check is empty. A repo that is no owner/name is 400 " +
 			"INVALID_REPOSITORY, a day that is no date 400 INVALID_QUERY, and a Dispatch with no merge bot records " +
 			"404 FEATURE_OFF.",
-		Handler:  s.getMergeBotGroups,
-		Query:    mergeBotDayQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}},
+		Handler: s.getMergeBotGroups,
+		Query:   mergeBotDayQuery{},
+		// FEATURE_OFF's 404 on a Dispatch with no merge bot records, in writeError's plain body.
+		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
 		Refusals: mergeBotDayRefusals,
 	}
 })

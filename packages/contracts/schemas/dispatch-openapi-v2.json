@@ -17682,6 +17682,16 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -17714,7 +17724,7 @@
     },
     "/api/v2/merge-bot/shadow": {
       "get": {
-        "description": "Not built yet: every authenticated request is answered 501 NOT_BUILT, and the read reads nothing. Once built, the merge bot's print-only day of repo (owner/name) on day (YYYY-MM-DD, UTC): the groups the bot recorded beside GitHub's merge-group runs of that day, from the queue reads that hold which pull requests each merge group held and the outcome of each pull-request head that ended.",
+        "description": "The merge bot's print-only day of repo (owner/name) on day (YYYY-MM-DD, UTC), beside GitHub's merge-group runs of it: the groups the bot recorded, the day's queue reads and the outcome of each pull-request head that ended on it, oldest first; runs, each merge-group run of .github/workflows/ci.yaml created on the day, oldest first, read from GitHub on every call, with its members (the entries of the first queue read that holds its merge group, read on the day or the day before or after; null where none holds it, its membership unknown), each member's recorded outcome, the bot's group recorded last before the run, and, for a failed run, its cause from the outcomes that name the run (known false where none does; named, each pull request whose own failure it names with its test); outcomes are read through the six hours after the day, for runs that end after midnight; bot_runs, each push run of ci.yaml on a branch under automation/merge-bot/ created on the day, a CI run the bot started; and failures, each reason the day fails as a print-only day (no_group, no_run, memberships_unknown, bot_ran_ci, day_not_over), empty where it stands. 400 INVALID_REPOSITORY or INVALID_QUERY for a repo or day of another form, 404 FEATURE_OFF on a Dispatch that holds no merge bot records, 503 GITHUB_APP_UNCONFIGURED where it holds no App key, and 502 GITHUB_UNREADABLE where GitHub fails a read or lists a window short of the runs it names.",
         "operationId": "getApiV2MergeBotShadow",
         "parameters": [
           {
@@ -17783,8 +17793,28 @@
               }
             }
           },
-          "501": {
-            "description": "Not Implemented",
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Bad Gateway",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -17804,11 +17834,14 @@
           "BROKER_TOKEN_PROOF_INVALID": 401,
           "BROKER_TOKEN_RATE_LIMITED": 429,
           "BROKER_UNAVAILABLE": 503,
+          "FEATURE_OFF": 404,
+          "GITHUB_APP_UNCONFIGURED": 503,
+          "GITHUB_UNREADABLE": 502,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_QUERY": 400,
+          "INVALID_REPOSITORY": 400,
           "INVALID_UTF8": 400,
-          "NOT_BUILT": 501,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -38922,9 +38955,242 @@
         ],
         "type": "object"
       },
+      "MergeBotRunV2": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "conclusion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "head_branch": {
+            "type": "string"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "attempt",
+          "head_sha",
+          "head_branch",
+          "created_at",
+          "status",
+          "conclusion",
+          "url"
+        ],
+        "type": "object"
+      },
+      "MergeBotShadowCauseV2": {
+        "additionalProperties": false,
+        "properties": {
+          "known": {
+            "type": "boolean"
+          },
+          "named": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotShadowNamedV2"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "known",
+          "named"
+        ],
+        "type": "object"
+      },
+      "MergeBotShadowFailureV2": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "no_group",
+              "no_run",
+              "memberships_unknown",
+              "bot_ran_ci",
+              "day_not_over"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "detail"
+        ],
+        "type": "object"
+      },
+      "MergeBotShadowMemberV2": {
+        "additionalProperties": false,
+        "properties": {
+          "head": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergeBotOutcomeV2"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "number",
+          "head",
+          "position",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "MergeBotShadowNamedV2": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "test": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "test"
+        ],
+        "type": "object"
+      },
+      "MergeBotShadowRunV2": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "bot_group": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergeBotShadowCauseV2"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "conclusion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "head_branch": {
+            "type": "string"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotShadowMemberV2"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "members_read_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "attempt",
+          "head_sha",
+          "head_branch",
+          "created_at",
+          "status",
+          "conclusion",
+          "url",
+          "members",
+          "members_read_at",
+          "bot_group",
+          "cause"
+        ],
+        "type": "object"
+      },
       "MergeBotShadowV2": {
         "additionalProperties": false,
         "properties": {
+          "bot_runs": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotRunV2"
+            },
+            "type": "array"
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotShadowFailureV2"
+            },
+            "type": "array"
+          },
           "groups": {
             "items": {
               "$ref": "#/components/schemas/MergeBotGroupV2"
@@ -38942,12 +39208,21 @@
               "$ref": "#/components/schemas/MergeBotQueueReadV2"
             },
             "type": "array"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/MergeBotShadowRunV2"
+            },
+            "type": "array"
           }
         },
         "required": [
           "groups",
           "queue_reads",
-          "outcomes"
+          "outcomes",
+          "runs",
+          "bot_runs",
+          "failures"
         ],
         "type": "object"
       },
@@ -47107,7 +47382,6 @@
       "NOT_AN_ISSUE_MESSAGE": 409,
       "NOT_APPROVER": 403,
       "NOT_AUTHOR": 403,
-      "NOT_BUILT": 501,
       "NOT_DOCUMENT": 400,
       "NOT_FOUND": 404,
       "NOT_PLAN_DOCUMENT": 409,

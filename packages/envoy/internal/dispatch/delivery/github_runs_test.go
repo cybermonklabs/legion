@@ -333,6 +333,49 @@ func TestListWorkflowRunsUpstream500IsWrapped(t *testing.T) {
 	}
 }
 
+// TestListWorkflowEventRunsAsksGitHubForThatEventAlone: the read of one event's runs names the
+// event and the creation range to GitHub, and answers every run GitHub lists in it. A listing that
+// sent no event would answer the workflow's pull-request and push runs beside its merge-group runs.
+func TestListWorkflowEventRunsAsksGitHubForThatEventAlone(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/workflows/ci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("event") != "merge_group" || query.Get("created") != "2024-01-01T00:00:00Z..2024-01-01T23:59:59Z" {
+			t.Errorf("runs request event=%q created=%q, want merge_group over the day", query.Get("event"), query.Get("created"))
+		}
+		mustEncode(t, w, map[string]any{"total_count": 2, "workflow_runs": repeatRunItems(2, 41)})
+	})
+	runs, err := ListWorkflowEventRuns(t.Context(), fake.newTestClient(), "acme", "widgets", "ci.yaml", "merge_group",
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 1, 23, 59, 59, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("ListWorkflowEventRuns: %v", err)
+	}
+	if len(runs) != 2 || runs[0].RunID != 41 || runs[1].RunID != 42 {
+		t.Fatalf("runs = %+v, want runs 41 and 42", runs)
+	}
+}
+
+// TestListWorkflowEventRunsRefusesAWindowGitHubListsShort: a window whose pages end before the
+// runs GitHub named for it is refused, naming how many of them it listed, rather than answered
+// with the part it holds. GitHub names 15 runs here and its second page holds none.
+func TestListWorkflowEventRunsRefusesAWindowGitHubListsShort(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/workflows/ci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "1" {
+			mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": repeatRunItems(10, 1)})
+			return
+		}
+		mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": []map[string]any{}})
+	})
+	runs, err := ListWorkflowEventRuns(t.Context(), fake.newTestClient(), "acme", "widgets", "ci.yaml", "merge_group",
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 1, 23, 59, 59, 0, time.UTC))
+	if err == nil || !strings.Contains(err.Error(), "10 of the 15 runs") || runs != nil {
+		t.Fatalf("ListWorkflowEventRuns over a short listing = %d runs, %v; want no runs and an error naming 10 of the 15 runs", len(runs), err)
+	}
+}
+
 func TestListWorkflowRunJobsMapsEveryField(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)

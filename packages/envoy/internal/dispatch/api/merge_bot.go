@@ -13,18 +13,10 @@ import (
 )
 
 // The merge bot's reads of one repository's day: GET
-// /api/v2/merge-bot/groups and GET /api/v2/merge-bot/shadow. Neither is built yet: each
-// authenticated request is answered 501 NOT_BUILT and reads nothing. The answers below are the
-// records the bot keeps (mergebot.Group, mergebot.QueueRead, mergebot.Outcome) as JSON; the change
-// that builds each read writes its handler and adds what else its answer carries.
-
-// mergeBotNotBuiltRefusal is the one refusal both reads answer while they are not built.
-var mergeBotNotBuiltRefusal = apicode.Refusal{Condition: apicode.RouteNotBuilt, Code: apicode.NotBuilt}
-
-// mergeBotNotBuiltAnswers are both reads' answers beside their success while they are not built:
-// the 501 that NOT_BUILT writes, in writeError's plain body, which the document then declares
-// (routeShape.Also; routeShape.Refusals is for a body richer than that one).
-var mergeBotNotBuiltAnswers = []routeAnswer{{Status: http.StatusNotImplemented}}
+// /api/v2/merge-bot/groups, the groups the bot recorded (merge_bot_groups.go), and GET
+// /api/v2/merge-bot/shadow, the bot's print-only day beside GitHub's merge-group runs
+// (merge_bot_shadow.go). The answers below are the records the bot keeps (mergebot.Group,
+// mergebot.QueueRead, mergebot.Outcome) as JSON, which both reads share.
 
 // mergeBotDayQuery is the query of both reads: the repository and the UTC day they read.
 type mergeBotDayQuery struct {
@@ -42,11 +34,16 @@ type mergeBotGroupsV2 struct {
 
 // mergeBotShadowV2 is GET /api/v2/merge-bot/shadow's answer: the day's groups, the queue reads
 // that hold which pull requests each of GitHub's merge groups held, and the outcome of each
-// pull-request head that ended, each oldest first.
+// pull-request head that ended, each oldest first; GitHub's merge-group runs of the day beside
+// them, and the CI runs the bot started, oldest first; and each reason the day fails as the bot's
+// print-only day, none where it stands.
 type mergeBotShadowV2 struct {
-	Groups     []mergeBotGroupV2     `json:"groups" nullable:"false"`
-	QueueReads []mergeBotQueueReadV2 `json:"queue_reads" nullable:"false"`
-	Outcomes   []mergeBotOutcomeV2   `json:"outcomes" nullable:"false"`
+	Groups     []mergeBotGroupV2         `json:"groups" nullable:"false"`
+	QueueReads []mergeBotQueueReadV2     `json:"queue_reads" nullable:"false"`
+	Outcomes   []mergeBotOutcomeV2       `json:"outcomes" nullable:"false"`
+	Runs       []mergeBotShadowRunV2     `json:"runs" nullable:"false"`
+	BotRuns    []mergeBotRunV2           `json:"bot_runs" nullable:"false"`
+	Failures   []mergeBotShadowFailureV2 `json:"failures" nullable:"false"`
 }
 
 // mergeBotGroupV2 is one mergebot.Group: the group the bot chose at one pass of the merge window.
@@ -130,16 +127,6 @@ type mergeBotOutcomeV2 struct {
 	GroupID  *string   `json:"group_id"`
 	Run      *int64    `json:"run"`
 	Test     *string   `json:"test"`
-}
-
-// mergeBotNotBuilt answers both merge bot reads while they are not built: an unauthenticated
-// request as every authenticated route answers it, and any other 501 NOT_BUILT. It reads nothing
-// and writes nothing.
-func (s *server) mergeBotNotBuilt(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	writeError(w, r, apicode.NotBuilt, "not built yet")
 }
 
 // mergeBotDayRefusals are the refusals of both reads' query (parseMergeBotDay) and of a Dispatch
