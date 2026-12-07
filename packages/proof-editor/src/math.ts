@@ -96,17 +96,33 @@ function cellVerts(source: string): string {
 }
 
 /**
- * Folds each LF or CR, with the whitespace around it outside verb regions, into one space: a
- * verb's whitespace delimiter before a line ending stays.
+ * Folds each LF or CR, with the whitespace around it outside verb regions, into one space, and
+ * writes each verb whose delimiter is a line feed or a carriage return, which one line cannot hold,
+ * with `freeVerbDelimiter` of its content: a verb's whitespace delimiter before a line ending
+ * stays. It reads the regions once, so the line it writes holds no LF or CR.
  */
 function oneLineSource(source: string): string {
-  const regions = verbRegions(source);
+  const verbs: VerbToken[] = [];
+  eachVerb(source, (verb) => {
+    if (verb.end >= 0) verbs.push(verb);
+  });
   let line = "";
   let written = 0;
-  let verbEnd = 0;
+  let next = 0;
   for (let index = 0; index < source.length; ) {
-    verbEnd = regions?.get(index) ?? verbEnd;
-    if (index < verbEnd || !whiteSpace.test(source.charAt(index))) {
+    const verb = verbs[next];
+    if (verb?.start === index) {
+      next++;
+      if (verb.delimiter === "\n" || verb.delimiter === "\r") {
+        const content = verbContent(source, verb);
+        const delimiter = freeVerbDelimiter(content, true);
+        line += `${source.slice(written, verb.at)}${delimiter}${content}${delimiter}`;
+        written = verb.end;
+      }
+      index = verb.end;
+      continue;
+    }
+    if (!whiteSpace.test(source.charAt(index))) {
       index++;
       continue;
     }
@@ -176,9 +192,10 @@ function withoutComments(source: string): string {
 }
 
 /**
- * A `\verb` KaTeX reads, or would read if a delimiter closed it on its line, in UTF-16 units:
- * `start` is its backslash, `at` its delimiter, of `width` units, and `end` its exclusive end, or
- * -1 where no delimiter closes it before `lineEnd`, the end of its line.
+ * A `\verb` KaTeX reads, or would read if a delimiter closed it, in UTF-16 units: `start` is its
+ * backslash, `at` its delimiter, of `width` units, and `end` its exclusive end, or -1 where no
+ * delimiter closes it before `lineEnd`, the line terminator, or the source's end, that ends its
+ * content.
  */
 interface VerbToken {
   start: number;
@@ -190,50 +207,80 @@ interface VerbToken {
 }
 
 /**
- * What follows the token's delimiter, up to its closing delimiter, or to its line's end where none
- * closes it.
+ * What follows the token's delimiter, up to its closing delimiter, or to the end of that line where
+ * none closes it.
  */
 function verbContent(source: string, verb: VerbToken): string {
   return source.slice(verb.at + verb.width, verb.end < 0 ? verb.lineEnd : verb.end - verb.width);
 }
 
+// The units the `.` of KaTeX's verb patterns does not match.
+const verbLineTerminator = /[\n\r\u2028\u2029]/;
+// A combining diacritical mark, which KaTeX's lexer reads into the token before it.
+const combiningMark = /[\u0300-\u036f]/;
+
+/** The offset of the first line terminator at or after `from`, or the source's length. */
+function lineTerminatorFrom(source: string, from: number): number {
+  let at = from;
+  while (at < source.length && !verbLineTerminator.test(source.charAt(at))) at++;
+  return at;
+}
+
 /**
- * Calls `visit` with each `\verb` of `source`, in order: one that starts at a backslash that ends
- * an odd run, which holds no unit of a verb region, outside the verb regions of its line.
+ * Calls `visit` with each `\verb` of `source` where KaTeX 0.16.47's lexer reads one, in order. Its
+ * token pattern (node_modules/katex/src/Lexer.ts, tokenRegexString) reads `\verb\*([^]).*?\4` and
+ * `\verb([^*a-zA-Z]).*?\5` at the start of a token: a delimiter of one UTF-16 unit, a line
+ * terminator among them, then units that hold none, through the next unit that is the delimiter.
+ * A token starts at a backslash that ends an odd run, which holds no unit of a verb token, and not
+ * after a `%` that a combining mark does not follow, which comments out its line through the next
+ * line feed.
  */
 function eachVerb(source: string, visit: (verb: VerbToken) => void): void {
   if (!source.includes("\\verb")) return;
-  const last = new Map<string, number>();
-  for (let line = 0; line < source.length; ) {
-    let end = line;
-    while (end < source.length && !/[\n\r\u2028\u2029]/.test(source.charAt(end))) end++;
-    if (source.slice(line, end).includes("\\verb")) {
-      last.clear();
-      let at = line;
-      for (const char of source.slice(line, end)) {
-        last.set(char, at);
-        at += char.length;
+  // The line that holds a token's content, and the last offset in it of each unit, read once it is
+  // needed.
+  const line: { start: number; end: number; last?: Map<string, number> } = {
+    start: 0,
+    end: lineTerminatorFrom(source, 0),
+  };
+  let escaped = false;
+  for (let index = 0; index < source.length; index++) {
+    const char = source.charAt(index);
+    if (!escaped && char === "%" && !combiningMark.test(source.charAt(index + 1))) {
+      const next = source.indexOf("\n", index + 1);
+      if (next < 0) return;
+      index = next;
+      continue;
+    }
+    const opener = !escaped && char === "\\" ? verbOpener(source, index) : undefined;
+    if (opener !== undefined) {
+      const from = opener.at + opener.width;
+      while (from > line.end) {
+        line.start = line.end + 1;
+        line.end = lineTerminatorFrom(source, line.start);
+        line.last = undefined;
       }
-      // Whether an odd run of backslashes, which holds no unit of a verb region, ends right
-      // before `index`.
-      let escaped = false;
-      let verbEnd = 0;
-      for (let index = line; index < end; index++) {
-        const opener = index >= verbEnd && !escaped ? verbOpener(source, index, end) : undefined;
-        if (opener !== undefined) {
-          const verb = { start: index, ...opener, end: -1, lineEnd: end };
-          if ((last.get(opener.delimiter) ?? -1) > opener.at) {
-            // Failed candidates never search the rest of the line; successful searches cover
-            // disjoint regions, so all delimiter searches are linear.
-            verb.end = source.indexOf(opener.delimiter, opener.at + opener.width) + opener.width;
-            verbEnd = verb.end;
-          }
-          visit(verb);
+      const verb = { start: index, ...opener, end: -1, lineEnd: line.end };
+      if (verbLineTerminator.test(opener.delimiter)) {
+        if (source.charAt(line.end) === opener.delimiter) verb.end = line.end + 1;
+      } else {
+        if (line.last === undefined) {
+          line.last = new Map();
+          for (let at = line.start; at < line.end; at++) line.last.set(source.charAt(at), at);
         }
-        escaped = index >= verbEnd && source.charAt(index) === "\\" && !escaped;
+        // Failed candidates never search the rest of the line; successful searches cover
+        // disjoint tokens, so all delimiter searches are linear.
+        if ((line.last.get(opener.delimiter) ?? -1) >= from) {
+          verb.end = source.indexOf(opener.delimiter, from) + opener.width;
+        }
+      }
+      visit(verb);
+      if (verb.end >= 0) {
+        index = verb.end - 1;
+        continue;
       }
     }
-    line = end + 1;
+    escaped = char === "\\" && !escaped;
   }
 }
 
@@ -251,44 +298,104 @@ function verbRegions(source: string): Map<number, number> | undefined {
 const verbDelimiters = "|!+/:;=";
 
 /**
- * `source` with each `\verb` whose delimiter is a dollar, and each whose delimiter is a backslash
- * and whose content holds a dollar, delimited by `freeVerbDelimiter` of its content. In a table
- * cell (`cell`) a content that ends in an odd run of backslashes takes no `|`, which the cell would
- * read with that last backslash as KaTeX's double bar. A dollar left in it is escaped as in any
+ * `source` with each `\verb` that its delimiter cannot hold in the canonical form delimited by
+ * `freeVerbDelimiter` of its content: one whose delimiter is a dollar, and one whose delimiter is a
+ * backslash and whose content holds a dollar. In a table cell (`cell`) no delimiter puts a
+ * backslash right before a `|`, which the cell would read as KaTeX's double bar: a backslash takes
+ * no content that starts with `|`, and a `|` none that ends in an odd run of backslashes, as the
+ * source wrote it or here. There a verb is split between each `|` of its content and the odd run of
+ * backslashes right before it, and each part takes a delimiter by the same rules; one whose
+ * delimiter is a high surrogate is not, since its content starts with the low one. There too a
+ * `\verb` that no delimiter closes takes another where its delimiter is a space or a letter of
+ * `Vert` and its content holds such a `|`, since the `\Vert ` `cellVerts` writes for that `|` would
+ * close it. No delimiter taken here is one of a `\verb` earlier on its line that no delimiter
+ * closes, which it would close on the next read. A dollar left in a content is escaped as in any
  * verb region.
  */
 function respelledVerbs(source: string, cell: boolean): string {
   let respelled = "";
   let written = 0;
+  let scanned = 0;
+  const open = new Set<string>();
   eachVerb(source, (verb) => {
-    const content = verbContent(source, verb);
-    if (verb.delimiter !== "$" && (verb.delimiter !== "\\" || !content.includes("$"))) return;
-    const bar = !cell || verb.end < 0 || backslashesBefore(content, content.length) % 2 === 0;
-    const delimiter = freeVerbDelimiter(content, bar);
-    respelled += source.slice(written, verb.at) + delimiter;
-    written = verb.at + verb.width;
-    if (verb.end >= 0) {
-      respelled += content + delimiter;
-      written = verb.end;
+    if (verbLineTerminator.test(source.slice(scanned, verb.start))) open.clear();
+    scanned = verb.start;
+    let content = verbContent(source, verb);
+    const closed = verb.end >= 0;
+    const oddEnd = (text: string) => backslashesBefore(text, text.length) % 2 === 1;
+    let respell = true;
+    switch (verb.delimiter) {
+      case "$":
+        break;
+      case "\\":
+        respell = content.includes("$") || (cell && content.startsWith("|"));
+        break;
+      case "|":
+        respell = cell && closed && oddEnd(content);
+        break;
+      default:
+        respell =
+          cell &&
+          oddBarIn(content) >= 0 &&
+          (closed ? !/[\ud800-\udbff]/.test(verb.delimiter) : " Vert".includes(verb.delimiter));
     }
+    if (!respell) {
+      if (!closed) open.add(verb.delimiter);
+      return;
+    }
+    respelled += source.slice(written, verb.at);
+    written = verb.at + verb.width;
+    if (!closed) {
+      const delimiter = freeVerbDelimiter(content, true, open);
+      respelled += delimiter;
+      open.add(delimiter);
+      return;
+    }
+    for (let first = true; content !== "" || first; first = false) {
+      const split = cell ? oddBarIn(content) : -1;
+      const part = content.slice(0, split < 0 ? content.length : split);
+      content = content.slice(part.length);
+      const delimiter = freeVerbDelimiter(part, !cell || !oddEnd(part), open);
+      respelled += `${first ? "" : source.slice(verb.start, verb.at)}${delimiter}${part}${delimiter}`;
+    }
+    written = verb.end;
   });
   return written === 0 ? source : respelled + source.slice(written);
+}
+
+/** The offset of the first `|` of `content` that ends an odd run of backslashes, or -1. */
+function oddBarIn(content: string): number {
+  let run = 0;
+  for (let index = 0; index < content.length; index++) {
+    const char = content.charAt(index);
+    if (char === "|" && run % 2 === 1) return index;
+    run = char === "\\" ? run + 1 : 0;
+  }
+  return -1;
 }
 
 /**
  * The first of `verbDelimiters` that `content` does not hold, `|` only where `bar`, or where it
  * holds all of them the first code point from U+00A1 on that is no White_Space and that it does
- * not hold.
+ * not hold, and in either case none of `taken`.
  */
-function freeVerbDelimiter(content: string, bar: boolean): string {
+function freeVerbDelimiter(content: string, bar: boolean, taken?: Set<string>): string {
   const listed = [...verbDelimiters].find(
-    (delimiter) => (bar || delimiter !== "|") && !content.includes(delimiter)
+    (delimiter) =>
+      (bar || delimiter !== "|") && !content.includes(delimiter) && !taken?.has(delimiter)
   );
   if (listed !== undefined) return listed;
   const held = new Set(content);
   for (let code = 0xa1; ; code++) {
     const char = String.fromCodePoint(code);
-    if (!held.has(char) && !whiteSpace.test(char) && (code < 0xd800 || code > 0xdfff)) return char;
+    if (
+      !held.has(char) &&
+      !taken?.has(char) &&
+      !whiteSpace.test(char) &&
+      (code < 0xd800 || code > 0xdfff)
+    ) {
+      return char;
+    }
   }
 }
 
@@ -325,20 +432,17 @@ interface VerbOpener {
 }
 
 /**
- * The delimiter of the `\verb` or `\verb*` at `index` of `source`, whose line ends at `end`, where
- * KaTeX may read a verb token with it: where it stands, the code point, and its UTF-16 units.
+ * The delimiter of the `\verb` or `\verb*` at `index` of `source`, where KaTeX may read a verb
+ * token with it: where it stands and the one UTF-16 unit it is.
  */
-function verbOpener(source: string, index: number, end: number): VerbOpener | undefined {
+function verbOpener(source: string, index: number): VerbOpener | undefined {
   if (!source.startsWith("\\verb", index)) return undefined;
   let at = index + "\\verb".length;
-  const star = at < end && source.charAt(at) === "*";
+  const star = source.charAt(at) === "*";
   if (star) at++;
-  if (at >= end) return undefined;
-  const width = (source.codePointAt(at) as number) > 0xffff ? 2 : 1;
-  const delimiter = source.slice(at, at + width);
-  return star || (delimiter !== "*" && !/[A-Za-z]/.test(delimiter))
-    ? { at, delimiter, width }
-    : undefined;
+  if (at >= source.length) return undefined;
+  const delimiter = source.charAt(at);
+  return star || !/[*A-Za-z]/.test(delimiter) ? { at, delimiter, width: 1 } : undefined;
 }
 
 /**
@@ -389,72 +493,34 @@ interface InlineDollar {
  * Locates the dollars the canonical form writes with a backslash before them: outside held text
  * groups each pairs at its brace depth, and inside verb regions each stays a dollar. A run of
  * backslashes counts every unit here, a verb region's too, as Markdown's dollar rule reads it: a
- * `$` it reads as escaped needs no backslash, and one it reads bare gets one. The verb regions are
- * the ones the written source holds, which its next read finds: a backslash written before a
- * dollar can be a verb's delimiter.
+ * `$` it reads as escaped needs no backslash, and one it reads bare gets one. A `\verb` that no
+ * `(` or `)` closes yet reads to the end, since a parenthesis written after it would close it on
+ * the next read.
  */
 function unescapedDollars(source: string): InlineDollar[] {
   const dollars: InlineDollar[] = [];
   if (!source.includes("$")) return dollars;
   const held = heldTextGroups(source);
-  let last: Map<string, number> | undefined;
-  if (source.includes("\\verb")) {
-    last = new Map();
-    let at = 0;
-    for (const char of source) {
-      last.set(char, at);
-      at += char.length;
-    }
-  }
+  const regions = new Map<number, number>();
+  eachVerb(source, (verb) => {
+    if (verb.end >= 0) regions.set(verb.start, verb.end);
+    else if (verb.delimiter === "(" || verb.delimiter === ")")
+      regions.set(verb.start, source.length);
+  });
   const pending = [-1];
   let backslashes = 0;
-  // Whether an odd run of backslashes, which holds no unit of a verb region, ends right before
-  // `index`, as KaTeX reads it. The scan is in a verb region before `verbEnd`; one whose delimiter
-  // is a backslash ends at the first backslash from `closesFrom` on, written or not.
-  let escaped = false;
   let verbEnd = 0;
-  let closesFrom = -1;
   for (let index = 0; index < source.length; index++) {
+    const regionEnd = index >= verbEnd ? regions.get(index) : undefined;
+    if (regionEnd !== undefined) verbEnd = regionEnd;
     const char = source.charAt(index);
-    const opener =
-      char === "\\" && index >= verbEnd && !escaped && last !== undefined
-        ? verbOpener(source, index, source.length)
-        : undefined;
-    if (opener !== undefined) {
-      const { at, delimiter, width } = opener;
-      if (delimiter === "\\" || delimiter === "$") {
-        // A dollar delimiter is written `\$`, and its backslash is the delimiter.
-        verbEnd = source.length;
-        closesFrom = at + 1;
-      } else if ((last?.get(delimiter) ?? -1) > at) {
-        verbEnd = source.indexOf(delimiter, at + width) + width;
-      } else if (delimiter === "(" || delimiter === ")") {
-        // No dollar inside a verb region is written as a parenthesis, but one after this `\verb`
-        // would close it on the next read: it reads to the end.
-        verbEnd = source.length;
-      }
-    }
-    if (closesFrom >= 0 && index >= closesFrom) {
-      if (char === "\\") {
-        verbEnd = index + 1;
-        closesFrom = -1;
-      } else if (char === "$" && backslashes % 2 === 0) {
-        // The backslash written before this dollar closes the region.
-        verbEnd = index;
-        closesFrom = -1;
-      }
-    }
     if (index < verbEnd) {
       if (char === "$" && backslashes % 2 === 0) dollars.push({ at: index, replacement: "$" });
-      escaped = false;
-    } else if (backslashes % 2 === 1) {
-      escaped = char === "\\" && !escaped;
-    } else {
+    } else if (backslashes % 2 === 0) {
       const end = held?.get(index);
       if (end !== undefined) {
         index = end - 1;
         backslashes = 0;
-        escaped = false;
         continue;
       }
       if (char === "$") {
@@ -473,7 +539,6 @@ function unescapedDollars(source: string): InlineDollar[] {
       } else if (char === "}" && pending.length > 1) {
         pending.pop();
       }
-      escaped = char === "\\" && !escaped;
     }
     backslashes = char === "\\" ? backslashes + 1 : 0;
   }

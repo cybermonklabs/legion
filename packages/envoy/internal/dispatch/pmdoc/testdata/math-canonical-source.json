@@ -871,6 +871,31 @@
       "canonical": "\\verb   b"
     },
     {
+      "source": "\\verb*\na\n",
+      "cell": false,
+      "canonical": "\\verb*|a|"
+    },
+    {
+      "source": "\\verb\na\nb",
+      "cell": false,
+      "canonical": "\\verb|a|b"
+    },
+    {
+      "source": "\\verb\u2028)\u2028",
+      "cell": false,
+      "canonical": "\\verb\u2028)\u2028{}"
+    },
+    {
+      "source": "\\verb\u2028)\u2028x",
+      "cell": false,
+      "canonical": "\\verb\u2028)\u2028x"
+    },
+    {
+      "source": "\\verb\n{\\verb*\r\t\r\n)",
+      "cell": false,
+      "canonical": "\\verb {\\verb*|\t| )"
+    },
+    {
       "source": "\\verb\\a$b\\",
       "cell": false,
       "canonical": "\\verb|a\\$b|"
@@ -941,6 +966,61 @@
       "canonical": "\\verb!a\\!"
     },
     {
+      "source": "\\verb\\|x\\",
+      "cell": true,
+      "canonical": "\\verb!|x!"
+    },
+    {
+      "source": "\\verb*\\|x\\",
+      "cell": true,
+      "canonical": "\\verb*!|x!"
+    },
+    {
+      "source": "\\verb\\|x\\",
+      "cell": false,
+      "canonical": "\\verb\\|x\\{}"
+    },
+    {
+      "source": "\\verb|a\\|",
+      "cell": true,
+      "canonical": "\\verb!a\\!"
+    },
+    {
+      "source": "\\verb*|a\\|",
+      "cell": true,
+      "canonical": "\\verb*!a\\!"
+    },
+    {
+      "source": "\\verb|a\\|",
+      "cell": false,
+      "canonical": "\\verb|a\\|"
+    },
+    {
+      "source": "\\verb!a\\|b!",
+      "cell": true,
+      "canonical": "\\verb!a\\!\\verb!|b!"
+    },
+    {
+      "source": "\\verb!a\\|b\\|c!",
+      "cell": true,
+      "canonical": "\\verb!a\\!\\verb!|b\\!\\verb!|c!"
+    },
+    {
+      "source": "\\verb!a\\|b!",
+      "cell": false,
+      "canonical": "\\verb!a\\|b!"
+    },
+    {
+      "source": "\\verb a\\|b",
+      "cell": true,
+      "canonical": "\\verb!a\\Vert b"
+    },
+    {
+      "source": "\\verb*Va\\|b",
+      "cell": true,
+      "canonical": "\\verb*!a\\Vert b"
+    },
+    {
       "source": "\\verb$a\\b",
       "cell": false,
       "canonical": "\\verb|a\\b"
@@ -959,6 +1039,11 @@
       "source": "\\verb*\\text{$}$",
       "cell": false,
       "canonical": "\\verb*|text{\\$}\\$"
+    },
+    {
+      "source": "\\verb|a \\verb$b$",
+      "cell": false,
+      "canonical": "\\verb|a \\verb!b!"
     },
     {
       "source": "\\verb(\\text{$x$}$y$",

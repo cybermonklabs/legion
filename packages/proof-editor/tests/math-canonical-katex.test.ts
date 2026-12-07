@@ -43,7 +43,7 @@ function withBareVerbDollars(canonical: string): string {
   );
 }
 
-// The fourth and last exception: a verb whose backslash or White_Space delimiter ends the source,
+// The fourth exception: a verb whose backslash or White_Space delimiter ends the source,
 // or whose closing backslash a backslash or, in a table cell, a `|` follows, is written with `{}`
 // after it, which draws the same text with one more empty group: an empty `mord` in the HTML that
 // KaTeX shows, and an empty `mrow` in the MathML, which can keep apart there two texts it would
@@ -70,9 +70,27 @@ function oneMoreEmptyGroup(source: string, canonical: string, before: string, af
   );
 }
 
+// The fifth and last exception: in a table cell a verb whose content holds a backslash right
+// before a `|` is split between the two, which draws the same MathML and the same text in one
+// more `texttt` span per split.
+const textttSeam = '</span></span><span class="mord text"><span class="mord texttt">';
+
+/** Whether `after` is `before` with its text in one more `texttt` span per `\verb` `canonical` adds. */
+function moreTextttSpans(source: string, canonical: string, before: string, after: string) {
+  const splits = canonical.split("\\verb").length - source.split("\\verb").length;
+  const mathml = (drawing: string) => drawing.slice(0, drawing.indexOf('<span class="katex-html"'));
+  return (
+    splits > 0 &&
+    mathml(after) === mathml(before) &&
+    after.split(textttSeam).length === before.split(textttSeam).length + splits &&
+    after.replaceAll(textttSeam, "") === before.replaceAll(textttSeam, "")
+  );
+}
+
 // Compare every shared row and property source inside and outside a cell. Each named exception
 // must still draw otherwise. Every other source that draws keeps its drawing, but for a dollar
-// that a respelled verb's content holds (the third exception's rule) and the `{}` after a verb.
+// that a respelled verb's content holds (the third exception's rule), the `{}` after a verb and a
+// verb split in a cell.
 test("KaTeX draws each canonical inline source as it draws the source, where the source draws", async () => {
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;
@@ -98,6 +116,7 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     let compared = 0;
     let spelled = 0;
     let verbDollars = 0;
+    let split = 0;
     for (const [source, cell] of cases) {
       if (!drawings.has(source)) drawings.set(source, draw(source));
       const before = drawings.get(source) ?? null;
@@ -112,6 +131,8 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
         verbDollars++;
       } else if (undone !== null && oneMoreEmptyGroup(source, canonical, before, undone)) {
         spelled++;
+      } else if (undone !== null && moreTextttSpans(source, canonical, before, undone)) {
+        split++;
       } else {
         failures.add(
           `${JSON.stringify(source)}${cell ? " in a cell" : ""} as ${JSON.stringify(canonical)}: ${after === null ? "a KaTeX error" : "drawn otherwise"}`
@@ -131,8 +152,9 @@ test("KaTeX draws each canonical inline source as it draws the source, where the
     expect(compared).toBeGreaterThan(0);
     expect(spelled).toBeGreaterThan(0);
     expect(verbDollars).toBeGreaterThan(0);
+    expect(split).toBeGreaterThan(0);
     console.info(
-      `KaTeX canonical exceptions (${exceptions.length + 1}): ${exceptions.map((source) => JSON.stringify(source)).join(", ")} and ${verbDollars} rows of its rule, and the {} after a verb (${spelled} rows)`
+      `KaTeX canonical exceptions (${exceptions.length + 2}): ${exceptions.map((source) => JSON.stringify(source)).join(", ")} and ${verbDollars} rows of its rule, the {} after a verb (${spelled} rows), and a verb split in a cell (${split} rows)`
     );
   });
 });

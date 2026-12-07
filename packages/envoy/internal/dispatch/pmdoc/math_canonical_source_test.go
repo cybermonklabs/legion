@@ -318,6 +318,15 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		// A line ending folds no byte of a verb, its whitespace delimiters included.
 		{`\verb a ` + "\nb", false, `\verb a  b`},
 		{`\verb  ` + "\nb", false, `\verb   b`},
+		// KaTeX reads a line terminator after `\verb` or `\verb*` as its delimiter. One line holds
+		// no LF or CR, so a verb that one of them delimits takes another delimiter, and a verb that
+		// U+2028 delimits stays. The fold reads the verbs once: a `\verb` a line ending left
+		// unclosed is folded with it, and a later verb that a line ending delimits takes another.
+		{"\\verb*\na\n", false, `\verb*|a|`},
+		{"\\verb\na\nb", false, `\verb|a|b`},
+		{"\\verb\u2028)\u2028", false, "\\verb\u2028)\u2028{}"},
+		{"\\verb\u2028)\u2028x", false, "\\verb\u2028)\u2028x"},
+		{"\\verb\n{\\verb*\r\t\r\n)", false, "\\verb {\\verb*|\t| )"},
 		// A `\verb` whose delimiter is a dollar, or a backslash with a dollar in its content, takes
 		// the first of `|!+/:;=` its content does not hold, and a dollar left in it is written
 		// `\$`; where the content holds all seven it takes the first code point from U+00A1 on.
@@ -337,11 +346,30 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		// cell would read with that backslash as a double bar.
 		{`\verb$a\$`, false, `\verb|a\|`},
 		{`\verb$a\$`, true, `\verb!a\!`},
+		// There no delimiter puts a backslash right before a `|`: a backslash takes no content that
+		// starts with `|`, and a `|` none that ends in an odd run of backslashes.
+		{`\verb\|x\`, true, `\verb!|x!`},
+		{`\verb*\|x\`, true, `\verb*!|x!`},
+		{`\verb\|x\`, false, `\verb\|x\{}`},
+		{`\verb|a\|`, true, `\verb!a\!`},
+		{`\verb*|a\|`, true, `\verb*!a\!`},
+		{`\verb|a\|`, false, `\verb|a\|`},
+		// There a verb whose content holds a backslash right before a `|` is split between the
+		// two, and each part takes a delimiter by the same rules.
+		{`\verb!a\|b!`, true, `\verb!a\!\verb!|b!`},
+		{`\verb!a\|b\|c!`, true, `\verb!a\!\verb!|b\!\verb!|c!`},
+		{`\verb!a\|b!`, false, `\verb!a\|b!`},
+		// There a `\verb` that no delimiter closes, whose delimiter is a space or a letter of
+		// `Vert`, takes another where its content holds such a `|`, which `\Vert ` replaces.
+		{`\verb a\|b`, true, `\verb!a\Vert b`},
+		{`\verb*Va\|b`, true, `\verb*!a\Vert b`},
 		// A `\verb` that no delimiter closes on its line takes one its line does not hold after it.
 		{`\verb$a\b`, false, `\verb|a\b`},
 		{`\verb\a$b`, false, `\verb|a\$b`},
 		{`\verb\text{$}$`, false, `\verb|text{\$}\$`},
 		{`\verb*\text{$}$`, false, `\verb*|text{\$}\$`},
+		// No delimiter taken closes a `\verb` earlier on its line that no delimiter closes.
+		{`\verb|a \verb$b$`, false, `\verb|a \verb!b!`},
 		// A `\verb` that no `(` or `)` closes yet reads to the end, since a parenthesis written
 		// after it would close it.
 		{`\verb(\text{$x$}$y$`, false, `\verb(\text{\$x\$}\$y\$`},
