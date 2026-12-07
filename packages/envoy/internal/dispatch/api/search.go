@@ -305,10 +305,11 @@ func searchRowFilters(status, author, written string, window searchWindow) strin
 }
 
 // searchStatusFilter, searchAuthorFilter and searchWrittenFilter are searchRowFilters' three
-// filters one at a time, for a statement that makes them at different places: the ask and message
-// arms at a cut test the author in their item map and the status and the date for each window
-// (searchAsOfPostWindows). Each opens with its own test that the search does not narrow by it, so
-// with that value empty it reads none of its expressions.
+// filters one at a time, for a statement that makes them at different places, as the meaning ask
+// and message arms at a cut do (searchAsOfPostWindows), or in another form, as every post arm at a
+// cut tests the date by searchAsOfWrittenSince in place of searchWrittenFilter. Each opens with its
+// own test that the search does not narrow by it, so with that value empty it reads none of its
+// expressions.
 func searchStatusFilter(status string) string {
 	return `
      and (q.status_filter = '' or ` + status + ` = q.status_filter)`

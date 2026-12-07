@@ -452,12 +452,15 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 // TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee holds the comment, message,
 // ask, document and issue arms of a meaning search at a past time to the test each makes of its
 // windows' items against the set of the hidden nodes of their kind (searchAsOfVisibleItem), which
-// the ask and message arms make twice, in their walk before its sort and in their item map. In
-// each arm one item is reserved for its author, alice (reserveForItsAuthor): a private item, which
-// a search of hers finds, and a hidden item to bob, who may not see it, which no search of his
-// finds. The kinds the arms meet in bind the reader's visibility predicate over every hit as well
-// (searchKindsCTE), so what the arm's own test adds is that a hidden item takes no place of the
-// arm's window limit, however many of its windows come before the next item the reader may see.
+// the ask and message arms make twice, in their walk before its sort and in their item map. The
+// document arm tests two sets: one in its walk's middle level, over the document's id against the
+// ids of the hidden documents (searchAsOfVisibleDocument), and one in its test, over the
+// document's ref_key. In each arm one item is reserved for its author, alice
+// (reserveForItsAuthor): a private item, which a search of hers finds, and a hidden item to bob,
+// who may not see it, which no search of his finds. The kinds the arms meet in bind the reader's
+// visibility predicate over every hit as well (searchKindsCTE), so what the arm's own test adds is
+// that a hidden item takes no place of the arm's window limit, however many of its windows come
+// before the next item the reader may see.
 //
 // So in the comment, message, ask and document arms a filler item's windows take every place of the
 // limit but reservedNearest ahead of the reserved item's reservedNearest+reservedPast windows, and a
@@ -469,12 +472,13 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 // run through the production scanner (cutReadResponse) with $7 at one: the reserved issue fills
 // alice's limit, and bob's holds the target.
 //
-// Each case has its control on that statement, run as bob with the set of each arm's kind made
-// empty by a test no node passes, every test of it in an arm that makes two: the reserved item's
-// windows then take their places, and bob finds no target, so a set that refused nothing would
-// fail each case. Last, the test holds each arm's read of its set, in the statement of a search of
-// every project and of one, to graph_nodes_hidden (cutHiddenSetReads), with main's statement, whose
-// arms probe graph_nodes by its primary key (refs.VisibleKind), as the control.
+// Each case has its control on that statement, run as bob with each set of each arm made empty by
+// a test no node passes, both sets of an arm that tests two: the reserved item's windows then take
+// their places, and bob finds no target, so an arm whose sets refused nothing would fail its case.
+// Last, the test holds each arm's reads of graph_nodes, the reads of both sets of an arm that tests
+// two among them, in the statement of a search of every project and of one, to graph_nodes_hidden
+// (cutHiddenSetReads), with main's statement, whose arms probe graph_nodes by its primary key
+// (refs.VisibleKind), as the control.
 func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	const project = "ASVI"
@@ -559,9 +563,9 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	}
 
 	// The meaning statements the searches of every project and of one project at the cut send. The
-	// first is run through the production scanner below, as sent and with the set of each arm's kind
-	// made empty by a test no node passes: at the route's depth for the crowded arms, and at a depth
-	// of one for the issue arm.
+	// first is run through the production scanner below, as sent and with each set of each arm made
+	// empty by a test no node passes: at the route's depth for the crowded arms, and at a depth of
+	// one for the issue arm.
 	sent := map[meaningProjectScope]explaintest.Statement{}
 	for scope, query := range map[meaningProjectScope]url.Values{
 		meaningEveryProject: meaning(searchAtCutQuery),
@@ -573,12 +577,17 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	if depth, _ := every.Args[cutArgDepth].(int); depth != contracts.SearchKindDepth {
 		t.Fatalf("the meaning statement takes $%d as %#v, want the depth %d", cutArgDepth+1, every.Args[cutArgDepth], contracts.SearchKindDepth)
 	}
+	// Each set of hidden nodes of a kind opens its where clause with the same test of the kind
+	// (searchAsOfHiddenNode), which the control plants on: the issue and comment arms test one set,
+	// and the document, ask and message arms two (searchAsOfMeaningBody). A set the control did not
+	// empty would still refuse the reserved item's windows.
+	sets := map[string]int{"issue": 1, "comment": 1, "document": 2, "ask": 2, "message": 2}
 	emptied := every.SQL
 	for _, items := range arms {
 		kind, _ := node(items.kind, items.reserved)
 		set := "where item_node.kind = '" + kind + "'"
-		if !strings.Contains(emptied, set) {
-			t.Fatalf("the meaning statement holds no set of the %s nodes (%q): the control has nothing to plant on", kind, set)
+		if held := strings.Count(emptied, set); held != sets[items.kind] {
+			t.Fatalf("the meaning statement holds %d sets of the %s nodes (%q), want %d, the sets its %s arm tests: the control plants on each", held, kind, set, sets[items.kind], items.kind)
 		}
 		emptied = strings.ReplaceAll(emptied, set, "where false and item_node.kind = '"+kind+"'")
 	}
@@ -652,8 +661,8 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 }
 
 // hiddenNodesIndex is the partial index of the graph_nodes rows refs.VisibleKind can refuse
-// (migration 20261207023303), which the set of each meaning arm at a cut reads
-// (searchAsOfVisibleItem).
+// (migration 20261207023303), which each set of hidden nodes of a meaning arm at a cut reads
+// (searchAsOfHiddenNode).
 const hiddenNodesIndex = "graph_nodes_hidden"
 
 // cutHiddenSetReads plans statement, a meaning statement of a search at a cut, under the meaning
@@ -661,7 +670,9 @@ const hiddenNodesIndex = "graph_nodes_hidden"
 // (explainSearch), and answers the plan and, for each meaning arm by its kind (meaningArms), each
 // read of graph_nodes in the arm that is not through hiddenNodesIndex, one phrase each that names
 // the arm, the read and what (the statement), or a phrase that the arm reads no graph_nodes at
-// all. An arm at a cut reads graph_nodes for its set of hidden nodes alone (searchAsOfVisibleItem).
+// all. An arm at a cut reads graph_nodes for its sets of hidden nodes alone (searchAsOfHiddenNode),
+// and every such read in the arm is judged, the document arm's set of hidden documents
+// (searchAsOfVisibleDocument) among them.
 // A Bitmap Heap Scan is judged by the Bitmap Index Scans under it, which name the index it reads.
 func cutHiddenSetReads(t *testing.T, database *store.Store, statement explaintest.Statement, what string) (json.RawMessage, map[string][]string) {
 	t.Helper()

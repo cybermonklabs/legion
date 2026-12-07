@@ -2,9 +2,10 @@
 -- 20261207023303_graph_nodes_hidden.up.sql — the index the set of hidden nodes of a search at a
 -- past time reads.
 --
--- Each meaning arm of a search at a past time tests the item of each window it walks against one
+-- Each meaning arm of a search at a past time tests the item of each window it walks against a
 -- set: the nodes of the item's kind that the acting person may not see, read once for the search as
--- an uncorrelated hashed subplan (api's searchAsOfVisibleItem). refs.VisibleKind refuses a node
+-- an uncorrelated hashed subplan (api's searchAsOfHiddenNode, which searchAsOfVisibleItem and the
+-- document arm's searchAsOfVisibleDocument read). refs.VisibleKind refuses a node
 -- only where its visibility is 'author' and the reader is not its author, so every node the set
 -- can hold is a node whose visibility is not 'project'. No index held visibility, so the set read
 -- every graph_nodes row of its kind, one for each issue, document, comment, ask or message, on each
