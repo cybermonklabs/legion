@@ -90,13 +90,6 @@ func markedStatusWriteRoute(t *testing.T) apiRoute {
 	return apiRoute{}
 }
 
-// markedStatusWriteInputCode is the code the marked status write's row declares for a body
-// without status or expected_sequence, or whose write_id is no UUID.
-func markedStatusWriteInputCode(t *testing.T) apicode.Code {
-	t.Helper()
-	return markedStatusWriteCode(t, apicode.StatusWriteInputInvalid)
-}
-
 // markedStatusWriteCode is the code the marked status write's row declares for condition.
 func markedStatusWriteCode(t *testing.T, condition apicode.Condition) apicode.Code {
 	t.Helper()
@@ -326,7 +319,7 @@ func TestAMarkedStatusWriteWithNoUUIDIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, markedStatusWriteProject)
-	code := markedStatusWriteInputCode(t)
+	code := markedStatusWriteCode(t, apicode.StatusWriteInputInvalid)
 	issue := markedIssue(t, handler, "A write with no UUID")
 	before := readMarkedIssueState(t, database, issue.Key)
 	whole := func() map[string]any { return markedStatusWriteBody("todo", before.lastSeq, uuid.NewString()) }

@@ -38,8 +38,9 @@ import (
 // the facts the record has already applied, only a redelivery of the matched event (row 3) and an
 // event whose identity the sweep retired (row 4) are consumed before that fence, so they delete no
 // hand-over fence and queue no re-assert; where the identity is not matched yet and the record has
-// already passed the write's own event, that event takes row 5 and main's path, whose result equals
-// main's. Its table, by the fact's write id, the identity that UUID names and the record:
+// already passed the write's own event, that event takes row 5 and dispatchIssue's path, as a fact
+// with no write id does. Its table, by the fact's write id, the identity that UUID names and the
+// record:
 //
 //  1. no write id: not matched, the fact takes dispatchIssue's path;
 //  2. the identity of this issue, not yet matched, and an observation the record has not applied:

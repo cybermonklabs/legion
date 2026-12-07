@@ -129,7 +129,7 @@ func (w *workflowRuntime) owesListedWrites() bool {
 // and every issue stays owed.
 func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 	w.listedWritesMu.Lock()
-	owed := maps.Clone(w.listedWritesOwed)
+	owed := w.listedWritesOwed
 	w.listedWritesMu.Unlock()
 	if len(owed) == 0 {
 		return

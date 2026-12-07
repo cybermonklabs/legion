@@ -24,7 +24,8 @@ import (
 type nextChangeRule struct{ ordinaryRule }
 
 // writeOutcome is what the events after a request's sequence say of that request of a next
-// change's todo (nextChangeWrite.recover).
+// change's todo (nextChangeWrite.recover). Where Dispatch refused the request's UUID as taken,
+// answer reads the issue's whole log, after 0, and only writeLanded says anything there.
 type writeOutcome int
 
 const (
@@ -32,7 +33,7 @@ const (
 	// request at that sequence is the only other one that can, since the fence lets one through.
 	writeOpen writeOutcome = iota
 	// writeLanded is the request's write committed: the consumer met its event (MatchedSeq), or an
-	// event after the request's sequence carries its UUID.
+	// event recover read carries its UUID.
 	writeLanded
 	// writeDead is events after the request's sequence, none carrying its UUID: the sequence moved
 	// past the request's fence, so it can never land.
@@ -138,7 +139,7 @@ func (w *nextChangeWrite) first(ctx context.Context, row record.OutboxRow, paylo
 		return true, nil
 	}
 	w.id = id
-	outcome, err := w.recover(ctx, row)
+	outcome, err := w.recover(ctx, row, w.id.ReadSeq)
 	if err != nil {
 		return false, err
 	}
@@ -165,9 +166,9 @@ func (w *nextChangeWrite) first(ctx context.Context, row record.OutboxRow, paylo
 //   - KEY_COMMITTED: the events decide: landed, done; dead, the issue changed; open, an error that
 //     carries no code;
 //   - refused ISSUE_CHANGED: the events decide: landed, done; otherwise the issue changed;
-//   - refused WRITE_ID_TAKEN: the issue's whole log decides (taken): an event that carries the
-//     row's UUID is its write, done; with none, Dispatch's refusal, which the row is finished
-//     refused on;
+//   - refused WRITE_ID_TAKEN: the issue's whole log decides (recover after 0), since Dispatch
+//     judged the request's fence before it found the UUID taken: an event that carries the row's
+//     UUID is its write, done; with none, Dispatch's refusal, which the next case takes;
 //   - refused in a way dispatch.PermanentRefusal takes as permanent: Dispatch's refusal, which the
 //     row is finished refused on (finishRefused, nextChangeRule.refused);
 //   - refused in a way it does not (a credential's 403 such as LEGION_STATUS_SCOPE_REQUIRED, which
@@ -199,7 +200,13 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 		return w.settle(ctx, row, func() (bool, error) { return true, nil })
 	}
 	if errors.As(err, &refusal) && refusal.Code == dispatch.WriteIDTaken {
-		return w.taken(ctx, row, payload, err)
+		outcome, readErr := w.recover(ctx, row, 0)
+		if readErr != nil {
+			return false, readErr
+		}
+		if outcome == writeLanded {
+			return false, nil
+		}
 	}
 	if _, permanent := dispatch.PermanentRefusal(err); permanent {
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
@@ -225,7 +232,7 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 // for answer: a read that fails is the row's error; landed, the row is done; dead, the issue changed
 // under the request; open, what onOpen answers, which each case of answer gives as its own.
 func (w *nextChangeWrite) settle(ctx context.Context, row record.OutboxRow, onOpen func() (bool, error)) (bool, error) {
-	outcome, err := w.recover(ctx, row)
+	outcome, err := w.recover(ctx, row, w.id.ReadSeq)
 	switch {
 	case err != nil:
 		return false, err
@@ -238,79 +245,44 @@ func (w *nextChangeWrite) settle(ctx context.Context, row record.OutboxRow, onOp
 	}
 }
 
-// taken answers Dispatch's refusal of the row's request for its UUID (dispatch.WriteIDTaken): an
-// event already carries the UUID. Dispatch judged the request's fence first, so the request stood
-// at its issue's last event, and the event that carries the UUID stands at or below the request's
-// sequence, where recover, which reads after it, never looks: taken reads the issue's log from its
-// start. An event of the issue that carries the UUID is the row's own write, since only the row's
-// requests carry it: the row is done, logged as landed, as it is with no read where the consumer
-// already matched the write. With none, the UUID stands on another issue's event, and no request of
-// the row can land: Dispatch's refusal is the row's error, which dispatch.PermanentRefusal takes as
-// permanent, so the row is finished refused on it (finishRefused, nextChangeRule.refused). A read
-// that fails is the row's error, and the row retries on its backoff, as recover's does.
-func (w *nextChangeWrite) taken(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, err error) (bool, error) {
-	if w.id.MatchedSeq != 0 {
-		w.landed(row)
-		return false, nil
-	}
-	carried, _, readErr := w.carries(ctx, row, 0)
-	if readErr != nil {
-		return false, readErr
-	}
-	if carried {
-		w.landed(row)
-		return false, nil
-	}
-	return false, fmt.Errorf("set Dispatch issue %s to %s with its marked write %s: Dispatch refused its UUID as one an event carries, and no event of %s carries it: %w",
-		row.Issue, payload.Status, w.id.WriteID, row.Issue, err)
-}
-
-// recover reads what the events after the sequence of the row's newest request (w.id.ReadSeq) say
-// of that request: every event, a comment's and a message's included, since any event moves the
-// sequence the fence compares, so it cannot use intake.FirstStatusChange, which passes over them.
-// Each event is read for its write's UUID (carries), so no other writer's todo, at whatever
-// sequence, is taken for the row's. A write the consumer already matched has landed with no read. A
-// write that has landed is logged (landed) where it is found, once for each outcome. A read that
-// fails is the row's error, and the row retries on its backoff, as setBackOwed's read does.
-func (w *nextChangeWrite) recover(ctx context.Context, row record.OutboxRow) (writeOutcome, error) {
+// recover reads what the events of the row's issue after the sequence after say of the row's
+// newest request. Every caller passes that request's sequence (w.id.ReadSeq) but answer's for
+// WRITE_ID_TAKEN, which passes 0 and so reads the issue's whole log: Dispatch judged the request's
+// fence before it found the UUID taken, so the request stood at its issue's last event, and an
+// event of the issue that carries the UUID stands at or below the request's sequence, where a read
+// after that sequence never looks. Every event is read, a comment's and a message's included, since
+// any event moves the sequence the fence compares, so it cannot use intake.FirstStatusChange, which
+// passes over them. Each event is read for its write's UUID (intake.StatusChangeOf), which only
+// Dispatch's write of one of the row's requests stores, since Dispatch stores a given UUID on at
+// most one event, so no other writer's todo, at whatever sequence, is taken for the row's. A write
+// the consumer already matched has landed with no read. A write that has landed is logged (landed)
+// where it is found, once for each outcome. A read that fails is the row's error, and the row
+// retries on its backoff, as setBackOwed's read does.
+func (w *nextChangeWrite) recover(ctx context.Context, row record.OutboxRow, after int64) (writeOutcome, error) {
 	if w.id.MatchedSeq != 0 {
 		w.landed(row)
 		return writeLanded, nil
 	}
-	carried, moved, err := w.carries(ctx, row, w.id.ReadSeq)
-	switch {
-	case err != nil:
-		return writeOpen, err
-	case carried:
-		w.landed(row)
-		return writeLanded, nil
-	case moved:
-		return writeDead, nil
-	}
-	return writeOpen, nil
-}
-
-// carries reads the events of the row's issue after the sequence after and says whether one of
-// them carries the row's UUID, and whether there was any event after that sequence at all. Each
-// event is read for its write's UUID (intake.StatusChangeOf), which only Dispatch's write of one of
-// the row's requests stores, since Dispatch stores a given UUID on at most one event.
-func (w *nextChangeWrite) carries(ctx context.Context, row record.OutboxRow, after int64) (carried, moved bool, err error) {
 	events, err := w.r.dispatch.EventsAfter(ctx, row.Issue, after)
 	if err != nil {
-		return false, false, fmt.Errorf("read the Dispatch events of %s after %d to settle its next change todo write %s: %w",
+		return writeOpen, fmt.Errorf("read the Dispatch events of %s after %d to settle its next change todo write %s: %w",
 			row.Issue, after, w.id.WriteID, err)
 	}
 	for _, raw := range events {
 		change, err := intake.StatusChangeOf(raw)
 		if err != nil {
-			return false, false, fmt.Errorf("read a Dispatch event of %s after %d to settle its next change todo write %s: %w",
+			return writeOpen, fmt.Errorf("read a Dispatch event of %s after %d to settle its next change todo write %s: %w",
 				row.Issue, after, w.id.WriteID, err)
 		}
 		if change.WriteID == w.id.WriteID {
-			return true, true, nil
+			w.landed(row)
+			return writeLanded, nil
 		}
 	}
-	return false, len(events) > 0, nil
+	if len(events) > 0 {
+		return writeDead, nil
+	}
+	return writeOpen, nil
 }
 
 // landed logs that the row's write is known to have landed, so the row finishes writing nothing

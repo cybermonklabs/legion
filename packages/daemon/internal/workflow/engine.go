@@ -525,7 +525,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// events the record has already applied, only a redelivery of the matched event and one whose
 	// identity the sweep retired are consumed there, so they delete no fence and queue no
 	// re-assert; where the identity is not matched yet and the record has already passed the
-	// write's own event, that event takes main's path, whose result equals main's.
+	// write's own event, that event takes row 5: not matched, it takes dispatchIssue's path, as a
+	// fact with no write id does.
 	if consumed, err := e.ownNextChangeWrite(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}

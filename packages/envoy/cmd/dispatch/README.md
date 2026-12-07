@@ -8428,8 +8428,8 @@ Each item below names a path with its method and identity, then its purpose.
   The `issue.updated`, or the `issue.closed` of a close, that the write appends carries `write_id` as it was sent, and no other event does.
   A reopen's restored asks' `ask.opened` events come before the status event and carry none, so the marked event is not always the one right after `expected_sequence`.
   Dispatch stores a given `write_id` on at most one event: a write whose `write_id` an event already carries, on this issue or another, is `409 WRITE_ID_TAKEN` and writes no event.
-  The write records its `write_id` beside its event in `event_write_ids` (migration `20261207134734`, Database migrations, above), in its own transaction, and that table's primary key refuses a second row of one UUID, written in either case, so the write's transaction rolls back.
-  Dispatch judges the fence first, so a write the key refuses stood at its issue's last event, and the event that carries its `write_id` stands at or below `expected_sequence`, or on another issue.
+  The write records its `write_id` beside its event in `event_write_ids` (migration `20261207134734`, Database migrations, above), in the transaction that appends the event, and that table's primary key refuses a second row of one UUID, written in either case, so the write's transaction rolls back.
+  Dispatch judges the fence first, so a write the table's primary key refuses stood at its issue's last event, and the event that carries its `write_id` stands at or below `expected_sequence`, or on another issue.
   A repeat of a write under its own `Idempotency-Key` is still answered that write's stored answer, as every keyed write is.
   The answer and every other refusal are the `PATCH`'s own for a status write, and so is the project check of a credential that names one project.
   One row serves both versions, so `GET /api/v1` and `GET /api/v2` both list it; the daemon calls the `/api/v2` path, where a build without the route answers its router's `404 NO_ROUTE`.

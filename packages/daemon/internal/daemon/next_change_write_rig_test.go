@@ -200,7 +200,7 @@ func (p *doneByChecksProxy) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	body, err := io.ReadAll(req.Body)
-	req.Body.Close()
+	_ = req.Body.Close()
 	if err != nil {
 		http.Error(w, "read the request", http.StatusBadRequest)
 		return

@@ -432,7 +432,7 @@ func (r *nextChangeWriteRig) requestKeys(writeID string, sweep bool) int64 {
 	if err != nil {
 		t.Fatalf("connect to the scratch Dispatch's database: %v", err)
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	keys := "legion:status-write:" + writeID + ":%"
 	if sweep {
 		deleted, err := conn.Exec(ctx, "delete from request_keys where idempotency_key like $1", keys)
