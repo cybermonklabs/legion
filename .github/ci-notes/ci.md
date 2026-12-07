@@ -1757,7 +1757,8 @@ The router's always-run jobs and final checks still run.
 On main, this limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
 
 ci-results.yaml's scheduled run, at 03:23 UTC on main, runs at deep the models a program check
-names ([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
+names, one job for each leg, which its job formal-models joins
+([its jobs formal-models-select, formal-models-legs and formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
 any other model runs at deep only on such a dispatch.
 Each deep router dispatch has its own workflow-level group. At deep depth each leg has a
 concurrency group keyed by ref and the matrix entry's `id` (the model, or `<model>/<leg>` for a
@@ -5120,7 +5121,7 @@ built on its own entry, and the chmod step is gone. A run-time check would pass 
 ## Why the CI results workflows are a pair, and why their jobs hold no private input
 
 .github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name one of its
-jobs, and each job uploads its report as one artifact of the run, named
+jobs, and each job a check names uploads its report as one artifact of the run, named
 spec-report--<job id>--${{ github.run_attempt }} and kept 7 days. GitHub lists a run's artifacts
 for the run, not for an attempt, so naming the artifact for the attempt keeps a rerun that uploads
 nothing from leaving an earlier attempt's report to be read for it. Dispatch reads the run and the
@@ -5147,40 +5148,96 @@ depth ci alone, and its step checks refuses a check that names it with a runner 
 naming the check and its runner, since the job runs only checks whose runner is go, and such a
 check would otherwise get no result, with nothing to say why.
 
-ci-results.yaml's job formal-models runs the checks of model properties: the model each program
+ci-results.yaml's job formal-models reports the checks of model properties: the model each program
 check that names it gives as the first word of its selector, run with the models command
 (tools/models/cmd/models) and --enforce-limit at the run's depth, ci on a push and deep on the
-daily schedule, so the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner
-ci-caches.yaml fills the elan home for and the runner
+daily schedule. At ci the job runs the models itself, one after another; at deep the models run
+in legs, and the job runs none and joins the legs' reports into its own. It runs on
+ubuntu-24.04-arm, the runner ci-caches.yaml fills the elan home for and the runner
 [ci.yaml's formal-models job](#what-formal-models-runs) (ci-job-formal-models.yaml) runs the same
-checks on, where each model's limit was measured. Its select step asks the models command for
-the legs of those models before step checks, since rule 27 (j) puts no step between checks,
-tests and upload, and the job installs what a leg needs from that answer: the elan home for a
-Lean model, restored and then installed by .github/actions/install-elan; Java, which the
-models command installs with Apalache when MODELS_JAVA is 1; and Bun, which
-.github/actions/setup-bun installs with `cache: 'false'`, so it neither restores Bun from the
-Actions cache nor saves it there. That action saves Bun on a run of main, the schedule's among
-them, while rule 27 (c) admits one save in the file, the fuzz corpus, and refuses a setup-bun
-step that does not pass that input. The job holds a Postgres service, the same as go-checks',
-reads its settings back before step select, and names it to the models command in
-LEGION_TEST_PG_DSN and DISPATCH_TEST_DATABASE_URL. The service starts on every run, whether or
-not a leg needs it: GitHub starts a job's services before its first step, and the job learns its
-legs only in step select, from a `models select` built at the pushed commit. A job before it that
-chose would spend a second runner, a Go setup, a cache restore and a second build of the models
-command on every run, to save one container start. The job refuses a check that names it with a
+checks on, where each model's limit was measured. The job refuses a check that names it with a
 runner other than models, naming the check and its runner, since such a check gives it no model
-to run. The job restores the newest
-Go fuzz corpus of the family models-fuzz-corpus- at both depths, where a model fuzzes, and saves
-it once, at the depth deep, after the report is uploaded: the schedule's save is main's, and a
-branch's deep call saves to that branch's cache scope, which no run of main reads. No job deletes
-an entry: each goes after 7 days unread, by GitHub's eviction. Each attempt of a deep run saves
-at most one entry: the deep probe's run saved one entry of 53,399 bytes.
-Its timeout is one number per depth, twice the time the job took on a probe run of the workflow's
-own copy, rounded up to the next 10 minutes and at most 360 minutes, GitHub's cap: 70 minutes
-at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
-runs named in the comment above it. The last line of its step summary, and of the log of its step
-tests, names the minutes and seconds the job had run, its timeout and the depth, so each run shows
-how near its limit it came.
+to run. It needs formal-models-select and formal-models-legs, and runs with
+`if: ${{ !cancelled() }}`: at ci both are skipped, and at deep a failed leg is a result to join.
+
+At ci, its select step asks the models command for the legs of those models before step checks,
+since rule 27 (j) puts no step between checks, tests and upload, and the job installs what a leg
+needs from that answer: the elan home for a Lean model, restored and then installed by
+.github/actions/install-elan; Java, which the models command installs with Apalache when
+MODELS_JAVA is 1; and Bun, which .github/actions/setup-bun installs with `cache: 'false'`, so it
+neither restores Bun from the Actions cache nor saves it there. That action saves Bun on a run of
+main, the schedule's among them, while rule 27 (c) admits one save in the file, the legs' fuzz
+corpus, and refuses a setup-bun step that does not pass that input. The job holds a Postgres
+service at ci, the same as go-checks', reads its settings back before step select, and names it
+to the models command in LEGION_TEST_PG_DSN and DISPATCH_TEST_DATABASE_URL. The service starts on
+every run at ci, whether or not a leg needs it: GitHub starts a job's services before its first
+step, and the job learns its legs only in step select, from a `models select` built at the pushed
+commit. A job before it that chose would spend a second runner, a Go setup, a cache restore and a
+second build of the models command on every push, to save one container start. At ci the job
+restores the newest Go fuzz corpus of the family prefix models-fuzz-corpus-<os>-<arch>-, where a
+model fuzzes, which reads the newest entry any model's leg saved, and it saves none. A push run
+starts the jobs it started before the legs, go-checks and formal-models: formal-models-select
+runs at deep alone, and formal-models-legs needs it.
+
+At deep, ci-results.yaml's job formal-models-select lists the checks that name formal-models, as
+formal-models' step select lists them, refuses a check of another runner exactly as that step
+does, and gives as its output legs the legs `models select --depth deep` gives for their models,
+`[]` with none, each with two fields more: artifact, the leg's id with each character GitHub
+refuses in an artifact name (the `/` of `<model>/<leg>`) made `_`, which no model or leg id holds;
+and, for a leg that fuzzes, fuzz_cache_prefix, models-fuzz-corpus-<os>-<arch>-<model>:, the colon
+ending the model so `airlock:` matches no `airlock-v2:` entry, as ci-job-formal-models.yaml's
+select gives its own family's. It runs on ubuntu-24.04-arm too, so the OS and architecture in
+that prefix are the legs'. The job formal-models-legs runs one job for each of those legs, as
+ci-job-formal-models.yaml's formal-models-legs runs one for ci.yaml: `models run --leg` at deep
+with --enforce-limit, on ubuntu-24.04-arm, with `strategy.fail-fast: false`, since GitHub's
+default cancels every other leg when one fails and each leg must still run and report. Each leg
+starts the Postgres service, its settings read back and its URLs named, only where its model
+needs Postgres (an empty image starts none), and installs Bun with its cache off, the elan home
+and Java only where it needs them. Its name is `formal-models-legs (<leg id>)`, never
+formal-models: Dispatch takes the report of the one job whose check run is named for the job a
+check names, and refuses a run with two jobs of that name. Its limit is 360 minutes, the limit of a
+job on a GitHub-hosted runner: the validator holds the TLC, fuzz and family parts of a model's
+deep run to 350 minutes (budget and deepMinutes in tools/models/internal/manifest/depth.go), and
+the stages that decide a property share a leg, but nothing bounds a leg's setup, its simulation
+or its Go tests, so a leg can still reach the limit: GitHub then cancels it, it fails naming its
+model, it uploads nothing, its checks get no result from that run, and every other leg runs and
+reports. Before the legs, one model that reached the one job's limit stopped every model. Each leg
+uploads its report as the artifact formal-models-leg--<artifact>--${{ github.run_attempt }}, kept
+7 days, as the reports are, unless it was cancelled, holding report.jsonl under a directory of the
+artifact's own name; no leg uploads an artifact of the form spec-report--<job id>--<attempt>.
+
+formal-models at deep starts no Postgres service (its image is empty there), installs no Lean,
+Java, Bun or fuzz corpus, and builds no models command. Before step checks it downloads every
+artifact of the pattern formal-models-leg--* with actions/download-artifact. At its pin, v8.0.1,
+the action extracts a lone matching artifact into its path itself and each of several into
+path/<its name> (src/download-artifact.ts), so the directory named for the artifact inside each
+leg's artifact is what gives each report a directory of its own name in either layout. Its step
+tests joins the legs' reports into its report.jsonl, one leg's whole stream after another in the
+order formal-models-select gave the legs: specgraph.ReadGoTestJSON reads each package's start as
+a new run of that package, so whole streams in a row read as they would from one job. For each
+leg it takes the report of the newest attempt at or below the run's, since a rerun of the failed
+jobs reruns only the failed legs and a leg that passed keeps its earlier attempt's artifact, and
+prints which attempt it took; a leg with no report gets an `::error::` line naming the leg and
+its model, and the step exits 1 after the join, so step upload still uploads what the other legs
+gave. A leg's artifact is kept the 7 days Dispatch's reconcile pass reads a run in, so a rerun of
+the failed jobs within them still finds the report of each leg that passed.
+
+The one cache save of the file is the leg's: where its model fuzzes, at the depth deep alone and
+not after a cancel, under its model's own key, models-fuzz-corpus-<os>-<arch>-<model>:<run
+id>-<attempt>, written out in the step rather than read from the selection's prefix, since rules
+11 and 27 (c) of check-ci-filters.sh read its family in its text. The schedule's save is main's,
+and a branch's deep call saves to that branch's cache scope, which no run of main reads. Each leg
+restores the newest entry of its own model's prefix. No job deletes an entry: each goes after 7
+days unread, by GitHub's eviction. Each attempt of a deep run saves at most one entry for each leg
+that fuzzes: the deep probe's run, before the legs, saved one entry of 53,399 bytes.
+
+formal-models' timeout at ci is twice the time the job took on a probe run of the workflow's own
+copy, rounded up to the next 10 minutes and at most 360 minutes, GitHub's cap: 10 minutes (4 min
+5 s), the run named in the comment above it. At deep its 10 minutes, and formal-models-select's,
+are provisional, until the probe of plan v59 (dispatch://INFRA-6586/artifact/legion-plan-md@v59)
+measures the joining job. The last line of the step summary, and of the log of step tests, of
+formal-models and of each leg names the minutes and seconds the job had run, its timeout and the
+depth, so each run shows how near its limit it came.
 
 No job of the pair holds a private input. The first form of the workflow wrote each result from
 the job, through the secrets broker: it read the private values that path needs (the tailnet

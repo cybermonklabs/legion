@@ -27,6 +27,29 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
     ("tests/models/reads.txt", "the formal-models gate reads the generated input list"),
     ("tests/models/manifest.json", "the formal-models gate reads the manifest"),
     (".github/workflows/ci-job-formal-models.yaml", "the fuzz-cache case runs the model selection step"),
+    (".github/workflows/ci-results.yaml", "the runner-refusal case runs the run: text of go-checks' step checks and of "
+                                          "the select steps of formal-models and formal-models-select, and the "
+                                          "deep-join case that of formal-models' step tests, each taken from this file, "
+                                          "with formal-models-select's fuzz prefix and formal-models-legs' corpus-save key"),
+    # The deep-join case builds a reader of the joined report with go build -overlay: a package main
+    # the overlay adds under internal/dispatch/specgraph of the envoy module, which imports that
+    # package. What the build reads of this repository is specgraph's closure in the module, the
+    # files that closure embeds, and the envoy module's own workspace, which picks every version.
+    *((path, f"the deep-join case's reader imports {ENVOY}/internal/dispatch/specgraph, and its go build "
+             "compiles this non-test file of that package's closure in the envoy module (envoy_import_closure)")
+      for directory in envoy_import_closure(f"{ENVOY}/internal/dispatch/specgraph")
+      for path in files_but_tests(directory)),
+    (f"{ENVOY}/internal/dispatch/specgraph/schema/spec-node.schema.json",
+     "the deep-join case's reader build embeds it: specgraph's //go:embed in read.go"),
+    (f"{ENVOY}/internal/dispatch/text/dashboard-pages.json",
+     "the deep-join case's reader build embeds it: a //go:embed of internal/dispatch/text, in specgraph's closure"),
+    (f"{ENVOY}/go.mod", "the deep-join case builds its reader in the envoy module, whose requirements pick each "
+                        "version of specgraph's dependencies"),
+    (f"{ENVOY}/go.sum", "the deep-join case's reader build checks each module of specgraph's closure against it"),
+    (f"{ENVOY}/go.work", "the deep-join case's reader build runs in packages/envoy, so go reads the envoy module's "
+                         "own workspace"),
+    (f"{ENVOY}/go.work.sum", "the deep-join case's reader build checks a module of that workspace no go.sum holds "
+                             "against it"),
     (".github/workflows/ci-job-typecheck.yaml", "check-ci-filters.test.sh runs its darwin vet step's own run text "
                                                 "over a module with a negated tag"),
     (FORCED_ORDER, "check-ci-filters.test.sh reads its go flags, which must pass -tags odatrace, the one name "

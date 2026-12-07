@@ -1001,12 +1001,14 @@ def check_one_merge_group_workflow(problems: list) -> None:
 # calls main's copy of it at the depth ci, and its own schedule runs it on main at the depth deep.
 # Dispatch takes a run only of main's copy and reads the caller at the run's commit, and a push run
 # runs the pushed branch's code, whose log is public in this public repository. So the rule holds,
-# letter by letter (RESULTS_WHY says why each), the triggers of the two files, the call, the steps
-# of each job that reports and the report's artifact, holds each program check of the spec files to
-# a job of ci-results.yaml that reports, and refuses in either file every stored secret, ID token
-# and join of the tailnet. A job reports when a step of it uses actions/upload-artifact
-# (UPLOAD_ACTION); the letters j and l hold each such job, p the caller's one job and the pair, a,
-# d, k and q both files, and the others the whole of ci-results.yaml, its spec files for m.
+# letter by letter (RESULTS_WHY says why each), the triggers of the two files, the call, the depth
+# each job runs at, the steps of each job that reports and the report's artifact, the legs that run
+# the models at the depth deep and their artifact, holds each program check of the spec files to a
+# job of ci-results.yaml that reports, and refuses in either file every stored secret, ID token and
+# join of the tailnet. A job reports when a step of it uses actions/upload-artifact (UPLOAD_ACTION)
+# and it is not the legs (LEGS_JOB), which upload a leg's report for job formal-models to join; the
+# letters j and l hold each such job and the legs, e the legs, p the caller's one job and the pair,
+# a, d, k and q both files, and the others the whole of ci-results.yaml, its spec files for m.
 CI_RESULTS = f"{WORKFLOW_DIR}/ci-results.yaml"
 CI_RESULTS_PUSH = f"{WORKFLOW_DIR}/ci-results-push.yaml"
 # The spec files: each regular file directly in this directory whose name ends in the suffix, as
@@ -1023,13 +1025,26 @@ RESULTS_CRON = "23 3 * * *"
 DEPTH_INPUT = "depth"
 DEPTH_KEYS = {"type": "string", "default": "ci"}
 DEPTH = f"(inputs.{DEPTH_INPUT} || 'deep')"
-# The runner of each job, and the one of job formal-models (MODELS_JOB, below), the runner
-# ci-caches.yaml fills the elan home on.
+# The runner of each job, and the one of the jobs that run the models (MODELS_JOBS, below), the
+# runner ci-caches.yaml fills the elan home on.
 RESULTS_RUNNER = "ubuntu-24.04"
 MODELS_RUNNER = "ubuntu-24.04-arm"
 GO_CHECKS = "go-checks"
-GO_CHECKS_IF = f"{DEPTH} == 'ci'"
 MODELS_JOB = "formal-models"
+# The jobs that run the models at the depth deep: SELECT_JOB gives the legs `models select` gives,
+# LEGS_JOB runs one job for each, named LEGS_NAME, and MODELS_JOB joins their reports into its own.
+SELECT_JOB = "formal-models-select"
+LEGS_JOB = "formal-models-legs"
+LEGS_NAME = "formal-models-legs (${{ matrix.leg.id }})"
+MODELS_JOBS = (SELECT_JOB, LEGS_JOB, MODELS_JOB)
+# Rule (n): the `if:` of each job that runs at one depth, or, for MODELS_JOB, which needs the two
+# jobs of the depth deep, at either: go-checks at ci alone, SELECT_JOB at deep alone, and
+# MODELS_JOB whenever the run is not cancelled, the jobs it needs being skipped at ci.
+DEPTH_IFS = {
+    GO_CHECKS: f"{DEPTH} == 'ci'",
+    SELECT_JOB: f"{DEPTH} == 'deep'",
+    MODELS_JOB: "${{ !cancelled() }}",
+}
 # Rule (m): the one job of ci-results.yaml that runs a program check of each runner, so the job a
 # check of that runner names. Each job runs only the checks of its runner, and its step that lists
 # them (go-checks' checks, formal-models' select) refuses a check of another runner.
@@ -1038,7 +1053,7 @@ CHECK_RUNNER_JOBS_SHOWN = ", ".join(f"runner {runner} in job {job}" for runner, 
 CORPUS_SAVE = "corpus-save"
 CORPUS_SAVE_USES = re.compile(r"actions/cache/save@[0-9a-f]{40}")
 CORPUS_FAMILY = "models-fuzz-corpus-"
-CORPUS_SAVE_IF = "${{ !cancelled() && " + DEPTH + " == 'deep' }}"
+CORPUS_SAVE_IF = "${{ !cancelled() && " + DEPTH + " == 'deep' && matrix.leg.fuzz }}"
 # The local action every job installs Bun through, whose oven-sh/setup-bun saves Bun on a run of
 # main unless its caller passes `cache: 'false'` (rule (c)).
 SETUP_BUN_ACTION = ".github/actions/setup-bun"
@@ -1051,6 +1066,18 @@ RESULTS_ORDER = ("checks", "tests", "upload")
 RESULTS_IFS = {
     "tests": "${{ steps.checks.outputs.count != '0' }}",
     "upload": "${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}",
+}
+# Rule (j) for the legs: steps tests and upload in that order with nothing between them, upload with
+# this one `if:` and this one `with:`, an artifact whose name starts formal-models-leg--, never
+# spec-report--, and holds the leg and the run attempt, kept the reports' REPORT_RETENTION days, so a
+# rerun of the failed jobs within the days Dispatch's reconcile pass reads a run in still finds
+# each passed leg's report.
+LEGS_ORDER = ("tests", "upload")
+LEGS_UPLOAD_IF = "${{ !cancelled() && steps.tests.outcome != 'skipped' }}"
+LEGS_UPLOAD = {
+    "name": f"formal-models-leg--${{{{ matrix.leg.artifact }}}}--{REPORT_ATTEMPT}",
+    "path": "${{ runner.temp }}/leg-report",
+    "retention-days": REPORT_RETENTION,
 }
 
 
@@ -1085,23 +1112,30 @@ RESULTS_WHY = {
     "c": (f"a run's saved cache entry is restored by later runs, every branch's for an entry a scheduled run saves on "
           f"main, so a save carries what a step of the job wrote, a branch's test code on a push run, into an entry "
           f"other runs take as their own, and this repository's entries are saved by its fill workflows (rule 11). "
-          f"The one save admitted is job {MODELS_JOB}'s step {CORPUS_SAVE}: actions/cache/save pinned by a full "
-          f"commit SHA, under a key that starts with {CORPUS_FAMILY}, with `if: {CORPUS_SAVE_IF}`, after step "
-          f"upload, so it saves at the depth deep alone, once the report is uploaded: on the schedule, which runs "
-          f"main's commit and saves the entry every branch restores, or on a push run of a branch whose caller asks "
-          f"for the depth deep, whose entry GitHub keeps in that branch's own scope, where no other branch or main "
-          f"restores it. A step of ./{SETUP_BUN_ACTION} saves Bun on a run of main, the schedule's among them, "
-          f"unless it passes `cache: 'false'`, which turns that action's cache off, and an oven-sh/setup-bun saves "
-          f"unless it passes `no-cache: true`"),
+          f"The one save admitted is job {LEGS_JOB}'s step {CORPUS_SAVE}, the fuzz corpus of a leg's model: "
+          f"actions/cache/save pinned by a full commit SHA, under a key that starts with {CORPUS_FAMILY}, with "
+          f"`if: {CORPUS_SAVE_IF}`, after the leg's step upload, so it saves at the depth deep alone, where the "
+          f"leg fuzzes, once the leg's report is uploaded: on the schedule, which runs main's commit and saves the "
+          f"entry every branch restores, or on a push run of a branch whose caller asks for the depth deep, whose "
+          f"entry GitHub keeps in that branch's own scope, where no other branch or main restores it; job "
+          f"{MODELS_JOB}, which at the depth deep runs no model, and every other job save none. A step of "
+          f"./{SETUP_BUN_ACTION} saves Bun on a run of main, the schedule's among them, unless it passes "
+          f"`cache: 'false'`, which turns that action's cache off, and an oven-sh/setup-bun saves unless it passes "
+          f"`no-cache: true`"),
     "d": ("GitHub prints a configuration variable's value in the log unmasked, and a variable is an input no file of "
           "this public repository shows: no job of these files holds a private input, and a public one is written "
           "in the file"),
+    "e": (f"GitHub's default, `fail-fast: true`, cancels every other leg of a matrix when one fails, so one model "
+          f"that fails or reaches its limit would leave every other leg's checks with no result; so job {LEGS_JOB} "
+          f"has `strategy.fail-fast: false`, compared with its types, and each leg runs and reports"),
     "i": (f"a push run runs the pushed branch's code, and a GitHub-hosted runner ends with its job, so nothing that "
           f"code wrote outlives it into a later run, main's scheduled run among them, and a label that names another "
-          f"image, ubuntu-latest among them, can move to one the jobs' steps were never run on; job {MODELS_JOB} runs "
-          f"on {MODELS_RUNNER}, since ci-caches.yaml fills the elan home its Lean models read on that runner alone, "
-          f"and ci.yaml's {MODELS_JOB} job (ci-job-formal-models.yaml) runs the same checks there, where each "
-          f"model's limit was measured, and every other job on {RESULTS_RUNNER}"),
+          f"image, ubuntu-latest among them, can move to one the jobs' steps were never run on; the jobs that run "
+          f"the models, {', '.join(MODELS_JOBS)}, run on {MODELS_RUNNER}, since ci-caches.yaml fills the elan home "
+          f"their Lean models read on that runner alone, ci.yaml's {MODELS_JOB} job (ci-job-formal-models.yaml) "
+          f"runs the same checks there, where each model's limit was measured, and {SELECT_JOB} names that runner's "
+          f"OS and architecture in the fuzz cache prefix it gives each leg; and every other job runs on "
+          f"{RESULTS_RUNNER}"),
     "j": (f"GitHub lists a run's artifacts for the run, not for an attempt, so a rerun that uploads nothing would "
           f"leave an earlier attempt's report to be read for it; Dispatch reads each job's report for the attempt "
           f"from the artifact spec-report--<job id>--{REPORT_ATTEMPT} and takes a check's result only from the "
@@ -1113,23 +1147,35 @@ RESULTS_WHY = {
           f"go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a -v "
           f"replaces it, so a test could print a line that reads as its own pass; job {MODELS_JOB}'s line runs the "
           f"models command, which writes those go test -json events itself, with `--` before the model ids so no id "
-          f"a spec file names is read as a flag"),
+          f"a spec file names is read as a flag. Job {LEGS_JOB} uploads no such artifact: Dispatch reads no report "
+          f"of it, and a report named spec-report--<job id>--{REPORT_ATTEMPT} there would stand beside the one of "
+          f"the job a check names, so its step upload, {UPLOAD_ACTION} pinned by a full commit SHA right after its "
+          f"step tests, uploads exactly `with: {json.dumps(LEGS_UPLOAD)}`, the leg's report under a name that starts "
+          f"formal-models-leg-- and holds the leg and the run attempt, kept {REPORT_RETENTION} days as the reports "
+          f"are, for {MODELS_JOB} to join in the same run and in a rerun of the failed jobs within the days "
+          f"Dispatch's reconcile pass reads a run in, with `if: {LEGS_UPLOAD_IF}`, so a leg GitHub cancels uploads "
+          f"nothing; and each go test of a leg is a line of that list too, the joined report being {MODELS_JOB}'s"),
     "k": (f"a call that passes no depth runs at the input's default, ci, and a scheduled run, which has no inputs, at "
           f"the depth deep, so another input, key or default changes what a run runs, and a secrets key declares a "
           f"stored secret for the jobs (rule (q)); the schedule is the one daily run on main; and Dispatch takes a "
           f"push run of {CI_RESULTS_PUSH} of any branch, and main's results are the schedule's, so branches-ignore "
           f"with main is what keeps a push run of main out, with the merge queue's and Dependabot's branches, and a "
           f"branches, tags, paths or paths-ignore key changes which pushes run"),
-    "l": ("a job with no `name:` makes a check run named by its id, `<caller job> / <id>` on a push run, and Dispatch "
-          "reads the job of each result from that name, so a `name:` gives the check run a name that is no job of "
-          "the file"),
+    "l": (f"a job with no `name:` makes a check run named by its id, `<caller job> / <id>` on a push run, and Dispatch "
+          f"reads the job of each result from that name, so a `name:` gives the check run a name that is no job of "
+          f"the file; and Dispatch takes the report of the one job whose check run is named for the job a check "
+          f"names, refusing a run with two, so each leg of job {LEGS_JOB} carries exactly `name: {LEGS_NAME}`, "
+          f"which names the leg and, holding a space, is no job's id"),
     "m": (f"Dispatch takes a check's result only from the report of the job the check names, the artifact "
           f"spec-report--<job id>--{REPORT_ATTEMPT}, so a check whose job is no job of {CI_RESULTS} that uploads "
-          f"its report never gets a result; and each job runs only the checks of its runner ({CHECK_RUNNER_JOBS_SHOWN}), "
-          f"its step that lists them refusing a check of another runner, so a check that names another runner's job, "
-          f"or whose runner no job runs, gets no result either"),
+          f"its report never gets a result, {SELECT_JOB} and {LEGS_JOB} among them, whose legs {MODELS_JOB} reports; "
+          f"and each job runs only the checks of its runner ({CHECK_RUNNER_JOBS_SHOWN}), its step that lists them "
+          f"refusing a check of another runner, so a check that names another runner's job, or whose runner no job "
+          f"runs, gets no result either"),
     "n": (f"{GO_CHECKS} runs at the depth ci alone, a push's, so the daily schedule on main, which runs at the depth "
-          f"deep, starts no run of it"),
+          f"deep, starts no run of it; {SELECT_JOB} at the depth deep alone, so a push run at ci starts no leg, its "
+          f"legs needing it; and {MODELS_JOB}, which needs {SELECT_JOB} and {LEGS_JOB}, whenever the run is not "
+          f"cancelled, so it runs at ci, where both are skipped, and joins at deep the legs' reports when one failed"),
     "p": (f"Dispatch takes a result only from a run of main's copy of the workflow, one whose referenced workflows "
           f"name {CI_RESULTS} at refs/heads/main, since a branch's own copy is a file anyone who can push the "
           f"branch can edit, so {CI_RESULTS_PUSH}'s one job calls main's copy, {RESULTS_CALL['uses']}, and neither "
@@ -1389,9 +1435,58 @@ def check_results_caller(caller: dict, refuse) -> None:
     check_private_inputs(file, caller, refuse)
 
 
+def check_upload_steps(where: str, steps: list, order: tuple, ifs: dict, wanted: dict, refuse) -> int:
+    """Rule (j) over the steps of one job (where names it): the steps of order run in that order
+    with no other step between them; each step of ifs that is there has its one `if:`; step upload
+    uses UPLOAD_ACTION pinned by a full commit SHA, and its `with:` is exactly wanted, compared with
+    its types (same); and each line of its run: steps that holds a go test is a line of
+    ci_report_rule.REPORT_FORMS, as report_lines, rule 26's reading, reads them. Returns how many of
+    its lines are lines of that list."""
+    by_id = {}
+    for step in steps:
+        by_id.setdefault(str(step.get("id", "")), step)
+
+    ids = [str(step.get("id", "")) for step in steps]
+    missing = [step_id for step_id in order if step_id not in ids]
+    for step_id in missing:
+        refuse("j", where, f"has no step {step_id}")
+    if not missing:
+        at = [ids.index(step_id) for step_id in order]
+        if at != list(range(at[0], at[0] + len(order))):
+            ran = ", ".join(results_label(step) for step in steps[min(at):max(at) + 1])
+            refuse("j", where, f"runs {ran}, where steps {', '.join(order)} run in that order with no "
+                               f"other step between them")
+    for step_id, wanted_if in ifs.items():
+        if step_id not in by_id:
+            continue
+        if "if" not in by_id[step_id]:
+            refuse("j", f"{where} step {step_id}", f"has no if:, where it has `if: {wanted_if}`")
+        elif if_spelt(by_id[step_id]) != wanted_if:
+            refuse("j", f"{where} step {step_id}", f"has `if: {if_spelt(by_id[step_id])}`, where it has "
+                                                   f"`if: {wanted_if}`")
+    if "upload" in by_id:
+        upload = by_id["upload"]
+        uses = spelt(upload.get("uses", ""))
+        if not UPLOAD_USES.fullmatch(uses):
+            refuse("j", f"{where} step upload", f"has `uses: {uses}`, where it uses {UPLOAD_ACTION} pinned by a "
+                                                f"full commit SHA")
+        if "with" not in upload:
+            refuse("j", f"{where} step upload", f"has no with:, where it has exactly "
+                                                f"`with: {results_shown(wanted)}`")
+        elif not same(upload["with"], wanted):
+            refuse("j", f"{where} step upload", f"has `with: {results_shown(upload['with'])}`, where it has "
+                                                f"exactly `with: {results_shown(wanted)}`")
+    # Rule 26's reading of a job's go test lines, held to the same list.
+    listed, others = report_lines(steps)
+    for step, text in others:
+        refuse("j", f"{where} step {results_label(step)}", f"runs `{text}`, which is not a line of "
+                                                           f"ci_report_rule.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
+    return listed
+
+
 def check_results_workflow(document: dict, refuse) -> None:
     jobs = {job_id: job if isinstance(job, dict) else {} for job_id, job in (document.get("jobs") or {}).items()}
-    reporting = [job_id for job_id, job in jobs.items() if uploads_report(results_steps(job))]
+    reporting = [job_id for job_id, job in jobs.items() if job_id != LEGS_JOB and uploads_report(results_steps(job))]
 
     triggers = events(document)
     for trigger in triggers:
@@ -1424,7 +1519,7 @@ def check_results_workflow(document: dict, refuse) -> None:
 
     for job_id, job in jobs.items():
         steps = results_steps(job)
-        runner = MODELS_RUNNER if job_id == MODELS_JOB else RESULTS_RUNNER
+        runner = MODELS_RUNNER if job_id in MODELS_JOBS else RESULTS_RUNNER
         if job.get("runs-on") != runner:
             refuse("i", f"{CI_RESULTS} job {job_id}", f"runs on {json.dumps(job.get('runs-on'), default=str)}, where job "
                                                       f"{job_id} runs on {runner}")
@@ -1433,65 +1528,43 @@ def check_results_workflow(document: dict, refuse) -> None:
             save = cache_save(step)
             if save is None:
                 continue
-            if job_id == MODELS_JOB and step.get("id") == CORPUS_SAVE:
+            if job_id == LEGS_JOB and step.get("id") == CORPUS_SAVE:
                 faults = corpus_save_faults(steps, index)
                 if faults:
                     refuse("c", where, f"saves a cache ({save}), and {'; '.join(faults)}")
                 continue
             refuse("c", where, f"saves a cache ({save})")
 
-    if GO_CHECKS in jobs:
-        given = jobs[GO_CHECKS].get("if")
-        if given is None or spelt(given) != GO_CHECKS_IF:
-            refuse("n", f"{CI_RESULTS} job {GO_CHECKS}", (f"has `if: {spelt(given)}`" if given is not None
-                                                          else "has no if:") + f", where it has `if: {GO_CHECKS_IF}`")
+    for job_id, wanted in DEPTH_IFS.items():
+        if job_id not in jobs:
+            continue
+        given = jobs[job_id].get("if")
+        if given is None or spelt(given) != wanted:
+            refuse("n", f"{CI_RESULTS} job {job_id}", (f"has `if: {spelt(given)}`" if given is not None
+                                                       else "has no if:") + f", where it has `if: {wanted}`")
 
     for job_id in reporting:
         job, steps = jobs[job_id], results_steps(jobs[job_id])
         where = f"{CI_RESULTS} job {job_id}"
         if "name" in job:
             refuse("l", where, f"has `name: {spelt(job['name'])}`")
-        by_id = {}
-        for step in steps:
-            by_id.setdefault(str(step.get("id", "")), step)
-
-        ids = [str(step.get("id", "")) for step in steps]
-        missing = [step_id for step_id in RESULTS_ORDER if step_id not in ids]
-        for step_id in missing:
-            refuse("j", where, f"has no step {step_id}")
-        if not missing:
-            at = [ids.index(step_id) for step_id in RESULTS_ORDER]
-            if at != list(range(at[0], at[0] + len(RESULTS_ORDER))):
-                ran = ", ".join(results_label(step) for step in steps[min(at):max(at) + 1])
-                refuse("j", where, f"runs {ran}, where steps {', '.join(RESULTS_ORDER)} run in that order with no "
-                                   f"other step between them")
-        for step_id, wanted in RESULTS_IFS.items():
-            if step_id not in by_id:
-                continue
-            if "if" not in by_id[step_id]:
-                refuse("j", f"{where} step {step_id}", f"has no if:, where it has `if: {wanted}`")
-            elif if_spelt(by_id[step_id]) != wanted:
-                refuse("j", f"{where} step {step_id}", f"has `if: {if_spelt(by_id[step_id])}`, where it has "
-                                                       f"`if: {wanted}`")
-        if "upload" in by_id:
-            upload, wanted = by_id["upload"], upload_inputs(job_id)
-            uses = spelt(upload.get("uses", ""))
-            if not UPLOAD_USES.fullmatch(uses):
-                refuse("j", f"{where} step upload", f"has `uses: {uses}`, where it uses {UPLOAD_ACTION} pinned by a "
-                                                    f"full commit SHA")
-            if "with" not in upload:
-                refuse("j", f"{where} step upload", f"has no with:, where it has exactly "
-                                                    f"`with: {results_shown(wanted)}`")
-            elif not same(upload["with"], wanted):
-                refuse("j", f"{where} step upload", f"has `with: {results_shown(upload['with'])}`, where it has "
-                                                    f"exactly `with: {results_shown(wanted)}`")
-        # Rule 26's reading of a job's go test lines, held to the same list.
-        listed, others = report_lines(steps)
-        for step, text in others:
-            refuse("j", f"{where} step {results_label(step)}", f"runs `{text}`, which is not a line of "
-                                                               f"ci_report_rule.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
-        if not listed:
+        if not check_upload_steps(where, steps, RESULTS_ORDER, RESULTS_IFS, upload_inputs(job_id), refuse):
             refuse("j", where, f"runs no line of ci_report_rule.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
+
+    if LEGS_JOB in jobs:
+        job, where = jobs[LEGS_JOB], f"{CI_RESULTS} job {LEGS_JOB}"
+        if "name" not in job:
+            refuse("l", where, f"has no name:, where it has `name: {LEGS_NAME}`")
+        elif spelt(job["name"]) != LEGS_NAME:
+            refuse("l", where, f"has `name: {spelt(job['name'])}`, where it has `name: {LEGS_NAME}`")
+        strategy = job.get("strategy")
+        if not isinstance(strategy, dict) or "fail-fast" not in strategy:
+            refuse("e", where, "has no strategy.fail-fast, so GitHub's default, true, holds, where it has "
+                               "`strategy.fail-fast: false`")
+        elif not same(strategy["fail-fast"], False):
+            refuse("e", where, f"has `strategy.fail-fast: {json.dumps(strategy['fail-fast'], default=str)}`, where it "
+                               f"has `strategy.fail-fast: false`")
+        check_upload_steps(where, results_steps(job), LEGS_ORDER, {"upload": LEGS_UPLOAD_IF}, LEGS_UPLOAD, refuse)
 
     for name, check_id, runner, job in program_checks(refuse):
         if job not in reporting:
@@ -1516,30 +1589,43 @@ def check_ci_results_workflow(problems: list) -> None:
 
     (a) ci-results.yaml runs on workflow_call and on the schedule, and ci-results-push.yaml on a
         push, and neither on any other trigger;
-    (c) no step of any job saves a cache (cache_save), but job formal-models' step corpus-save in
-        the one shape RESULTS_WHY gives, which saves at the depth deep alone (CORPUS_SAVE_IF); so
-        a step of ./.github/actions/setup-bun (SETUP_BUN_ACTION) is refused unless it passes
-        `cache: 'false'`, and an oven-sh/setup-bun unless it passes `no-cache: true`;
+    (c) no step of any job saves a cache (cache_save), but job formal-models-legs' step corpus-save
+        (LEGS_JOB, CORPUS_SAVE) in the one shape RESULTS_WHY gives, which saves at the depth deep
+        alone (CORPUS_SAVE_IF); a corpus-save of formal-models or of any other job is a save like
+        any other; so a step of ./.github/actions/setup-bun (SETUP_BUN_ACTION) is refused unless
+        it passes `cache: 'false'`, and an oven-sh/setup-bun unless it passes `no-cache: true`;
     (d) no expression of either file, an `if:` read whole, reads the vars context;
-    (i) job formal-models of ci-results.yaml runs on ubuntu-24.04-arm (MODELS_RUNNER), and each
-        other job on ubuntu-24.04 (RESULTS_RUNNER);
+    (e) job formal-models-legs has `strategy.fail-fast: false`, compared with its types;
+    (i) the jobs of ci-results.yaml that run the models, formal-models-select, formal-models-legs
+        and formal-models (MODELS_JOBS), run on ubuntu-24.04-arm (MODELS_RUNNER), and each other
+        job on ubuntu-24.04 (RESULTS_RUNNER);
     (j) in each job that reports, steps checks, tests and upload run in that order with no other
         step between them, tests and upload each with its one `if:` of RESULTS_IFS; step upload
         uses UPLOAD_ACTION pinned by a full commit SHA (UPLOAD_USES), and its `with:` is exactly
         upload_inputs of the job, compared with its types (same); and each line of the job's run:
         steps that holds a go test is a line of ci_report_rule.REPORT_FORMS, and one is, as
-        ci_report_rule.report_lines, rule 26's reading, reads them;
+        ci_report_rule.report_lines, rule 26's reading, reads them (check_upload_steps). In job
+        formal-models-legs, which is no job that reports, steps tests and upload run in that order
+        with no other step between them, upload with `if:` LEGS_UPLOAD_IF and exactly the
+        `with:` LEGS_UPLOAD, the leg's artifact formal-models-leg--<artifact>--<run attempt>, never
+        spec-report--<job id>--<run attempt>, kept 7 days (REPORT_RETENTION), and each of its go
+        test lines is a line of REPORT_FORMS too;
     (k) the triggers of ci-results.yaml are exactly the call, whose one key is inputs, the one
         input depth with DEPTH_KEYS and a description or none, and the one schedule
         RESULTS_CRON; those of ci-results-push.yaml are exactly the push with branches-ignore
         RESULTS_BRANCHES_IGNORE; each of these shapes is compared with its types (same);
-    (l) no job that reports carries a `name:`;
+    (l) no job that reports carries a `name:`, and job formal-models-legs carries exactly
+        `name: formal-models-legs (${{ matrix.leg.id }})` (LEGS_NAME);
     (m) each program check of the spec files names, as its job, a job of ci-results.yaml that
-        reports, and the job of its runner (CHECK_RUNNER_JOBS): go-checks for a check whose
-        runner is go, formal-models for one whose runner is models; a check of any other runner,
-        or of none, is refused, naming its runner;
-    (n) job go-checks carries `if: (inputs.depth || 'deep') == 'ci'` (GO_CHECKS_IF), so it runs
-        at the depth ci alone;
+        reports, so neither formal-models-select nor formal-models-legs, and the job of its
+        runner (CHECK_RUNNER_JOBS): go-checks for a check whose runner is go, formal-models for one
+        whose runner is models; a check of any other runner, or of none, is refused, naming its
+        runner;
+    (n) each job of DEPTH_IFS there carries its one `if:`: go-checks
+        `(inputs.depth || 'deep') == 'ci'`, so it runs at the depth ci alone; formal-models-select
+        `(inputs.depth || 'deep') == 'deep'`, so it, and the legs that need it, run at the depth
+        deep alone; and formal-models `${{ !cancelled() }}`, so it runs at both depths, its needs
+        skipped at ci and a leg failed at deep;
     (p) ci-results-push.yaml holds exactly one job, whose keys are exactly those of RESULTS_CALL,
         each with its one value there, compared with its types (same): `permissions: {contents:
         read}` and the call of main's copy of ci-results.yaml, so a secrets: in any form, a with:,

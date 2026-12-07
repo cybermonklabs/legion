@@ -2,14 +2,17 @@ name: CI results push
 
 # The push's caller of .github/workflows/ci-results.yaml: on a push of a branch, its one job calls
 # main's copy of that reusable workflow, which runs the program checks of .dispatch/spec that name
-# one of its jobs on the pushed commit, and each job uploads its report as an artifact named
-# spec-report--<job id>--${{ github.run_attempt }}. Dispatch reads the run and the attempt's
-# artifact with its own GitHub App and writes each result. It takes only a run of main's copy, one
-# whose referenced workflows name ci-results.yaml at refs/heads/main, so this job calls main's copy
-# and not the branch's own: a local path, or a call pinned to a commit SHA or at the branch, runs a
-# copy that gives no result. A pusher can edit this file on the branch, so Dispatch reads it at the
-# run's commit and takes the run only where its one job has the shape below, or that shape with
-# `with: {depth: ci | deep}`, which rule 27 (p) keeps out of this file on main.
+# one of its jobs on the pushed commit. go-checks and formal-models each upload their report as an
+# artifact named spec-report--<job id>--${{ github.run_attempt }}; at the depth deep, which a
+# branch's caller can ask for, the legs of formal-models-legs upload their own artifacts,
+# formal-models-leg--<leg>--${{ github.run_attempt }}, which formal-models joins into its report.
+# Dispatch reads the run and the attempt's spec-report artifacts with its own GitHub App and writes
+# each result. It takes only a run of main's copy, one whose referenced workflows name
+# ci-results.yaml at refs/heads/main, so this job calls main's copy and not the branch's own: a
+# local path, or a call pinned to a commit SHA or at the branch, runs a copy that gives no result. A
+# pusher can edit this file on the branch, so Dispatch reads it at the run's commit and takes the
+# run only where its one job has the shape below, or that shape with `with: {depth: ci | deep}`,
+# which rule 27 (p) keeps out of this file on main.
 #
 # A push of any branch but main, the merge queue's and Dependabot's: Dispatch takes a push run of
 # this file of any branch, and main's results are those of ci-results.yaml's schedule, so

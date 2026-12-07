@@ -6863,18 +6863,21 @@ check "and reads the .yml spelling GitHub reads too" \
 echo "case: ci-results.yaml and its caller hold rule 27, letter by letter, and each program check names a job of it"
 # The passing ci-results.yaml runs on workflow_call, with the input depth alone, and on the
 # schedule; it has both reporting jobs, go-checks (at the depth ci alone, on ubuntu-24.04) and
-# formal-models (on ubuntu-24.04-arm, with its corpus-save after upload, at the depth deep alone),
-# each uploading its report as the artifact named for it, and a spec file with one program check
-# naming go-checks. The passing ci-results-push.yaml runs on a push, and its one job calls main's
-# copy of ci-results.yaml with contents: read and nothing more. Neither file holds a stored
-# secret, an ID token or a join of the tailnet. A stand-in for the results action, which saves no
-# cache, is there for the step of rule (q) that uses it. Each refusal below starts from a fresh
-# copy of both files, makes one change in one of them, and asserts the check fails naming the
-# rule's letter, the file and the job or step. go-checks' tests step runs the go -C "$dir" test
-# -json line and formal-models' the "$RUNNER_TEMP/models" run line, the two lines of
-# ci_report_rule.py's REPORT_FORMS, each word for word, so rule 27 (j), which holds each job that
-# reports to a line of that list as rule 26 holds a job that runs the results action, passes over
-# both.
+# formal-models (on ubuntu-24.04-arm, whenever the run is not cancelled), each uploading its report
+# as the artifact named for it, and the two jobs that run the models at the depth deep, each on
+# ubuntu-24.04-arm: formal-models-select (at the depth deep alone) and formal-models-legs, named
+# for its leg, with fail-fast false, uploading its leg's report as formal-models-leg--<leg>--<run
+# attempt> right after its tests step and saving the fuzz corpus after that upload at the depth
+# deep alone; and a spec file with one program check naming go-checks. The passing
+# ci-results-push.yaml runs on a push, and its one job calls main's copy of ci-results.yaml with
+# contents: read and nothing more. Neither file holds a stored secret, an ID token or a join of the
+# tailnet. A stand-in for the results action, which saves no cache, is there for the step of rule
+# (q) that uses it. Each refusal below starts from a fresh copy of both files, makes one change in
+# one of them, and asserts the check fails naming the rule's letter, the file and the job or step.
+# go-checks' tests step runs the go -C "$dir" test -json line and formal-models' the
+# "$RUNNER_TEMP/models" run line, the two lines of ci_report_rule.py's REPORT_FORMS, each word for
+# word, so rule 27 (j), which holds each job that reports to a line of that list as rule 26 holds a
+# job that runs the results action, passes over both; the legs' line runs no go test.
 root=$(fixture ci-results)
 results="$root/.github/workflows/ci-results.yaml"
 caller="$root/.github/workflows/ci-results-push.yaml"
@@ -6931,7 +6934,47 @@ jobs:
           name: spec-report--go-checks--${{ github.run_attempt }}
           path: ${{ runner.temp }}/spec-report/report.jsonl
           retention-days: 7
+  formal-models-select:
+    if: (inputs.depth || 'deep') == 'deep'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    outputs:
+      legs: ${{ steps.select.outputs.legs }}
+    steps:
+      - id: select
+        run: echo 'legs=[]' >> "$GITHUB_OUTPUT"
+  formal-models-legs:
+    needs: formal-models-select
+    if: needs.formal-models-select.outputs.legs != '[]'
+    name: formal-models-legs (${{ matrix.leg.id }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.formal-models-select.outputs.legs) }}
+    permissions:
+      contents: read
+    steps:
+      - id: tests
+        run: |
+          "$RUNNER_TEMP/models" run ${MODEL_LEG:+--leg "$MODEL_LEG"} --depth deep --enforce-limit --report "$LEG_REPORT/report.jsonl" --summary "$GITHUB_STEP_SUMMARY" -- "$MODEL" || status=$?
+      - id: upload
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: formal-models-leg--${{ matrix.leg.artifact }}--${{ github.run_attempt }}
+          path: ${{ runner.temp }}/leg-report
+          retention-days: 7
+      - id: corpus-save
+        if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' && matrix.leg.fuzz }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: corpus
+          key: models-fuzz-corpus-${{ matrix.leg.model }}:${{ github.run_id }}
   formal-models:
+    needs: [formal-models-select, formal-models-legs]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -6949,12 +6992,6 @@ jobs:
           name: spec-report--formal-models--${{ github.run_attempt }}
           path: ${{ runner.temp }}/spec-report/report.jsonl
           retention-days: 7
-      - id: corpus-save
-        if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: corpus
-          key: models-fuzz-corpus-${{ github.run_id }}
 YAML
 results_passing=$(<"$results")
 cat > "$caller" <<'YAML'
@@ -7123,7 +7160,7 @@ runs:
         bun-version-file: .bun-version
         no-cache: ${{ github.ref != 'refs/heads/main' || inputs.cache == 'false' }}
 YAML
-results_models_steps=$'    runs-on: ubuntu-24.04-arm\n    permissions:\n      contents: read\n    steps:\n'
+results_models_steps=$'    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04-arm\n    permissions:\n      contents: read\n    steps:\n'
 results_setup_bun="$results_models_steps"$'      - uses: ./.github/actions/setup-bun\n'
 setup_bun_refused="$refused_at job formal-models step ./.github/actions/setup-bun saves a cache (./.github/actions/setup-bun, whose cache input is not false): rule 27 (c)"
 results_refused "a setup-bun in formal-models with no with:" "$setup_bun_refused" \
@@ -7136,35 +7173,59 @@ replace "$results" "$results_models_steps" "$results_setup_bun"$'        with:\n
 run_check "$root"
 check "passes with a setup-bun in formal-models whose cache is 'false'" "$(is "$status" 0)"
 rm -r "$root/.github/actions/setup-bun"
+# The corpus save is the legs': in formal-models-legs it passes as the fixture has it, and each part
+# of it the rule holds is refused, the if: with the depth or the leg's fuzz left out among them; the
+# same save in formal-models, where it stood before the legs, is refused as any save is.
+corpus_if="        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' && matrix.leg.fuzz }}"
+corpus_if_shown="\`[$]{{ !cancelled() && (inputs.depth || 'deep') == 'deep' && matrix.leg.fuzz }}\`"
 results_refused "a corpus-save that also saves at the depth ci" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its if: is not .*: rule 27 (c)" \
-  "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}" "        if: \${{ !cancelled() }}"
+  "$refused_at job formal-models-legs step corpus-save saves a cache (actions/cache/save), and its if: is not $corpus_if_shown: rule 27 (c)" \
+  "$corpus_if" "        if: \${{ !cancelled() && matrix.leg.fuzz }}"
+results_refused "a corpus-save of a leg that does not fuzz" \
+  "$refused_at job formal-models-legs step corpus-save saves a cache (actions/cache/save), and its if: is not $corpus_if_shown: rule 27 (c)" \
+  "$corpus_if" "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}"
 results_refused "a corpus-save with an if: on github.event_name" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its if: is not \`[$]{{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}\`: rule 27 (c)" \
-  "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}" \
-  "        if: \${{ !cancelled() && github.event_name == 'schedule' }}"
+  "$refused_at job formal-models-legs step corpus-save saves a cache (actions/cache/save), and its if: is not $corpus_if_shown: rule 27 (c)" \
+  "$corpus_if" "        if: \${{ !cancelled() && github.event_name == 'schedule' && matrix.leg.fuzz }}"
 results_refused "a corpus-save not pinned by a commit SHA" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its uses: is not actions/cache/save pinned by a full commit SHA: rule 27 (c)" \
+  "$refused_at job formal-models-legs step corpus-save saves a cache (actions/cache/save), and its uses: is not actions/cache/save pinned by a full commit SHA: rule 27 (c)" \
   "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0" "actions/cache/save@v6.1.0"
 results_refused "a corpus-save under another family's key" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its key does not start with models-fuzz-corpus-: rule 27 (c)" \
+  "$refused_at job formal-models-legs step corpus-save saves a cache (actions/cache/save), and its key does not start with models-fuzz-corpus-: rule 27 (c)" \
   "key: models-fuzz-corpus-" "key: go-envoy-test-"
 results_refused "a corpus-save before step upload" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and it does not stand after step upload: rule 27 (c)" \
-  "$(results_step upload formal-models)"$'\n'"$(results_step corpus-save formal-models)" \
-  "$(results_step corpus-save formal-models)"$'\n'"$(results_step upload formal-models)"
+  "$refused_at job formal-models-legs step corpus-save saves a cache (actions/cache/save), and it does not stand after step upload: rule 27 (c)" \
+  "$(results_step upload formal-models-legs)"$'\n'"$(results_step corpus-save formal-models-legs)" \
+  "$(results_step corpus-save formal-models-legs)"$'\n'"$(results_step upload formal-models-legs)"
+results_refused "the corpus-save in formal-models, where it stood before the legs" \
+  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save): rule 27 (c)" \
+  "$(results_step upload formal-models)" \
+  "$(results_step upload formal-models)"$'\n'"$(results_step corpus-save formal-models-legs | sed 's/ && matrix.leg.fuzz//')"
+results_refused "a corpus-save in formal-models-select" \
+  "$refused_at job formal-models-select step corpus-save saves a cache (actions/cache/save): rule 27 (c)" \
+  "$(results_step select formal-models-select)" \
+  "$(results_step select formal-models-select)"$'\n'"$(results_step corpus-save formal-models-legs)"
 # (d) In either file.
 results_refused "a vars expression" "$refused_at job go-checks step checks's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 27 (d)" \
   "$(results_step checks)" "$(results_step checks)"$'\n        env:\n          LEVEL: ${{ vars.LEVEL }}'
 caller_refused "a vars expression in the caller" \
   "$caller_refused_at's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 27 (d)" \
   $'\njobs:\n' $'\nenv:\n  LEVEL: ${{ vars.LEVEL }}\njobs:\n'
-# (i) go-checks on ubuntu-latest, and formal-models on ubuntu-24.04, the runner of every other job.
+# (i) go-checks on ubuntu-latest, and each job that runs the models on ubuntu-24.04, the runner of
+# every other job.
 results_refused "a job on ubuntu-latest" "$refused_at job go-checks runs on \"ubuntu-latest\", where job go-checks runs on ubuntu-24.04: rule 27 (i)" \
   "    runs-on: ubuntu-24.04" "    runs-on: ubuntu-latest"
 results_refused "formal-models on ubuntu-24.04" \
   "$refused_at job formal-models runs on \"ubuntu-24.04\", where job formal-models runs on ubuntu-24.04-arm: rule 27 (i)" \
-  "    runs-on: ubuntu-24.04-arm" "    runs-on: ubuntu-24.04"
+  $'    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04-arm' $'    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04'
+results_refused "formal-models-select on ubuntu-24.04" \
+  "$refused_at job formal-models-select runs on \"ubuntu-24.04\", where job formal-models-select runs on ubuntu-24.04-arm: rule 27 (i)" \
+  $'    if: (inputs.depth || \'deep\') == \'deep\'\n    runs-on: ubuntu-24.04-arm' \
+  $'    if: (inputs.depth || \'deep\') == \'deep\'\n    runs-on: ubuntu-24.04'
+results_refused "formal-models-legs on ubuntu-24.04" \
+  "$refused_at job formal-models-legs runs on \"ubuntu-24.04\", where job formal-models-legs runs on ubuntu-24.04-arm: rule 27 (i)" \
+  $'    name: formal-models-legs (${{ matrix.leg.id }})\n    runs-on: ubuntu-24.04-arm' \
+  $'    name: formal-models-legs (${{ matrix.leg.id }})\n    runs-on: ubuntu-24.04'
 # (j) The order the rule holds, the if: of a step from tests on, step upload's action and inputs,
 # and the report lines: a -v in go-checks' tests line, a job none of whose lines is listed, and a
 # formal-models tests line with the `--` before the model ids left out, which no go test is.
@@ -7213,6 +7274,33 @@ results_refused "a reporting job that runs no listed go test line" \
 results_refused "a formal-models tests line with no -- before the model ids" \
   "$refused_at job formal-models runs no line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
   '--summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}"' '--summary "$GITHUB_STEP_SUMMARY" "${models[@]}"'
+# And the legs' upload, which the fixture has as the rule holds it, so the tree passes: refused
+# under a name of the form Dispatch reads, under its own name with no attempt, kept one day, fewer
+# than the 7 a report is kept, with an if: that runs after a cancel too, and with a step between
+# the leg's tests and its upload; and a go test line of a leg with a -v, which no line of the list
+# is.
+legs_upload_with="{\"name\": \"formal-models-leg--[$]{{ matrix.leg.artifact }}--[$]{{ github.run_attempt }}\", \"path\": \"[$]{{ runner.temp }}/leg-report\", \"retention-days\": 7}"
+legs_upload_name="name: formal-models-leg--\${{ matrix.leg.artifact }}--\${{ github.run_attempt }}"
+results_refused "a leg's upload under the report name Dispatch reads" \
+  "$refused_at job formal-models-legs step upload has \`with: {\"name\": \"spec-report--formal-models--[$]{{ github.run_attempt }}\", \"path\": \"[$]{{ runner.temp }}/leg-report\", \"retention-days\": 7}\`, where it has exactly \`with: $legs_upload_with\`: rule 27 (j)" \
+  "$legs_upload_name" "name: spec-report--formal-models--\${{ github.run_attempt }}"
+results_refused "a leg's upload with no attempt in its name" \
+  "$refused_at job formal-models-legs step upload has \`with: {\"name\": \"formal-models-leg--[$]{{ matrix.leg.artifact }}\", \"path\": \"[$]{{ runner.temp }}/leg-report\", \"retention-days\": 7}\`, where it has exactly \`with: $legs_upload_with\`: rule 27 (j)" \
+  "$legs_upload_name" "name: formal-models-leg--\${{ matrix.leg.artifact }}"
+results_refused "a leg's upload kept one day" \
+  "$refused_at job formal-models-legs step upload has \`with: {\"name\": \"formal-models-leg--[$]{{ matrix.leg.artifact }}--[$]{{ github.run_attempt }}\", \"path\": \"[$]{{ runner.temp }}/leg-report\", \"retention-days\": 1}\`, where it has exactly \`with: $legs_upload_with\`: rule 27 (j)" \
+  $'          path: ${{ runner.temp }}/leg-report\n          retention-days: 7' \
+  $'          path: ${{ runner.temp }}/leg-report\n          retention-days: 1'
+results_refused "a leg's upload that runs after a cancel too" \
+  "$refused_at job formal-models-legs step upload has \`if: [$]{{ always() }}\`, where it has \`if: [$]{{ !cancelled() && steps.tests.outcome != 'skipped' }}\`: rule 27 (j)" \
+  "        if: \${{ !cancelled() && steps.tests.outcome != 'skipped' }}" "        if: \${{ always() }}"
+results_refused "a step between a leg's tests and its upload" \
+  "$refused_at job formal-models-legs runs tests, extra, upload, where steps tests, upload run in that order with no other step between them: rule 27 (j)" \
+  "$(results_step upload formal-models-legs)" $'      - id: extra\n        run: echo extra\n'"$(results_step upload formal-models-legs)"
+results_refused "a leg that runs a go test with -v" \
+  "$refused_at job formal-models-legs step tests runs \`go test -json -v ./...\`, which is not a line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
+  '--summary "$GITHUB_STEP_SUMMARY" -- "$MODEL" || status=$?' \
+  $'--summary "$GITHUB_STEP_SUMMARY" -- "$MODEL" || status=$?\n          go test -json -v ./...'
 # (k) The call's keys, a secret it declares among them, its one input and that input's keys, the
 # one schedule entry, and the caller's push, with its one key and its list.
 results_refused "a workflow_call with a key beside inputs" \
@@ -7249,9 +7337,27 @@ results_refused "no schedule" "$refused_at's on has no schedule: rule 27 (k)" \
   $'  schedule:\n    - cron: \'23 3 * * *\'\n' ""
 caller_refused "a caller with no push" "$caller_refused_at's on has no push: rule 27 (k)" \
   $'  push:\n    branches-ignore: [main, \'gh-readonly-queue/**\', \'dependabot/**\']\n' ""
-# (l)
+# (e) The legs' fail-fast, which the fixture has as false, so the tree passes: refused when it is
+# left out, so GitHub's default holds, when it is true, and when it is the string 'false'.
+results_refused "legs with no fail-fast" \
+  "$refused_at job formal-models-legs has no strategy.fail-fast, so GitHub's default, true, holds, where it has \`strategy.fail-fast: false\`: rule 27 (e)" \
+  $'      fail-fast: false\n' ""
+results_refused "legs with fail-fast true" \
+  "$refused_at job formal-models-legs has \`strategy.fail-fast: true\`, where it has \`strategy.fail-fast: false\`: rule 27 (e)" \
+  "      fail-fast: false" "      fail-fast: true"
+results_refused "legs whose fail-fast is a string" \
+  "$refused_at job formal-models-legs has \`strategy.fail-fast: \"false\"\`, where it has \`strategy.fail-fast: false\`: rule 27 (e)" \
+  "      fail-fast: false" "      fail-fast: 'false'"
+# (l) A reporting job with a name, and the legs, which the fixture names for the leg, so the tree
+# passes, named as the reporting job formal-models is, and with no name.
 results_refused "a reporting job with a name" "$refused_at job go-checks has \`name: Go checks\`: rule 27 (l)" \
   $'  go-checks:\n' $'  go-checks:\n    name: Go checks\n'
+results_refused "legs named formal-models" \
+  "$refused_at job formal-models-legs has \`name: formal-models\`, where it has \`name: formal-models-legs ([$]{{ matrix.leg.id }})\`: rule 27 (l)" \
+  "    name: formal-models-legs (\${{ matrix.leg.id }})" "    name: formal-models"
+results_refused "legs with no name" \
+  "$refused_at job formal-models-legs has no name:, where it has \`name: formal-models-legs ([$]{{ matrix.leg.id }})\`: rule 27 (l)" \
+  $'    name: formal-models-legs (${{ matrix.leg.id }})\n' ""
 # (n) With no if:, with one that runs it on the schedule too, and with an if: on github.event_name
 # in place of the depth.
 results_refused "go-checks with no if:" \
@@ -7263,6 +7369,25 @@ results_refused "go-checks on the schedule too" \
 results_refused "go-checks with an if: on github.event_name" \
   "$refused_at job go-checks has \`if: github.event_name == 'push'\`, where it has \`if: (inputs.depth || 'deep') == 'ci'\`: rule 27 (n)" \
   "    if: (inputs.depth || 'deep') == 'ci'" "    if: github.event_name == 'push'"
+# And formal-models-select, which the fixture runs at the depth deep alone, and formal-models,
+# which it runs unless the run is cancelled, so the tree passes: the first with no if:, at the
+# depth ci, and on every run, and the second with no if:, so it is skipped at ci with its needs,
+# and at the depth ci alone.
+results_refused "formal-models-select with no if:" \
+  "$refused_at job formal-models-select has no if:, where it has \`if: (inputs.depth || 'deep') == 'deep'\`: rule 27 (n)" \
+  $'    if: (inputs.depth || \'deep\') == \'deep\'\n' ""
+results_refused "formal-models-select at the depth ci" \
+  "$refused_at job formal-models-select has \`if: (inputs.depth || 'deep') == 'ci'\`, where it has \`if: (inputs.depth || 'deep') == 'deep'\`: rule 27 (n)" \
+  "    if: (inputs.depth || 'deep') == 'deep'" "    if: (inputs.depth || 'deep') == 'ci'"
+results_refused "formal-models-select on every run" \
+  "$refused_at job formal-models-select has \`if: always()\`, where it has \`if: (inputs.depth || 'deep') == 'deep'\`: rule 27 (n)" \
+  "    if: (inputs.depth || 'deep') == 'deep'" "    if: always()"
+results_refused "formal-models with no if:" \
+  "$refused_at job formal-models has no if:, where it has \`if: [$]{{ !cancelled() }}\`: rule 27 (n)" \
+  $'    if: ${{ !cancelled() }}\n' ""
+results_refused "formal-models at the depth ci alone" \
+  "$refused_at job formal-models has \`if: (inputs.depth || 'deep') == 'ci'\`, where it has \`if: [$]{{ !cancelled() }}\`: rule 27 (n)" \
+  "    if: \${{ !cancelled() }}" "    if: (inputs.depth || 'deep') == 'ci'"
 # (p) A call of the local path, or of main's file at another ref, the secrets inherited or passed
 # by name, a with: that sets the depth, the permissions with another scope, a second job, and a
 # third workflow that calls ci-results.yaml at main, inheriting the secrets.
@@ -7376,15 +7501,25 @@ spec_refused "a models check that names go-checks" \
 spec_refused "a go check that names formal-models" \
   "$spec_refused_at: check probe names job formal-models with runner go, where a check whose runner is go names job go-checks: rule 27 (m)" \
   $'  job: go-checks\n  runner: go' $'  job: formal-models\n  runner: go'
+# And a models check that names formal-models-legs, which uploads a leg's report and is no job that
+# reports, or formal-models-select, which uploads none: each is refused naming the two jobs that do.
+spec_refused "a models check that names the legs" \
+  "$spec_refused_at: check models-probe names job formal-models-legs, which no job of .github/workflows/ci-results.yaml that uploads its report (actions/upload-artifact) is (its jobs: go-checks, formal-models): rule 27 (m)" \
+  $'  job: formal-models\n  runner: models' $'  job: formal-models-legs\n  runner: models'
+spec_refused "a models check that names the selection job" \
+  "$spec_refused_at: check models-probe names job formal-models-select, which no job of .github/workflows/ci-results.yaml that uploads its report (actions/upload-artifact) is (its jobs: go-checks, formal-models): rule 27 (m)" \
+  $'  job: formal-models\n  runner: models' $'  job: formal-models-select\n  runner: models'
 spec_refused "a check of a runner no job runs" \
   "$spec_refused_at: check probe names runner bun, which no job of .github/workflows/ci-results.yaml runs (runner go in job go-checks, runner models in job formal-models): rule 27 (m)" \
   '  runner: go' '  runner: bun'
 spec_refused "a check that names no runner" \
   "$spec_refused_at: check probe names no runner, which no job of .github/workflows/ci-results.yaml runs (runner go in job go-checks, runner models in job formal-models): rule 27 (m)" \
   $'  runner: go\n' ''
-# And no job that uploads its report, so each check is refused naming none.
+# And no job that uploads its report, so each check is refused naming none: every upload step, the
+# legs' among them, uses another action.
 results_refused "no job that uploads its report" \
   "::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml: check probe names job go-checks, which no job of .github/workflows/ci-results.yaml that uploads its report (actions/upload-artifact) is (its jobs: none): rule 27 (m)" \
+  "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1" "        uses: actions/github-script@v8" \
   "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1" "        uses: actions/github-script@v8" \
   "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1" "        uses: actions/github-script@v8"
 printf 'id: broken\ntest: [\n' > "$root/.dispatch/spec/broken.yaml"
@@ -7394,21 +7529,23 @@ rm -r "$root/.dispatch"
 run_check "$root"
 check "passes with no .dispatch/spec" "$(is "$status" 0)"
 
-echo "case: go-checks' step checks and formal-models' step select refuse a check of another runner"
+echo "case: go-checks' step checks and formal-models' and formal-models-select's step select refuse a check of another runner"
 # Each job of ci-results.yaml runs only the program checks of its runner, go-checks those whose
 # runner is go and formal-models those whose runner is models, and the step that lists a job's
 # checks refuses a check of another runner, one ::error:: line per check naming its id and its
-# runner, and exits 1, so the check does not go without a result in silence. Each row runs the
-# step's own run: text, taken from the repository's ci-results.yaml, as GitHub runs a step with
-# no shell: (bash -e), in a directory of its own, with a stand-in go first on PATH. The stand-in
-# answers `go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job <the step's
-# job>` with the row's array of checks and fails loudly on any other argv, so a step that runs go
-# for anything else fails its row. formal-models' select builds the models command once a check
-# names a model, so for its rows alone the stand-in also answers that one build, with a stand-in
-# models that answers only `select` of the row's one model, with no legs. The control of each
-# step is a copy of its run: text with the refusal taken out, from the line that sets refused to
-# the fi after it: the row of a check of another runner then passes, so the row fails once the
-# refusal is gone.
+# runner, and exits 1, so the check does not go without a result in silence; formal-models-select,
+# which lists formal-models' checks for the legs at the depth deep, refuses them exactly as
+# formal-models' step select does. Each row runs the step's own run: text, taken from the
+# repository's ci-results.yaml, as GitHub runs a step with no shell: (bash -e), in a directory of
+# its own, with a stand-in go first on PATH. The stand-in answers `go run
+# ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job <the step's job>` with the
+# row's array of checks and fails loudly on any other argv, so a step that runs go for anything
+# else fails its row. A select step builds the models command once a check names a model, so for
+# a row that names the select argv it expects, the stand-in also answers that one build, with a
+# stand-in models that answers only that argv, with the row's legs (none unless the row gives
+# some). The control of each step is a copy of its run: text with the refusal taken out, from the
+# line that sets refused to the fi after it: the row of a check of another runner then passes, so
+# the row fails once the refusal is gone.
 listing_root="$work/runner-listing"
 mkdir -p "$listing_root/bin"
 cat > "$listing_root/bin/go" <<'SH'
@@ -7416,7 +7553,7 @@ cat > "$listing_root/bin/go" <<'SH'
 set -euo pipefail
 if [ "$*" = "run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job $LISTING_JOB" ]; then
   printf '%s\n' "$LISTING_CHECKS"
-elif [ -n "$LISTING_MODEL" ] && [ "$*" = "-C tools build -o $RUNNER_TEMP/models ./models/cmd/models" ]; then
+elif [ -n "$LISTING_SELECT" ] && [ "$*" = "-C tools build -o $RUNNER_TEMP/models ./models/cmd/models" ]; then
   cp "$(dirname "$0")/../models" "$RUNNER_TEMP/models"
 else
   echo "stand-in go: unexpected argv: $*" >&2
@@ -7426,8 +7563,8 @@ SH
 cat > "$listing_root/models" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-[ "$*" = "select --depth ci --model=$LISTING_MODEL" ] || { echo "stand-in models: unexpected argv: $*" >&2; exit 64; }
-echo '[]'
+[ "$*" = "$LISTING_SELECT" ] || { echo "stand-in models: unexpected argv: $*" >&2; exit 64; }
+printf '%s\n' "$LISTING_LEGS"
 SH
 chmod +x "$listing_root/bin/go" "$listing_root/models"
 # listing_step <job> <step id> <file>: the run: text of that step of the repository's
@@ -7445,18 +7582,24 @@ PY
 without_refusal() {
   awk '/^refused=\$\(/ { skip = 1 } !skip { print } skip && $0 == "fi" { skip = 0 }' "$1" > "$2"
 }
-# listing_row <file> <job> <checks JSON> [<model>]: the step's text in <file> run as GitHub runs a
-# step with no shell:, in a directory of its own, the stand-in go answering the listing of <job>'s
-# checks with <checks JSON> and, given the model a models check names, the build of the models
-# command; sets out, status, and outputs, what the step wrote to GITHUB_OUTPUT.
+# listing_row <file> <job> <checks JSON> [<select argv> [<legs JSON>]]: the step's text in <file>
+# run as GitHub runs a step with no shell:, in a directory of its own, at the depth listing_depth
+# (ci unless the caller sets it), the stand-in go answering the listing of <job>'s checks with
+# <checks JSON> and, given the argv the step asks `models select` with, the build of the models
+# command, whose stand-in answers that argv with <legs JSON>; FUZZ_KEY_PREFIX is listing_prefix,
+# formal-models-select's step env with this runner's OS and architecture. Sets out, status, and
+# outputs, what the step wrote to GITHUB_OUTPUT.
 listing_rows=0
+listing_depth=ci
+listing_prefix=""
 listing_row() {
   local dir="$listing_root/row-$((listing_rows += 1))"
   mkdir -p "$dir/temp"
   : > "$dir/output"
   set +e
-  out=$(cd "$dir" && PATH="$listing_root/bin:$PATH" LISTING_JOB=$2 LISTING_CHECKS=$3 LISTING_MODEL=${4:-} \
-    RUNNER_TEMP="$dir/temp" GITHUB_OUTPUT="$dir/output" MODELS_DEPTH=ci bash -e "$1" 2>&1)
+  out=$(cd "$dir" && PATH="$listing_root/bin:$PATH" LISTING_JOB=$2 LISTING_CHECKS=$3 LISTING_SELECT=${4:-} \
+    LISTING_LEGS=${5:-[]} RUNNER_TEMP="$dir/temp" GITHUB_OUTPUT="$dir/output" MODELS_DEPTH=$listing_depth \
+    FUZZ_KEY_PREFIX=$listing_prefix bash -e "$1" 2>&1)
   status=$?
   set -e
   outputs=$(<"$dir/output")
@@ -7494,15 +7637,230 @@ listing_step formal-models select "$listing_root/select.sh"
 without_refusal "$listing_root/select.sh" "$listing_root/select-control.sh"
 models_kept='{"id":"kept","runner":"models","selector":"fixture mutex","job":"formal-models"}'
 models_wrong="[$models_kept,"'{"id":"swapped","runner":"go","selector":"example.com/m/lib TestData","job":"formal-models"}]'
-listing_row "$listing_root/select.sh" formal-models "$models_wrong" fixture
+listing_row "$listing_root/select.sh" formal-models "$models_wrong" "select --depth ci --model=fixture"
 check "formal-models' step select exits 1 on a go check, naming the check and its runner" \
   "$(refuses formal-models swapped go)"
 check "  with one line, and none for the models check" "$(is "$(errors)" 1)"
-listing_row "$listing_root/select.sh" formal-models "[$models_kept]" fixture
+listing_row "$listing_root/select.sh" formal-models "[$models_kept]" "select --depth ci --model=fixture"
 check "formal-models' step select passes a check whose runner is models" "$(is "$status $(errors)" "0 0")"
-listing_row "$listing_root/select-control.sh" formal-models "$models_wrong" fixture
+listing_row "$listing_root/select-control.sh" formal-models "$models_wrong" "select --depth ci --model=fixture"
 check "control: with its refusal taken out, formal-models' step select passes the go check" \
   "$(is "$status $(refuses formal-models swapped go) $(errors)" "0 false 0")"
+# At the depth deep, formal-models' select builds no models command and installs nothing: the row
+# gives the stand-in go no select argv, so a build fails the row. Its control is the step's text
+# with the depth left out of the build's condition, which then builds and fails.
+sed 's/ && \[ "\$MODELS_DEPTH" = ci \]//' "$listing_root/select.sh" > "$listing_root/select-every-depth.sh"
+listing_depth=deep
+listing_row "$listing_root/select.sh" formal-models "[$models_kept]"
+check "formal-models' step select at the depth deep builds no models command, and gives no tool to install" \
+  "$(is "$status $(errors) $(tr '\n' ' ' <<<"$outputs")" "0 0 lean=false java=false fuzz=false bun=false ")"
+listing_row "$listing_root/select-every-depth.sh" formal-models "[$models_kept]"
+check "control: with the depth left out of its build's condition, it builds the models command at deep" \
+  "$(is "$status $(contains "$out" "stand-in go: unexpected argv: -C tools build")" "64 true")"
+check "  (the control's text differs from the step's)" \
+  "$(is "$(cmp -s "$listing_root/select.sh" "$listing_root/select-every-depth.sh" && echo same || echo differs)" differs)"
+
+# formal-models-select's step select, at the depth deep alone: it refuses a check of another runner
+# as formal-models' does, with its control; and for the models the checks name it gives the legs
+# `models select --depth deep` gives, each with its artifact, its id with `/` made `_`, and, where
+# the leg fuzzes, its model's corpus prefix, which is the text of formal-models-legs' corpus-save
+# key up to the run id, with the leg's model, this runner's OS and its architecture put in; with
+# no models check it builds nothing and gives no leg.
+listing_step formal-models-select select "$listing_root/legs-select.sh"
+without_refusal "$listing_root/legs-select.sh" "$listing_root/legs-select-control.sh"
+listing_prefix=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/ci-results.yaml" <<'PY'
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+step = next(s for s in jobs["formal-models-select"]["steps"] if s.get("id") == "select")
+print(step["env"]["FUZZ_KEY_PREFIX"].replace("${{ runner.os }}", "Linux").replace("${{ runner.arch }}", "ARM64"))
+PY
+)
+corpus_key=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/ci-results.yaml" <<'PY'
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+step = next(s for s in jobs["formal-models-legs"]["steps"] if s.get("id") == "corpus-save")
+print(step["with"]["key"].replace("${{ runner.os }}", "Linux").replace("${{ runner.arch }}", "ARM64")
+      .replace("${{ matrix.leg.model }}", "airlock"))
+PY
+)
+legs_kept='[{"id":"airlock-kept","runner":"models","selector":"airlock goAgrees","job":"formal-models"},'"$models_kept"
+legs_wrong="$legs_kept"',{"id":"swapped","runner":"go","selector":"example.com/m/lib TestData","job":"formal-models"}]'
+legs_argv="select --depth deep --model=airlock --model=fixture"
+legs_given='[{"id":"airlock/fuzz","model":"airlock","leg":"fuzz","fuzz":true},{"id":"airlock/proofs","model":"airlock","leg":"proofs","fuzz":false},{"id":"fixture","model":"fixture","leg":"","fuzz":false}]'
+listing_row "$listing_root/legs-select.sh" formal-models "$legs_wrong" "$legs_argv" "$legs_given"
+check "formal-models-select's step select exits 1 on a go check, naming the check and its runner" \
+  "$(refuses formal-models swapped go)"
+check "  with one line, and none for the models checks" "$(is "$(errors)" 1)"
+listing_row "$listing_root/legs-select-control.sh" formal-models "$legs_wrong" "$legs_argv" "$legs_given"
+check "control: with its refusal taken out, formal-models-select's step select passes the go check" \
+  "$(is "$status $(refuses formal-models swapped go) $(errors)" "0 false 0")"
+listing_row "$listing_root/legs-select.sh" formal-models "$legs_kept]" "$legs_argv" "$legs_given"
+legs_out=${outputs#legs=}
+check "formal-models-select's step select passes the models checks and gives the legs of their models" \
+  "$(is "$status $(errors) $(jq -r 'map(.id) | join(",")' <<<"$legs_out")" "0 0 airlock/fuzz,airlock/proofs,fixture")"
+check "  each with its artifact, the id with / made _" \
+  "$(is "$(jq -r 'map(.artifact) | join(",")' <<<"$legs_out")" "airlock_fuzz,airlock_proofs,fixture")"
+check "  a leg that fuzzes with its model's prefix, a colon ending the model, and no other leg with one" \
+  "$(is "$(jq -r 'map(.fuzz_cache_prefix // "-") | join(",")' <<<"$legs_out")" "models-fuzz-corpus-Linux-ARM64-airlock:,-,-")"
+check "  which is formal-models-legs' corpus-save key up to the run id" \
+  "$(is "$corpus_key" "$(jq -r '.[0].fuzz_cache_prefix' <<<"$legs_out")\${{ github.run_id }}-\${{ github.run_attempt }}")"
+listing_row "$listing_root/legs-select.sh" formal-models "[]"
+check "formal-models-select's step select with no models check builds nothing and gives no leg" \
+  "$(is "$status $(errors) $outputs" "0 0 legs=[]")"
+listing_depth=ci
+
+echo "case: formal-models' step tests at the depth deep joins the newest report of each leg, and names each leg with none"
+# At the depth deep formal-models runs no model: its step tests joins the reports the legs uploaded,
+# which its step legs downloaded, into its one report.jsonl, one leg's whole stream after another,
+# taking for each leg of formal-models-select's output the report of the newest attempt at or below
+# the run's. Each row runs the step's own run: text, taken from the repository's ci-results.yaml,
+# as GitHub runs a step with no shell: (bash -e), at the depth deep, over stand-in leg artifacts
+# laid out as actions/download-artifact at its pin lays them out: with more than one, each under a
+# directory of its name, and a lone one in the download path itself; each holds its report under a
+# directory of the artifact's name, as a leg uploads it. The first row's legs: airlock/fuzz and
+# airlock/proofs, two legs of one model, and fixture, a leg of another, with reports, and lock with
+# none; airlock/fuzz has a report of attempt 1, where its property failed, and of attempt 2, where
+# it passed, airlock/proofs one of attempt 1 alone, and fixture one of attempt 2. At attempt 2 the
+# step takes attempt 2 of airlock/fuzz and of fixture and attempt 1 of airlock/proofs, names lock and
+# its model in an ::error:: line, and exits 1 with the other legs' streams in the report. The joined
+# report is read by Dispatch's own reader, specgraph.ReadGoTestJSON, through a program built over
+# the repository's packages/envoy with an -overlay that adds it there (a package under internal/ is
+# importable only from under internal's parent), which prints each test of the report and its
+# outcome: each property gets one. Each control runs the step's text with one part changed: the
+# loop over the attempts trying the run's own alone or the oldest first, and the failure of a leg
+# with no report taken out.
+join_root="$work/legs-join"
+mkdir -p "$join_root/reader/joinedreport"
+cat > "$join_root/reader/joinedreport/main.go" <<'GO'
+// Command joinedreport prints each test of a go test -json report as specgraph.ReadGoTestJSON,
+// Dispatch's reader of a CI job's report, reads it: its package, its name and its outcome.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+)
+
+func main() {
+	f, err := os.Open(os.Args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	defer f.Close()
+	ran, err := specgraph.ReadGoTestJSON(f)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	for _, r := range ran {
+		fmt.Printf("%s %s %s\n", r.Package, r.Test, r.Outcome)
+	}
+}
+GO
+envoy_dir=$(cd "$script_dir/../../packages/envoy" && pwd)
+printf '{"Replace":{"%s":"%s"}}\n' "$envoy_dir/internal/dispatch/specgraph/joinedreport/main.go" \
+  "$join_root/reader/joinedreport/main.go" > "$join_root/reader/overlay.json"
+go -C "$envoy_dir" build -overlay "$join_root/reader/overlay.json" -o "$join_root/read-report" \
+  ./internal/dispatch/specgraph/joinedreport
+# leg_report <package> <test> <pass|fail>: one run of go test over <package> holding the one test,
+# as the models command writes a leg's report: the package's start, the test's run and end frames
+# and its end, and the package's own end.
+leg_report() {
+  local word=PASS
+  if [ "$3" = fail ]; then
+    word=FAIL
+  fi
+  printf '%s\n' \
+    "{\"Package\":\"$1\",\"Action\":\"start\"}" \
+    "{\"Package\":\"$1\",\"Action\":\"run\",\"Test\":\"$2\"}" \
+    "{\"Package\":\"$1\",\"Action\":\"output\",\"Test\":\"$2\",\"OutputType\":\"frame\",\"Output\":\"=== RUN   $2\\n\"}" \
+    "{\"Package\":\"$1\",\"Action\":\"output\",\"Test\":\"$2\",\"OutputType\":\"frame\",\"Output\":\"--- $word: $2 (0.00s)\\n\"}" \
+    "{\"Package\":\"$1\",\"Action\":\"$3\",\"Test\":\"$2\",\"Elapsed\":0}" \
+    "{\"Package\":\"$1\",\"Action\":\"$3\",\"Elapsed\":0.001}"
+}
+# leg_artifact <where> <name> <package> <test> <pass|fail>: artifact <name> as a leg uploads it, its
+# report under a directory of the artifact's name, extracted into <where>.
+leg_artifact() {
+  mkdir -p "$1/$2"
+  leg_report "$3" "$4" "$5" > "$1/$2/report.jsonl"
+}
+# join_fresh: an empty row directory, its download path made, as a step legs that ran makes it.
+join_fresh() {
+  rm -rf "$join_root/row"
+  mkdir -p "$join_root/row/temp/legs"
+  : > "$join_root/row/summary"
+}
+# join_four: the first row's artifacts, more than one, so each under a directory of its name, each
+# given as <artifact>:<model>:<property>:<outcome>.
+join_four() {
+  local legs="$join_root/row/temp/legs" row artifact model test outcome
+  join_fresh
+  for row in airlock_fuzz--1:airlock:goAgrees:fail airlock_fuzz--2:airlock:goAgrees:pass \
+    airlock_proofs--1:airlock:noLeak:pass fixture--2:fixture:mutex:pass; do
+    IFS=: read -r artifact model test outcome <<<"$row"
+    leg_artifact "$legs/formal-models-leg--$artifact" "formal-models-leg--$artifact" "models:$model" "$test" "$outcome"
+  done
+}
+join_legs='[{"id":"airlock/fuzz","model":"airlock","leg":"fuzz","artifact":"airlock_fuzz"},{"id":"airlock/proofs","model":"airlock","leg":"proofs","artifact":"airlock_proofs"},{"id":"fixture","model":"fixture","leg":"","artifact":"fixture"},{"id":"lock","model":"lock","leg":"","artifact":"lock"}]'
+# join_row <file> <run attempt> <legs JSON>: the step's text in <file> run in the row directory at
+# the depth deep, with the legs formal-models-select gave as LEGS; sets out, status, summary, what
+# the step wrote to the step summary, and joined, the report as the reader reads it.
+join_row() {
+  local dir="$join_root/row"
+  set +e
+  out=$(cd "$dir" && RUNNER_TEMP="$dir/temp" GITHUB_STEP_SUMMARY="$dir/summary" MODELS_DEPTH=deep \
+    JOB_STARTED=$(date +%s) JOB_TIMEOUT_MINUTES=10 GITHUB_RUN_ATTEMPT=$2 LEGS=$3 bash -e "$1" 2>&1)
+  status=$?
+  set -e
+  summary=$(<"$dir/summary")
+  joined=$("$join_root/read-report" "$dir/temp/spec-report/report.jsonl" 2>&1) || joined="the reader refused: $joined"
+}
+listing_step formal-models tests "$join_root/tests.sh"
+joined_three=$'models:airlock goAgrees pass\nmodels:airlock noLeak pass\nmodels:fixture mutex pass'
+join_four
+join_row "$join_root/tests.sh" 2 "$join_legs"
+check "formal-models' step tests at deep exits 1 for a leg with no report" "$(is "$status" 1)"
+check "  naming the leg and its model in its one ::error:: line" \
+  "$(is "$(contains "$out" "^::error::leg lock of model lock gave no report at attempt 2 or an earlier one, ") $(errors)" "true 1")"
+check "  taking attempt 2 of a leg with reports of attempts 1 and 2" \
+  "$(contains "$out" "^leg airlock/fuzz of model airlock: the report of attempt 2$")"
+check "  attempt 1 of a leg with a report of attempt 1 alone" \
+  "$(contains "$out" "^leg airlock/proofs of model airlock: the report of attempt 1$")"
+check "  and attempt 2 of a leg of another model" \
+  "$(contains "$out" "^leg fixture of model fixture: the report of attempt 2$")"
+check "  joining those three, in the legs' order, each property with one outcome as Dispatch's reader reads it" \
+  "$(is "$joined" "$joined_three")"
+check "  and naming its time and its timeout at the depth deep in the log and in the step summary" \
+  "$(is "$(contains "$out" "^formal-models ran [0-9]* min [0-9]* s of its 10-minute timeout at the depth deep\.$") $(contains "$summary" "^formal-models ran [0-9]* min [0-9]* s of its 10-minute timeout at the depth deep\.$")" "true true")"
+join_fresh
+leg_artifact "$join_root/row/temp/legs" formal-models-leg--fixture--1 models:fixture mutex pass
+join_row "$join_root/tests.sh" 1 '[{"id":"fixture","model":"fixture","leg":"","artifact":"fixture"}]'
+check "a lone leg's artifact, extracted into the download path itself, is joined, and the step passes" \
+  "$(is "$status $(errors) $joined" "0 0 models:fixture mutex pass")"
+join_fresh
+join_row "$join_root/tests.sh" 1 ""
+check "with no legs from formal-models-select the step exits 1, naming that job" \
+  "$(is "$status $(contains "$out" "^::error::job formal-models-select gave no legs")" "1 true")"
+sed 's/attempt > 0; attempt--/attempt == GITHUB_RUN_ATTEMPT; attempt--/' "$join_root/tests.sh" > "$join_root/own-attempt.sh"
+join_four
+join_row "$join_root/own-attempt.sh" 2 "$join_legs"
+check "control: trying the run's own attempt alone, the leg with attempt 1's report alone gets none" \
+  "$(is "$(contains "$out" "^::error::leg airlock/proofs of model airlock gave no report") $(grep -c noLeak <<<"$joined" || true)" "true 0")"
+sed 's/attempt = GITHUB_RUN_ATTEMPT; attempt > 0; attempt--/attempt = 1; attempt <= GITHUB_RUN_ATTEMPT; attempt++/' \
+  "$join_root/tests.sh" > "$join_root/oldest-attempt.sh"
+join_four
+join_row "$join_root/oldest-attempt.sh" 2 "$join_legs"
+check "control: trying the oldest attempt first, the leg with two reports gives attempt 1's failure" \
+  "$(contains "$joined" "^models:airlock goAgrees fail$")"
+awk '/::error::leg / { print; skip = 1; next } skip && $1 == "status=1" { skip = 0; next } { skip = 0; print }' \
+  "$join_root/tests.sh" > "$join_root/no-failure.sh"
+join_four
+join_row "$join_root/no-failure.sh" 2 "$join_legs"
+check "control: with a leg's failure taken out, the step passes with a leg missing" \
+  "$(is "$status $(contains "$out" "^::error::leg lock of model lock")" "0 true")"
 
 echo "case: a job that runs the results action runs go test only as a line of the report rule's list"
 # go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a

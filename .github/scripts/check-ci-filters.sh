@@ -522,22 +522,32 @@
 #      it passes, naming the file and the job, since a call runs the called jobs on the caller's
 #      trigger, with the caller's permissions.
 #      In ci-results.yaml: (n) its job go-checks carries `if: (inputs.depth || 'deep') == 'ci'`,
-#      so the schedule starts no run of it; (i) its job formal-models runs on ubuntu-24.04-arm,
-#      the runner ci-caches.yaml fills the elan home on and ci.yaml's formal-models job
-#      (ci-job-formal-models.yaml) runs the same checks on, and each other job on ubuntu-24.04,
-#      each a GitHub-hosted runner, which ends with its job, so nothing a branch's code wrote
-#      outlives it, the refusal naming the job and the runner it runs on; (c) no step saves a
-#      cache (actions/cache, actions/cache/save, a setup-go whose cache is not false, an
+#      so the schedule starts no run of it, its job formal-models-select
+#      `if: (inputs.depth || 'deep') == 'deep'`, so a push run at ci starts no leg, and its job
+#      formal-models, which needs formal-models-select and formal-models-legs,
+#      `if: ${{ !cancelled() }}`, so it runs at ci, where both are skipped, and joins at deep the
+#      legs' reports when one failed, each refusal naming the job and both `if:`s; (i) its jobs
+#      that run the models, formal-models-select, formal-models-legs and formal-models, run on
+#      ubuntu-24.04-arm, the runner ci-caches.yaml fills the elan home on, ci.yaml's formal-models
+#      job (ci-job-formal-models.yaml) runs the same checks on, and whose OS and architecture
+#      formal-models-select names in each leg's fuzz cache prefix, and each other job on
+#      ubuntu-24.04, each a GitHub-hosted runner, which ends with its job, so nothing a branch's
+#      code wrote outlives it, the refusal naming the job and the runner it runs on; (c) no step
+#      saves a cache (actions/cache, actions/cache/save, a setup-go whose cache is not false, an
 #      oven-sh/setup-bun whose no-cache is not true, a ./.github/actions/setup-bun whose cache is
 #      not 'false', or a local action whose steps save one), since a save carries what a step
 #      wrote, a branch's test code among them, into an entry later runs restore, but job
-#      formal-models' step corpus-save,
+#      formal-models-legs' step corpus-save, the fuzz corpus of a leg's model,
 #      an actions/cache/save pinned by SHA under a key that starts with models-fuzz-corpus-, with
-#      `if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}`, after step upload, so it
-#      saves at the depth deep alone: on the schedule, which runs main's commit, or on a push run
-#      of a branch whose caller asks for the depth deep, whose entry stays in that branch's own
-#      cache scope. Each job that reports, one with a step that uses actions/upload-artifact,
-#      holds (l) no `name:`, since a
+#      `if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' && matrix.leg.fuzz }}`, after
+#      the leg's step upload, so it saves at the depth deep alone, where the leg fuzzes: on the
+#      schedule, which runs main's commit, or on a push run of a branch whose caller asks for the
+#      depth deep, whose entry stays in that branch's own cache scope; a corpus-save in
+#      formal-models, or in any other job, is refused as any save is. (e) Its job
+#      formal-models-legs has `strategy.fail-fast: false`, compared with its types, since
+#      GitHub's default cancels every other leg when one fails, and each leg must run and report.
+#      Each job that reports, one with a step that uses actions/upload-artifact but
+#      formal-models-legs, holds (l) no `name:`, since a
 #      job with no name makes a check run named by its id, `<caller job> / <id>` on a push run,
 #      and Dispatch reads the job of each result from that name; and (j) steps checks, tests and
 #      upload in that order and with no other step between them, tests and upload each with its
@@ -554,7 +564,19 @@
 #      (ci_report_rule.report_lines), since a -v replaces the -test.v=test2json of go test -json
 #      and a test could then print a line that reads as its own pass, and job formal-models' line
 #      runs the models command, which writes those go test -json events itself, with `--` before
-#      the model ids so no id a spec file names is read as a flag. In either file: (d) no
+#      the model ids so no id a spec file names is read as a flag. Job formal-models-legs holds
+#      (l) exactly `name: formal-models-legs (${{ matrix.leg.id }})`, which names the leg and is
+#      no job's id, since Dispatch takes the report of the one job whose check run is named for
+#      the job a check names and refuses a run with two; and (j) steps tests and upload in that
+#      order with no other step between them, upload an actions/upload-artifact pinned by SHA with
+#      `if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}` and a with: of exactly
+#      `name: formal-models-leg--${{ matrix.leg.artifact }}--${{ github.run_attempt }}`,
+#      `path: ${{ runner.temp }}/leg-report` and `retention-days: 7`, so no leg uploads a
+#      spec-report--<job id>--<attempt> artifact beside the one Dispatch reads, and formal-models
+#      joins each leg's newest attempt in the run, and in a rerun of the failed jobs within the 7
+#      days the reports are kept and Dispatch's reconcile pass reads a run in, and each of its go
+#      test lines a line of REPORT_FORMS too, the joined report being formal-models'. In either
+#      file: (d) no
 #      expression reads the vars context, since GitHub prints a variable's value unmasked; and (q)
 #      no expression reads the secrets context, in any spelling (secrets.X, secrets['X'],
 #      toJSON(secrets), in any case), no `permissions:` of the file or of a job grants
@@ -565,8 +587,9 @@
 #      its job holds to the public log or hand on a token the job can read. And (m) each program
 #      check of a spec file (a file directly in .dispatch/spec whose name ends in .yaml; a
 #      document of it with `type: check`, `procedure: program` and a test mapping with a job)
-#      names, as its test's job, a job of ci-results.yaml that reports, naming the file, the
-#      check, its job and those jobs, since Dispatch takes a check's result only from the report
+#      names, as its test's job, a job of ci-results.yaml that reports, so neither
+#      formal-models-select nor formal-models-legs, naming the file, the check, its job and those
+#      jobs, since Dispatch takes a check's result only from the report
 #      of the job the check names, so such a check never gets a result; and it names the job of
 #      its runner (ci_workflow_rules.CHECK_RUNNER_JOBS), go-checks for a check whose runner is go
 #      and formal-models for one whose runner is models, naming the file, the check, its job and
