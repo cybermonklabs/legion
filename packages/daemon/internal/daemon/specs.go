@@ -391,8 +391,10 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 // The clone stands at its task PR head, in the directory the runtime starts
 // (workspace.ReviewLocation). InstallReviewGit installs the shim at each launch.
 // It precedes the daemon's PATH, behind the launcher's forwarding wrapper.
-// Global and system configuration are disabled. Sandbox Git pairs precede ReviewGitConfig,
-// whose final fsmonitor and hooks pins also survive legion gh's child-Git filtering.
+// Global and system configuration are disabled. Sandbox Git pairs precede ReviewGitConfig: the
+// fsmonitor off, the hooks at /dev/null and no automatic maintenance, which git reads last and so
+// takes. legion gh hands its child git only a caller's pairs that are one of either list
+// (cmd/legion's ghChildGitConfig), so that git, which runs in the role's clone, reads them too.
 // Pods receive the equivalent environment from mainEnvironment, which refuses spec overrides.
 func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, defaultBranch, head string) (map[string]string, error) {
 	if s.ensureReviewClone != nil {
