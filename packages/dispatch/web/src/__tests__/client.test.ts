@@ -1505,12 +1505,13 @@ test("every write method of the client goes through the one keyed path", async (
     const before = stub.requests.length;
     const prepared = PREPARED_REQUESTS.get(name);
     try {
-      await call.apply(
-        api,
-        prepared === undefined
-          ? Array.from({ length: Math.max(call.length, 4) }, () => anything)
-          : [prepared, anything]
-      );
+      const args =
+        prepared !== undefined
+          ? [prepared, anything]
+          : name === "getAgentStreamHistory"
+            ? [anything, anything, new AbortController().signal]
+            : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+      await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.
     }
