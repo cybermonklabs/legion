@@ -94,7 +94,7 @@ import {
   shutDisplayMenu,
 } from "./filters";
 import { focusHolder } from "./focus";
-import { nextFrames, resizeTo, settledScrollTop } from "./frames";
+import { nextFrames, resizeSettled, settledScrollTop } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
@@ -3069,9 +3069,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   );
   const size = page.viewportSize();
   // For up to three frames after a resize the drawer's bar can still draw its old layout, and a
-  // control taken from it can leave the line under the read. `resizeTo` waits until the page draws
-  // the new width and four frames more, so each resize of this row reads the bar's new layout.
-  await resizeTo(page, { height: 900, width: 720 });
+  // control taken from it can leave the line under the read. `resizeSettled` waits until the page
+  // draws the new width and four frames more, so each resize reads the bar's new layout.
+  await page.setViewportSize({ height: 900, width: 720 });
+  await resizeSettled(page, 720);
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -3094,7 +3095,10 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await shutDisplay(peek);
   await expect(sections, "the switch is drawn in the Dismissed view").toHaveCount(0);
   expect(page.url(), "the drawer wrote its choices into the page's address").toBe(address);
-  if (size !== null) await resizeTo(page, size);
+  if (size !== null) {
+    await page.setViewportSize(size);
+    await resizeSettled(page, size.width);
+  }
   const kept = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
     ["Sort by", "priority"],
