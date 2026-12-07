@@ -160,3 +160,16 @@ func TestDispatchRefusesASeedInAnyInput(t *testing.T) {
 		}
 	})
 }
+
+// With startService false, Construct returns the component with the service's outputs empty.
+func TestDispatchStartServiceFalseLeavesTheServiceOutputsUnset(t *testing.T) {
+	args := seedDispatchArgs()
+	off := false
+	args.StartService = &off
+	_, resp, err := constructDispatch(t, "dispatch", args)
+	require.NoError(t, err)
+	for _, output := range []string{"serviceName", "censusReport", "backupTaskDefinitionArn", "backupLogGroupName", "backupAlarmName"} {
+		require.Equal(t, "", resp.State.Get(output).AsString(), "%s is empty", output)
+	}
+	require.Equal(t, "https://dispatch.internal.example", resp.State.Get("url").AsString())
+}

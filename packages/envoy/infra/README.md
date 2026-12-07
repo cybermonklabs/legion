@@ -796,7 +796,7 @@ operator can seed them; and holds back the task definition and the service, the 
 the start command, the target group and listener rule, the alarms on Dispatch's logs and targets,
 and the nightly backup with its schedule, first run and alarm. The next apply with `startService:
 true` registers them. While they are held back, `serviceName`, `censusReport` and the backup's
-three outputs are unset.
+three outputs are empty strings.
 
 ### Outputs
 

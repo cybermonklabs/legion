@@ -213,8 +213,8 @@ type Dispatch struct {
 	pulumi.ResourceState
 	Url                          pulumi.StringOutput      `pulumi:"url"`
 	Image                        pulumi.StringOutput      `pulumi:"image"`
-	ServiceName                  pulumi.StringPtrOutput   `pulumi:"serviceName,optional"`
-	CensusReport                 pulumi.StringPtrOutput   `pulumi:"censusReport,optional"`
+	ServiceName                  pulumi.StringOutput      `pulumi:"serviceName"`
+	CensusReport                 pulumi.StringOutput      `pulumi:"censusReport"`
 	ClusterArn                   pulumi.StringOutput      `pulumi:"clusterArn"`
 	VpcId                        pulumi.StringOutput      `pulumi:"vpcId"`
 	SubnetIds                    pulumi.StringArrayOutput `pulumi:"subnetIds"`
@@ -233,9 +233,9 @@ type Dispatch struct {
 	RestoreLogGroupName          pulumi.StringOutput      `pulumi:"restoreLogGroupName"`
 	RestoreContainerName         pulumi.StringOutput      `pulumi:"restoreContainerName"`
 	BackupBucket                 pulumi.StringOutput      `pulumi:"backupBucket"`
-	BackupTaskDefinitionArn      pulumi.StringPtrOutput   `pulumi:"backupTaskDefinitionArn,optional"`
-	BackupLogGroupName           pulumi.StringPtrOutput   `pulumi:"backupLogGroupName,optional"`
-	BackupAlarmName              pulumi.StringPtrOutput   `pulumi:"backupAlarmName,optional"`
+	BackupTaskDefinitionArn      pulumi.StringOutput      `pulumi:"backupTaskDefinitionArn"`
+	BackupLogGroupName           pulumi.StringOutput      `pulumi:"backupLogGroupName"`
+	BackupAlarmName              pulumi.StringOutput      `pulumi:"backupAlarmName"`
 }
 
 // dispatchSettings are a Dispatch's inputs with each value left out replaced by its default.
@@ -469,16 +469,18 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 
 	comp.Url = pulumi.String(s.publicURL).ToStringOutput()
 	comp.Image = pulumi.String(args.Image).ToStringOutput()
-	// The service's outputs, unset while startService holds the service back.
-	comp.ServiceName = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
-	comp.CensusReport = comp.ServiceName
-	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = comp.ServiceName, comp.ServiceName, comp.ServiceName
+	// The service's outputs are "" while startService holds the service back. They stay required
+	// outputs: an optional output of a component plans as not known until apply under preview,
+	// which a consumer exporting it would see as a change on every preview.
+	held := pulumi.String("").ToStringOutput()
+	comp.ServiceName, comp.CensusReport = held, held
+	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = held, held, held
 	if s.startService {
-		comp.ServiceName = b.service.Name.ToStringPtrOutput()
-		comp.CensusReport = b.census.Stdout.ToStringPtrOutput()
-		comp.BackupTaskDefinitionArn = b.backupTask.Arn.ToStringPtrOutput()
-		comp.BackupLogGroupName = b.backupLogs.Name.ToStringPtrOutput()
-		comp.BackupAlarmName = b.backupAlarm.Name.ToStringPtrOutput()
+		comp.ServiceName = b.service.Name
+		comp.CensusReport = b.census.Stdout
+		comp.BackupTaskDefinitionArn = b.backupTask.Arn
+		comp.BackupLogGroupName = b.backupLogs.Name
+		comp.BackupAlarmName = b.backupAlarm.Name
 	}
 	comp.ClusterArn = b.cluster
 	comp.VpcId = b.vpcId
