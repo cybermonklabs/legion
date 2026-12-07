@@ -19,16 +19,6 @@ import {
  *  poll of its own. */
 const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 
-/** How many of the Inbox's thread rows are unread: the `total` of
- *  `GET /api/v1/me/replies?kind=reply,agent&limit=1`, which the sidebar's and the compact
- *  header's one Inbox number adds to the work waiting on the reader. One request per page load,
- *  never the Inbox's own unpaged read. The route needs the `person` scope, which a signed-in
- *  browser holds, so nothing without it asks. Undefined until that read answers, and after a
- *  first read that failed. Its own module, so the shell reads it without loading the Inbox. */
-export function useUnreadThreadCount(): number | undefined {
-  return useQuery({ ...myRepliesCountQuery(), enabled: useIsHuman() }).data;
-}
-
 /** Each session's counts of the open asks it wrote that the Inbox lists, and their issue keys
  *  (`GET /api/v1/me/asks/by-session`), which the Agents page and a machine page draw: a count
  *  read with no ask row, asked only for a person, whose sign-in holds the scope it needs.
