@@ -625,15 +625,15 @@ func (c *Consumers) openPrivate(ctx context.Context, consumer *tableConsumer) bo
 // SetRankProjects replaces the projects, beside the daemon's own, whose project.updated the intake
 // applies: the projects its delivery rank reads (internal/daemon's readDeliveryRank). It makes no
 // JetStream call: the project consumer hears every project's update (its one filter,
-// notifications.dispatch.project.*.project.updated), and consumeMessage acknowledges with no fact
-// and before its decode an update of a project that is neither the daemon's own nor in this set,
-// so a project added here needs no consumer create or update and no grant of its own. An update
-// of it delivered before the add was acknowledged as it passed, and one delivered after it is
-// applied. A key that is no project key is refused and changes nothing.
-func (c *Consumers) SetRankProjects(_ context.Context, projects []string) error {
+// notifications.dispatch.project.*.project.updated), and the decoder gives no fact for an update
+// of a project that is neither the daemon's own nor in this set (decodeMessage), so a project
+// added here needs no consumer create or update and no grant of its own. An update of it
+// delivered before the add was acknowledged as it passed, and one delivered after it is applied.
+// A key that is no project key is refused, with an error that names it, and changes nothing.
+func (c *Consumers) SetRankProjects(projects []string) error {
 	for _, project := range projects {
 		if !claim.IsProjectKey(project) {
-			return fmt.Errorf("Dispatch intake cannot hear project key %q", project)
+			return fmt.Errorf("%q is no project key", project)
 		}
 	}
 	ranked := slices.Compact(slices.Sorted(slices.Values(projects)))
@@ -676,9 +676,10 @@ func (c *Consumers) repositories() []ghrepo.Repository {
 }
 
 // Records is what a replay and a discard of this project's give-ups read of the intake
-// (NewGiveUps): the pool, the consumers' spec, and the repositories GitHub intake hears now.
+// (NewGiveUps): the pool, the consumers' spec, the repositories GitHub intake hears now, and the
+// projects beside the daemon's own whose updates it applies now.
 func (c *Consumers) Records() Records {
-	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories}
+	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, RankProjects: c.rankProjects}
 }
 
 // readConsumer reads the consumer named name (CONSUMER.INFO), nil with no error where the stream
@@ -1446,15 +1447,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 			message, "consumer", run.consumer.Name, "filter", run.consumer.Filter)
 		return acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false)
 	}
-	// The project consumer hears every project's update; one of a project that is neither the
-	// daemon's own nor one its delivery rank reads (SetRankProjects) is acknowledged before its
-	// decode, so another project's message is never a give-up of this daemon's.
-	if updated, ok := updatedProject(message.Subject()); ok && updated != spec.Project && !slices.Contains(run.ranked, updated) {
-		logMessage(spec.Logger, slog.LevelDebug, "intake: a project update of a project the daemon does not rank was acknowledged untouched",
-			message, "consumer", run.consumer.Name, "project", updated)
-		return acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false)
-	}
-	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, message.Data(), spec.RankWatch)
+	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.ranked, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
@@ -1495,9 +1488,10 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// more of these than of anything else — the Dispatch durable takes every project's issue
 	// events, the project consumer every project's updates, the GitHub durable every repository's
 	// events, and decodeMessage answers with no fact for another project's key that no rank watch
-	// takes, for a repository GitHub intake does not hear, and for every event type the workflow
-	// does not read. It is also how a message of a repository taken out of the heard set ends its
-	// open failure: delivered again, it decodes to no fact.
+	// takes, for an update of a project that is neither the daemon's own nor ranked
+	// (SetRankProjects), for a repository GitHub intake does not hear, and for every event type the
+	// workflow does not read. It is also how a message of a repository taken out of the heard set
+	// ends its open failure: delivered again, it decodes to no fact.
 	if decoded.Fact == nil {
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
 	}

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -229,7 +228,7 @@ func (p *deliveryRankProof) lenderEvent() {
 	if band := before.Issues[d.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P1 {
 		p.t.Fatalf("%s did not borrow P1 from %s", d.Key, lender.Key)
 	}
-	p.waitProjectSubject(workflowJetStream(p.t, p.broker), a, q.cfg.Project)
+	p.waitRankReads(a, q.cfg.Project)
 	q.setOrder(rankBoard)
 	q.putGates("criteria")
 	after := a.line(rankPriority, e, d)
@@ -242,8 +241,9 @@ func (p *deliveryRankProof) lenderEvent() {
 
 // lenderDuringRead is c-event's lender step with Q's setting changed while the first read that
 // names Q's setting is out. The answer is held while Q's project.updated goes onto the stream and
-// an unrelated issue event moves A's durable past it. A takes the held answer only then,
-// so A must read again and put E first, as the lender step does.
+// A's project consumer acknowledges it, before Q is in A's rank set, so A's decoder gives it no
+// fact. A takes the held answer only then, so A must read again and put E first, as the lender
+// step does.
 func (p *deliveryRankProof) lenderDuringRead() {
 	board := p.board()
 	a, q := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
@@ -261,7 +261,6 @@ func (p *deliveryRankProof) lenderDuringRead() {
 	p.snapshot(held, d.Key, e.Key)
 	q.setOrder(rankBoard)
 	q.putGates("criteria")
-	q.file("Cursor filler", 3, nil)
 	js := workflowJetStream(p.t, p.broker)
 	stream, err := js.Stream(p.t.Context(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
@@ -272,20 +271,16 @@ func (p *deliveryRankProof) lenderDuringRead() {
 	if err != nil {
 		p.t.Fatalf("%s is not on the stream: %v", subject, err)
 	}
-	info, err := stream.Info(p.t.Context())
+	name := "legion-go-" + a.cfg.Project + "-project"
+	consumer, err := js.Consumer(p.t.Context(), "ENVOY_NOTIFICATIONS", name)
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	last := info.State.LastSeq
-	consumer, err := js.Consumer(p.t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+a.cfg.Project+"-dispatch")
-	if err != nil {
-		p.t.Fatal(err)
-	}
-	testwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, "A's durable to acknowledge the stream's last sequence", func() bool {
+	testwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, name+" to acknowledge Q's project.updated", func() bool {
 		ci, err := consumer.Info(p.t.Context())
-		return err == nil && ci.AckFloor.Stream >= last
+		return err == nil && ci.AckFloor.Stream >= event.Sequence
 	})
-	p.note("Q's project.updated is stream sequence %d; A's durable acknowledged through %d before the held answer went", event.Sequence, last)
+	p.note("Q's project.updated is stream sequence %d; %s acknowledged it before the held answer went", event.Sequence, name)
 	released := time.Now()
 	held.open()
 	after := a.line(rankPriority, e, d)
@@ -488,15 +483,22 @@ func (p *deliveryRankProof) requireUnreadBoot(r *rankProject) api.State {
 	})
 }
 
-func (p *deliveryRankProof) waitProjectSubject(js jetstream.JetStream, a *rankProject, project string) {
-	name := "legion-go-" + a.cfg.Project + "-dispatch"
-	subject := "notifications.dispatch.project." + project + ".project.updated"
-	testwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, "durable "+name+" to hear "+subject, func() bool {
-		consumer, err := js.Consumer(p.t.Context(), "ENVOY_NOTIFICATIONS", name)
+// waitRankReads waits until a takes a rank decision whose read set names project's setting. The
+// reader adds project to a's decoder's rank set before it takes such a decision
+// (SetRankProjects), so from then on a applies project's updates.
+func (p *deliveryRankProof) waitRankReads(a *rankProject, project string) {
+	testwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, a.cfg.Project+" to take a rank decision that reads "+project, func() bool {
+		state, err := store.ReadOnly(p.t.Context(), a.pool, "read the rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
+			return record.NewStore().RankState(ctx, tx, a.cfg.Project)
+		})
 		if err != nil {
+			p.t.Fatal(err)
+		}
+		if state.Decision == nil {
 			return false
 		}
-		return slices.Contains(consumer.CachedInfo().Config.FilterSubjects, subject)
+		_, reads := state.Decision.ReadSet.Projects[project]
+		return reads
 	})
-	p.note("%s listens to %s", name, subject)
+	p.note("%s took a rank decision that reads %s", a.cfg.Project, project)
 }

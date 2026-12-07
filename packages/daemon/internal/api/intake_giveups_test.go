@@ -77,7 +77,8 @@ func giveUpsApplying(t *testing.T, h *harness, prepare func(context.Context, int
 	t.Helper()
 	spec := intake.ConsumerSpec{Project: testDispatchProject, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now: func() time.Time { return giveUpsNow }, PrepareRepository: prepare}
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
+	giveUps, err := intake.NewGiveUps(intake.Records{Pool: h.store.Pool(), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories },
+		RankProjects: func() []string { return nil }},
 		handlers...)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)

@@ -352,7 +352,7 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 		if before == 0 {
 			t.Fatal("the JetStream trace recorded no boot request")
 		}
-		if err := consumers.SetRankProjects(ctx, projects); err != nil {
+		if err := consumers.SetRankProjects(projects); err != nil {
 			t.Fatalf("SetRankProjects before Run: %v", err)
 		}
 		requestMu.Lock()
@@ -443,7 +443,7 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 	rankRow := heldConsumerFor(t, table, rankSubject)
 	for i, projects := range [][]string{nil, {"RANK"}, nil} {
 		if i != 0 {
-			if err := consumers.SetRankProjects(ctx, projects); err != nil {
+			if err := consumers.SetRankProjects(projects); err != nil {
 				t.Fatalf("SetRankProjects while Run runs: %v", err)
 			}
 		}

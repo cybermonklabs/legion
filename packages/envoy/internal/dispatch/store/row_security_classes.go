@@ -138,7 +138,7 @@ const (
 // the test fails on it until it is reviewed.
 var RowSecurityClasses = map[string]RowSecurityTable{
 	// P: own project column.
-	"projects":                       {RowSecurityProject, "its own key and visibility: the key is one the viewer sees, or the viewer is open and the project is public"},
+	"projects":                       {RowSecurityProject, "its own key and visibility: the key is one the viewer sees, or the viewer is open and the project is public; and, by its second policy own_project (20261202234015_limited_member_own_writes), a project whose owner is the viewer's person, where the project is public or the credential is the person's browser"},
 	"issues":                         {RowSecurityProject, reasonOwnProject},
 	"repo_projects":                  {RowSecurityProject, reasonOwnProject},
 	"architecture_sources":           {RowSecurityProject, reasonOwnProject},

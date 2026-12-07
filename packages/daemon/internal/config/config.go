@@ -2046,7 +2046,9 @@ func podSecrets(cfg Config) []podSecret {
 // launch carries (podSecrets), naming both keys and never the path: the daemon's own token would
 // then reach every pod, and the listener removes, for that token, the registration of any session
 // of the daemon's projects. The paths are compared as the loader settled them, cleaned, so a link
-// or a second mount of one token is not seen here.
+// or a second mount of one token is not seen here. It refuses the key too where the daemon presents
+// its own broker token to the listener (ListenerPresentsBrokerToken): every call presents that
+// token then, the clean stop included, so the file would never be read.
 func checkEnvoyDaemonTokenFile(cfg Config) error {
 	if cfg.EnvoyDaemonTokenFile == "" {
 		return nil
@@ -2056,6 +2058,9 @@ func checkEnvoyDaemonTokenFile(cfg Config) error {
 		if secret.file != "" && filepath.Clean(secret.file) == own {
 			return fmt.Errorf("envoy_daemon_token_file names the file %s names, whose contents %s; the daemon's own token reaches no pod, so give it a file of its own", secret.key, secret.holder)
 		}
+	}
+	if cfg.ListenerPresentsBrokerToken() {
+		return errors.New("envoy_daemon_token_file is set beside runtime.kubernetes.agent_secrets.exchange_audience with no envoy_token_file, under which the daemon presents its own broker token on every call to the Envoy listener, its clean stop of a role's session included, and never reads that file: leave envoy_daemon_token_file out, or set envoy_token_file")
 	}
 	return nil
 }

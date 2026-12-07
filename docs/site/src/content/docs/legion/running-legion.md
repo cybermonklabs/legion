@@ -1010,6 +1010,8 @@ What each part is for:
   Without either setting that stop is refused `403 session_token_required` and logged at WARN.
   No pod receives the token: the loader refuses the key when it names a file a launch carries (`envoy_token_file`, `nats_nkey_seed_file`, the private-name rule file, `dispatch_token_file`, `dispatch_token_transition_file`, a provider key's file).
   The daemon's identity must also be one no pod's token proves, so `envoy_token_file` must not hold a token of it.
+  A daemon with no `envoy_token_file` beside `runtime.kubernetes.agent_secrets.exchange_audience` takes no such file, and the loader refuses the key there.
+  That daemon presents its own broker token on every call, the clean stop included, and the listener removes, for that token, the registration of a session of a closing or private project of the daemon's own ([The daemon's own Envoy credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
 - **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
   [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
@@ -1372,6 +1374,11 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   identity for one of its own session, and a launch into a pod that carries that identity carries
   no Dispatch token
   ([The daemon's own Dispatch credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+  Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
+  may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
+  its own, each role trades its pod's identity for one of its own session, and no launch carries an
+  Envoy token
+  ([The daemon's own Envoy credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
 - **The providers Secret**, `legion-<project>-providers` in the namespace (`<project>` lowercased
   with everything but letters and digits removed, `legion-widgets-providers` here), holds, under
   `session_store: postgres`, the key `session_dsn_secret` names, with the session database's

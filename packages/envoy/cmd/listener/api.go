@@ -1283,6 +1283,56 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	}
 }
 
+// daemonCleanStopSkew is how far past this listener's clock a Legion daemon's clean stop may date
+// its moment. The daemon dates it by its own clock when the process ended (packages/daemon's
+// notify.DeleteConditions), so the bound catches only a daemon whose clock runs well ahead. It does
+// not narrow which registrations the token can remove: a stop dated at this listener's now already
+// removes every registration written before the request arrives. The private-project rule narrows
+// that (sessionDeleteRefusal): a daemon's token removes the current registration of a session
+// whose every project the view answers public or is the token's one project, and of no other.
+const daemonCleanStopSkew = 5 * time.Minute
+
+// notRegisteredAfter is a delete's if_not_registered_after: the moment it names in unix
+// milliseconds, whether the request names one, and whether the value is a positive whole count
+// of milliseconds.
+func notRegisteredAfter(r *http.Request) (millis int64, named, valid bool) {
+	asked := strings.TrimSpace(r.URL.Query().Get("if_not_registered_after"))
+	if asked == "" {
+		return 0, false, false
+	}
+	millis, err := strconv.ParseInt(asked, 10, 64)
+	return millis, true, err == nil && millis > 0
+}
+
+// daemonCleanStop reports whether r is a Legion daemon's clean stop of a session's registration,
+// which a daemon's own token may make for another session (daemonCaller): a request whose
+// if_not_registered_after is valid (notRegisteredAfter) and no more than daemonCleanStopSkew past
+// now. A malformed value is no stop: the route then answers it as any other token's request, 403
+// for another session and otherwise the 400 it gives such a value. Which sessions such a stop
+// removes the registration of is sessionDeleteRefusal's to decide.
+func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) bool {
+	return valid && millis <= now.Add(daemonCleanStopSkew).UnixMilli() && daemonCaller(r)
+}
+
+// sessionDeleteRefusal is the refusal DELETE /v1/sessions/<session> gets from the credential r
+// presented, and nil where r may remove session's registration: the one decision of a Legion
+// daemon's clean stop, under either credential a daemon presents for it. A clean stop under a
+// daemon's own broker token (daemonCleanStop, at the moment millis names) is decided first and
+// without sessionNotBound, which logs every refusal it makes, so the stop it admits writes no line
+// calling it another session's act. It is held to the private-project rule as a daemon's own
+// principal is, with the token's one project as the project it serves (closedProjectRefusal): it
+// removes the registration of a session whose every project the view answers public or is that
+// project. Every other request is sessionNotBound's, with the projects of the Legion daemon's own
+// principal it proved (legionDaemonPrincipals.stops), the daemon's stop under its platform
+// identity token (packages/daemon's notify.HTTPPublisher.StopsAs).
+func sessionDeleteRefusal(r *http.Request, logger *logging.Logger, d *listenerDeps, sessionID string, millis int64, valid bool, now time.Time) *sessionRefusal {
+	if daemonCleanStop(r, millis, valid, now) {
+		caller, _ := brokerCaller(r)
+		return closedProjectRefusal(r, logger, d.sessions, d.view, caller.Projects, sessionID)
+	}
+	return sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, d.legionDaemons.stops(r), sessionID)
+}
+
 // deleteSessionHandler removes a live session registration at shutdown, and answers 200 whether or
 // not there was one to remove. A caller that cannot afford to remove a registration another
 // process wrote names the condition its delete holds under, and then the registration is removed
@@ -1350,9 +1400,14 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 // A request presenting a broker access token may remove only the registration of the session
 // that token names, and is refused 403 for any other (sessionNotBound): this route acts as the
 // session it names. The Claude Code /clear handoff still deregisters its predecessor, since it
-// does so while it is still that session. A Legion daemon's own principal
-// (ENVOY_LEGION_DAEMON_PRINCIPALS, legionDaemonPrincipals) removes, on this route alone, the
-// registration of a session whose every project the view answers public or that daemon serves.
+// does so while it is still that session. A Legion daemon is the one exception, for its clean stop
+// of a role's session, which is never the daemon's own (sessionDeleteRefusal): its own principal
+// (ENVOY_LEGION_DAEMON_PRINCIPALS, legionDaemonPrincipals), on this route alone, and its own broker
+// token (daemonCaller), for the clean stop alone (daemonCleanStop), remove the registration of a
+// session whose every project the view answers public or that daemon serves: the principal's
+// projects, or the token's one project. The token's unconditional delete, a delete naming a client
+// instance alone, and a stop whose moment is far past this listener's clock are held to its own
+// session like every other token's (daemonCleanStopSkew).
 //
 // A delete that removed an entry this listener's cache held moves the session's known-session
 // record on, keeping its topics (session.KnownSessions.TouchWithin, which writes whatever the
@@ -1372,19 +1427,20 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, d.legionDaemons.stops(r), sessionID); refusal != nil {
+		// The moment is read once, so the credential's check and the delete act on the same one.
+		moment, named, valid := notRegisteredAfter(r)
+		if refusal := sessionDeleteRefusal(r, logger, d, sessionID, moment, valid, time.Now()); refusal != nil {
 			refusal.write(w, "session_id")
 			return
 		}
 		conditions := session.DeleteConditions{ClientInstanceID: strings.TrimSpace(r.URL.Query().Get("client_instance_id"))}
-		if asked := strings.TrimSpace(r.URL.Query().Get("if_not_registered_after")); asked != "" {
-			millis, err := strconv.ParseInt(asked, 10, 64)
-			if err != nil || millis <= 0 {
+		if named {
+			if !valid {
 				writeJSONError(w, http.StatusBadRequest,
 					"if_not_registered_after must be a unix timestamp in milliseconds", "if_not_registered_after")
 				return
 			}
-			conditions.NotRegisteredAfter = millis
+			conditions.NotRegisteredAfter = moment
 		}
 		// Use the listener's clock so a test can hold the request budget open.
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)

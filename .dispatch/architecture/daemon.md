@@ -105,10 +105,11 @@ Without a current decision the reading carries no `belowFirstWaiting`, and its `
 
 The daemon records when it sends the request on its own clock. That time sets the 60-second expiry for decisions with hidden inputs. The `readAt` field in state still reports Dispatch's snapshot time.
 
-The reader subscribes the Dispatch durable to each new project's updates before accepting a decision that used its setting.
-It reads the same line again after adding subjects. This covers changes made before the durable heard those subjects.
-If the subscription fails, the reader marks the rank unread and retries.
-After admission takes a decision, the reader keeps only the extra project subjects that decision uses.
+The intake decoder applies a `project.updated` only of the daemon's own project and of the projects in its rank set, and gives no fact for any other project's update; a replay of a give-up decodes against the same set.
+Before the reader accepts a decision that used a new project's setting, it adds that project to the set with `SetRankProjects`, which replaces the set in memory and makes no JetStream call, and reads the same line again.
+The second read covers changes made before the decoder applied that project's updates.
+The set refuses a key that is no project key and keeps the projects it held; the reader then marks the rank unread with a reason that names the refused key, and reads again after its backoff.
+After admission takes a decision, the reader narrows the set to the other projects that decision reads.
 
 `internal/leakguard`'s `TokenChildKeeps(environ, source, token)` is which variables a program that carries a GitHub token keeps: gh run with `cmd/legion`'s `ghChildEnviron` (`legion gh`, and the guard's in-process read, `ghGuardRead`), the guard's curl read and the git credential's fork read. For a gh directory's token under an `HTTPS_PROXY` that names the secrets broker's airlock it drops the airlock and keeps no trust store, so no proxy and CA a caller names together get a real token. A token that starts with `agent-secrets-placeholder-` (`cipheraddr.PlaceholderPrefix`, which the broker's own `placeholder.Prefix` is) is the exception: only the airlock swaps it for a token, so the program keeps the airlock proxy and `SSL_CERT_FILE` and `GIT_SSL_CAINFO`, its CA bundle, which gh and curl, and the git gh starts, verify the airlock with.
 
