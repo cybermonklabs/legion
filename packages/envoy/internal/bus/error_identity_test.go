@@ -63,8 +63,8 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 // write with no message id - a raw write with none and no precondition, a PublishStoredAs given
 // none, and an envelope with no event id under a key its caller chose - answers
 // ErrRequestLostWithConnection and is not sent again, since a second send would be a second copy.
-// Each is sent again within the publish's own bound, publishBound (5 s, publishJetStreamOn and
-// publishStoredRaw cap the row's longer context to it). The hold drops the connection and lets it
+// Each publish is bounded by publishBound (5 s, publishStoredEnvelope and publishStoredData cap
+// the row's longer context to it). The hold drops the connection and lets it
 // reconnect (testnats.ReplyHold.Drop), so a write sent again would be: a cut would end the
 // publish's bound first.
 //

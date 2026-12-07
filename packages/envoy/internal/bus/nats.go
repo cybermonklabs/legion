@@ -3661,10 +3661,11 @@ type StoredAck struct {
 // holds. The publish is sent once; an answer lost with the connection is
 // ErrRequestLostWithConnection, wrapped in ErrUnacknowledged. A subject this build stores
 // (StreamCaptures) that the deployed stream does not capture, as a read of its subjects that
-// started after this call confirms, is refused before anything is sent with ErrSubjectNotDeployed, from
-// the judgement PublishAckOn, UndeployedRefusal and PublishRetained refuse by
-// (undeployedOnFreshRead), which this function asks once, after checkSubject: a hub move's quiesce
-// narrows a role's kept lane so, and the same publish made again is stored once the stream
+// started after this call confirms, is refused before anything is sent with
+// ErrSubjectNotDeployed, from the judgement PublishAckOn, UndeployedRefusal and PublishRetained
+// refuse by (undeployedOnFreshRead), which this function asks once, after checkSubject:
+// a hub move's quiesce narrows a role's kept lane so,
+// and the same publish made again is stored once the stream
 // captures the subject again. A read that cannot be made refuses nothing, and the publish goes
 // through JetStream. Its other refusals are checkSubject's and those of every stored publish
 // (ErrTooLarge, ErrRefused, ErrPublishDenied, ErrStreamFull), and ErrDuplicateInProcess while a
@@ -3978,8 +3979,9 @@ func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byt
 // and a publish under one it already holds comes back Duplicate, with the sequence of that copy.
 // It is sent once because the caller reads that verdict. A lost answer is
 // ErrRequestLostWithConnection. The listener hands a stopped Legion agent's message to its daemon
-// this way (cmd/listener/legion_handoff.go), under a MsgId every listener derives alike, so the copies two
-// listeners publish for one bus message collapse. Its other refusals are checkSubject's
+// this way (cmd/listener/legion_handoff.go), under a MsgId every listener derives alike,
+// so the copies two listeners publish for one bus message collapse.
+// Its other refusals are checkSubject's
 // (ErrTooLarge, ErrInvalidSubject) and sendStored's: ErrPublishDenied, ErrTooLarge, ErrStreamFull,
 // ErrDuplicateInProcess while a clustered stream is still storing an earlier publish under the
 // same id, and ctx's error when ctx ends first; a failure after a send nothing answered wraps

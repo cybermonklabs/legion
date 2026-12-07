@@ -262,11 +262,11 @@ const abandonedDrain = time.Second
 
 // retireWithin retires a watcher that was never installed: a watch's run ended while its create
 // was in flight, or a newer generation or stream overtook it (watch). It stops the watcher and
-// waits for that stop until it returns or run ends, whichever is first, so a watch under a live
-// run returns with its watcher stopped and one whose run ended does not wait out the stop's
-// consumer delete, a request that takes no context (the class of the previous watcher's stop,
-// watch). The rest goes on by itself (drainWithin): nothing of the watcher outlives the stop by
-// more than bound.
+// waits for that stop until it returns or run ends, whichever is first. The stop also ends at
+// the watcher's connection loss (bus.KeyWatcher.Stop), without waiting out its consumer delete,
+// a request that takes no context. Otherwise a watch under a live run returns with its watcher
+// stopped, as the previous watcher's stop does (watch). The rest goes on by itself (drainWithin):
+// nothing of the watcher outlives the stop by more than bound.
 func (s *subscription) retireWithin(run context.Context, bound time.Duration) {
 	stopped := make(chan struct{})
 	go s.drainWithin(bound, stopped)

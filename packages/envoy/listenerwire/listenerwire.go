@@ -311,8 +311,9 @@ type DispatchPost struct {
 // (bus.Client.PublishAckWithin, bus.Client.PublishAckOn), so a duplicate never names the copy an
 // earlier send of this call stored. The sender limit charges a repeat nothing
 // (senderCharge.published), unless it answers a publish the listener made again after an
-// unanswered send was refused as still in process (bus.StoredAck.Resent). A send handed to a stopped Legion agent's
-// daemon (the listener's handOffToLegion) answers the verdict of that hand-off's publish instead,
+// unanswered send was refused as still in process (bus.StoredAck.Resent). A send handed to a
+// stopped Legion agent's daemon (the listener's handOffToLegion) answers the verdict of that
+// hand-off's publish instead,
 // whose MsgId comes from the envelope's dedupe key whatever that key names, so a repeat under one
 // idempotency key gets it whoever minted the key. Its envelope then comes from the hand-off the
 // stream holds, read back on the hand-off's own subject (the listener's answerHandedOff) by the

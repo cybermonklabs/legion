@@ -275,12 +275,14 @@ func requestUnsent(err error) bool {
 }
 
 // connForRequest is the wait a request on c makes for its connection before it is sent:
-// ensureConnWithContext's, which waits within ctx for a connection nats.go is reconnecting and dials
-// a replacement for one nats.go has closed, except for a request whose caller holds something
-// across it: every request on a client every caller of which holds something across its requests
+// ensureConnWithContext's, which waits within ctx for a connection nats.go is reconnecting
+// and dials a replacement for one nats.go has closed, except for a request
+// whose caller holds something across it: every request on a client every
+// caller of which holds something across its requests
 // (withLossAtOnce), the session consumers' client, whose callers hold a session's lock, the shared
-// stream read or a relay's restart turn; and a request made under a context its caller marks as made
-// under a lock of its own (WithLockHeld), a session's lock or a role's keep guard, on any client.
+// stream read or a relay's restart turn; and a request made under a context its caller marks
+// as made under a lock of its own (WithLockHeld), a session's lock or a role's keep guard,
+// on any client.
 // There a request made while the connection is down, nats.go reconnecting it or having closed it,
 // answers the loss at once, unsent and with no answer of nats.go's as its cause (connectionLost): a
 // wait made here would be made with all of that held, for as long as the outage lasts, and the dial
@@ -317,8 +319,9 @@ type lockHeldKey struct{}
 // loss at once, unsent, rather than wait for the connection with that lock held: a request's wait
 // for its connection (connForRequest), BoundedOn's and BoundedOnConnection's, and the resend a
 // stored publish makes once its connection is back (sendStored), which it leaves to its caller. The
-// caller lets its lock go, waits for the connection (Reconnected) and takes the lock again before it
-// makes the call again. Every request on the session consumers' client answers so, marked or not,
+// caller lets its lock go, waits for the connection (Reconnected)
+// and takes the lock again before it makes the call again.
+// Every request on the session consumers' client answers so, marked or not,
 // since every caller of that client holds such a lock (withLossAtOnce). The mark is a value of ctx,
 // so a context made from ctx carries it, context.WithoutCancel's among them.
 func WithLockHeld(ctx context.Context) context.Context {
@@ -334,9 +337,10 @@ func lockHeld(ctx context.Context) bool {
 // lostIfClosed is err, nats.go's answer for a call the bus made directly on conn, the client's
 // connection as the call began, rather than through a request that watches it: the loss of that
 // connection (connectionLost, unsent when nats.go refused the call before writing anything, and
-// with err as its cause) when err is nats.go's answer for a close (closeAnswer) on a running client,
-// and err as it is otherwise. Two such calls read it: the dial of a closed connection's replacement
-// that found no server (ensureConnWithContext), and a core publish whose publish or flush nats.go
+// with err as its cause) when err is nats.go's answer for a close (closeAnswer)
+// on a running client, and err as it is otherwise. Two such calls read it:
+// the dial of a closed connection's replacement that found no server
+// (ensureConnWithContext), and a core publish whose publish or flush nats.go
 // answered for a close (PublishCoreContext). A running client's close is a loss its caller retries
 // once the connection is back (Reconnected), as a request answers it (lostOrClosed). A stopped
 // client's close stays nats.go's error, which its caller reads as lasting, and so does a call made
@@ -458,8 +462,8 @@ func closedIfStopped(err error) error {
 // sentNothingWhileDown reports whether err, a request's answer while ctx runs, is a send nats.go
 // refused because the request's connection was down as the request was about to go out: nats.go
 // refuses every send while it reconnects a connection (nats.ErrReconnectBufExceeded, the client
-// keeping no reconnect buffer, and nats.ErrConnectionReconnecting), and a request whose connection's
-// life ended before its send, on a connection nats.go has not closed, answers the same
+// keeping no reconnect buffer, and nats.ErrConnectionReconnecting), and a request whose
+// connection's life ended before its send, on a connection nats.go has not closed, answers the same
 // (unsentAtLoss). The server holds nothing of such a request, so requestConfirmed, RequestCore and
 // RequestOnConnection answer it as a request made while the connection is down: they wait for the
 // connection within ctx and send it once it is back.
@@ -469,9 +473,10 @@ func sentNothingWhileDown(ctx context.Context, err error) bool {
 
 // unsentAtLoss is the answer of a request to subject whose connection's life ended after the
 // request's wait for the connection and before its send, so the request sends nothing: on a
-// connection nats.go has closed, the loss, unsent, on a running client, and nats.ErrConnectionClosed
-// on a stopped one (lostOrClosed), as a close of a running client's connection and the client's own
-// stop answer a request; on a connection that is down, nats.go's refusal of a send while it
+// connection nats.go has closed, the loss, unsent, on a running client,
+// and nats.ErrConnectionClosed on a stopped one (lostOrClosed), as a close
+// of a running client's connection and the client's own stop answer a request;
+// on a connection that is down, nats.go's refusal of a send while it
 // reconnects (sentNothingWhileDown), which its caller answers by waiting for the connection. The
 // read of whether conn is closed waits for nats.go's connection lock, so it is made within ctx
 // (readWithin), and a read that has not answered is one made during a reconnect's handshake: the

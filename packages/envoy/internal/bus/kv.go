@@ -567,10 +567,10 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // have been taken by the server too. The one difference is a ctx that can never end: Bounded runs
 // call in the caller's goroutine then, with no wait for the connection, and BoundedOn waits for it
 // from another, since the connection can still end the wait. A call made under a context its caller
-// marks as made under a lock (WithLockHeld), on a connection a client owns, waits for no connection:
-// while that connection is down it starts nothing and answers false with the loss at once, unsent,
-// naming that client, so the caller lets its lock go before it waits for the connection
-// (awaitConnectedFor, Reconnected).
+// marks as made under a lock (WithLockHeld), on a connection a client owns, waits for no
+// connection: while that connection is down it starts nothing and answers false with the loss
+// at once, unsent, naming that client, so the caller lets its lock go before it waits for the
+// connection (awaitConnectedFor, Reconnected).
 //
 // The watch is the one of the client that owns the connection kv was opened on (watchConnection);
 // a handle whose connection no client serves with - one a test opened on its own, or one its
@@ -653,9 +653,10 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 //
 // Once the call has started, as BoundedOn does, it reads no state of nats.go's on the caller's
 // goroutine: the watch's reconnect count and its connection's life (watchConnection) and each read
-// of whether the connection is lost at a connection event (connWatch.lostAtEvent) wait for nats.go's
-// connection lock. So the watch is taken on a goroutine of its own beside call and read on another
-// (connWatch.bound), and the wait ends at ctx's end however long nats.go holds that lock. The cost
+// of whether the connection is lost at a connection event (connWatch.lostAtEvent) wait for
+// nats.go's connection lock. So the watch is taken on a goroutine of its own
+// beside call and read on another (connWatch.bound), and the wait ends at ctx's end
+// however long nats.go holds that lock. The cost
 // is the order of the watch and the send: a drop or a reconnect after call sent its request and
 // before the watch took the life and the count is not seen, and the call is then waited for until
 // ctx ends, as Bounded waits. That window is the time from the send to the watch's read, which only
@@ -686,9 +687,9 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // same hold of its connection lock in which it reports the event, so the answer and the life's end
 // come at about the same moment, in either order, and the server may have taken the call. Such an
 // answer can also come before the watch has read the connection, the watch's goroutine being
-// scheduled late, and a watch not taken yet follows nothing: so an answer of that kind (closeAnswer)
-// waits for the watch, within ctx, before it is read. A watch on no connection follows none, and
-// call is then waited for as Bounded waits.
+// scheduled late, and a watch not taken yet follows nothing: so an answer of that kind
+// (closeAnswer) waits for the watch, within ctx, before it is read.
+// A watch on no connection follows none, and call is then waited for as Bounded waits.
 //
 // A panic in call reaches the caller as a panic of its own while the caller still waits, so a
 // caller that recovers a panic in its call still does when call runs on a goroutine of its own:
