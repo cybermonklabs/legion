@@ -357,6 +357,8 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_message_delivery_at":          definer("the message_deliveries shadow: it is given the message and attempt of a delivery the caller read under row security, that message's issue and a cut, and answers that attempt's newest receipt at the cut"),
 	"dispatch_artifact_renamed_after":       definer("the artifacts shadow's name: it is given the id of a document the caller read under row security and a cut, and answers the name that document's first rename after the cut replaced (events_artifact_renamed)"),
 	"dispatch_artifact_last_seq_at":         definer("the artifacts shadow's last_seq: it is given the id of a document the caller read under row security and a cut, and answers the newest seq of that document's own events at the cut"),
+	"dispatch_artifact_first_retirement":    definer("the artifacts shadow's role before its first retirement: it is given the id and issue_key of a document the caller read under row security and answers the role recorded by that document's first document.retired event on its owner"),
+	"dispatch_artifact_retirement_at":       definer("the artifact_retirements shadow: it is given the id and issue_key of a document and its retirement the caller read under row security and a cut, and answers the time and payload of that document's newest document.retired event at the cut on its owner"),
 
 	// The search coverage counts' functions (20261124011834, replaced by 20261128230939, plan
 	// departure 16). The refresh and the three that write delta rows run inside a request's write
@@ -860,6 +862,8 @@ var reviewedPublicCalls = map[string]string{
 	"dispatch_message_delivery_at":          readsOnly("the id and payload of a message delivery attempt's newest receipt at a cut"),
 	"dispatch_artifact_renamed_after":       readsOnly("the name that a document's first rename after a cut replaced"),
 	"dispatch_artifact_last_seq_at":         readsOnly("the newest seq of a document's own events at a cut"),
+	"dispatch_artifact_first_retirement":    readsOnly("the role recorded by a document's first retirement event on its owner"),
+	"dispatch_artifact_retirement_at":       readsOnly("the time and payload of a document's newest retirement event at a cut on its owner"),
 }
 
 // TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable (plan rd-function-execute): every

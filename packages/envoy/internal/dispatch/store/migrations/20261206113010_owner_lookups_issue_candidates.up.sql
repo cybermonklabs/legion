@@ -50,7 +50,7 @@ returns table (issue_key text)
 language sql stable rows 10 security definer set search_path = pg_catalog, public
 as $$
 	select e.issue_key from public.events e
-	where e.type in ('issue.created', 'issue.updated', 'issue.closed') and e.payload->'blocked_by' @> jsonb_build_array($1)
+	where e.type in ('issue.created', 'issue.updated', 'issue.closed') and e.payload->'blocked_by' @> jsonb_build_array($1::text)
 		and e.created_at <= $2
 		and ((select public.dispatch_caller_reads_every_row())
 			or public.dispatch_event_row_visible(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload))
