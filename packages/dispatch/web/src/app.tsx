@@ -212,12 +212,11 @@ function issueDrawsDocument(route: IssueRoute): boolean {
  * other, so the Conversation of an issue downloads no editor. The margin's chunk goes to an
  * issue page, beside the page's own, and a page or a margin whose module has arrived renders
  * without suspending (`heldLazy`). A project's document page asks for the margin's chunk once
- * it draws. The board draws
- * no document and no margin; the Inbox draws no margin, and whether its column draws a document
- * is known only once the landing names the row it opens, so neither takes these, and an address
- * that is no page of a cold landing starts nothing. A chunk that fails here is left to the
- * router: the page's `lazy` asks for the same import again, and a failure there is what
- * `DeploymentResilience` already decides about (`vite:preloadError`).
+ * it draws. The board draws no document and no margin; the Inbox draws no margin, and whether
+ * its column draws a document is known only once the landing names the row it opens, so neither
+ * takes these, and an address that is no page of a cold landing starts nothing. A chunk that
+ * fails here is left to the router: the page's `lazy` asks for the same import again, and a
+ * failure there is what `DeploymentResilience` already decides about (`vite:preloadError`).
  */
 export function preloadRouteChunk(pathname: string): void {
   let chunks: readonly (() => Promise<unknown>)[] = [];
@@ -1024,7 +1023,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;

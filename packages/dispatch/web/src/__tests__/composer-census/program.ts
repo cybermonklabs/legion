@@ -232,8 +232,9 @@ const LAZY_CALLS = new Set(["heldLazy", "lazy"]);
 /** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant, or the
  *  same import handed to `heldLazy` (`lib/held-lazy.tsx`), which `MarginColumn.tsx` loads the
  *  margin by. The route pages, `lazy` and held alike (`route-table.tsx`, `HELD_ROUTE_COMPONENTS`),
- *  are made in maps over `ROUTE_LOADERS` and are no such constant: the census places each page
- *  from its entry of `ROUTES` (`trees.ts`). */
+ *  are made in maps over route ids (`HELD_ROUTE_IDS`, the keys of `ROUTE_LOADERS`) that look up
+ *  `ROUTE_LOADERS[id]`, and are no such constant: the census places each page from its entry of
+ *  `ROUTES` (`trees.ts`). */
 function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefined {
   if (!ts.isVariableDeclaration(decl) || decl.initializer === undefined) return undefined;
   const init = decl.initializer;
