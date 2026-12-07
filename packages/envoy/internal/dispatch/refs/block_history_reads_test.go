@@ -613,12 +613,25 @@ func utc(at *time.Time) *time.Time {
 	return &in
 }
 
+// mainStoredBlockNode reads the state and the visibility `graph_nodes` holds for the block node
+// $1, as main's RemovedBlockNode has read them beside its statement since main's #4193 (its
+// storedNode join). It reads no block text, so the oracle reads it with main's current code.
+var mainStoredBlockNode = func() string {
+	join, columns := refs.StoredNodeJoin(`'`+refs.StoredKindOf(refs.BlockNodeKind)+`'`, "$1")
+	return `select ` + columns + ` from (select 1) one ` + join
+}()
+
 // oracleBlockNodes is main's blockFirstVersion under a current block's node, and main's
-// RemovedBlockNode, its statement and the node its Go builds from it, for a removed one.
+// RemovedBlockNode, its statement and the node its Go builds from it, for a removed one, with the
+// node's stored state and visibility (mainStoredBlockNode).
 func oracleBlockNodes(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
 	return batchEach(ctx, database, everyBlock(documents), func(batch *pgx.Batch, r blockRead, answer func(string, string)) {
 		key := r.document.key(r.block, 0)
 		if removed, gone := r.document.removedAt[r.block]; gone {
+			var stored refs.StoredNode
+			batch.Queue(mainStoredBlockNode, r.document.node(r.block)).QueryRow(func(row pgx.Row) error {
+				return row.Scan(&stored.State, &stored.Visibility)
+			})
 			batch.Queue(refstest.MainE4cb76f8RemovedBlockNode, r.document.id, r.block, removed).QueryRow(func(row pgx.Row) error {
 				var firstVersion, held *int
 				var known *bool
@@ -636,13 +649,15 @@ func oracleBlockNodes(ctx context.Context, database *store.Store, documents []re
 					return err
 				}
 				document := r.document.graphNode()
-				written, err := writtenNode(model.GraphNode{
+				node := model.GraphNode{
 					Kind: "block", ID: r.document.node(r.block), BlockID: r.block, IssueKey: document.IssueKey,
 					Project: document.Project, Ref: refs.BlockRef(document.Ref, r.block), Document: document.Ref,
 					MadeBy: madeBy, MadeAt: madeAt, ChangedBy: changedBy, ChangedAt: removedAt,
 					Parent:        &model.NodeParent{Kind: "artifact", ID: r.document.id, Ref: document.Ref},
 					ParentVersion: held,
-				})
+				}
+				node.State, node.Visibility = refs.StoredStateAndVisibility(stored)
+				written, err := writtenNode(node)
 				answer(key, "removed "+written)
 				return err
 			})
