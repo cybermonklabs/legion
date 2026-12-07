@@ -77,6 +77,8 @@ interface ServerStart {
   readonly pid: number
   readonly parent: number
   readonly standby: boolean
+  /** The executable of the process that started it, read when it started; null if unreadable. */
+  readonly parentExe: string | null
 }
 interface SessionRow {
   readonly session_id: string
@@ -105,6 +107,9 @@ let client: ReturnType<typeof createEnvoyClient>
 let market = ""
 let sharedMcp = false
 let legacyCli = false
+/** What `--version` prints for the binary under test, and for the old binary when one is set. */
+let codexVersion = ""
+let oldCodexVersion: string | undefined
 const launchLog = join(work, "mcp.jsonl")
 const serverLog = join(work, "mcp.stderr")
 /** Each DELETE of a session that a plugin process sends to the listener. */
@@ -343,6 +348,15 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
   const temp = join(base, "tmp")
   const config = join(home, ".config", "legion")
   for (const directory of [codexHome, cwd, temp, config]) mkdirSync(directory, { recursive: true })
+  // Codex's managed updater would replace the shared app server with Codex's newest release about
+  // 5 minutes after it starts, so the case would go on against a version other than the one under
+  // test. With automatic updates off, a daemon start launches no updater.
+  const daemonState = join(codexHome, "app-server-daemon")
+  mkdirSync(daemonState, { recursive: true })
+  writeFileSync(
+    join(daemonState, "settings.json"),
+    JSON.stringify({ updater: { autoUpdateEnabled: false } }),
+  )
   writeFileSync(
     join(codexHome, "config.toml"),
     [
@@ -600,6 +614,69 @@ function livePluginLaunches(standby = false) {
       return false
     }
   })
+}
+
+/** What `--version` printed for each executable a plugin process's parent ran, by path. */
+const exeVersions = new Map<string, string>()
+
+/** The version executable `path` prints (`codex-cli <version>`), run once per path; `unreadable`
+ *  for a path the launch log could not read, a run that fails, or any other output. */
+function exeVersion(path: string | null): string {
+  if (path === null) return "unreadable"
+  const known = exeVersions.get(path)
+  if (known !== undefined) return known
+  let version = "unreadable"
+  try {
+    const run = Bun.spawnSync([path, "--version"], {
+      cwd: work,
+      env: { ...NO_TRANSPILER_CACHE, PATH },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: bound,
+    })
+    const printed = run.stdout.toString().trim()
+    if (run.exitCode === 0 && /^codex-cli \S+$/.test(printed)) version = printed
+  } catch (error) {
+    // A path that no longer runs, such as a binary since removed, names no version.
+    console.error(`${path} --version: ${String(error)}`)
+  }
+  exeVersions.set(path, version)
+  return version
+}
+
+/** Prints one `CODEX_SHARED_SERVED_BY` line for each version of the process that served the case's
+ *  plugin servers, and returns why the run counts for no version, if it does not. `another` is
+ *  true when a version other than the binary's (in `own-process`, other than either binary's) is
+ *  read: only that overrides a failure. An unreadable version, or no plugin server at all in a case
+ *  other than `own-process`, leaves a passing run UNKNOWN and a failure standing. */
+function printServedBy(): { readonly why: string; readonly another: boolean } | undefined {
+  const served = new Map<string, ServerStart[]>()
+  for (const launch of launches()) {
+    const version = exeVersion(launch.parentExe)
+    served.set(version, [...(served.get(version) ?? []), launch])
+  }
+  for (const [version, servers] of served) {
+    const parents = [...new Set(servers.map(({ parent }) => parent))]
+    console.log(
+      `CODEX_SHARED_SERVED_BY ${version}: plugin servers ${servers.map(({ pid }) => pid).join(", ")} under ${parents.join(", ")}`,
+    )
+  }
+  const allowed = [codexVersion]
+  if (activeCase === "own-process" && oldCodexVersion !== undefined) allowed.push(oldCodexVersion)
+  const others = [...served.keys()].filter((version) => !allowed.includes(version))
+  if (others.length > 0) {
+    return {
+      why: `plugin servers were served by ${others.join(" and ")}, not by ${allowed.join(" or ")}`,
+      another: others.some((version) => version !== "unreadable"),
+    }
+  }
+  if (served.size === 0 && activeCase !== "own-process") {
+    return {
+      why: `no plugin server started, so no process of ${codexVersion} is known to have served the case`,
+      another: false,
+    }
+  }
+  return undefined
 }
 
 interface TeardownProcess {
@@ -942,7 +1019,8 @@ async function startThread(home: Home): Promise<Thread> {
     observed = launched
     return launched
   }
-  // Codex 0.172/0.173 share MCP connections and may not start one until the first prompt.
+  // Codex 0.172.0, 0.173.0 and 0.174.0 share MCP connections and may not start one until the
+  // first prompt.
   if (!sharedMcp) await server()
   return { id: thread.id, control, server }
 }
@@ -1103,7 +1181,10 @@ async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
 async function setup() {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
   const version = (await checked([codex, "--version"])).trim()
-  sharedMcp = version === "codex-cli 0.172.0" || version === "codex-cli 0.173.0"
+  codexVersion = version
+  // The check names the old binary as the empty string in every case but `own-process`.
+  if (oldCodex) oldCodexVersion = (await checked([oldCodex, "--version"])).trim()
+  sharedMcp = ["codex-cli 0.172.0", "codex-cli 0.173.0", "codex-cli 0.174.0"].includes(version)
   legacyCli = version === "codex-cli 0.164.0"
   try {
     envoy = await startEnvoyStack({ work: envoyWork })
@@ -1211,7 +1292,13 @@ async function setup() {
     plugin,
     "envoy-channel",
     `
-appendFileSync(${JSON.stringify(launchLog)}, JSON.stringify({ pid: process.pid, parent: process.ppid, standby: process.argv[2] === "--codex-standby" }) + "\\n");
+// The executable of the process that started this one, whose version served it. The read never
+// changes what the plugin does: an error in it logs null.
+let parentExe = null;
+try {
+  parentExe = readlinkSync("/proc/" + process.ppid + "/exe");
+} catch {}
+appendFileSync(${JSON.stringify(launchLog)}, JSON.stringify({ pid: process.pid, parent: process.ppid, standby: process.argv[2] === "--codex-standby", parentExe }) + "\\n");
 const stderr = process.stderr.write.bind(process.stderr);
 process.stderr.write = (data, ...args) => {
   appendFileSync(${JSON.stringify(serverLog)}, data);
@@ -1279,10 +1366,11 @@ function wrapBundle(plugin: string, name: string, observe: string) {
   // Keep the script as Bun's entry point so the hook's import.meta.main test remains true.
   writeFileSync(
     entry,
-    `import { appendFileSync as fixtureAppendFileSync, readFileSync as fixtureReadFileSync } from "node:fs";
+    `import { appendFileSync as fixtureAppendFileSync, readFileSync as fixtureReadFileSync, readlinkSync as fixtureReadlinkSync } from "node:fs";
 {
 const appendFileSync = fixtureAppendFileSync;
 const readFileSync = fixtureReadFileSync;
+const readlinkSync = fixtureReadlinkSync;
 ${observe}
 }
 ${bundle}`,
@@ -1297,12 +1385,20 @@ function hookCalls(): { event: string; at: number }[] {
     .map((line) => JSON.parse(line))
 }
 
-/** Why a run that passed every check did not drive the path it exists for: the check reads its
- *  marker as UNKNOWN and attempts the run again. */
+/** Why a run that passed every check counts for no result: it did not drive the path it exists
+ *  for, or a Codex version other than the one under test served it. The check reads its marker as
+ *  UNKNOWN, and attempts a `stopped` run again for the first reason, never for the second. */
 interface Unknown {
-  readonly marker: "CODEX_SHARED_ORDER_UNKNOWN" | "CODEX_SHARED_HELD_UNKNOWN"
+  readonly marker:
+    | "CODEX_SHARED_ORDER_UNKNOWN"
+    | "CODEX_SHARED_HELD_UNKNOWN"
+    | "CODEX_SHARED_VERSION_UNKNOWN"
   readonly reason: string
 }
+
+// Written out only here and in `Unknown`, away from any throw: Bun prints the five source lines
+// above the line that failed, and the check reads this marker anywhere in the log as UNKNOWN.
+const VERSION_UNKNOWN = "CODEX_SHARED_VERSION_UNKNOWN"
 
 // biome-ignore lint/suspicious/noConfusingVoidType: a scenario that can read no UNKNOWN returns nothing.
 type Run = () => Promise<void | readonly Unknown[]>
@@ -2012,7 +2108,7 @@ function serverRecords(home: Home, appServer: number, threads: readonly string[]
 // first thread record was written: each entry's ctime is before that record's mtime.
 // A standby is never one of the two; a plugin may start a separate standby after that boundary.
 // On 0.164.0 to 0.171.0 the two must be each thread's own plugin server, which `threadServers`
-// names; on 0.172.0 and 0.173.0 the case cannot tie a server to a thread.
+// names; on 0.172.0, 0.173.0 and 0.174.0 the case cannot tie a server to a thread.
 function togetherConfirmed(
   read: ServerRecords,
   appServer: number,
@@ -2059,8 +2155,8 @@ function togetherConfirmed(
 
 // The Together order: B starts before A's first prompt, and both first prompts go at the same
 // moment. On 0.164.0 to 0.171.0 each thread starts its own plugin server at `thread/start`, and the
-// case waits for both servers' entries before the prompts; on 0.172.0 and 0.173.0 no plugin server
-// need start before a first prompt.
+// case waits for both servers' entries before the prompts; on 0.172.0, 0.173.0 and 0.174.0 no
+// plugin server need start before a first prompt.
 async function togetherThreads(home: Home) {
   const a = await startThread(home)
   const b = await startThread(home)
@@ -2360,18 +2456,27 @@ scenario("terminals", async () => {
 })
 
 scenario("own-process", async () => {
-  if (codex === undefined || oldCodex === undefined) throw new Error("set both Codex binaries")
+  if (codex === undefined || oldCodex === undefined || oldCodexVersion === undefined)
+    throw new Error("set both Codex binaries")
   const rows = [
     {
       label: "exec",
       args: ["exec", "--skip-git-repo-check", "--dangerously-bypass-hook-trust"],
       binary: codex,
+      version: codexVersion,
     },
-    { label: "own-daemon", args: ["--no-daemon"], binary: codex },
-    { label: "own-bypass", args: ["--dangerously-bypass-hook-trust"], binary: codex },
-    { label: "own-old", args: [], binary: oldCodex },
+    { label: "own-daemon", args: ["--no-daemon"], binary: codex, version: codexVersion },
+    {
+      label: "own-bypass",
+      args: ["--dangerously-bypass-hook-trust"],
+      binary: codex,
+      version: codexVersion,
+    },
+    { label: "own-old", args: [], binary: oldCodex, version: oldCodexVersion },
   ]
-  for (const { label, args, binary } of rows) {
+  // A row that a version other than its own binary's served counts for no version.
+  const unknown: Unknown[] = []
+  for (const { label, args, binary, version } of rows) {
     console.log(`${label} runs ${(await checked([binary, "--version"])).trim()}`)
     const exec = label === "exec"
     const home = await makeHome(label, binary, true)
@@ -2413,7 +2518,16 @@ scenario("own-process", async () => {
     }
     await absent(record.session_id, Date.now())
     console.log(`${label} ran under "${commandLine}" as thread ${record.session_id}`)
+    const served = exeVersion(launched.parentExe)
+    console.log(`${label} served by ${served}`)
+    if (served !== version) {
+      unknown.push({
+        marker: VERSION_UNKNOWN,
+        reason: `row ${label} was served by ${served}, not by its own binary's ${version}`,
+      })
+    }
   }
+  return unknown
 })
 
 describe("the Envoy plugin on the real Codex binary", () => {
@@ -2494,8 +2608,10 @@ describe("the Envoy plugin on the real Codex binary", () => {
     test.skipIf(!enabled || activeCase !== name)(
       name,
       async () => {
+        // Set once the run's served-by lines are printed, so its failure path does not repeat them.
+        let servedPrinted = false
         try {
-          const unknown = (await run()) ?? []
+          const unknown: Unknown[] = [...((await run()) ?? [])]
           // Close model intake and join every callback before the case can pass.
           await model?.stop()
           await Promise.all(pendingModelRequests)
@@ -2504,7 +2620,13 @@ describe("the Envoy plugin on the real Codex binary", () => {
             await observeCaseThreads()
             await roster()
           }
-          // Only a run that passed every check can read UNKNOWN: a failure always stands.
+          servedPrinted = true
+          const otherVersion = printServedBy()
+          if (otherVersion !== undefined) {
+            unknown.push({ marker: VERSION_UNKNOWN, reason: otherVersion.why })
+          }
+          // Only a run that passed every check reads UNKNOWN by these: a failure stands, unless a
+          // version other than the one under test served it (below).
           for (const { marker, reason } of unknown) console.error(`${marker}: ${reason}`)
           if (unknown.length > 0) {
             throw new Error(
@@ -2512,6 +2634,16 @@ describe("the Envoy plugin on the real Codex binary", () => {
             )
           }
         } catch (error) {
+          if (!servedPrinted) {
+            // A failure that another version served counts for no version: the check reads it as
+            // UNKNOWN. A failure with no version read stands.
+            try {
+              const otherVersion = printServedBy()
+              if (otherVersion?.another) console.error(`${VERSION_UNKNOWN}: ${otherVersion.why}`)
+            } catch (cause) {
+              console.error(`which versions served the plugin servers is unknown: ${String(cause)}`)
+            }
+          }
           const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
           console.error(`rosters: ${JSON.stringify(rows)}`)
           for (const log of [serverLog, hookErrors]) {

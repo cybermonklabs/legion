@@ -425,18 +425,18 @@ It exits 1 if any version fails, even if another version is unknown.
 With no failures, a missing prerequisite or skipped case exits 2 (`UNKNOWN`).
 It exits 0 only when all versions pass.
 The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
-run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0 and 0.173.0.
+run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0, 0.173.0 and 0.174.0.
 The `ended` case starts B only after A's first turn ends and an owner entry is published.
 It requires A's plugin server to be the owner before A unloads.
 After that unload, it checks B's listing and nonce delivery, not the successor's identity.
 It prints the observed successor PID and command.
 The `first-prompt` case waits for A's MCP server and all earlier standbys to stop before B's first prompt.
-The `single-mcp` case runs on 0.172.0 and 0.173.0, with B's first prompt after A's first turn ends.
+The `single-mcp` case runs on 0.172.0, 0.173.0 and 0.174.0, with B's first prompt after A's first turn ends.
 It requires exactly one plugin MCP server and observes a standby start.
 After A unloads, A must leave both rosters while B stays listed and receives its nonce.
 No plugin MCP child of that shared app server may still be alive when B's model request arrives.
 After B unloads, B must leave both rosters and every observed standby must exit.
-The `concurrent-start` case runs on the same two versions, with both first prompts at once.
+The `concurrent-start` case runs on the same three versions, with both first prompts at once.
 It prints the plugin MCP server count without asserting it, requires exactly one row per thread in both rosters,
 checks concurrent nonce delivery only to each target, and checks B's listing and delivery after A unloads.
 The `ephemeral-first` case starts an ephemeral thread E before the recorded thread A.
@@ -469,10 +469,20 @@ and checks the other three launches.
 The `own-process` case also checks interactive Codex 0.154.0.
 Every own-process launch must receive its nonce in the original tool turn's first request
 containing the completed `sleep 4` tool output, including interactive launches.
+Each `own-process` row also prints the version of the `codex` process that served it (`<row> served by <version>`), and a row that a version other than its own binary's served makes the run UNKNOWN.
 For `codex agents`, the terminal check waits for the active composer to show the complete prompt before it presses Enter.
 If a terminal row exceeds its ten-second bound on a node with other workloads, rerun the case once
 in an isolated Job.
 Record the original run and its load beside that rerun; a second result over the bound fails the check.
+
+Each case turns Codex's automatic app-server updates off in its fresh Codex home: before its first `codex` command, it writes `{"updater":{"autoUpdateEnabled":false}}` to `app-server-daemon/settings.json` there.
+Without that setting, Codex's managed updater checks for a new release five minutes after it starts and restarts the shared app server on the newest one, so the case would go on against a version other than the one under test.
+With automatic updates off, a daemon start launches no updater.
+Each run prints the version of the process that served each plugin server, which it reads by running the executable of the plugin server's parent process with `--version`: one `CODEX_SHARED_SERVED_BY <version>` line for each version, with its plugin servers and their parent processes.
+Each verdict line ends with the versions that served its run, as `(served by <versions>)`, or `(served by unknown)` when the run printed none.
+A run that another version served (in `own-process`, a version of neither binary) counts for no version: it is UNKNOWN (`CODEX_SHARED_VERSION_UNKNOWN`) whether its checks passed or failed.
+A run whose checks passed is UNKNOWN too when a version could not be read, or, in a case other than `own-process`, when it started no plugin server; a failure with no version read stands.
+In the `stopped` case, that is no reason for another attempt.
 
 Terminals can create hidden title threads that copy user messages, including nonces.
 The stand-in model returns valid title JSON and waits for registration only before an actual standalone tool call.
@@ -502,7 +512,7 @@ An empty plugin list is printed as `[]`.
 
 Cleanup verifies process ownership before stopping exact PIDs and waits for their exit with a bound.
 The daemon-stop subprocess has file-backed output and a bounded stop, so inherited output writers cannot hold cleanup open.
-Cleanup also stops the test-owned native updater from its PID record; native daemon stop leaves that updater running.
+Cleanup also stops a test-owned native updater from its PID record, for a Codex that starts one despite the setting; native daemon stop leaves that updater running.
 This handles a native Codex shutdown hang reproduced without Envoy installed.
 It does not change Envoy's product shutdown or the conversation assertions and bounds.
 

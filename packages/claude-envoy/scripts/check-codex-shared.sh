@@ -87,6 +87,10 @@ install_codex() {
       npm_pin=sha512-DmeLXq5gNEktKqi4k3/VolB8oS5g36gtGbd5Oovuwj7wk5pRbtRb90KOvtUz4+2nZPh2GKC0apNxkVyYz/OD1A==
       native_pin=sha512-1iXZmfXdp3fWRIAeqrExaXVubw695SpJS/HEMM7dfwTVkUdbGK1fVLkQIFT68HNwOAUkHZpvjEDargiRzNfBAg==
       ;;
+    0.174.0)
+      npm_pin=sha512-lPOTUPn9688OtXstkfYbllzTrvOjdQQO5n6Z9k6+H6R4G8Yn6ZIJULBlDoDCEmZkQkRhJB0eohT2i7PjjYjxTQ==
+      native_pin=sha512-QLkH+KleMFfkEZpVojdhbJkjSKpVi01CHu43KM8aeQ/prbp+6q1184cs061kFRdpSVI94xnKG85+iVfXAj0L8Q==
+      ;;
     0.154.0)
       npm_pin=sha512-FV/x1OHXYv/ifjf3mXj9ThTTAWcUZN6cGIRQRhRxkKNOPuImu1WW0c8ev1vUkE9XGH90dEnYG1tBjIkxRikg0w==
       native_pin=sha512-a4FI3A8sGtwGrOqltrPbrS2hajrHQG591EwmRfiRoLMb10VxdBtUGW4gu6IJVYENiYGA7k3P4jlRHEoCZU/s9Q==
@@ -117,11 +121,11 @@ install_codex() {
 }
 
 old_binary=''
-versions=(0.164.0 0.170.0 0.171.0 0.172.0 0.173.0)
+versions=(0.164.0 0.170.0 0.171.0 0.172.0 0.173.0 0.174.0)
 if [[ $case_name == own-process ]]; then
   old_binary=$(install_codex 0.154.0)
 elif [[ $case_name == single-mcp || $case_name == concurrent-start ]]; then
-  versions=(0.172.0 0.173.0)
+  versions=(0.172.0 0.173.0 0.174.0)
 fi
 
 # Run the case's test $2 on $binary, writing its output to the log file $1.
@@ -146,9 +150,11 @@ run_shown() {
   sed "s/^/Codex $version | /" "$1"
 }
 
-# Judge the log $1 of a run that exited $2, setting $outcome to UNKNOWN, completed or FAIL.
+# Judge the log $1 of a run that exited $2, setting $outcome to UNKNOWN, completed or FAIL. A run
+# that a Codex version other than the one under test served (CODEX_SHARED_VERSION_UNKNOWN), failed
+# or not, counts for no version.
 judge() {
-  if grep -qE 'CODEX_SHARED_SETUP_FAILED|CODEX_SHARED_STOP_HANG|CODEX_SHARED_ORDER_UNKNOWN|CODEX_SHARED_HELD_UNKNOWN|^[[:space:]]*[1-9][0-9]* skip' "$1"; then
+  if grep -qE 'CODEX_SHARED_SETUP_FAILED|CODEX_SHARED_STOP_HANG|CODEX_SHARED_ORDER_UNKNOWN|CODEX_SHARED_HELD_UNKNOWN|CODEX_SHARED_VERSION_UNKNOWN|^[[:space:]]*[1-9][0-9]* skip' "$1"; then
     outcome=UNKNOWN
   elif (( $2 == 0 )) && grep -qE '^[[:space:]]*1 pass[[:space:]]*$' "$1" && \
     grep -qE '^[[:space:]]*0 fail[[:space:]]*$' "$1"; then
@@ -158,16 +164,29 @@ judge() {
   fi
 }
 
-# Run test $1 of the `stopped` case on Codex $version and judge it, setting $outcome. Its order
-# is after-owner (B starts once A's first turn has ended and its owner entry is published) or
-# together (B starts before A's first prompt and both first prompts go at once), and a `-held`
-# test runs that order Held: each separate standby waits until the app server has exited.
+# Print ` (served by <versions>)`: the sorted distinct Codex versions that the CODEX_SHARED_SERVED_BY
+# lines of the logs $@ name, or `unknown` when they name none.
+served_by() {
+  local served=''
+  if (( $# )); then
+    served=$(sed -nE 's/^CODEX_SHARED_SERVED_BY (codex-cli )?([^:]+):.*$/\2/p' -- "$@" | sort -uV | paste -sd, -)
+  fi
+  served=${served//,/, }
+  printf ' (served by %s)' "${served:-unknown}"
+}
+
+# Run test $1 of the `stopped` case on Codex $version and judge it, setting $outcome and adding the
+# log of its judged attempt to $judged_logs. Its order is after-owner (B starts once A's first turn
+# has ended and its owner entry is published) or together (B starts before A's first prompt and
+# both first prompts go at once), and a `-held` test runs that order Held: each separate standby
+# waits until the app server has exited.
 # A run makes at most four attempts, and only its last attempt is judged. An attempt that did not
 # confirm the Together order (CODEX_SHARED_ORDER_UNKNOWN), or a Held attempt whose rows had all
 # left before the exit (CODEX_SHARED_HELD_UNKNOWN), is attempted again; the test prints these
 # only when every check of the attempt passed, so a failure is never attempted again. Codex's own
 # daemon stop hang (CODEX_SHARED_STOP_HANG) is attempted again once: a second hang in the run
-# ends it, as UNKNOWN.
+# ends it, as UNKNOWN. An attempt that another Codex version served (CODEX_SHARED_VERSION_UNKNOWN)
+# reads UNKNOWN, and that is no reason for another attempt.
 run_stopped() {
   local test_name=$1 label=after-owner attempt=1 hangs=0 log why
   if [[ $test_name == stopped-together* ]]; then label=together; fi
@@ -191,20 +210,22 @@ run_stopped() {
     attempt=$((attempt + 1))
   done
   judge "$log" "$result"
+  judged_logs+=("$log")
   if [[ $outcome == completed ]]; then
-    echo "Codex $version completed stopped ($label)"
+    echo "Codex $version completed stopped ($label)$(served_by "$log")"
   else
-    echo "$outcome Codex $version stopped ($label)"
+    echo "$outcome Codex $version stopped ($label)$(served_by "$log")"
   fi
 }
 
 verdict=0
 for version in "${versions[@]}"; do
   if ! binary=$(install_codex "$version"); then
-    echo "UNKNOWN Codex $version $case_name"
+    echo "UNKNOWN Codex $version $case_name$(served_by)"
     if (( verdict == 0 )); then verdict=2; fi
     continue
   fi
+  judged_logs=()
   if [[ $case_name == stopped ]]; then
     # Four runs on every version, each order as it is and Held: the version fails if any run
     # fails, else it is UNKNOWN if any run is UNKNOWN.
@@ -220,16 +241,18 @@ for version in "${versions[@]}"; do
     outcome=$version_outcome
   else
     log=$scratch/$version.log
+    judged_logs=("$log")
     run_shown "$log" "$case_name"
     judge "$log" "$result"
   fi
+  served=$(served_by "${judged_logs[@]}")
   if [[ $outcome == UNKNOWN ]]; then
-    echo "UNKNOWN Codex $version $case_name"
+    echo "UNKNOWN Codex $version $case_name$served"
     if (( verdict == 0 )); then verdict=2; fi
   elif [[ $outcome == completed ]]; then
-    echo "Codex $version completed $case_name"
+    echo "Codex $version completed $case_name$served"
   else
-    echo "FAIL Codex $version $case_name"
+    echo "FAIL Codex $version $case_name$served"
     verdict=1
   fi
 done
