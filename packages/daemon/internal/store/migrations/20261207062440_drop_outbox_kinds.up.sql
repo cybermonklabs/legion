@@ -2,9 +2,13 @@
 -- foreign key outbox_kind_fkey and the table outbox_kinds it refers to go.
 --
 -- The kinds of the outbox's rows are the constants of record.OutboxKind in
--- internal/record/outbox.go. The daemon queues a row only through record.NewOutboxRow, whose
--- payload is of one of those kinds (record.OutboxPayload), and reads one only through
--- record.DecodeOutboxPayload, which refuses a kind it does not know. The store held the same list a
+-- internal/record/outbox.go. Every row the daemon queues is of one of those kinds: record's writers
+-- write a payload of one of them (record.NewOutboxRow, record.OutboxPayload) or one of the constants
+-- itself, the rows the daemon hands the store's idle-release writer come from record.NewOutboxRow,
+-- and the store package names its two kinds in constants of its own (claimReleaseKind,
+-- roleHoldersPublishKind), since it cannot import record, which its tests hold to record's
+-- decoder. The daemon reads a row only through record.DecodeOutboxPayload, which refuses a kind it
+-- does not know. The store held the same list a
 -- second time: the check outbox_kind_check, which each migration that added a kind wrote again
 -- whole, and from 20261203030347_outbox_kinds the table outbox_kinds, the forty-one kinds of that
 -- migration and the row of cap_prompt 20261204085751_cap_prompt inserted, which the foreign key

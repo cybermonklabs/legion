@@ -2207,7 +2207,8 @@ the way back of `0058_catch_up_cursor`, the last paragraph of its header, sets t
 
 A store migration has no down file: what undoes it at a rollback is its way back, which an operator runs.
 Each migration's way back is written once, in its own file under `packages/daemon/internal/store/migrations`, as the last paragraph of its header: the SQL to run, each line behind `-- `, its last line ending with `;`.
-A header whose last paragraph says the migration "carries no way back" needs nothing at a rollback, and that paragraph says why, or names the migration whose way back undoes it.
+A header whose last paragraph says the migration "carries no way back" has no SQL to run at a rollback.
+A rollback past such a migration can still cost something, such as a restore of the database from a backup, or rest on another migration's way back that undoes it, and its header's paragraphs are the one place where that is written, so read the header of each migration the command prints as carrying no way back too; many older headers say only that the migration carries no way back.
 The paragraphs above a way back say what it does and what it costs, and an inner comment of the block (`-- -- Block A: …`) marks a part that runs only in some rollbacks.
 `migrations.WayBack` reads a header the same way, and `TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone` holds every migration to one or the other.
 This guide and `docs/rollbacks/` copy no way back and list no migration: a release's section gives only what no migration file holds, such as a step that is not SQL or SQL of the release that belongs to no migration.
@@ -2255,7 +2256,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 
 **How to run them.**
 
-1. Read the header of each migration the command printed, and take the steps that the paragraphs above its way back ask for before it, such as a list to save from a read, and those that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.
+1. Read the header of each migration the command printed, and its file `docs/rollbacks/<migration>.md` where one exists, and take the steps they ask for before its way back, such as a list to save from a read or an issue to let reach its next step's start, and those that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
 
@@ -2269,7 +2270,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    A part that an inner comment marks runs only where that comment says.
    Where a statement fails, `ON_ERROR_STOP` stops `psql` there: fix what the error names, as the paragraphs above that way back say, and run that way back again before the next one.
 
-6. Take the steps that come after the ways back: those that the paragraphs above each printed way back ask for after it, such as issues of a saved list to set back to `todo`, and those of each such release that no migration holds, which its section gives, such as a key to take out of `legion.yaml`.
+6. Take the steps that come after the ways back: those that each printed migration's header, and its file `docs/rollbacks/<migration>.md` where one exists, ask for after its way back, such as issues of a saved list to set back to `todo`, and those of each such release that no migration holds, which its section gives, such as a key to take out of `legion.yaml`.
 
 7. Pin the earlier image only then, and start the daemons.
 
