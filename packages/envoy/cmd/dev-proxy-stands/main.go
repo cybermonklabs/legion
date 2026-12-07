@@ -101,6 +101,22 @@
 // each token request what its body asked for, with metadata at read beside it, as GitHub grants
 // that with every installation token.
 //
+// The GitHub stand counts as GitHub does (proxyrulestest.GitHubStand): each answer to a call made
+// with a token it minted carries GitHub's five X-RateLimit-* headers, of the core counter or, for
+// POST /graphql, the GraphQL one, whose used count rises with each answered call but a 304 and GET
+// /rate_limit; GET /rate_limit answers an installation's two counters in the shape GitHub
+// answers them; and a GET answer carries an ETag, a GET naming it being answered 304, as GitHub
+// answers it, so the airlock's conditional transport is sent GitHub's own 304. An installation's
+// window resets an hour after it began, and its counts are read back at <records URL>/windows/github
+// (github_windows_url): GET answers every window so far, each an object of installation, reset
+// (RFC 3339 in UTC, the reset the stand sent for it in its headers), calls, writes, cipherd_calls,
+// cipherd_writes and mints, an open one with open true beside them; and POST, whose body is
+// {"installations": ["<id>", ...]}, ends those installations' windows, every open one for an
+// empty list, starts their next ones with a reset an hour after the call, and answers each window
+// it ended. cipherd_calls and cipherd_writes are the calls and writes that reached the plain
+// github stand, where the broker mints and gives its tokens back, and none that reached
+// github-tls, where a command reaches the stand through the proxy.
+//
 // Every stand's requests are read back at the recording route this prints for it, GET
 // <records URL>/records/<stand>, whose answer is the JSON array of what that stand was sent:
 // each record's method, path, query, host, header and body. That is how a shell script asserts
@@ -489,6 +505,9 @@ type report struct {
 	// from then on, POST <records URL>/answers/github, whose body the command's own comment
 	// spells out.
 	GitHubAnswerURL string `json:"github_answer_url"`
+	// GitHubWindowsURL is where a check reads the GitHub stand's rate-limit windows, GET, and
+	// closes them, POST <records URL>/windows/github, as the command's own comment says.
+	GitHubWindowsURL string `json:"github_windows_url"`
 	// AnthropicAnswerURL is where a check sets the expires_in the anthropic-token stand answers
 	// each exchange from then on, POST <records URL>/answers/anthropic. AnthropicTokensURL and
 	// IAMTokensURL are where it reads every token the exchange answered and every identity token
@@ -604,13 +623,15 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	// (DistinctTokens): the broker revokes a token it minted and hands to nobody, and a stand that
 	// answered one string for a scope would have that revoke end the token the airlock's proxy
 	// holds for the same scope. Each installation holds what --installation-permissions names for
-	// its owner, or the stand-in package's own map. One stand serves both GitHub stands, so a token
-	// minted at the plain one is spent at the TLS one.
+	// its owner, or the stand-in package's own map. It answers GitHub's ETag and 304 (ETags), as the
+	// airlock's conditional transport is answered by GitHub. One stand serves both GitHub stands, so
+	// a token minted at the plain one is spent at the TLS one; the plain one, the broker's minter's
+	// base, through AnswerCipherd, so the windows count what reaches it as cipherd's own calls.
 	github := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: o.installations, Permissions: o.permissions, DistinctTokens: true,
-		AppKey: appKey,
+		AppKey: appKey, ETags: true,
 	})
-	services[standGitHub].AnswerWith(github.Answer)
+	services[standGitHub].AnswerWith(github.AnswerCipherd)
 	services[standGitHubTLS].AnswerWith(github.Answer)
 	services[standGoogle].AnswerWith(proxyrulestest.NewGoogleStand(proxyrulestest.GoogleOptions{Lifetime: o.googleLifetime}).Answer)
 	// The Microsoft stand plays both hosts of its one certificate: the authority a federated
@@ -683,6 +704,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	defer stopRecords()
 	out.RecordsURL = recordsURL
 	out.ModelAnswerURL, out.GitHubAnswerURL = recordsURL+modelAnswerPath, recordsURL+githubAnswerPath
+	out.GitHubWindowsURL = recordsURL + proxyrulestest.GitHubWindowsPath
 	out.AnthropicAnswerURL = recordsURL + anthropicAnswerPath
 	out.AnthropicTokensURL, out.IAMTokensURL = recordsURL+anthropicTokensPath, recordsURL+iamTokensPath
 	for name, entry := range out.Stands {
@@ -717,9 +739,11 @@ func serveRecords(server *http.Server, addr string) (string, func(), error) {
 // recordsHandler is the things the recording server answers: GET /records/<stand>, the JSON array
 // of every request that stand was sent, each record's method, path, query, host, header and body;
 // GET /refusals/aws, the JSON array of why each AWS call it refused did not verify; the model,
-// GitHub and Anthropic stands' answer routes; and the two lists of what the iam and anthropic-token
-// stands minted. They are served here because a check that drives one case after another needs one
-// address to set and read them at and the recording server is the address it already has.
+// GitHub and Anthropic stands' answer routes; the GitHub stand's rate-limit windows, GET and POST
+// /windows/github (GitHubStand.WindowsHandler); and the two lists of what the iam and
+// anthropic-token stands minted. They are served here because a check that drives one case after
+// another needs one address to set and read them at and the recording server is the address it
+// already has.
 func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrulestest.ModelStand, github *proxyrulestest.GitHubStand, aws *proxyrulestest.AWSStand, iam *iamStand, exchange *anthropicExchangeStand) http.Handler {
 	mux := http.NewServeMux()
 	for _, name := range slices.Sorted(maps.Keys(services)) {
@@ -752,6 +776,7 @@ func recordsHandler(services map[string]*proxyrulestest.Service, model *proxyrul
 		func(answer proxyrulestest.GitHubAnswer) map[string]string {
 			return map[string]string{"mode": string(answer.Mode), "repository": answer.Repository}
 		}))
+	mux.Handle(proxyrulestest.GitHubWindowsPath, github.WindowsHandler())
 	mux.HandleFunc("POST "+anthropicAnswerPath, answerRoute(anthropicAnswerOf, exchange.Answers,
 		func(expiresIn int64) map[string]string {
 			return map[string]string{"expires_in": strconv.FormatInt(expiresIn, 10)}

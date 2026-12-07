@@ -59,6 +59,18 @@ const (
 	GraphQL = "graphql"
 )
 
+// The headers each of GitHub's answers to an installation token carries its rate limit in: the
+// limit of the counter the call was counted on, what is left of it, its reset as an epoch second,
+// what it has used, and which counter that is (Core or GraphQL). They are exported so that a
+// stand-in that answers as GitHub writes them by these names rather than spelling them again.
+const (
+	HeaderLimit     = "X-RateLimit-Limit"
+	HeaderRemaining = "X-RateLimit-Remaining"
+	HeaderReset     = "X-RateLimit-Reset"
+	HeaderUsed      = "X-RateLimit-Used"
+	HeaderResource  = "X-RateLimit-Resource"
+)
+
 type callerKey struct{}
 
 // WithCaller tags ctx's calls to GitHub as the caller kind kind: one code path that calls GitHub,
@@ -233,7 +245,7 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	retryAfter := response.Header.Get("Retry-After")
 	switch {
 	case named:
-	case response.Header.Get("X-RateLimit-Remaining") == "0":
+	case response.Header.Get(HeaderRemaining) == "0":
 		return
 	case retryAfter == "" && response.StatusCode == http.StatusForbidden && !strings.Contains(message, "rate limit"):
 		return
@@ -292,17 +304,17 @@ func (c *Counter) count(request *http.Request, headers http.Header) {
 	if !ok {
 		return
 	}
-	resource := headers.Get("X-RateLimit-Resource")
+	resource := headers.Get(HeaderResource)
 	if resource != Core && resource != GraphQL {
 		return
 	}
 	// Zero when the answer names no reset, which starts no window and keeps the one held.
-	reset, _ := epoch(headers.Get("X-RateLimit-Reset"))
-	used, err := strconv.Atoi(headers.Get("X-RateLimit-Used"))
+	reset, _ := epoch(headers.Get(HeaderReset))
+	used, err := strconv.Atoi(headers.Get(HeaderUsed))
 	if err != nil {
 		used = -1 // An absent used header does not identify GitHub's explicit idle answer.
 	}
-	limit, _ := strconv.Atoi(headers.Get("X-RateLimit-Limit"))
+	limit, _ := strconv.Atoi(headers.Get(HeaderLimit))
 	kind := CallerOf(request.Context())
 	// Hashed before the lock, so a count holds it for the map reads alone.
 	hash := sha256.Sum256([]byte(token))
@@ -450,20 +462,20 @@ type Bucket struct {
 // X-RateLimit-Resource is not core, or that lacks the used count, the limit or the reset, is
 // refused, so no reading carries a counter GitHub did not answer.
 func CoreBucket(headers http.Header) (Bucket, error) {
-	if resource := headers.Get("X-RateLimit-Resource"); resource != Core {
+	if resource := headers.Get(HeaderResource); resource != Core {
 		return Bucket{}, fmt.Errorf("GitHub's answer names the %q counter, not core", resource)
 	}
-	used, err := strconv.Atoi(headers.Get("X-RateLimit-Used"))
+	used, err := strconv.Atoi(headers.Get(HeaderUsed))
 	if err != nil || used < 0 {
-		return Bucket{}, fmt.Errorf("GitHub's answer has no non-negative X-RateLimit-Used count: %q", headers.Get("X-RateLimit-Used"))
+		return Bucket{}, fmt.Errorf("GitHub's answer has no non-negative %s count: %q", HeaderUsed, headers.Get(HeaderUsed))
 	}
-	limit, err := strconv.Atoi(headers.Get("X-RateLimit-Limit"))
+	limit, err := strconv.Atoi(headers.Get(HeaderLimit))
 	if err != nil || limit <= 0 {
-		return Bucket{}, fmt.Errorf("GitHub's answer has no X-RateLimit-Limit: %q", headers.Get("X-RateLimit-Limit"))
+		return Bucket{}, fmt.Errorf("GitHub's answer has no %s: %q", HeaderLimit, headers.Get(HeaderLimit))
 	}
-	reset, ok := epoch(headers.Get("X-RateLimit-Reset"))
+	reset, ok := epoch(headers.Get(HeaderReset))
 	if !ok {
-		return Bucket{}, fmt.Errorf("GitHub's answer has no X-RateLimit-Reset epoch second: %q", headers.Get("X-RateLimit-Reset"))
+		return Bucket{}, fmt.Errorf("GitHub's answer has no %s epoch second: %q", HeaderReset, headers.Get(HeaderReset))
 	}
 	return Bucket{Used: used, Limit: limit, Reset: reset}, nil
 }
