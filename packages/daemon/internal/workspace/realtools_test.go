@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The two rows of this file drive the stop procgroup.Configure gives every git and jj of this
@@ -118,13 +119,17 @@ const slowCleanFilter = "sleep 300; cat"
 // fails on it (dispatch://INFRA-3098, procgroup.StopGrace). The repository is a real one whose
 // `filter.slow.clean` sleeps past the budget and whose .gitattributes points every path at that
 // filter, and the add runs through execRunner.Run, the runner provisioning's own git goes
-// through, under a budget shorter than the sleep: what the row reads is the production stop's
-// own SIGTERM reaching a real git that holds a real lock. That the git left on its SIGTERM, and
-// not on the SIGKILL the stop sends a group that outlives procgroup.StopGrace, is read from the
-// git's own wait status, not from a clock: git's lockfile handler removes its lock and raises the
-// signal again, so a git its SIGTERM ended ends signaled SIGTERM, and one the SIGKILL ended ends
-// signaled SIGKILL. The row holds no wall-clock ceiling, which a loaded runner can pass with
-// nothing wrong.
+// through, under a budget that ends once the git holds the lock: what the row reads is the
+// production stop's own SIGTERM reaching a real git that holds a real lock. The budget is the
+// caller's context's, on a fake clock the row moves once the lock is there (fakeBudget), so a git
+// the machine is slow to start is not stopped before it takes the lock, as one under a budget of a
+// real second was; the command's own Timeout is the row's share of what is left of the test
+// binary's deadline (testwait.Remaining), a bound of real time the row never reaches. That the git
+// left on its SIGTERM, and not on the SIGKILL the stop sends a group that outlives
+// procgroup.StopGrace, is read from the git's own wait status, not from a clock: git's lockfile
+// handler removes its lock and raises the signal again, so a git its SIGTERM ended ends signaled
+// SIGTERM, and one the SIGKILL ended ends signaled SIGKILL. The row holds no wall-clock ceiling,
+// which a loaded runner can pass with nothing wrong.
 func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 	// Not parallel: it sets exitedHook, a package variable every runner's command calls.
 	git := realTool(t, "git")
@@ -141,11 +146,12 @@ func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 		}
 	}
 
-	budget := time.Second
+	budget, timeout := time.Second, testwait.Remaining(t)
+	fake, ctx := fakeBudget(t, budget)
 	done := make(chan struct{})
 	defer close(done)
 	appeared := whenLockAppears(filepath.Join(repository, ".git", "index.lock"), done)
-	run := NewRunner(procgroup.NoReaper, budget, map[string]string{"git": git})
+	run := NewRunner(procgroup.NoReaper, timeout, map[string]string{"git": git})
 
 	var ended atomic.Pointer[os.ProcessState]
 	hook := func(command Command, state *os.ProcessState) {
@@ -156,16 +162,17 @@ func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 	exitedHook.Store(&hook)
 	t.Cleanup(func() { exitedHook.Store(nil) })
 	started := time.Now()
-	result, err := run.Run(context.Background(), Command{Dir: repository, Argv: []string{"git", "add", "work.txt"}, Timeout: budget})
+	answered := inFlight(func() runAnswer {
+		result, err := run.Run(ctx, Command{Dir: repository, Argv: []string{"git", "add", "work.txt"}, Timeout: timeout})
+		return runAnswer{result, err}
+	})
+	awaitRunning(t, "the git's .git/index.lock", func() bool { return len(appeared) > 0 }, answered)
+	t.Logf("the git had taken .git/index.lock %s after its start; the row then ended its %s budget", (<-appeared).Sub(started), budget)
+	fake.Advance(budget)
+	ran := testwait.Receive(t, "the git add once its budget ended", answered)
+	result, err := ran.result, ran.err
 	elapsed := time.Since(started)
 
-	select {
-	case took := <-appeared:
-		t.Logf("the git had taken .git/index.lock %s into its %s budget, and the run returned after %s", took.Sub(started), budget, elapsed)
-	default:
-		t.Fatalf("the git never took .git/index.lock inside its %s budget, so this run proves nothing about the lock its stop removes (Run = exit %d, timed out %t, error %v, stderr %q)",
-			budget, result.ExitCode, result.TimedOut, err, result.Stderr)
-	}
 	// exec reports a command whose Cancel succeeded as the context's error, so a Run that read
 	// that error before its own kill would report this git as one it could not run.
 	if err != nil {

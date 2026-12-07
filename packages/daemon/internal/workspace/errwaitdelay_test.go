@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // procgroup.Err is execRunner's one classification of a command's error: nil for an ordinary exit
@@ -43,38 +46,52 @@ func TestRunCheckedSucceedsWhenACommandExitsZeroWithAChildStillHoldingItsOutputO
 	}
 }
 
-// A command that exits on its own inside its Timeout did not time out, however long
-// procgroup.WaitDelay then holds Run open for a child still holding its output pipe. The Timeout
-// here is 100 ms short of WaitDelay, so every such run returns past its deadline, while git still
-// has 900 ms to exit under load: a Run that read TimedOut from the deadline having passed would
-// report this git's own exit 128 as a timeout, and a clone that failed transiently inside the
-// last WaitDelay of its budget, git-remote-https still holding the pipe, would read as timed out,
-// which transientCloneFailure never retries.
+// A command that exits on its own inside its budget did not time out, however long a child still
+// holding its output pipe then holds Run open past the budget's end. The budget is the caller's
+// context's, on a fake clock (fakeBudget) that the row ends only once the git's own process is
+// gone (awaitReaped), while a child the git left outside its process group still holds the pipe,
+// which that child lets go only when the row releases it after the end (pipeHolder). So the run
+// is still open when its budget ends, in every run and under any load: a Run that read TimedOut
+// from the deadline having passed would report this git's own exit 128 as a timeout, and a clone
+// that failed transiently inside the last WaitDelay of its budget, git-remote-https still holding
+// the pipe, would read as timed out, which transientCloneFailure never retries. The command's own
+// Timeout and its WaitDelay (waitingPast) are the row's share of what is left of the test binary's
+// deadline (testwait.Remaining), bounds of real time the row never reaches, so neither ends the
+// run before the release does.
 func TestRunReportsTheCommandsOwnFailureNotATimeoutWhenAChildHoldsItsOutputPastTheDeadline(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "sleep.pid")
+	t.Cleanup(func() { _ = letGo(dir) })
+	pidFile := filepath.Join(dir, "git.pid")
 	fakeGit := filepath.Join(dir, "git")
-	script := "#!/bin/sh\necho 'fatal: unable to access' >&2\nsleep 30 & echo $! >" + pidFile + "\nexit 128\n"
+	script := "#!/bin/sh\necho $$ >\"" + pidFile + "\"\necho 'fatal: unable to access' >&2\nsetsid sh -c '" + pipeHolder + "' sh \"" + dir + "\" &\nexit 128\n"
 	if err := execfile.Write(fakeGit, []byte(script), 0o700); err != nil {
 		t.Fatalf("write the fake git: %v", err)
 	}
-	t.Cleanup(func() { killPIDFile(t, pidFile) })
-	timeout := procgroup.WaitDelay - 100*time.Millisecond
-	run := NewRunner(procgroup.NoReaper, timeout, map[string]string{"git": fakeGit})
+	budget, timeout := time.Second, testwait.Remaining(t)
+	fake, ctx := fakeBudget(t, budget)
+	run := NewRunner(waitingPast(timeout), timeout, map[string]string{"git": fakeGit})
 
-	started := time.Now()
-	result, err := run.Run(context.Background(), Command{Dir: dir, Argv: []string{"git"}, Timeout: timeout})
-	elapsed := time.Since(started)
+	answered := inFlight(func() runAnswer {
+		result, err := run.Run(ctx, Command{Dir: dir, Argv: []string{"git"}, Timeout: timeout})
+		return runAnswer{result, err}
+	})
+	awaitRunning(t, "the mark of the child holding the git's pipe ("+dir+"/holding)", fileExists(filepath.Join(dir, "holding")), answered)
+	awaitReaped(t, pidFile)
+	fake.Advance(budget)
+	if len(answered) > 0 {
+		t.Fatalf("Run answered %+v before its budget ended: nothing held the pipe past the deadline, so this run proves nothing", <-answered)
+	}
+	if err := letGo(dir); err != nil {
+		t.Fatalf("release the child holding the git's pipe: %v", err)
+	}
+	ran := testwait.Receive(t, "Run once the child holding the git's pipe let it go", answered)
 
-	if err != nil {
-		t.Fatalf("Run = %v, want the command's own exit", err)
+	if ran.err != nil {
+		t.Fatalf("Run = %v, want the command's own exit", ran.err)
 	}
-	if elapsed < timeout {
-		t.Fatalf("Run returned after %s, inside its %s Timeout: nothing held the pipe past the deadline, so this run proves nothing", elapsed, timeout)
-	}
-	if result.TimedOut || result.ExitCode != 128 {
-		t.Errorf("Run = exit %d, TimedOut %t after %s; want exit 128, not timed out: git failed on its own inside its %s Timeout", result.ExitCode, result.TimedOut, elapsed, timeout)
+	if ran.result.TimedOut || ran.result.ExitCode != 128 {
+		t.Errorf("Run = exit %d, TimedOut %t; want exit 128, not timed out: git failed on its own inside its %s budget, which ended while its child still held the pipe", ran.result.ExitCode, ran.result.TimedOut, budget)
 	}
 }
 
@@ -106,51 +123,68 @@ func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 	}
 }
 
-// A RunCommand command that exits on its own did not time out, however long procgroup.WaitDelay
-// then holds the run open for a child still holding its output pipes: its exit is its answer. In
-// the first case the budget is 100 ms short of procgroup.WaitDelay, so the run always returns past
-// it, while the command still has 900 ms to exit under load; a run that read a timeout from the
+// A RunCommand command that exits on its own did not time out, however long a child still holding
+// its output pipes then holds the run open: its exit is its answer. In the first case the budget
+// ends, on a fake clock (fakeBudget), only once the command's own process is gone (awaitReaped),
+// while its child still holds the pipes, which the child lets go only when the row releases it
+// after that end (pipeHolder), and the command's WaitDelay is past the hold (waitingPast): so the
+// run is still open when its budget ends, under any load, and a run that read a timeout from the
 // deadline having passed would report jj's own exit 3 as a timeout. In the second the command
-// exits 0 well inside its budget; a run that took exec.ErrWaitDelay for a failure would report
-// that success as an error. (Ported with RunCommand's own semantics from the shim's
-// runAdoptionCommand, which the adoption now reaches through RunCommand.)
+// exits 0 and its budget never ends; its child holds the pipes until procgroup.WaitDelay gives up
+// on them, and a run that took exec.ErrWaitDelay for a failure would report that success as an
+// error. (Ported with RunCommand's own semantics from the shim's runAdoptionCommand, which the
+// adoption now reaches through RunCommand.)
 func TestRunCommandReportsTheCommandsOwnExitWhenAChildHoldsItsPipesPastIt(t *testing.T) {
 	t.Parallel()
-	for name, testCase := range map[string]struct {
-		exit    int
-		budget  time.Duration
-		wantErr string
-	}{
-		"an exit 3, the pipes held past the budget": {3, procgroup.WaitDelay - 100*time.Millisecond, "Command failed (exit 3)"},
-		"an exit 0 inside the budget":               {0, time.Minute, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			pidFile := filepath.Join(dir, "lingering.pid")
-			t.Cleanup(func() { killPIDFile(t, pidFile) })
-			ctx, cancel := context.WithTimeout(context.Background(), testCase.budget)
-			defer cancel()
-			script := `echo answered; echo refused >&2; sleep 30 & echo $! >"$1"; exit ` + strconv.Itoa(testCase.exit)
-
-			started := time.Now()
-			out, err := RunCommand(ctx, procgroup.NoReaper, testCase.budget, started, []string{"PATH=" + os.Getenv("PATH")}, dir, nil, []string{"sh", "-c", script, "sh", pidFile})
-			elapsed := time.Since(started)
-
-			if elapsed < procgroup.WaitDelay {
-				t.Fatalf("the run returned after %s, inside procgroup.WaitDelay: nothing held the pipe, so this run proves nothing", elapsed)
-			}
-			if testCase.wantErr == "" {
-				if err != nil || out != "answered" {
-					t.Errorf("RunCommand = %q, %v after %s; want \"answered\" and no error: the command exited 0 on its own", out, err, elapsed)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), testCase.wantErr) || strings.Contains(err.Error(), "timed out") {
-				t.Errorf("RunCommand = %q, %v after %s; want an error naming %q and no timeout: the command exited on its own inside its %s budget",
-					out, err, elapsed, testCase.wantErr, testCase.budget)
-			}
+	budget := time.Second
+	// runHeld starts, through RunCommand with start and under budget on a fake clock, a command
+	// that writes its pid to command.pid in the row's directory, prints, leaves pipeHolder's child
+	// holding its pipes, and exits with exit; it answers once that child holds them.
+	runHeld := func(t *testing.T, exit int, start procgroup.Starter) (string, *clocktest.Fake, <-chan commandAnswer) {
+		t.Helper()
+		dir := t.TempDir()
+		t.Cleanup(func() { _ = letGo(dir) })
+		fake, ctx := fakeBudget(t, budget)
+		script := `echo $$ >"$1/command.pid"; echo answered; echo refused >&2; setsid sh -c '` + pipeHolder + `' sh "$1" & exit ` + strconv.Itoa(exit)
+		answered := inFlight(func() commandAnswer {
+			out, err := RunCommand(ctx, start, budget, time.Now(), []string{"PATH=" + os.Getenv("PATH")}, dir, nil, []string{"sh", "-c", script, "sh", dir})
+			return commandAnswer{out, err}
 		})
+		awaitRunning(t, "the mark of the child holding the command's pipes ("+dir+"/holding)", fileExists(filepath.Join(dir, "holding")), answered)
+		return dir, fake, answered
 	}
+
+	t.Run("an exit 3, the pipes held past the budget", func(t *testing.T) {
+		dir, fake, answered := runHeld(t, 3, waitingPast(testwait.Remaining(t)))
+		awaitReaped(t, filepath.Join(dir, "command.pid"))
+		fake.Advance(budget)
+		if len(answered) > 0 {
+			t.Fatalf("RunCommand answered %+v before its budget ended: nothing held the pipes past it, so this run proves nothing", <-answered)
+		}
+		if err := letGo(dir); err != nil {
+			t.Fatalf("release the child holding the command's pipes: %v", err)
+		}
+		ran := testwait.Receive(t, "RunCommand once the child holding the command's pipes let them go", answered)
+
+		if ran.err == nil || !strings.Contains(ran.err.Error(), "Command failed (exit 3)") || strings.Contains(ran.err.Error(), "timed out") {
+			t.Errorf("RunCommand = %q, %v; want an error naming %q and no timeout: the command exited on its own inside its %s budget, which ended while its child still held the pipes",
+				ran.out, ran.err, "Command failed (exit 3)", budget)
+		}
+	})
+
+	t.Run("an exit 0 inside the budget", func(t *testing.T) {
+		started := time.Now()
+		_, _, answered := runHeld(t, 0, procgroup.NoReaper)
+		ran := testwait.Receive(t, "RunCommand once procgroup.WaitDelay gave up on the held pipes", answered)
+		elapsed := time.Since(started)
+
+		if elapsed < procgroup.WaitDelay {
+			t.Fatalf("the run returned after %s, inside procgroup.WaitDelay: nothing held the pipe, so this run proves nothing", elapsed)
+		}
+		if ran.err != nil || ran.out != "answered" {
+			t.Errorf("RunCommand = %q, %v after %s; want \"answered\" and no error: the command exited 0 on its own", ran.out, ran.err, elapsed)
+		}
+	})
 }
 
 // The commands of one save, one restore, or one adoption share a single budget, so a command can
@@ -343,4 +377,53 @@ func killPIDFile(t *testing.T, pidFile string) {
 		return
 	}
 	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+// pipeHolder is the shell program of a child that holds its command's output pipes past the
+// command's own exit, started by the command as `setsid sh -c "$pipeHolder" sh DIR &`, DIR being
+// the row's temporary directory. setsid takes it out of the command's process group, so no stop of
+// that group reaches it: a budget that ends once the command is reaped finds no group left to
+// signal (procgroup.Configure's Cancel answers os.ErrProcessDone), whichever moment exec reads that
+// end at. It writes DIR/holding as its first act, once it is out of the group, and holds the pipes
+// until the row writes DIR/release (letGo) or removes DIR.
+const pipeHolder = `: >"$1/holding"; while [ ! -e "$1/release" ] && [ -d "$1" ]; do sleep 0.01; done`
+
+// letGo writes the release pipeHolder's child in dir waits for.
+func letGo(dir string) error {
+	return os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
+}
+
+// waitingPast is a Starter that gives its command's wait for the output pipes (exec.Cmd's
+// WaitDelay) span in place of procgroup.WaitDelay, then starts it as procgroup.NoReaper does: a
+// row whose child holds the pipes until the row lets it go gives that wait a span past the hold,
+// so the release, never WaitDelay's end, is what ends the run.
+func waitingPast(span time.Duration) procgroup.Starter {
+	return func(cmd *exec.Cmd) (func(), error) {
+		cmd.WaitDelay = span
+		return procgroup.NoReaper(cmd)
+	}
+}
+
+// writtenPID is the pid the command under test wrote to pidFile as its first act (`echo $$`).
+func writtenPID(t *testing.T, pidFile string) int {
+	t.Helper()
+	raw, err := os.ReadFile(pidFile)
+	line, whole := strings.CutSuffix(string(raw), "\n")
+	pid, convErr := strconv.Atoi(line)
+	if err != nil || !whole || convErr != nil {
+		t.Fatalf("read the command's pid from %s = %q, %v: the command writes it as its first act", pidFile, raw, errors.Join(err, convErr))
+	}
+	return pid
+}
+
+// awaitReaped waits until the command under test, which wrote its own pid to pidFile as its first
+// act, has exited and been reaped: /proc/<pid> is gone once Wait has read the exit. A budget the
+// row ends after this ends no part of the command, only the wait for the pipes it left held.
+func awaitReaped(t *testing.T, pidFile string) {
+	t.Helper()
+	proc := "/proc/" + strconv.Itoa(writtenPID(t, pidFile))
+	testwait.Eventually(t, "the command's own process to be reaped ("+proc+" gone)", func() bool {
+		_, err := os.Stat(proc)
+		return os.IsNotExist(err)
+	})
 }
