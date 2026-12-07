@@ -55,7 +55,7 @@ case "\$*" in
     cat "$work/tip" ;;
   *"repos/o/r/git/ref/heads/release"*)
     cat "$work/tip-release" ;;
-  *"/actions/runs/41/jobs?per_page="*)
+  *"/actions/runs/41/jobs?"*)
     # The jobs read, answered a page at a time as GitHub answers it: the lines of the jobs file
     # are what gh's --jq prints for each job, so every page under --paginate is every line, and
     # the first page alone is the first per_page lines. A page that would hold more than 50 jobs
@@ -135,21 +135,28 @@ YAML
 # What `changes` gave the reporting job on a merge group: its own success.
 selects='{"result": "success", "outputs": {}}'
 
-# jobs <name>=<status>[/<conclusion>]...: the run's jobs as the jobs route lists them, one JSON
-# object per line, as `gh api --jq '.jobs[] | …'` prints them, and the check run each of them
-# has on the head, as the commit's check-runs route lists them. The run's first case writes
-# none, which is both routes refusing the read. A job written here carries no annotation, so its
-# failure is read as a failure until a case writes the runner's with `annotations`. The queue's
-# branch is at base123, the base run_report hands the script, so the group is the front of the
-# queue until a case calls `behind` or `tip_refused`.
+# jobs <name>=<status>[/<conclusion>][@<runner>]...: the run's jobs as the jobs route lists them,
+# one JSON object per line, as `gh api --jq '.jobs[] | …'` prints them, each on the runner named
+# (runner-<n> by default), and the check run each of them has on the head, as the commit's
+# check-runs route lists them. The run's first case writes none, which is both routes refusing the
+# read. A job written here carries no annotation, so its failure is read as a failure until a case
+# writes the runner's with `annotations`. The queue's branch is at base123, the base run_report
+# hands the script, so the group is the front of the queue until a case calls `behind` or
+# `tip_refused`.
 jobs() {
-  local pair n=0
+  local pair state runner n=0
   rm -f "$work"/posted.*.json "$work/post-fails" "$work/jobs" "$work/check-runs" "$work"/annotations.* \
     "$work/calls" "$work/tips"
   echo base123 > "$work/tip"
   for pair in "$@"; do
-    jq -nc --arg name "${pair%%=*}" --arg status "${pair#*=}" \
-      '{name: $name, status: ($status | split("/")[0]), conclusion: ($status | split("/")[1])}' \
+    state=${pair#*=}
+    runner=runner-$n
+    if [[ $state == *@* ]]; then
+      runner=${state#*@}
+      state=${state%@*}
+    fi
+    jq -nc --arg name "${pair%%=*}" --arg status "$state" --arg runner "$runner" \
+      '{name: $name, status: ($status | split("/")[0]), conclusion: ($status | split("/")[1]), runner_name: $runner}' \
       >> "$work/jobs"
     jq -nc --arg name "${pair%%=*}" --arg url "https://api.github.com/repos/o/r/check-runs/$n" \
       --arg details "https://github.com/o/r/actions/runs/41/job/$n" \
@@ -179,14 +186,15 @@ annotations() {
 }
 
 # run_report <changes> <event> <job status> [<workflow>]: sets out and status. The group's base is
-# base123 on the queue's main, unless the case sets base_sha or base_ref.
+# base123 on the queue's main, unless the case sets base_sha or base_ref; the reporting job is
+# typecheck on runner-own, unless the case sets report_job or report_runner.
 run_report() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GITHUB_SERVER_URL=https://github.com GH_RETRY_SECONDS=0 JOB=typecheck CHANGES=$1 \
-    EVENT=$2 JOB_STATUS=$3 HEAD_SHA=abc123 BASE_SHA=${base_sha-base123} \
+    GITHUB_SERVER_URL=https://github.com GH_RETRY_SECONDS=0 JOB=${report_job-typecheck} CHANGES=$1 \
+    EVENT=$2 JOB_STATUS=$3 HEAD_SHA=abc123 BASE_SHA=${base_sha-base123} RUNNER_NAME=${report_runner-runner-own} \
     BASE_REF=${base_ref-refs/heads/main} CI_OK_WORKFLOW=${4:-$work/ci.yaml} \
-    "$script_dir/ci-ok-report.sh" 2>&1)
+    "${report_script-$script_dir/ci-ok-report.sh}" 2>&1)
   status=$?
   set -e
 }
@@ -501,7 +509,7 @@ check "fails" "$(is "$status" 1)"
 check "posts nothing" "$(is "$(posted)" 0)"
 
 # all_rows_held <summary>: true when the verdict's summary has a plain row, a job ci-ok holds, for
-# each of ci.yaml's five same-head jobs.
+# each of ci.yaml's five work jobs, which changes planned.
 all_rows_held() {
   local job
   for job in shard browser lint browser-report priority-conflicts; do
@@ -509,13 +517,101 @@ all_rows_held() {
   done
   echo true
 }
+# What changes gave the reporting job of a merge group that planned all five work jobs.
+planned_changes='{"result": "success", "outputs": {"shard_planned": "true", "browser_planned": "true", "lint_planned": "true", "browser_report_planned": "true", "priority_conflicts_planned": "true", "pr_title_planned": "true"}}'
 echo "case: the real ci.yaml's jobs"
 jobs typecheck=in_progress
-run_report '{"result": "success", "outputs": {}}' merge_group failure "$script_dir/../workflows/ci.yaml"
+run_report "$planned_changes" merge_group failure "$script_dir/../workflows/ci.yaml"
 check "reads it and posts" "$(is "$(posted)" 1)"
 check "failing on the job that decided the run" "$(is "$(field .conclusion)" failure)"
-check "judging each same-head job of it as a job ci-ok holds, a merge group being no skip run" \
+check "judging each work job of it as a job ci-ok holds, its gate being true on a merge group" \
   "$(all_rows_held "$(field .output.summary)")"
+
+echo "case: c-browser-regression: one failed full-lane browser leg of a merge group fails ci-ok and names the leg"
+# Verification's c-browser-regression on this layout: on a merge group, the leg browser
+# (browser-alone) of the full lane ends failure, with no shutdown annotation. Its own ci-ok-report
+# step (JOB=browser, on the leg's runner) reads the run's jobs and posts the failing ci-ok at once,
+# the group being the front of the queue, naming the leg; at the end of the run the ci-ok job's
+# verdict over toJSON(needs), browser-report failed beside it, reads the run's jobs once and fails
+# naming the leg too. Both read the real ci.yaml's classes. Negative controls: a copy of ci-ok.sh on
+# that path that lets a planned job's failure pass, which lets the group pass at both places, and
+# one that names no entry, which loses the leg's identity.
+real_workflow="$script_dir/../workflows/ci.yaml"
+lane=(changes=completed/success "shard (x86-64-1)=completed/success" "shard (x86-64-2)=completed/success"
+  "shard (arm64-1)=completed/success" "browser (browser-embedder)=completed/success"
+  "browser (browser-multiprocess)=completed/success" "browser (browser-visual)=completed/success"
+  lint=completed/success priority-conflicts=completed/success browser-report=queued)
+# leg_report [<report script>]: the leg's own ci-ok-report step, the leg still running on its runner.
+leg_report() {
+  jobs "${lane[@]}" "browser (browser-alone)=in_progress@runner-alone"
+  report_job=browser report_runner=runner-alone report_script=${1:-$script_dir/ci-ok-report.sh} \
+    run_report "$planned_changes" merge_group failure "$real_workflow"
+}
+# final_verdict [<ci-ok.sh>]: the ci-ok job's verdict step at the end of the run.
+final_verdict() {
+  local classes needs
+  jobs "${lane[@]}" "browser (browser-alone)=completed/failure"
+  classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
+  needs=$(jq -nc --argjson changes "$planned_changes" '{changes: $changes, shard: {result: "success", outputs: {}},
+    browser: {result: "failure", outputs: {}}, lint: {result: "success", outputs: {}},
+    "browser-report": {result: "failure", outputs: {}}, "formal-models-deep": {result: "skipped", outputs: {}},
+    "priority-conflicts": {result: "success", outputs: {}}}')
+  set +e
+  PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
+    HEAD_SHA=abc123 EVENT=merge_group NEEDS=$needs ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
+    SAME_HEAD="$(jq -c .same_head <<<"$classes")" SKIPPED="$(jq -c .deep_only <<<"$classes")" \
+    PLANNED="$(jq -c .planned <<<"$classes")" "${1:-$script_dir/ci-ok.sh}" > "$work/verdict.out" 2>&1
+  verdict_status=$?
+  set -e
+}
+leg_report
+early=$([ "$status" -eq 0 ] && [ "$(posted)" = 1 ] && [ "$(field .conclusion)" = failure ] &&
+  [ "$(contains "$(field .output.title)" '^browser decided this merge-group run: browser ended failure in browser (browser-alone)')" = true ] &&
+  echo true || echo false)
+check "the leg's report step posts a failing ci-ok at once, titled with the leg" "$early"
+final_verdict
+final=$([ "$verdict_status" -eq 1 ] &&
+  [ "$(contains "$(<"$work/verdict.out")" '^::error::browser ended failure in browser (browser-alone); changes planned it')" = true ] &&
+  echo true || echo false)
+check "the ci-ok job's verdict fails, naming the leg" "$final"
+# The controls' copies: the real scripts beside a ci-ok.sh changed by one substitution.
+verdict_copy() { # verdict_copy <name> <python re.sub pattern> <replacement>: echoes the copy's directory
+  mkdir -p "$work/$1"
+  for f in "$script_dir"/*.sh "$script_dir"/*.jq; do ln -sf "$f" "$work/$1/"; done
+  rm "$work/$1/ci-ok.sh"
+  python3 - "$script_dir/ci-ok.sh" "$work/$1/ci-ok.sh" "$2" "$3" <<'PY' || return 1
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+changed, n = re.subn(sys.argv[3], sys.argv[4], text)
+if n == 0:
+    sys.exit(f"verdict_copy: ci-ok.sh holds nothing that matches {sys.argv[3]!r}")
+open(sys.argv[2], "w", encoding="utf-8").write(changed)
+PY
+  chmod +x "$work/$1/ci-ok.sh"
+  echo "$work/$1"
+}
+if copy=$(verdict_copy planned-failure-passes 'select\(\$result != "success"\)(\s*\| \["error", "\\\(\$job\) ended \\\(\$result\)\\\(\$in\); changes planned it)' 'select(false)\1'); then
+  leg_report "$copy/ci-ok-report.sh"
+  check "negative control: a verdict that lets a planned job's failure pass posts a passing ci-ok from the leg" \
+    "$([ "$early" = true ] && [ "$(posted)" = 1 ] && [ "$(field .conclusion)" = success ] && echo true || echo false)"
+  final_verdict "$copy/ci-ok.sh"
+  check "negative control: and passes the group at the ci-ok job" \
+    "$([ "$final" = true ] && [ "$verdict_status" -eq 0 ] && echo true || echo false)"
+else
+  check "verdict_copy found the planned job's failure row in ci-ok.sh" false
+fi
+if copy=$(verdict_copy names-no-entry '" in \\\(\$named \| join\(", "\)\)"' '""'); then
+  leg_report "$copy/ci-ok-report.sh"
+  check "negative control: a verdict that names no entry loses the leg at the report step" \
+    "$([ "$early" = true ] && [ "$(contains "$(field .output.title)" 'browser-alone')" = false ] && echo true || echo false)"
+  final_verdict "$copy/ci-ok.sh"
+  check "negative control: and at the ci-ok job" \
+    "$([ "$final" = true ] && [ "$(contains "$(<"$work/verdict.out")" 'browser-alone')" = false ] && echo true || echo false)"
+else
+  check "verdict_copy found the entries' naming in ci-ok.sh" false
+fi
 
 echo "case: a workflow ci-ok-classes.sh cannot read fails the report, naming the file"
 jobs typecheck=in_progress
@@ -534,7 +630,7 @@ check "and names no job it leaves unclassified, or holds back on a skip run" \
   "$(is "$(jq -c '[.unclassified, .same_head]' <<<"$classes")" '[{},[]]')"
 check "and its formal-models-deep lists are empty, as no if: names that input" \
   "$(is "$(jq -c '[.deep_run == .always_run, .deep_only, .not_deep]' <<<"$classes")" '[true,[],[]]')"
-check "and reads no other class" "$(is "$(jq -c 'keys' <<<"$classes")" '["always_run","deep_only","deep_run","not_deep","same_head","unclassified"]')"
+check "and reads no other class" "$(is "$(jq -c 'keys' <<<"$classes")" '["always_run","deep_only","deep_run","not_deep","planned","same_head","unclassified"]')"
 
 echo "case: a job whose if: tests an output of changes is unclassified, whatever the test"
 # No output of changes selects a job: changes plans every target into the shard, browser and lint
@@ -662,13 +758,13 @@ echo "case: the real ci.yaml's jobs, each in exactly one class"
 real_workflow="$script_dir/../workflows/ci.yaml"
 classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
 check "names no job it cannot class" "$(is "$(jq -c .unclassified <<<"$classes")" '{}')"
-check "puts no job in both the always-run and the same-head class" \
-  "$(is "$(jq -c '[.always_run[] as $job | .same_head[] | select(. == $job)]' <<<"$classes")" '[]')"
-check "holds every job but the exempt ones to success on one kind of run or the other, and on every run but a skip run" \
-  "$(is "$(jq -c '.always_run + .same_head + .deep_only | sort' <<<"$classes")" \
+check "puts no job in two of the always-run, same-head and planned classes" \
+  "$(is "$(jq -c '(.always_run + .same_head + (.planned | keys)) | group_by(.) | map(select(length > 1))' <<<"$classes")" '[]')"
+check "holds every job but the exempt ones to success, or to what changes planned, on one kind of run or the other" \
+  "$(is "$(jq -c '.always_run + .same_head + (.planned | keys) + .deep_only | sort' <<<"$classes")" \
     "$(yq -o=json '.' "$real_workflow" | jq -c '(.env.CI_OK_EXEMPT | fromjson) as $exempt | [.jobs | keys[] | select(. as $j | $exempt | index($j) | not)] | sort')")"
-check "and the job of a formal-models-deep dispatch alone is its deep job" \
-  "$(is "$(jq -c '[.deep_only, (.not_deep | sort)]' <<<"$classes")" '[["formal-models-deep"],["browser","browser-report","lint","shard"]]')"
+check "and the job of a formal-models-deep dispatch alone is its deep job, the plan's five being planned" \
+  "$(is "$(jq -c '[.deep_only, .not_deep, (.planned | keys)]' <<<"$classes")" '[["formal-models-deep"],[],["browser","browser-report","lint","priority-conflicts","shard"]]')"
 
 echo "case: post-check-run.sh called with no marker"
 # The marker's prefix is what tells a posted check run from a job's own check run of the same
@@ -956,8 +1052,8 @@ check "and the verdict takes the jobs it holds to success, held back on a skip r
     "\${{ inputs.formal-models-deep && steps.classes.outputs.deep_run || steps.classes.outputs.always_run }} \${{ inputs.formal-models-deep && '[]' || steps.classes.outputs.same_head }} \${{ inputs.formal-models-deep && steps.classes.outputs.not_deep || steps.classes.outputs.deep_only }} \${{ github.event_name }}")"
 check "and ci.yaml's env writes no list of them" \
   "$(is "$(yq -o=json '.env | keys' "$script_dir/../workflows/ci.yaml" | jq -c 'map(select(. == "CI_OK_SELECTED_BY" or . == "CI_OK_PULL_REQUEST_ONLY" or . == "CI_OK_ALWAYS_RUN"))')" '[]')"
-check "and --outputs writes the six lists as step outputs, one line each" \
-  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'always_run same_head deep_run deep_only not_deep unclassified ')"
+check "and --outputs writes the seven classes as step outputs, one line each" \
+  "$(is "$("$script_dir/ci-ok-classes.sh" "$work/ci.yaml" --outputs | cut -d= -f1 | tr '\n' ' ')" 'planned always_run same_head deep_run deep_only not_deep unclassified ')"
 age=$(jq -r .env.CI_OK_HOLD_AGE_SECONDS <<<"$hold")
 # The last pause (30 s), the last read's three 30-second attempts and their pauses (10 s and 20 s)
 # and a minute for the job to end, inside the queue's 180-minute check timeout.

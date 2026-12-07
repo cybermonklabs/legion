@@ -307,15 +307,17 @@ check "names the log, the job and the reports" \
 # --------------------------------------------------------------------------------- --from-graph
 
 # The checkout the head's jobs are read from: lint and changes run on every change, held runs on
-# every run but a pull request's skip run (ci-ok-classes.jq's same-head class), ci-ok is exempt,
-# text-checks is selected by its output; lint and held each run a test file in a step of their own.
-# Its configurations file holds text-checks' two units as two configurations, one under
-# --config=race, each unit's patterns cut to the targets query.jsonl holds, so the graph names each
-# of them.
+# every run but a pull request's skip run (ci-ok-classes.jq's same-head class), browser-report starts
+# by its own gate (the planned class), which every merge group's whole plan sets, ci-ok is exempt,
+# text-checks is selected by its output; lint, held and browser-report each run a test file in a
+# step of their own. Its configurations file holds text-checks' two units as two configurations, one
+# under --config=race, each unit's patterns cut to the targets query.jsonl holds, so the graph names
+# each of them.
 root="$work/root-bep"
 mkdir -p "$root/.github/workflows" "$root/.github/ci" "$root/scripts"
 echo 'test("own", () => {});' > "$root/scripts/own.test.ts"
 echo 'test("held", () => {});' > "$root/scripts/held-run.test.ts"
+echo 'test("gated", () => {});' > "$root/scripts/gated-run.test.ts"
 printf 'build:race --@rules_go//go/config:race\n' > "$root/.bazelrc"
 cat > "$root/.github/ci/configurations.json" <<'JSON'
 {
@@ -379,6 +381,13 @@ jobs:
     steps:
       - name: Test the held scripts
         run: bun test scripts/held-run.test.ts
+  browser-report:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.browser_report_planned == 'true' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Test the gated scripts
+        run: bun test scripts/gated-run.test.ts
   text-checks:
     needs: changes
     if: ${{ needs.changes.outputs.text_checks == 'true' }}
@@ -386,7 +395,7 @@ jobs:
     steps:
       - run: echo
   ci-ok:
-    needs: [changes, lint, held, text-checks]
+    needs: [changes, lint, held, browser-report, text-checks]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
@@ -435,6 +444,27 @@ check "and a test file a step of it names is that job's" \
   "$(has "$list" "bun${tab}scripts/held-run.test.ts${tab}held${tab}its step \"Test the held scripts\" of .github/workflows/ci.yaml")"
 check "a test file a step of a job that runs on every change names is that job's" \
   "$(has "$list" "bun${tab}scripts/own.test.ts${tab}lint${tab}its step \"Test the repository's own scripts\" of .github/workflows/ci.yaml")"
+# planned_rows <list>: the planned job's line and its step's test file both listed.
+planned_rows() {
+  [ "$(has "$1" "job${tab}browser-report${tab}browser-report${tab}planned by browser_report_planned, which every merge group's whole plan sets")" = true ] &&
+    [ "$(has "$1" "bun${tab}scripts/gated-run.test.ts${tab}browser-report${tab}its step \"Test the gated scripts\" of .github/workflows/ci.yaml")" = true ] &&
+    echo true || echo false
+}
+planned_held=$(planned_rows "$list")
+check "a job its own gate starts has one, as every merge group's whole plan sets the gate, and its step's test file is its" \
+  "$planned_held"
+# Negative control: a copy of coverage-list.py that reads no planned class, beside the modules it
+# imports, which lists neither.
+mkdir -p "$work/no-planned/bazel" "$work/no-planned/.github"
+for module in "$script_dir"/*.py; do ln -sf "$module" "$work/no-planned/bazel/"; done
+rm "$work/no-planned/bazel/coverage-list.py"
+ln -sf "$script_dir/../.github/scripts" "$work/no-planned/.github/scripts"
+sed 's/classes.get("planned") or {}/{}/' "$tool" > "$work/no-planned/bazel/coverage-list.py"
+control_list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+  python3 "$work/no-planned/bazel/coverage-list.py" --from-graph --root "$root" 2>/dev/null) || true
+check "negative control: a copy that reads no planned class lists neither" \
+  "$([ "$planned_held" = true ] && [ "$(planned_rows "$control_list")" = false ] &&
+    [ "$(has "$control_list" "job${tab}lint${tab}lint${tab}always_run, which runs in every merge group")" = true ] && echo true || echo false)"
 
 # odd_configurations <name> <from> <patterns JSON>: a copy of the checkout above whose
 # configurations file holds one configuration with one pattern set.

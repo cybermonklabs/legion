@@ -230,6 +230,11 @@ The one exception is x86-64-worker-image, whose image build has no passing time 
 Lint keeps its 30-minute limit, including the quality report, which ends three minutes before that limit.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
 
+The git objects an entry's configuration groups read and the depth-1 checkout lacks are read off the plan's groups and fetched with no blob before Bazel runs: the plan's ci_base_sha, one commit deep, for a group whose flags pass --test_env=CI_BASE_SHA; HEAD's history and main's, which the contract entries' merge order reads, for one whose workspace status command is bazel/go/contract-order-status.sh or that holds x86-64-worker-image, fetched as worker-image.yaml's contract_order step fetches it.
+The fetch with no blob makes origin the checkout's promisor remote, so a blob a test reads later comes from origin then, and a test's own fetch from origin takes no blob either, as the move registry's of the commits from the base to HEAD (tools/moves/registry/registry_test.go).
+Where the entry holds x86-64-worker-image, the step then reads the checked-out commit's stamp, as that step reads it.
+The browser and lint jobs run this step too.
+
 ## What the lint job runs
 
 The lint job's entry is the lint configurations of `.github/ci/configurations.json`, both on arm64: the configuration named `lint`, and the one named `lint-base`.
@@ -263,6 +268,8 @@ The step that found main's commit under a merge group left with it: CI_BASE_SHA 
 `//bazel:test_inventory` and `//.github/scripts:ci_bazel_jobs_test` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
 ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the Go SDK Bazel fetched, so no step installs either (#where-a-jobs-tools-come-from-and-the-steps-that-became-targets).
 `//.github/scripts:check_azure_cli_lock_test` is no manual target: it is the check's harness, whose first case runs the check over the files it reads, and the arm64 configuration's `test/test` subtracts it from `//.github/scripts:all`, as it subtracts `:ci_citations_test`, so the lint job alone runs it.
+gh-read.test.sh's case that reads the job's start off this job's own Runner.Worker holds only on a step's own shell: a Bazel test is a child of the Bazel server, not of the step that runs bazel, so no Runner.Worker is among its parents.
+Its target passes over that case, and the lint job's step "Read the job's start off the real Runner.Worker" runs it alone.
 
 ## Why the Azure CLI lock check reads two files
 
@@ -329,6 +336,8 @@ With both names set, every daemon test binary uses the one service and empties i
 `packages/daemon/internal/testnats` allows that for one test binary at a time (`go test -p 1`), and a shard runs many daemon test targets at once.
 The browser targets' own values, the Postgres image of the legs that start one among them, are fixed `--test_env` values of their configurations (.github/ci-notes/dispatch-browser.md#the-values-a-browser-target-reads-fixed-in-its-configuration).
 Each value is the same string in every run of an architecture, so a variable that `.bazelrc`'s ci configuration or a configuration's bare `--test_env` passes keeps each target's key.
+Every value the shard job's env: gives a test is a fixed string, the same in every run of an architecture, so it keeps each key (.bazelrc's ci configuration and the configurations' bare --test_env flags name them).
+The worker image's contract-order stamp varies with the commit: the job's run step passes it, and only //packages/daemon:worker_image inherits it.
 Until INFRA-8065's `bazel/go/services-kept.txt` lands, a shard starts these services as the jobs it replaced did; the pull request that lands second of the two makes each shard start the services its labels' lines name (dispatch://INFRA-8065/comment/8717c57c-62a0-4487-b199-e79922c61adc).
 
 ## The browser-report job
@@ -1840,6 +1849,11 @@ Where no corpus was restored, the repository holds an empty corpus, zero inputs,
 part of the key: the leg fuzzes from the seeds, as the formal-models leg did from an empty fuzz
 directory on a restore miss, and its log says `Go fuzz corpus: … (0 entries, 0 bytes)`. A later
 run that restores a corpus has another key, and runs the leg again.
+Each arm64 shard entry, the formal models' architecture, restores the airlock's Go fuzz corpus,
+which //tests/models:airlock_ci_test holds through @airlock_fuzz_corpus (bazel/go/fuzz_corpus.bzl),
+before Bazel fetches it. The path is the text the deep legs save it from, `go env GOCACHE` with
+GOCACHE unset (Go's $XDG_CACHE_HOME, else $HOME/.cache, then go-build) and /fuzz, which
+setup-bazel's GOCACHE leaves as it is.
 
 At the depth deep, on a formal-models-deep dispatch alone, .github/workflows/ci-job-formal-models.yaml
 runs with no Bazel. Its select job builds the Go command, validates the manifest, runs the

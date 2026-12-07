@@ -114,7 +114,8 @@ holds it). A target holds, by its rule:
   job-steps.sh         each test file among its job's step files, which run when the job does;
   any other sh_test    its srcs, the harness itself;
 and any test target, each lean_exe and lean_lib of a lakefile in its data. With them, each job
-that runs in every merge group (always_run or same_head of ci-ok-classes.jq) holds each test file
+that runs in every merge group (always_run or same_head of ci-ok-classes.jq, or planned: a job its
+own start gate starts, which a merge group's whole plan sets) holds each test file
 its steps' run: lines name (a word that is a file of the checkout, from the step's
 working-directory or the root). It exits 2 when the configurations file cannot be read, or a
 pattern set's `from` is no `<job>/<unit>` or its patterns name no target.
@@ -1053,6 +1054,8 @@ def head_jobs(checkout, units, listing):
     always = set(classes.get("always_run", []))
     # A same_head job runs on every run but a pull request's skip run, so every merge group runs it.
     same_head = set(classes.get("same_head", []))
+    # A planned job starts where its own gate is true, which a merge group's whole plan sets.
+    planned = classes.get("planned") or {}
     for job in document.get("jobs", {}):
         if job in units:
             listing.add("job", job, job, "units " + ", ".join(sorted(units[job])))
@@ -1060,9 +1063,11 @@ def head_jobs(checkout, units, listing):
             listing.add("job", job, job, "always_run, which runs in every merge group")
         elif job in same_head:
             listing.add("job", job, job, "same_head, which runs in every merge group")
+        elif job in planned:
+            listing.add("job", job, job, f"planned by {planned[job]}, which every merge group's whole plan sets")
         elif job in exempt:
             listing.add("job", job, job, "CI_OK_EXEMPT, which runs in every merge group")
-    for job in sorted(always | same_head):
+    for job in sorted(always | same_head | set(planned)):
         for source, step in job_steps(checkout, document, job, ".github/workflows/ci.yaml", set()):
             run = step.get("run")
             if not isinstance(run, str):

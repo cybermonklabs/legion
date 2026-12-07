@@ -4,6 +4,15 @@
 #
 # Its input is ci.yaml as JSON (`yq -o=json`, or a loaded document dumped as JSON); its output one
 # object:
+#   planned       each of the five jobs the plan starts (gated_jobs below), but those CI_OK_EXEMPT
+#                 names, whose `if:` holds its own start gate,
+#                 `needs.changes.outputs.<its id, each - an _>_planned == 'true'`, as a conjunct of
+#                 the whole condition (own_gate below), and tests no other output of `changes` but
+#                 in the skip term and the marker term: mapped to that output. `changes` publishes
+#                 the gate from the plan (Decision 39), so the job starts exactly where the plan
+#                 holds its work, and ci-ok holds it to success where the gate is 'true' and to a
+#                 skip everywhere else, a skip run's and a formal-models-deep dispatch's runs among
+#                 them, where `changes` plans nothing (ci-ok.sh). A planned job is in no other class;
 #   always_run    each job, but those CI_OK_EXEMPT names, whose `if:` tests no output of `changes`
 #                 (`changes` itself among them), whose `if:` holds no skip term (same_head below)
 #                 and is not inputs.formal-models-deep: every job runs on every run but a
@@ -22,13 +31,18 @@
 #                 which is never a skip run;
 #   deep_only     those deep_run names and neither always_run nor same_head does, run on such a
 #                 dispatch alone, which ci-ok holds to a skip on every other run;
-#   not_deep      those always_run or same_head names and deep_run does not, the jobs of the shard
-#                 plan, which holds no target on such a dispatch: ci-ok holds each to a skip there;
+#   not_deep      those always_run or same_head names and deep_run does not, which ci-ok holds to
+#                 a skip on such a dispatch;
 #   unclassified  each job, but the exempt ones, whose `if:` tests an output of `changes` in any
-#                 other way, with the outputs it tests: no output of `changes` selects a job, since
-#                 `changes` plans the run's requested targets into the shard, browser and lint
-#                 jobs and the remote cache decides what runs, so ci-ok.sh fails such a job's result
-#                 and check-workflow-files.sh refuses the file (rule 16).
+#                 other way, with the outputs it tests: a gate inside a `||`, under a negation, in
+#                 another comparison or another job's gate among them, which can start the job
+#                 where its own gate is false, so ci-ok.sh fails such a job's result and
+#                 check-workflow-files.sh refuses the file (rule 16).
+# The marker term, `needs.changes.outputs.merge_group_base != ''`, is read only beside the merge
+# group's own test, `github.event_name == 'merge_group' || <marker term>` (marker_form below): it
+# runs a merge-group-only job on the merge queue's validated replacement too, as rule 30 of
+# ci_workflow_rules.py asks, and selects no work, so it moves the job to no class. Anywhere else
+# merge_group_base is one more output tested.
 # No reader works the class out a second way: check-workflow-files.sh refuses each job this program
 # leaves unclassified, and ci-ok-report.test.sh and ci-workflow-rules.test.sh hold the program to
 # each shape of `if:`.
@@ -41,6 +55,9 @@ def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 
 # The skip term, which holds a job back on a skip run alone (.github/ci-notes/ci.md#the-same-head-read-and-the-skip-run).
 def skip_term: "!needs.changes.outputs.same_head_run";
+
+# The marker term beside the merge group's own test, which the program reads as that test alone.
+def marker_form: "github\\.event_name\\s*==\\s*'merge_group'\\s*\\|\\|\\s*needs\\.changes\\.outputs\\.merge_group_base\\s*!=\\s*''";
 
 # The conjuncts of an `if:`: its text without `${{ }}`, split at each `&&` that stands outside
 # every parenthesis and quoted string, each trimmed; null where a `||` stands outside every
@@ -61,10 +78,25 @@ def conjuncts:
 # Whether the `if:` holds the skip term as one of its conjuncts.
 def holds_skip_term: (conjuncts // []) | any(. == skip_term);
 
-# The outputs of `changes` the `if:` tests, its skip-term conjuncts left out.
+# The five jobs a start gate starts: those whose `<id>_planned` output `bazel-shards plan` writes
+# (tools/bazelci/cmd/bazel-shards/outputs.go, plannedJobs), pr-title's aside, which CI_OK_EXEMPT
+# names and which takes no gate (Decision 41). A gate on any other job is one more output tested.
+def gated_jobs: ["shard", "browser", "lint", "browser-report", "priority-conflicts"];
+
+# The job's own start gate, by its id (.id, which the main program sets), and whether the `if:`
+# holds it, exactly so, as one of its conjuncts, on one of the five.
+def own_gate: "needs.changes.outputs.\((.id // "") | gsub("-"; "_"))_planned == 'true'";
+def holds_own_gate: (.id // "") as $id | own_gate as $gate
+  | (gated_jobs | index($id) != null) and ((conjuncts // []) | any(. == $gate));
+
+# The outputs of `changes` the `if:` tests, its skip-term and own-gate conjuncts and the marker
+# term beside the merge group's test left out.
 def tested_outputs:
-  (if holds_skip_term then conjuncts | map(select(. != skip_term)) | join(" && ")
-   else (.if // "") | tostring end)
+  holds_skip_term as $skip | holds_own_gate as $gated | own_gate as $gate
+  | (if $skip or $gated
+     then conjuncts | map(select(. as $c | ($skip and $c == skip_term) or ($gated and $c == $gate) | not)) | join(" && ")
+     else (.if // "") | tostring end)
+  | gsub(marker_form; "github.event_name == 'merge_group'")
   | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
   | unique;
 
@@ -79,11 +111,15 @@ def deep_form:
 
 exempt as $exempt
 | [(.jobs // {}) | to_entries[] | select(.key as $job | $exempt | index($job) | not)
-   | {job: .key, outputs: (.value | tested_outputs), skip: (.value | holds_skip_term), form: (.value | deep_form)}]
+   | ((.value // {}) + {id: .key}) as $job
+   | {job: .key, outputs: ($job | tested_outputs), skip: ($job | holds_skip_term), form: ($job | deep_form),
+      gate: (if $job | holds_own_gate then "\(.key | gsub("-"; "_"))_planned" else null end)}]
 | map(select(.outputs | length == 0)) as $classed
-| {always_run: [$classed[] | select(.form != "deep" and (.skip | not)) | .job],
-   same_head: [$classed[] | select(.form != "deep" and .skip) | .job],
-   deep_run: [$classed[] | select(.form != "routine") | .job],
-   deep_only: [$classed[] | select(.form == "deep") | .job],
-   not_deep: [$classed[] | select(.form == "routine") | .job],
+| ($classed | map(select(.gate == null))) as $ungated
+| {planned: ($classed | map(select(.gate != null) | {key: .job, value: .gate}) | from_entries),
+   always_run: [$ungated[] | select(.form != "deep" and (.skip | not)) | .job],
+   same_head: [$ungated[] | select(.form != "deep" and .skip) | .job],
+   deep_run: [$ungated[] | select(.form != "routine") | .job],
+   deep_only: [$ungated[] | select(.form == "deep") | .job],
+   not_deep: [$ungated[] | select(.form == "routine") | .job],
    unclassified: (map(select(.outputs | length > 0) | {key: .job, value: .outputs}) | from_entries)}

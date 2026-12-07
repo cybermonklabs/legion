@@ -31,9 +31,9 @@ source "$script_dir/test-lib.sh"
 
 # fixture <name>: a router, ci.yaml with the shape its rules read - the changes job with the ref
 # step and the output ref_is_main, the jobs app, image and lint, each ending with the ci-ok report
-# and gated on no output of changes, and pr-title, private-names and ci-ok, the jobs main's
-# ruleset requires - with check-workflow-files.sh and ci-ok-classes.jq linked in. Echoes the
-# fixture root.
+# and gated on no output of changes, and pr-title (with Decision 41's needs: and if:), private-names
+# and ci-ok, the jobs main's ruleset requires - with check-workflow-files.sh and ci-ok-classes.jq
+# linked in. Echoes the fixture root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -107,6 +107,8 @@ jobs:
           job-status: ${{ job.status }}
   pr-title:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || (needs.changes.result == 'success' && needs.changes.outputs.pr_title_planned == 'true')) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check the pull request's text
@@ -291,29 +293,8 @@ PY
 fixed_in() { grep -Fq -- "$2" <<<"$1" && echo true || echo false; }
 skip_term='!needs.changes.outputs.same_head_run'
 
-echo "case: rule 16 accepts the same-head skip term on each of ci.yaml's five work jobs"
-# The skip term is the one form in which a job's if: may test an output of changes: ci-ok-classes.jq
-# reads a job whose if: holds it as a conjunct of the whole condition, and tests no other output,
-# as the same-head class, which ci-ok holds to success on every run but a skip run
-# (.github/ci-notes/ci.md#the-same-head-read-and-the-skip-run). Each of the five work jobs' if:,
-# read from the real ci.yaml, stands on the fixture's lint job and passes. Negative control: the
-# same if: under a copy of the program that counts the skip term as a test of an output, a rule 16
-# that refuses the skip term, fails.
-real_workflow="$script_dir/../workflows/ci.yaml"
-for job in shard browser lint browser-report priority-conflicts; do
-  given=$(yq -r ".jobs[\"$job\"].if" "$real_workflow")
-  root=$(fixture "skip-term-$job")
-  lint_if "$root" "$given"
-  run_check "$root"
-  accepted=$([ "$status" -eq 0 ] && [ "$(fixed_in "$given" "&& $skip_term &&")" = true ] && echo true || echo false)
-  check "$job: its if: holds the skip term as a conjunct, and passes" "$accepted"
-  root=$(fixture "skip-term-refused-$job")
-  lint_if "$root" "$given"
-  classes_program_copy "$root" 'def holds_skip_term: [^\n]*;' 'def holds_skip_term: false;'
-  run_check "$root"
-  check "$job: negative control: a rule 16 that refuses the skip term fails it" \
-    "$([ "$accepted" = true ] && [ "$status" -eq 1 ] && echo true || echo false)"
-done
+# The same-head skip term on each of ci.yaml's five work jobs, beside its gate, is held at the end of
+# this file, once the planned fixture is there.
 
 echo "case: rule 16 refuses every other new form of a job's if: that tests an output of changes"
 # A test of same_head_run that holds on a skip run (`!= 'true'`, `== ''`, the term behind a `||`
@@ -321,13 +302,14 @@ echo "case: rule 16 refuses every other new form of a job's if: that tests an ou
 # output's test still tests an output that selects nothing. Each is refused, and the error names
 # the one term an if: may hold. Negative control: a copy of the program that reads same_head_run as
 # no output wherever it stands, a rule 16 that accepts another form, passes the four forms that
-# test same_head_run otherwise.
+# test same_head_run otherwise. The two forms behind a `||` test the schedule, not a merge group,
+# whose positive test rule 30 refuses on its own without the marker term.
 guard="(github.event_name != 'merge_group' || github.run_attempt == '1')"
 forms=(
   "\${{ needs.changes.outputs.same_head_run != 'true' && $guard }}"
   "\${{ needs.changes.outputs.same_head_run == '' && $guard }}"
-  "\${{ github.event_name == 'merge_group' || $skip_term && $guard }}"
-  "\${{ (github.event_name == 'merge_group' || $skip_term) && $guard }}"
+  "\${{ github.event_name == 'schedule' || $skip_term && $guard }}"
+  "\${{ (github.event_name == 'schedule' || $skip_term) && $guard }}"
   "\${{ $skip_term && needs.changes.outputs.app == 'true' && $guard }}"
 )
 n=0
@@ -441,6 +423,8 @@ check "names the job and the check" \
 # check_ci_ok holds them and prints them.
 ciok_name="\${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}"
 prtitle_name="\${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"
+# pr-title's one if: (Decision 41, admitted by Decision 46), as ci_workflow_rules.py's PR_TITLE_IF.
+prtitle_if="\${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || (needs.changes.result == 'success' && needs.changes.outputs.pr_title_planned == 'true')) }}"
 reconcile_if="\${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !needs.changes.outputs.same_head_run && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
 ref_run='if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"'
 # has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
@@ -602,23 +586,24 @@ done
 
 echo "case: a job named for a required check holding the re-run term"
 root=$(fixture pr-title-rerun-guard)
-replace "$root/.github/workflows/ci.yaml" \
-  "    name: $prtitle_name" \
-  "    name: $prtitle_name"$'\n'"    if: (github.event_name != 'merge_group' || github.run_attempt == '1')"
+replace "$root/.github/workflows/ci.yaml" "    if: $prtitle_if" \
+  "    if: (github.event_name != 'merge_group' || github.run_attempt == '1')"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "says a skipped required check passes" \
   "$(contains "$out" "job pr-title is named for a check main's ruleset requires and its if: holds a term that skips it on a re-run attempt of a merge-group run")"
 
-echo "case: pr-title skipped on a dispatch, so its check run carries the name expression's text"
-# The shape this rule refuses: a dispatched run skipped pr-title, and GitHub, which evaluates a
-# skipped job's name nowhere, named its check run by the expression's literal text.
+echo "case: pr-title on any other if:, which skips it where Decision 41's runs it"
+# Decision 46: pr-title holds Decision 41's if: and no other. This one skips it on a dispatch of main
+# that planned it, and its own skip posts the name expression's text, which GitHub writes for a
+# job it skips. Negative control: the fixture, which holds Decision 41's if: and passes the cases
+# above.
 root=$(fixture pr-title-skips-dispatch)
-replace "$root/.github/workflows/ci.yaml" \
-  "    name: $prtitle_name" \
-  "    name: $prtitle_name"$'\n'"    if: \${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
+other_if="\${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
+replace "$root/.github/workflows/ci.yaml" "    if: $prtitle_if" "    if: $other_if"
 run_check "$root"
-check "fails" "$(is "$status" 1)"
+check "fails, naming pr-title's if:" \
+  "$([ "$status" -eq 1 ] && [ "$(has "$out" "job pr-title carries \`if: $other_if\`")" = true ] && echo true || echo false)"
 
 echo "case: the verdict job holding the re-run term"
 root=$(fixture ci-ok-rerun-guard)
@@ -641,7 +626,7 @@ check "and asks the verdict to need it" \
 
 echo "case: the file has no pr-title job"
 root=$(fixture pr-title-absent)
-replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n'"    name: $prtitle_name"$'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
+replace "$root/.github/workflows/ci.yaml" $'  pr-title:\n'"    name: $prtitle_name"$'\n    needs: changes\n'"    if: $prtitle_if"$'\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Check the pull request\'s text\n        run: echo text\n' ""
 replace "$root/.github/workflows/ci.yaml" "CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "CI_OK_EXEMPT: '[\"ci-ok\", \"private-names\"]'"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
@@ -2219,6 +2204,51 @@ for copy in d679cfeb no-dispatch-term no-result; do
   run_check "$root"
   check "$label: fails, naming pr-title's if:" \
     "$([ "$status" -eq 1 ] && [ "$(has "$out" "job pr-title carries \`if: $given\`")" = true ] && echo true || echo false)"
+done
+
+echo "case: pr-title holds Decision 41's if: and needs: and no other (Decision 46)"
+# Decision 46 (dispatch://INFRA-7843/comment/c50592e8-c895-401f-a018-adb7fe5013f8) admits on pr-title
+# exactly Decision 41's form: needs: changes and its one if:. An if: with no draft term starts it on
+# a draft's push; a needs: beside changes holds it back behind another job, which can skip it; no
+# needs: leaves its if: reading a changes it does not wait for. Each is refused, naming pr-title's
+# if: or needs:. Negative control: Decision 41's form, which the first case of this section passes.
+for copy in no-draft other-needs no-needs; do
+  case $copy in
+    no-draft)
+      needs=changes given="\${{ !cancelled() && $dispatch_term }}" label="an if: with no draft term"
+      want="job pr-title carries \`if: $given\`"
+      ;;
+    other-needs) needs="[changes, app]" given=$prtitle_if label="needs: beside changes" want="job pr-title carries \`needs: [\"changes\", \"app\"]\`" ;;
+    no-needs) needs="" given=$prtitle_if label="no needs:" want="job pr-title carries no \`needs:\`" ;;
+  esac
+  root=$(fixture "pr-title-form-$copy")
+  set_pr_title "$root" "$needs" "$given"
+  run_check "$root"
+  check "$label: fails, naming it" "$([ "$status" -eq 1 ] && [ "$(has "$out" "$want")" = true ] && echo true || echo false)"
+done
+
+echo "case: rule 16 accepts the same-head skip term beside the gate on each of ci.yaml's five work jobs"
+# The skip term is the one term beside a job's own start gate in which its if: may test an output of
+# changes: ci-ok-classes.jq reads a job whose if: holds both as conjuncts of the whole condition in
+# the planned class, which ci-ok holds to a skip on a skip run, where changes plans nothing
+# (.github/ci-notes/ci.md#the-same-head-read-and-the-skip-run). Each of the five work jobs' if:,
+# read from the real ci.yaml, stands on the fixture's job of the same id and passes. Negative
+# control: the same if: under a copy of the program that counts the skip term as a test of an
+# output, a rule 16 that refuses the skip term, fails.
+real_workflow="$script_dir/../workflows/ci.yaml"
+for job in "${gated_jobs[@]}"; do
+  given=$(yq -r ".jobs[\"$job\"].if" "$real_workflow")
+  root=$(planned_fixture "skip-term-$job")
+  job_if "$root" "$job" "$given"
+  run_check "$root"
+  accepted=$([ "$status" -eq 0 ] && [ "$(fixed_in "$given" "&& $skip_term &&")" = true ] && echo true || echo false)
+  check "$job: its if: holds the skip term as a conjunct beside its gate, and passes" "$accepted"
+  root=$(planned_fixture "skip-term-refused-$job")
+  job_if "$root" "$job" "$given"
+  classes_program_copy "$root" 'def holds_skip_term: [^\n]*;' 'def holds_skip_term: false;'
+  run_check "$root"
+  check "$job: negative control: a rule 16 that refuses the skip term fails it" \
+    "$([ "$accepted" = true ] && [ "$status" -eq 1 ] && echo true || echo false)"
 done
 
 # ---------------------------------------------------------------------------------------------------

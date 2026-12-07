@@ -803,6 +803,22 @@ harness_test(
     ],
 )
 
+# Job test: the plan step of the changes job, ci-plan.sh: the request step's mode, job and replaced
+# plan reach the planner on every dispatch, an audit dispatch among them, whose mode the real
+# ci-request.sh decides against the stand-in gh of testdata/ci-request; a stand-in bazel records the
+# planner's arguments.
+harness_test(
+    name = "ci_plan_test",
+    src = "ci-plan.test.sh",
+    data = [
+        "ci-plan.sh",
+        "ci-request.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+        "testdata/ci-request/gh",
+    ],
+)
+
 # Job test: the family read of a replacement run's browser-report job, ci-replacement-family.sh:
 # the replaced run and each validated replacement of it as sources, each one's results downloaded
 # into a directory of its own, against the stand-in gh of testdata/ci-replacement-family over the

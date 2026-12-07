@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `ci-ok.sh`: ci-ok passes only when every job the always-run and same-head lists name
-# succeeded, since every job of ci.yaml runs on every run, but on a skip run, which takes the
-# verdict of the run at its head whose work its changes job found, and holds the same-head jobs to
-# a skip.
+# succeeded, and each job its start gate starts (the planned list) did what changes planned:
+# succeeded where its gate is true, skipped elsewhere; a changes that failed or refused the dispatch
+# is the cause, not the skips after it. On a skip run it takes the verdict of the run at its head
+# whose work its changes job found, and holds the same-head and planned jobs to a skip.
 #
 # Every input of ci-ok.sh but the GitHub reads below comes from its environment, so each case
 # hands it the NEEDS ci.yaml's ci-ok job builds with `toJSON(needs)`, which ci-ok-report.sh builds
@@ -10,8 +11,8 @@
 # jobs, shrunk to changes, shard and lint and an empty same-head list, and a fourth job,
 # smoke-gate, for the cases that prove the list is read rather than hard-coded. Some cases pass
 # merge_group rather than pull_request, which changes the remedy a runner shutdown's error names;
-# the script takes the event as a string and knows no workflow's triggers. The skip-run cases and
-# the last cases read the real ci.yaml's jobs through ci-ok-classes.sh.
+# the script takes the event as a string and knows no workflow's triggers. The planned, skip-run
+# and last cases read the real ci.yaml's jobs through ci-ok-classes.sh.
 #
 # A job that ends `failure` is asked about: ci-ok.sh reads the check runs on this run's head to
 # tell a job the platform killed from one the change broke (runner-shutdown.sh), so each case
@@ -94,6 +95,24 @@ annotations() {
 # Every case up to the runner shutdowns runs over a head whose check runs carry no annotation at
 # all, so nothing of it is read as a runner shutdown and a failure is a failure.
 check_runs changes shard lint smoke-gate
+# This run's jobs, which ci-ok.sh reads to name the entries of a job that did not succeed: none of
+# them a matrix entry, so no case names an entry until it writes them (run_jobs).
+mkdir -p "$work/same-head" "$work/same-head-state"
+echo '[]' > "$work/same-head/jobs-41.json"
+# run_jobs <name>=<conclusion>...: this run's latest jobs as the jobs route lists them; `run_jobs
+# refused` refuses the read at every attempt.
+run_jobs() {
+  local pair
+  rm -f "$work/same-head/jobs-41.json" "$work/same-head/jobs-41.refused"
+  if [ "$1" = refused ]; then
+    : > "$work/same-head/jobs-41.refused"
+    return 0
+  fi
+  for pair in "$@"; do
+    jq -nc --arg name "${pair%%=*}" --arg conclusion "${pair#*=}" \
+      '{name: $name, status: "completed", conclusion: $conclusion, run_id: 41}'
+  done | jq -s . > "$work/same-head/jobs-41.json"
+}
 
 always_run='["changes", "shard", "lint"]'
 # The same list with a fourth always-run job, which ci-ok.sh must judge as it judges lint.
@@ -108,17 +127,18 @@ needs() {
   echo "$doc"
 }
 
-# run_ci_ok <needs> [<event>] [<always run>] [<same head>] [<skipped>]: sets out and status. The
-# event defaults to pull_request, the always-run list to the three jobs above and the same-head
-# and skipped lists to none. The GitHub half of the environment is the ci-ok job's own, pointed at
-# the stand-in above: the head its check runs are on, the run they must belong to, and gh-read.sh's
-# retry delay turned off. ci_ok is the script judged: the real one, or a control's copy.
+# run_ci_ok <needs> [<event>] [<always run>] [<same head>] [<skipped>] [<planned>]: sets out and
+# status. The event defaults to pull_request, the always-run list to the three jobs above and the
+# same-head, skipped and planned lists to none. The GitHub half of the environment is the ci-ok
+# job's own, pointed at the stand-in above: the head its check runs are on, the run they must belong
+# to, and gh-read.sh's retry delay turned off. ci_ok is the script judged: the real one, or a
+# control's copy.
 ci_ok=$script_dir/ci-ok.sh
 run_ci_ok() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
     GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$1 EVENT=${2:-pull_request} \
-    ALWAYS_RUN=${3:-$always_run} SAME_HEAD=${4:-[]} SKIPPED=${5:-} "$ci_ok" 2>&1)
+    ALWAYS_RUN=${3:-$always_run} SAME_HEAD=${4:-[]} SKIPPED=${5:-} PLANNED=${6:-} "$ci_ok" 2>&1)
   status=$?
   set -e
 }
@@ -160,11 +180,44 @@ check "names the job, its result and why" \
 check "prints every other job's result" "$(contains "$out" '^lint: success$')"
 check "names no job that succeeded" "$(is "$(contains "$out" '::error::lint')" false)"
 
-echo "case: changes failed, which skips every job that needs it"
+# ci_ok_copy <name> <python re.sub pattern> <replacement>: a copy of ci-ok.sh under $work/<name>,
+# changed by one substitution, beside the scripts it sources; echoes its path, or fails when the
+# pattern matches nothing.
+ci_ok_copy() {
+  mkdir -p "$work/$1"
+  ln -sf "$script_dir/runner-shutdown.sh" "$script_dir/gh-read.sh" "$work/$1/"
+  python3 - "$script_dir/ci-ok.sh" "$work/$1/ci-ok.sh" "$2" "$3" <<'PY' || return 1
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+changed, n = re.subn(sys.argv[3], sys.argv[4], text)
+if n == 0:
+    sys.exit(f"ci_ok_copy: ci-ok.sh holds nothing that matches {sys.argv[3]!r}")
+open(sys.argv[2], "w", encoding="utf-8").write(changed)
+PY
+  chmod +x "$work/$1/ci-ok.sh"
+  echo "$work/$1/ci-ok.sh"
+}
+
+echo "case: changes failed, which skips every job that needs it: the failure is the cause, and the skips are not"
+# Every other job needs changes, so its skip says nothing more than changes' failure. Negative
+# control: a copy of ci-ok.sh with no such reading, which names each skip as a fault of its own.
 run_ci_ok "$(needs changes=failure shard=skipped lint=skipped)"
 check "fails" "$(is "$status" 1)"
 check "names changes' failure" "$(contains "$out" '^::error::changes ended failure; every job runs on every run')"
-check "and each skip it caused" "$(is "$(grep -c '^::error::.* ended skipped' <<<"$out")" 2)"
+caused=$(grep -c '^::error::.* ended skipped' <<<"$out" || true)
+check "and no skip it caused" "$(is "$caused" 0)"
+check "  printing each skip as changes'" "$(contains "$out" '^shard: skipped (changes ended failure, so it did not start)$')"
+if copy=$(ci_ok_copy skips-blamed 'if \$job != "changes" and \$changes\.result != "success" and \$result == "skipped"' 'if false'); then
+  ci_ok=$copy
+  run_ci_ok "$(needs changes=failure shard=skipped lint=skipped)"
+  ci_ok=$script_dir/ci-ok.sh
+  check "negative control: a verdict that blames the skips names each of them" \
+    "$([ "$caused" = 0 ] && [ "$(grep -c '^::error::.* ended skipped' <<<"$out" || true)" = 2 ] && echo true || echo false)"
+else
+  check "ci_ok_copy found the consequential-skip reading in ci-ok.sh" false
+fi
 
 echo "case: a job the always-run list names is absent from NEEDS"
 run_ci_ok "$(needs changes=success shard=success)"
@@ -178,7 +231,7 @@ run_ci_ok "$(needs changes=success shard=success lint=success smoke-gate=success
 check "fails, even though the job succeeded" "$(is "$status" 1)"
 check "prints it as no job ci-ok holds to success" "$(contains "$out" '^smoke-gate: success (not a job ci-ok holds to success)$')"
 check "names it and the two places it could go" \
-  "$(contains "$out" "^::error::smoke-gate ended success, and ci-ok does not know what to make of it; leave every output of changes out of its if:, since every job runs on every run, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting\$")"
+  "$(contains "$out" "^::error::smoke-gate ended success, and ci-ok does not know what to make of it; leave every output of changes out of its if: but its own start gate and the skip term, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting\$")"
 
 echo "case: a fourth job of the always-run list succeeded"
 run_ci_ok "$(needs changes=success shard=success lint=success smoke-gate=success)" pull_request "$four_always"
@@ -302,81 +355,184 @@ check "keeps it a failure" "$(contains "$out" '^shard: failure$')"
 check "warns that it could not tell a shutdown from a failure" \
   "$(contains "$out" '::warning::GitHub refused the check runs on abc123 at every attempt gh-read.sh made')"
 
-echo "case: the real ci.yaml holds every job ci-ok needs to success"
-# ci-ok's needs: are the jobs of the always-run and same-head lists ci-ok-classes.sh reads off the
-# jobs' if:s with the job a formal-models-deep dispatch runs alone, no job's if: tests an output of
-# changes but in the skip term, which the plan's five work jobs carry, and the verdict step hands
-# ci-ok.sh the event and, by the dispatch's input, the lists of one kind of run.
+echo "case: the real ci.yaml holds every job ci-ok needs to success, or to what changes planned"
+# ci-ok's needs: are the jobs of the always-run, same-head and planned classes ci-ok-classes.sh
+# reads off the jobs' if:s, with the job a formal-models-deep dispatch runs alone; the plan's five
+# work jobs start by their own gates (Decision 39), and the verdict step hands ci-ok.sh the event,
+# by the dispatch's input the lists of one kind of run, and the planned class.
 real_workflow="$script_dir/../workflows/ci.yaml"
 real_classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
 real_always=$(jq -c .always_run <<<"$real_classes")
 real_same=$(jq -c .same_head <<<"$real_classes")
-real_judged=$(jq -c '.always_run + .same_head | sort' <<<"$real_classes")
+real_planned=$(jq -c .planned <<<"$real_classes")
 real_deep_run=$(jq -c .deep_run <<<"$real_classes")
 real_deep_only=$(jq -c .deep_only <<<"$real_classes")
 real_not_deep=$(jq -c .not_deep <<<"$real_classes")
 check "no job of ci.yaml is unclassified" "$(is "$(jq -c .unclassified <<<"$real_classes")" '{}')"
-check "the always-run and same-head jobs and the deep dispatch's own job are ci-ok's needs" \
-  "$(is "$(jq -c '.always_run + .same_head + .deep_only | sort' <<<"$real_classes")" "$(yq -o=json '.jobs["ci-ok"].needs | sort' "$real_workflow" | jq -c .)")"
-check "changes alone runs on every run, and the skip term holds back the plan's five work jobs" \
-  "$(is "$(jq -c '[.always_run, (.same_head | sort)]' <<<"$real_classes")" \
-    '[["changes"],["browser","browser-report","lint","priority-conflicts","shard"]]')"
-check "a formal-models-deep dispatch holds changes, priority-conflicts and its own job" \
-  "$(is "$(jq -c '.deep_run | sort' <<<"$real_classes")" '["changes","formal-models-deep","priority-conflicts"]')"
-check "and skips the plan's jobs, which every other run holds" \
-  "$(is "$(jq -c '[.not_deep, .deep_only] | map(sort)' <<<"$real_classes")" '[["browser","browser-report","lint","shard"],["formal-models-deep"]]')"
-check "the verdict step hands ci-ok.sh the event and one kind of run's lists, and no other class" \
-  "$(is "$(yq -o=json '.jobs["ci-ok"].steps[] | select(.id == "verdict") | .env | [.EVENT, .ALWAYS_RUN, .SAME_HEAD, .SKIPPED, has("SELECTED_BY"), has("PULL_REQUEST_ONLY"), has("MERGE_GROUP_ONLY")]' "$real_workflow" | jq -c .)" \
-    '["${{ github.event_name }}","${{ inputs.formal-models-deep && steps.classes.outputs.deep_run || steps.classes.outputs.always_run }}","${{ inputs.formal-models-deep && '"'[]'"' || steps.classes.outputs.same_head }}","${{ inputs.formal-models-deep && steps.classes.outputs.not_deep || steps.classes.outputs.deep_only }}",false,false,false]')"
+check "the always-run, same-head and planned jobs and the deep dispatch's own job are ci-ok's needs" \
+  "$(is "$(jq -c '.always_run + .same_head + (.planned | keys) + .deep_only | sort' <<<"$real_classes")" "$(yq -o=json '.jobs["ci-ok"].needs | sort' "$real_workflow" | jq -c .)")"
+check "changes alone runs on every run, and the plan's five work jobs start by their own gates" \
+  "$(is "$(jq -c '[.always_run, .same_head, (.planned | to_entries | sort_by(.key) | from_entries)]' <<<"$real_classes")" \
+    '[["changes"],[],{"browser":"browser_planned","browser-report":"browser_report_planned","lint":"lint_planned","priority-conflicts":"priority_conflicts_planned","shard":"shard_planned"}]')"
+check "a formal-models-deep dispatch holds changes and its own job, and every other run skips that job" \
+  "$(is "$(jq -c '[(.deep_run | sort), .not_deep, .deep_only]' <<<"$real_classes")" '[["changes","formal-models-deep"],[],["formal-models-deep"]]')"
+check "the verdict step hands ci-ok.sh the event, one kind of run's lists and the planned class, and no other class" \
+  "$(is "$(yq -o=json '.jobs["ci-ok"].steps[] | select(.id == "verdict") | .env | [.EVENT, .ALWAYS_RUN, .SAME_HEAD, .SKIPPED, .PLANNED, has("SELECTED_BY"), has("PULL_REQUEST_ONLY"), has("MERGE_GROUP_ONLY")]' "$real_workflow" | jq -c .)" \
+    '["${{ github.event_name }}","${{ inputs.formal-models-deep && steps.classes.outputs.deep_run || steps.classes.outputs.always_run }}","${{ inputs.formal-models-deep && '"'[]'"' || steps.classes.outputs.same_head }}","${{ inputs.formal-models-deep && steps.classes.outputs.not_deep || steps.classes.outputs.deep_only }}","${{ steps.classes.outputs.planned }}",false,false,false]')"
 check_runs changes shard browser lint browser-report priority-conflicts formal-models-deep
-real_needs=$(jq -c 'map({key: ., value: {result: "success", outputs: {}}}) | from_entries
-  + {"formal-models-deep": {result: "skipped", outputs: {}}}' <<<"$real_judged")
-run_ci_ok "$real_needs" merge_group "$real_always" "$real_same" "$real_deep_only"
+# A merge group's NEEDS: changes planned every one of the five, and each succeeded.
+real_needs=$(jq -c '{changes: {result: "success", outputs: (.planned | to_entries | map({key: .value, value: "true"}) | from_entries)}}
+  + (.planned | with_entries(.value = {result: "success", outputs: {}}))
+  + {"formal-models-deep": {result: "skipped", outputs: {}}}' <<<"$real_classes")
+run_real() { run_ci_ok "$1" "$2" "$real_always" "$real_same" "${3-$real_deep_only}" "$real_planned"; }
+run_real "$real_needs" merge_group
 check "every one of them succeeding passes, the deep dispatch's job skipped" "$(is "$status" 0)"
 check "  and the pass line names them all" \
   "$(contains "$out" '^changes, shard, browser, lint, browser-report and priority-conflicts succeeded$')"
 check "  and says the skip is its if:'s" "$(contains "$out" '^formal-models-deep: skipped (its if: leaves it out of this run)$')"
-run_ci_ok "$(jq -c '.browser.result = "failure"' <<<"$real_needs")" merge_group "$real_always" "$real_same" "$real_deep_only"
+run_real "$(jq -c '.browser.result = "failure"' <<<"$real_needs")" merge_group
 check "one of them failing fails" "$(is "$status" 1)"
-check "  and names it" "$(contains "$out" '^::error::browser ended failure; every job runs on every run')"
-run_ci_ok "$(jq -c '.["formal-models-deep"].result = "success"' <<<"$real_needs")" pull_request "$real_always" "$real_same" "$real_deep_only"
+check "  and names it and its gate" "$(contains "$out" '^::error::browser ended failure; changes planned it (browser_planned is true)')"
+run_real "$(jq -c '.["formal-models-deep"].result = "success"' <<<"$real_needs")" pull_request
 check "the deep dispatch's job run on another event fails" "$(is "$status" 1)"
 check "  and says its if: leaves it out" "$(contains "$out" "^::error::formal-models-deep ended success, where its if: leaves it out of this run")"
-run_ci_ok "$real_needs" pull_request "$real_always" "$real_same"
+run_real "$real_needs" pull_request ''
 check "a verdict handed no skipped list does not know what to make of the deep job" "$(is "$status" 1)"
 check "  and says so" "$(contains "$out" '^::error::formal-models-deep ended skipped, and ci-ok does not know what to make of it')"
 
+echo "case: a job its gate starts is held to success where changes planned it, and to a skip elsewhere"
+# A request of test plans shard alone: browser, lint, browser-report and priority-conflicts skip,
+# which is no fault, and one of them that ran is work the plan did not ask for. Negative control: a
+# copy of ci-ok.sh that reads every gate as true, which counts the unplanned jobs too.
+request_needs=$(jq -c '.changes.outputs |= map_values("false") | .changes.outputs.shard_planned = "true"
+  | with_entries(if .key == "changes" or .key == "shard" or .key == "formal-models-deep" then . else .value.result = "skipped" end)' <<<"$real_needs")
+run_real "$request_needs" workflow_dispatch
+gated_pass=$([ "$status" -eq 0 ] && [ "$(contains "$out" '^browser: skipped (changes did not plan it)$')" = true ] && echo true || echo false)
+check "the unplanned jobs' skips pass, each printed as unplanned" "$gated_pass"
+check "  and the pass line names the planned job alone beside changes" "$(contains "$out" '^changes and shard succeeded$')"
+run_real "$(jq -c '.lint.result = "success"' <<<"$request_needs")" workflow_dispatch
+check "an unplanned job that ran fails, naming it and its gate" \
+  "$([ "$status" -eq 1 ] && [ "$(contains "$out" "^::error::lint ended success, where changes did not plan it (lint_planned is 'false')")" = true ] && echo true || echo false)"
+run_real "$(jq -c '.shard.result = "skipped"' <<<"$request_needs")" workflow_dispatch
+check "a planned job that skipped fails, naming it and its gate" \
+  "$([ "$status" -eq 1 ] && [ "$(contains "$out" '^::error::shard ended skipped; changes planned it (shard_planned is true)')" = true ] && echo true || echo false)"
+if copy=$(ci_ok_copy every-gate-true 'def gate\(\$job\): [^\n]*;' 'def gate($job): "true";'); then
+  ci_ok=$copy
+  run_real "$request_needs" workflow_dispatch
+  ci_ok=$script_dir/ci-ok.sh
+  check "negative control: a verdict that reads every gate as true fails the request's unplanned skips" \
+    "$([ "$gated_pass" = true ] && [ "$status" -eq 1 ] && echo true || echo false)"
+else
+  check "ci_ok_copy found gate in ci-ok.sh" false
+fi
+
+echo "case: a dispatch changes refused fails with its reason, and starts no work"
+# The request step refused the dispatch: changes succeeded with a refusal and no gate, so every job
+# its gate starts skipped. Negative control: a copy of ci-ok.sh that reads no refusal, which passes
+# the run of skips.
+refused_needs=$(jq -c '.changes.outputs = {refusal: "job no-such-source is no source job: no pattern set of .github/ci/configurations.json comes from it"}
+  | with_entries(if .key == "changes" or .key == "formal-models-deep" then . else .value.result = "skipped" end)' <<<"$real_needs")
+run_real "$refused_needs" workflow_dispatch
+refusal_named=$([ "$status" -eq 1 ] && [ "$(contains "$out" '^::error::changes refused this dispatch, so it runs no work and ci-ok fails it: job no-such-source is no source job')" = true ] && echo true || echo false)
+check "fails, naming the refusal" "$refusal_named"
+check "  and blames none of the skips" "$(is "$(grep -c '^::error::.* ended skipped' <<<"$out" || true)" 0)"
+if copy=$(ci_ok_copy no-refusal 'select\(\$refusal != ""\)' 'select(false)'); then
+  ci_ok=$copy
+  run_real "$refused_needs" workflow_dispatch
+  ci_ok=$script_dir/ci-ok.sh
+  check "negative control: a verdict that reads no refusal passes the run of skips" \
+    "$([ "$refusal_named" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+else
+  check "ci_ok_copy found the refusal row in ci-ok.sh" false
+fi
+
+echo "case: a dispatch whose changes failed after it published its gates names changes alone"
+# The runner keeps a job's outputs whatever it concluded, so a changes that planned the five and then
+# failed still shows its gates; every job its gate starts skipped after it, and its failure is the
+# cause.
+run_real "$(jq -c '.changes.result = "failure" | with_entries(if .key == "changes" or .key == "formal-models-deep" then . else .value.result = "skipped" end)' <<<"$real_needs")" workflow_dispatch
+check "fails" "$(is "$status" 1)"
+check "  naming changes' failure" "$(contains "$out" '^::error::changes ended failure')"
+check "  and none of the skips" "$(is "$(grep -c '^::error::.* ended skipped' <<<"$out" || true)" 0)"
+
+echo "case: a job that did not succeed is named with its entries that did not succeed"
+# A failed matrix job's verdict names the leg: from this run's latest jobs, or from NEEDS where the
+# caller gives them. A read GitHub refuses names none, and the job still fails. Negative controls: a
+# copy of ci-ok.sh that names no entry, and one that lets a refused read pass the run.
+run_jobs changes=success "shard (x86-64-1)=success" "shard (x86-64-2)=failure" lint=success
+run_ci_ok "$(needs changes=success shard=failure lint=success)"
+entry_named=$([ "$status" -eq 1 ] && [ "$(contains "$out" '^::error::shard ended failure in shard (x86-64-2); every job runs on every run')" = true ] && echo true || echo false)
+check "fails, naming the failed entry and not the one that succeeded" \
+  "$([ "$entry_named" = true ] && [ "$(contains "$out" 'x86-64-1')" = false ] && echo true || echo false)"
+run_jobs refused
+run_ci_ok "$(jq -c '.shard.entries = ["shard (x86-64-3)"]' <<<"$(needs changes=success shard=failure lint=success)")"
+check "the entries NEEDS gives are named with no read" \
+  "$([ "$status" -eq 1 ] && [ "$(contains "$out" '^::error::shard ended failure in shard (x86-64-3)')" = true ] && echo true || echo false)"
+run_ci_ok "$(needs changes=success shard=failure lint=success)"
+refused_failed=$([ "$status" -eq 1 ] && [ "$(contains "$out" 'which of its entries did not succeed is not known')" = true ] &&
+  [ "$(contains "$out" "::warning::GitHub refused this run's jobs")" = true ] && echo true || echo false)
+check "a refused read of this run's jobs keeps the failure, saying its entries are not known" "$refused_failed"
+if copy=$(ci_ok_copy refused-read-passes 'entries=null' 'exit 0'); then
+  ci_ok=$copy
+  run_ci_ok "$(needs changes=success shard=failure lint=success)"
+  ci_ok=$script_dir/ci-ok.sh
+  check "negative control: a verdict that passes on a refused read passes the failure" \
+    "$([ "$refused_failed" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+else
+  check "ci_ok_copy found the refused read in ci-ok.sh" false
+fi
+run_jobs changes=success "shard (x86-64-1)=success" "shard (x86-64-2)=failure" lint=success
+if copy=$(ci_ok_copy names-no-entry '" in \\\(\$named \| join\(", "\)\)"' '""'); then
+  ci_ok=$copy
+  run_ci_ok "$(needs changes=success shard=failure lint=success)"
+  ci_ok=$script_dir/ci-ok.sh
+  check "negative control: a verdict that names no entry fails the case" \
+    "$([ "$entry_named" = true ] && [ "$(contains "$out" 'shard (x86-64-2)')" = false ] && echo true || echo false)"
+else
+  check "ci_ok_copy found the entries' naming in ci-ok.sh" false
+fi
+echo '[]' > "$work/same-head/jobs-41.json"
+
 echo "case: a formal-models-deep dispatch of the real ci.yaml"
-# The plan holds no target, so shard, browser, lint and browser-report skip; changes,
-# priority-conflicts and the deep job must succeed. Such a dispatch is never a skip run, so the
-# verdict step hands ci-ok.sh no same-head job.
-deep_needs=$(jq -c '(.deep_run | map({key: ., value: {result: "success", outputs: {}}}) | from_entries)
-  + (.not_deep | map({key: ., value: {result: "skipped", outputs: {}}}) | from_entries)' <<<"$real_classes")
-run_ci_ok "$deep_needs" workflow_dispatch "$real_deep_run" '[]' "$real_not_deep"
+# The plan holds no target, so changes writes every gate false and the plan's five jobs skip;
+# changes and the deep job must succeed. Such a dispatch is never a skip run, so the verdict step
+# hands ci-ok.sh no same-head job.
+deep_needs=$(jq -c '.changes.outputs |= map_values("false") | .["formal-models-deep"].result = "success"
+  | with_entries(if .key == "changes" or .key == "formal-models-deep" then . else .value.result = "skipped" end)' <<<"$real_needs")
+run_deep() { run_ci_ok "$1" workflow_dispatch "$real_deep_run" '[]' "$real_not_deep" "$real_planned"; }
+run_deep "$deep_needs"
 check "passes with the plan's jobs skipped" "$(is "$status" 0)"
-check "  and names the jobs it held to success" "$(contains "$out" '^changes, formal-models-deep and priority-conflicts succeeded$')"
-check "  and the skips" "$(contains "$out" '^shard: skipped (its if: leaves it out of this run)$')"
-run_ci_ok "$(jq -c '.["formal-models-deep"].result = "failure"' <<<"$deep_needs")" workflow_dispatch "$real_deep_run" '[]' "$real_not_deep"
+check "  and names the jobs it held to success" "$(contains "$out" '^changes and formal-models-deep succeeded$')"
+check "  and the skips" "$(contains "$out" '^shard: skipped (changes did not plan it)$')"
+run_deep "$(jq -c '.["formal-models-deep"].result = "failure"' <<<"$deep_needs")"
 check "fails where the deep job failed" "$(is "$status" 1)"
 check "  and names it" "$(contains "$out" '^::error::formal-models-deep ended failure; every job runs on every run')"
-run_ci_ok "$(jq -c '.["formal-models-deep"].result = "skipped"' <<<"$deep_needs")" workflow_dispatch "$real_deep_run" '[]' "$real_not_deep"
+run_deep "$(jq -c '.["formal-models-deep"].result = "skipped"' <<<"$deep_needs")"
 check "fails where the deep job skipped" "$(is "$status" 1)"
-run_ci_ok "$(jq -c '.shard.result = "success"' <<<"$deep_needs")" workflow_dispatch "$real_deep_run" '[]' "$real_not_deep"
+run_deep "$(jq -c '.shard.result = "success"' <<<"$deep_needs")"
 check "fails where a job of the plan ran" "$(is "$status" 1)"
-check "  and says its if: leaves it out" "$(contains "$out" '^::error::shard ended success, where its if: leaves it out of this run')"
+check "  and says changes did not plan it" "$(contains "$out" '^::error::shard ended success, where changes did not plan it')"
+run_deep "$(jq -c '.changes.result = "failure" | .["formal-models-deep"].result = "skipped"' <<<"$deep_needs")"
+check "a deep dispatch whose changes failed names changes alone, not the deep job's skip" \
+  "$([ "$status" -eq 1 ] && [ "$(grep -c '^::error::' <<<"$out")" = 1 ] && [ "$(contains "$out" '^::error::changes ended failure')" = true ] && echo true || echo false)"
 
 echo "case: a skipped list that is no JSON array of names"
 run_ci_ok "$(needs changes=success shard=success lint=success)" pull_request "$always_run" '[]' '{"shard": true}'
 check "refuses it" "$(is "$status" 1)"
 check "  and says why" "$(contains "$out" '^::error::SKIPPED is not a JSON array of job names')"
 
-echo "case: a run whose changes wrote no same_head_run holds each same-head job to success"
-# The skip term holds on every run but a skip run, so a same-head job that skipped there skipped
-# for another reason, and a verdict that accepted it would pass with nothing tested.
-run_ci_ok "$(jq -c '.lint.result = "skipped"' <<<"$real_needs")" pull_request "$real_always" "$real_same" "$real_deep_only"
+echo "case: a planned list that names an always-run job, or is no object, is refused"
+run_ci_ok "$(needs changes=success shard=success lint=success)" pull_request "$always_run" '[]' '' '{"shard": "shard_planned"}'
+check "refuses it" "$(is "$status" 1)"
+check "  and says why" "$(contains "$out" '^::error::PLANNED is not a JSON object of job names')"
+
+echo "case: a run whose changes wrote no same_head_run holds each job changes planned to success"
+# The skip term holds on every run but a skip run, so a planned job that skipped there skipped for
+# another reason, and a verdict that accepted it would pass with nothing tested.
+run_real "$(jq -c '.lint.result = "skipped"' <<<"$real_needs")" pull_request
 check "fails" "$(is "$status" 1)"
-check "names the skipped same-head job as it names an always-run one" \
-  "$(contains "$out" '^::error::lint ended skipped; every job runs on every run, so ci-ok passes only when it succeeded')"
+check "names the skipped planned job and its gate" \
+  "$(contains "$out" '^::error::lint ended skipped; changes planned it (lint_planned is true), so ci-ok passes only when it succeeded')"
 
 echo "case: a same-head list that names an always-run job is refused"
 run_ci_ok "$real_needs" pull_request "$real_always" '["changes", "lint"]'
@@ -384,13 +540,13 @@ check "fails" "$(is "$status" 1)"
 check "says why" "$(contains "$out" '^::error::SAME_HEAD is not a JSON array of job names, none of them in ALWAYS_RUN')"
 
 # A skip run (.github/ci-notes/ci.md#a-skip-runs-verdict): its changes job wrote same_head_run, the
-# id of another pull_request run at its head that does or did the work, so it starts only changes,
-# pr-title, changelog-fragments and ci-ok, and the five work jobs, ci-ok's same-head jobs, are
-# skipped. Its ci-ok concludes with the ci-ok job of that run, read through the jobs API (that
-# run's latest attempt), and fails naming that run where its ci-ok has not completed or the read is
-# refused at every attempt. Judged over the real ci.yaml's classes, on pull_request. That run's
-# jobs are run 47555246836's, whose ci-ok succeeded (testdata/ci-pull-request-runs/jobs-ready.json),
-# its ci-ok changed where a case says so.
+# id of another pull_request run at its head that does or did the work, and planned nothing, so it
+# starts only changes, pr-title, changelog-fragments and ci-ok, and the five work jobs, which their
+# gates and the skip term hold back, are skipped. Its ci-ok concludes with the ci-ok job of that
+# run, read through the jobs API (that run's latest attempt), and fails naming that run where its
+# ci-ok has not completed or the read is refused at every attempt. Judged over the real ci.yaml's
+# classes, on pull_request. That run's jobs are run 47555246836's, whose ci-ok succeeded
+# (testdata/ci-pull-request-runs/jobs-ready.json), its ci-ok changed where a case says so.
 check_runs changes
 same_head_id=47562656293
 # same_head_jobs <ci-ok status> <ci-ok conclusion>: the jobs read of run same_head_id answers its
@@ -408,12 +564,12 @@ same_head_jobs() {
        | (if $status == "completed" then . else .completed_at = null end) else . end)' \
     "$script_dir/testdata/ci-pull-request-runs/jobs-ready.json" > "$work/same-head/jobs-$same_head_id.json"
 }
-# A skip run's NEEDS: changes succeeded and wrote same_head_run, and every same-head job skipped.
+# A skip run's NEEDS: changes succeeded, wrote same_head_run and no gate, and every other job skipped.
 skip_run_needs=$(jq -c --arg id "$same_head_id" \
   'with_entries(.value.result = "skipped") | .changes = {result: "success", outputs: {same_head_run: $id}}' <<<"$real_needs")
 # run_skip_run <needs>: sets out and status, as run_ci_ok does, for a pull_request run judged
 # with the real ci.yaml's classes.
-run_skip_run() { run_ci_ok "$1" pull_request "$real_always" "$real_same" "$real_deep_only"; }
+run_skip_run() { run_ci_ok "$1" pull_request "$real_always" "$real_same" "$real_deep_only" "$real_planned"; }
 # same_head_error <ERE>: an ::error:: line names run same_head_id and matches the ERE.
 same_head_error() {
   { grep '^::error::' <<<"$out" || true; } | grep -E -- "\\b$same_head_id\\b" | grep -Eqi -- "$1" && echo true || echo false
@@ -425,18 +581,24 @@ printf '#!/usr/bin/env bash\n%q "$@"\nexit 0\n' "$script_dir/ci-ok.sh" > "$work/
 chmod +x "$work/skip-run-passes/ci-ok.sh"
 
 echo "case: same_head_run names a run whose ci-ok succeeded: pass"
-# Negative control: the same skip run judged by a ci-ok.sh that does not read same_head_run (its
-# NEEDS without it), which fails it on the same-head jobs' skips.
+# Negative control: the same skip run judged by a ci-ok.sh that reads every gate as true, which
+# holds the plan's jobs to success there and fails it on their skips.
 same_head_jobs completed '"success"'
 run_skip_run "$skip_run_needs"
 skip_passes=$( [ "$status" -eq 0 ] && echo true || echo false)
 check "passes" "$skip_passes"
 check "names that run, whose verdict it takes" "$(contains "$out" "\\b$same_head_id\\b")"
-check "prints each same-head job held back" "$(contains "$out" '^lint: skipped (held back on this skip run)$')"
+check "prints each job the plan held back" "$(contains "$out" '^lint: skipped (held back on this skip run)$')"
 check "reports no error" "$(is "$(contains "$out" '::error::')" false)"
-run_skip_run "$(jq -c '.changes.outputs = {}' <<<"$skip_run_needs")"
-check "negative control: a verdict that does not read same_head_run fails the skip run" \
-  "$( [ "$skip_passes" = true ] && [ "$status" -ne 0 ] && echo true || echo false)"
+if copy=$(ci_ok_copy every-gate-true-skip 'def gate\(\$job\): [^\n]*;' 'def gate($job): "true";'); then
+  ci_ok=$copy
+  run_skip_run "$skip_run_needs"
+  ci_ok=$script_dir/ci-ok.sh
+  check "negative control: a verdict that holds the plan's jobs to success on a skip run fails it" \
+    "$( [ "$skip_passes" = true ] && [ "$status" -ne 0 ] && echo true || echo false)"
+else
+  check "ci_ok_copy found gate in ci-ok.sh" false
+fi
 
 echo "case: same_head_run names a run whose ci-ok failed: fail"
 # Negative control: a ci-ok.sh that passes a skip run whatever that run's ci-ok says.

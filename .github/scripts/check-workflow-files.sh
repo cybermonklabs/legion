@@ -143,17 +143,23 @@
 #      own restore of the wrong shape, and a path under runner.temp, github.workspace or ~ of a
 #      family a bare job saves and a `container:` job restores, which the container sees elsewhere;
 #  15. a workflow other than ci.yaml that runs on merge_group;
-#  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
-#      old class list in the env, the report step last in every job but `changes` and the
-#      CI_OK_EXEMPT ones, the required checks' names and `if:`s, the reconcile step's `if:`,
-#      `ref_is_main` and its ref step, and ci-ok's `needs:`;
+#  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified (an
+#      output of changes tested in any form but the job's own start gate, the skip term and the
+#      merge-group marker term), no matrix job of changes' entries without its own gate, no old
+#      class list in the env, the report step last in every job but `changes` and the
+#      CI_OK_EXEMPT ones, the required checks' names and `if:`s (pr-title's the one Decision 41
+#      gives it, with `needs: changes`), the reconcile step's `if:`, `ref_is_main` and its ref
+#      step, and ci-ok's `needs:`;
 #  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
 #      REPORT_FORMS;
 #  19. ci-results.yaml and ci-results-push.yaml, and the program checks of .dispatch/spec, off the
-#      shape Dispatch takes a run of, letter by letter.
+#      shape Dispatch takes a run of, letter by letter;
+#  30. a job ci-ok judges, or a step of one, of ci.yaml or a workflow it calls, that runs only on a
+#      positive merge-group test without the merge queue's replacement marker term, and a read of
+#      github.event.merge_group.base_sha with no fallback to the replacement's recorded base.
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults; rules 12 to 19 pass over a tree that holds one.
+# faults; rules 12 to 19 and 30 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite

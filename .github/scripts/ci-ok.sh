@@ -5,11 +5,23 @@
 # check run carries the verdict — and a job's check run is in its run's own check suite, where a
 # check run POSTed with POST /repos/.../check-runs joins the first suite at that commit, which is
 # another workflow's as often as not (post-check-run.sh's header holds the measurement). It
-# passes only when every job ALWAYS_RUN and SAME_HEAD name succeeded: `changes`, which plans the
-# run's requested targets into the shard, browser and lint jobs, and each of those jobs, since every
-# job runs on every run and the remote cache, not a selection, decides which targets run again.
-# The one exception is a formal-models-deep dispatch, which runs the formal models alone: SKIPPED
-# names the jobs its `if:` leaves out, each of which must have skipped.
+# passes only when every job ALWAYS_RUN and SAME_HEAD name succeeded (`changes` among them), and
+# each job PLANNED names did what `changes` planned for it: a job whose start gate `changes` wrote
+# 'true' succeeded, and every other skipped, since the plan decides which of the shard, browser,
+# lint, browser-report and priority-conflicts jobs start (Decision 39) and the remote cache which
+# targets run again. A formal-models-deep dispatch runs the formal models alone: SKIPPED names the
+# jobs its `if:` leaves out, each of which must have skipped.
+#
+# A `changes` that did not succeed is the cause of the verdict, and the skips it caused are not:
+# every job but `changes` needs it, so each skips after it, and the error names `changes` alone. A
+# dispatch that `changes` refused (its output `refusal`, from the request step or the planner)
+# fails with that reason: it runs no work, and nothing it ran is a pass.
+#
+# A job that did not succeed is named with its matrix entries that did not succeed, `<job>
+# (<entry>)`, so the verdict of a failed leg names the leg: NEEDS gives them as the job's
+# `entries` (ci-ok-report.sh reads them off the run's jobs), and where it gives none this script
+# reads this run's latest jobs once. A read GitHub refuses at every attempt leaves each such job
+# failing as it ended, and its error says which entries failed is not known.
 #
 # A skip run is the one run on which the jobs SAME_HEAD names do not run: a pull_request run whose
 # `changes` published `same_head_run`, the id of another run of the pull request at this head that
@@ -55,8 +67,9 @@
 # judges anything, so the run of skips it leaves never reaches this verdict.
 #
 # Its inputs, from the ci-ok job's step and from ci-ok-report.sh:
-#   NEEDS        `changes`' result, as `toJSON(needs.changes)` gives it, and every other job's
-#                result, in the shape `toJSON(needs)` would give it.
+#   NEEDS        `changes`' result and outputs, as `toJSON(needs.changes)` gives it, and every other
+#                job's result, in the shape `toJSON(needs)` would give it; a job's `entries`, a
+#                JSON array of its entries that did not succeed, where the caller read them.
 #   EVENT        `github.event_name`: on a merge group the remedy for a runner shutdown is adding
 #                the pull request to the queue again, and elsewhere re-running the job.
 #   ALWAYS_RUN   a JSON array of the jobs no `changes` output gates that this run runs, `changes`
@@ -68,6 +81,12 @@
 #                term, none of them in ALWAYS_RUN: ci-ok-classes.sh reads it off ci.yaml's jobs
 #                too (same_head; `[]` on a formal-models-deep dispatch, which is never a skip run).
 #                Held to success as ALWAYS_RUN's on every run but a skip run, and to a skip on that.
+#   PLANNED      optional, `{}` where unset: a JSON object of the jobs whose `if:` holds their own
+#                start gate, each mapped to that output of `changes` (ci-ok-classes.sh's planned),
+#                none of them in ALWAYS_RUN or SAME_HEAD. Each is held to success where `changes`
+#                succeeded and wrote its output 'true', and to a skip everywhere else: where the
+#                output is anything else or missing (a skip run, a refusal, a deep dispatch), and
+#                after a `changes` that did not succeed.
 #   SKIPPED      optional, `[]` where unset: a JSON array of the jobs this run's own kind leaves out
 #                by their `if:`, each held to a skip: on a formal-models-deep dispatch the jobs of
 #                the shard plan, which holds no target there (not_deep), and on every other run the
@@ -76,15 +95,16 @@
 #   GH_TOKEN     the job's github.token, with `checks: write` (or `checks: read`): a job that ends
 #                `failure` is asked about on the commit's check runs, where the runner's shutdown
 #                annotation tells a platform kill from a fault of the change (runner-shutdown.sh);
-#                and with `actions: read`, which reads the jobs of the run a skip run names.
+#                and with `actions: read`, which reads the jobs of the run a skip run names, and
+#                this run's jobs, for the entries of a job that did not succeed.
 #   HEAD_SHA     the commit this run's check runs are on: a pull request's head or github.sha,
 #                which is the expression ci.yaml's ci-ok job and the ci-ok-report action both
 #                already pass.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run those check runs are of.
-# A job of NEEDS that none of ALWAYS_RUN, SAME_HEAD and SKIPPED names fails (ci-ok does not know
-# what to make of its result), and so does a job ALWAYS_RUN or SAME_HEAD names that is absent from
-# NEEDS. It prints every job's result, and an `::error::` for each failure naming the job, its
-# result and why.
+# A job of NEEDS that none of ALWAYS_RUN, SAME_HEAD, PLANNED and SKIPPED names fails (ci-ok does
+# not know what to make of its result), and so does a job ALWAYS_RUN or SAME_HEAD names, or one
+# PLANNED names whose gate is 'true', that is absent from NEEDS. It prints every job's result, and
+# an `::error::` for each failure naming the job, its result and why.
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... ALWAYS_RUN=... SAME_HEAD=... GH_TOKEN=... HEAD_SHA=... .github/scripts/ci-ok.sh
@@ -116,6 +136,13 @@ if ! jq -e --argjson always "$ALWAYS_RUN" \
   'type == "array" and all(.[]; type == "string" and (. as $job | $always | index($job) | not))' \
   <<<"$SAME_HEAD" >/dev/null 2>&1; then
   echo "::error::SAME_HEAD is not a JSON array of job names, none of them in ALWAYS_RUN: $SAME_HEAD"
+  exit 1
+fi
+PLANNED=${PLANNED:-'{}'}
+if ! jq -e --argjson always "$ALWAYS_RUN" --argjson same "$SAME_HEAD" \
+  'type == "object" and all(to_entries[]; (.value | type == "string") and (.key as $job | ($always + $same) | index($job) | not))' \
+  <<<"$PLANNED" >/dev/null 2>&1; then
+  echo "::error::PLANNED is not a JSON object of job names, each mapped to its start gate, none of them in ALWAYS_RUN or SAME_HEAD: $PLANNED"
   exit 1
 fi
 
@@ -162,16 +189,44 @@ if [ "${#failed[@]}" -gt 0 ] && killed_jobs=$(runner_shutdown_kills "${failed[@]
   shutdown=$(jq -R -s 'split("\n") | map(select(. != ""))' <<<"$killed_jobs")
 fi
 
+# The entries of each job that ended failure or cancelled and whose entries NEEDS does not give:
+# this run's latest jobs, read once, `<job> (<entry>)` for each that completed with a conclusion
+# other than success or skipped. null where GitHub refused the read at every attempt, which names
+# no entry and turns no failure into anything else.
+mapfile -t unnamed < <(jq -r 'to_entries[] | select((.value.result == "failure" or .value.result == "cancelled")
+  and (.value | has("entries") | not)) | .key' <<<"$NEEDS")
+entries='{}'
+if [ "${#unnamed[@]}" -gt 0 ]; then
+  if listed=$(gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=30" \
+    --jq '.jobs[] | {name, conclusion}'); then
+    entries=$(jq -s -c '[.[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
+      | (.name | capture("^(?<job>[^ ]+) \\((?<entry>.*)\\)$")) as $named | select($named) | {job: $named.job, name}]
+      | group_by(.job) | map({key: .[0].job, value: map(.name)}) | from_entries' <<<"$listed")
+  else
+    echo "::warning::GitHub refused this run's jobs at every attempt gh-read.sh made, so the entries of $(IFS=,; echo "${unnamed[*]}") that did not succeed are not named; each stands as it ended"
+    entries=null
+  fi
+fi
+
 # One row per line, tab-separated: `info` and the line to print, or `error` and the ::error::
 # text. Every job is printed in NEEDS order, after each judged or held job NEEDS lacks. $always is
 # the jobs held to success: ALWAYS_RUN, and SAME_HEAD's too but on a skip run, where $held is
-# SAME_HEAD's, each held to a skip. A job $shutdown names ended `failure` only because its runner
-# was shut down, so `result` reads it as cancelled. `cut_off` is why a job that did not succeed
-# failed: the causes those results carry are not one fault.
+# SAME_HEAD's, each held to a skip. $planned is PLANNED: each held by its gate, which `changes`
+# wrote, after a `changes` that succeeded. A job $shutdown names ended `failure` only because its
+# runner was shut down, so `result` reads it as cancelled. `cut_off` is why a job that did not
+# succeed failed: the causes those results carry are not one fault. After a `changes` that did not
+# succeed, the skip of every other job is that failure's, and names nothing more.
 read -r -d '' program <<'JQ' || true
 def killed($job): $shutdown | any(. == $job);
 def result($job; $result):
   if $result == "failure" and killed($job) then "cancelled" else $result end;
+def gate($job): $changes.outputs[$planned[$job]] // "";
+# The entries of a job that did not succeed, as its error names them: NEEDS', else this run's read.
+def named($job; $given):
+  ($given // (if $entries == null then null else $entries[$job] // [] end)) as $named
+  | if $named == null then " (GitHub refused this run's jobs, so which of its entries did not succeed is not known)"
+    elif ($named | length) > 0 then " in \($named | join(", "))"
+    else "" end;
 def cut_off($job; $result):
   if $result == "skipped" then
     "a skip here means the job's if: did not admit the run, or a job it needs did not succeed"
@@ -188,32 +243,59 @@ def cut_off($job; $result):
   else
     "a \($result) is no conclusion at all, so this verdict was reached before the job ended"
   end;
-def rows($job; $raw):
+def rows($job; $raw; $given):
   result($job; $raw) as $result
-  | if ($held | any(. == $job)) then
+  | (if $result == "failure" or $result == "cancelled" then named($job; $given) else "" end) as $in
+  | if $job != "changes" and $changes.result != "success" and $result == "skipped"
+      and (($always | any(. == $job)) or ($held | any(. == $job)) or ($planned | has($job))) then
+      ["info", "\($job): \($result) (changes ended \($changes.result), so it did not start)"]
+    elif ($planned | has($job)) then
+      if $changes.result != "success" then
+        ["info", "\($job): \($result) (changes ended \($changes.result), so it did not start)"],
+        (select($result != "skipped")
+         | ["error", "\($job) ended \($result)\($in), where changes ended \($changes.result) and planned nothing: a job its gate starts runs only after a changes that succeeded"])
+      elif gate($job) == "true" then
+        ["info", "\($job): \($result)"],
+        (select($result != "success")
+         | ["error", "\($job) ended \($result)\($in); changes planned it (\($planned[$job]) is true), so ci-ok passes only when it succeeded, and \(cut_off($job; $result))"])
+      elif $same_head_run != "" then
+        ["info", "\($job): \($result) (held back on this skip run)"],
+        (select($result != "skipped")
+         | ["error", "\($job) ended \($result) on this skip run, whose changes job found run \($same_head_run) doing or done with this head's work; the skip term of its if: holds it back there, so it runs on every run but a skip run and must have been skipped"])
+      else
+        ["info", "\($job): \($result) (changes did not plan it)"],
+        (select($result != "skipped")
+         | ["error", "\($job) ended \($result)\($in), where changes did not plan it (\($planned[$job]) is \(gate($job) | if . == "" then "unset" else "'\(.)'" end)): its gate starts it only where the plan holds its work, so this is work the plan did not ask for"])
+      end
+    elif ($held | any(. == $job)) then
       ["info", "\($job): \($result) (held back on this skip run)"],
       (select($result != "skipped")
        | ["error", "\($job) ended \($result) on this skip run, whose changes job found run \($same_head_run) doing or done with this head's work; the skip term of its if: holds it back there, so it runs on every run but a skip run and must have been skipped"])
     elif ($always | any(. == $job)) then
       ["info", "\($job): \($result)"],
       (select($result != "success")
-       | ["error", "\($job) ended \($result); every job runs on every run, so ci-ok passes only when it succeeded, and \(cut_off($job; $result))"])
+       | ["error", "\($job) ended \($result)\($in); every job runs on every run, so ci-ok passes only when it succeeded, and \(cut_off($job; $result))"])
     elif ($skipped | any(. == $job)) then
       ["info", "\($job): \($result) (its if: leaves it out of this run)"],
       (select($result != "skipped")
        | ["error", "\($job) ended \($result), where its if: leaves it out of this run: a formal-models-deep dispatch runs the formal models alone, so the jobs of the shard plan skip it, and the job of such a dispatch skips every other run; read the job's if: and the run's inputs"])
     else
       ["info", "\($job): \($result) (not a job ci-ok holds to success)"],
-      ["error", "\($job) ended \($result), and ci-ok does not know what to make of it; leave every output of changes out of its if:, since every job runs on every run, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
+      ["error", "\($job) ended \($result), and ci-ok does not know what to make of it; leave every output of changes out of its if: but its own start gate and the skip term, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
     end;
 . as $needs
-| ($always[], $held[] | select(. as $job | $needs | has($job) | not) | rows(.; "absent")),
-  ($needs | to_entries[] | rows(.key; .value.result // "absent"))
+| ($changes.outputs.refusal // "") as $refusal
+| (select($refusal != "")
+   | ["error", "changes refused this dispatch, so it runs no work and ci-ok fails it: \($refusal)"]),
+  ($always[], $held[], ($planned | keys_unsorted[] | select(gate(.) == "true" and $changes.result == "success"))
+   | select(. as $job | $needs | has($job) | not) | rows(.; "absent"; null)),
+  ($needs | to_entries[] | rows(.key; .value.result // "absent"; .value.entries))
 | @tsv
 JQ
 rows=$(jq -r --arg event "$EVENT" --argjson always "$judged" --argjson held "$held" \
   --argjson skipped "$SKIPPED" --arg same_head_run "$same_head_run" --argjson shutdown "$shutdown" \
-  "$program" <<<"$NEEDS")
+  --argjson planned "$PLANNED" --argjson changes "$(jq -c '.changes // {result: "absent"}' <<<"$NEEDS")" \
+  --argjson entries "$entries" "$program" <<<"$NEEDS")
 
 errors=()
 while IFS=$'\t' read -r level text; do
@@ -231,10 +313,16 @@ if [ "${#errors[@]}" -gt 0 ]; then
   exit 1
 fi
 # The pass line names the jobs it held to success, as the errors above name theirs, in the file's
-# order, "a, b and c"; on a skip run, the jobs it held back and the run whose verdict it took too.
+# order, "a, b and c", the jobs `changes` planned among them; on a skip run, the jobs it held back
+# and the run whose verdict it took too.
 said() { jq -r 'if length > 1 then (.[:-1] | join(", ")) + " and " + .[-1] else .[0] // "no job" end' <<<"$1"; }
+gated=$(jq -c --argjson planned "$PLANNED" '.changes.outputs as $outputs
+  | [$planned | to_entries[] | select(($outputs // {})[.value] == "true") | .key]' <<<"$NEEDS")
+succeeded=$(jq -c --argjson gated "$gated" '. + $gated' <<<"$judged")
 if [ -n "$same_head_run" ]; then
-  echo "$(said "$judged") succeeded, this skip run held back $(said "$held"), and the ci-ok of run $same_head_run, which does or did this head's work, ended success"
+  held_back=$(jq -c --argjson planned "$PLANNED" --argjson gated "$gated" \
+    '. + [$planned | keys_unsorted[] | select(. as $job | $gated | index($job) | not)]' <<<"$held")
+  echo "$(said "$succeeded") succeeded, this skip run held back $(said "$held_back"), and the ci-ok of run $same_head_run, which does or did this head's work, ended success"
 else
-  echo "$(said "$judged") succeeded"
+  echo "$(said "$succeeded") succeeded"
 fi
