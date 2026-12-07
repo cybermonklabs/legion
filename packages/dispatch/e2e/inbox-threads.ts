@@ -430,7 +430,8 @@ async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> 
  * and as no Ask row: an open ask on an issue assigned to the reader is their Waiting-on-you row
  * instead (`myRepliesOwner`, the server's replies.go).
  *
- * Shared by the rows of `inbox-threads.stub.e2e.ts` that read the one list of twelve.
+ * Shared by `inbox-threads.stub.e2e.ts` and `inbox-threads.e2e.ts`, whose rows read the same
+ * list from two layers.
  */
 export async function seedTwelve(): Promise<Twelve> {
   await setLiveSessions([THREAD_SESSION]);

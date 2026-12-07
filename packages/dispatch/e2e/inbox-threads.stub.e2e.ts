@@ -4,7 +4,7 @@
  *
  *  Each row reads what the page draws over one fixed list, so each runs against a recording
  *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
- *  One row of this family stays in `inbox-threads.e2e.ts`, with its reason written there.
+ *  Two rows of this family stay in `inbox-threads.e2e.ts`, each with its reason written there.
  *
  *  Three seeds, because the first row counts a whole Inbox of its own and the last reads one
  *  thread whose root its author deleted.
@@ -16,10 +16,10 @@ import { expect } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
 
-import { openAgents, setLiveSessions } from "./agents";
+import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { control, openFilterPanel } from "./filters";
+import { control } from "./filters";
 import {
   agentRowId,
   asSession,
@@ -185,44 +185,6 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(rows).toHaveCount(6);
   await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Remove Type: Reply filter" })).toHaveCount(1);
-});
-
-// The recording answers each read and view of the row's three loads; the row names nothing of the
-// seeding, so it binds the fixture under a name that says why it is here.
-test("the drawer's own bar filters the drawer alone, and the Inbox page keeps its list @pr", async ({
-  page,
-  scene: _recording,
-}) => {
-  // The Inbox page, narrowed to its Reply rows: the list the drawer must not touch.
-  await page.goto("/?type=reply");
-  await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
-
-  // The drawer is offered on every page but the Inbox itself, so the reader opens it with `i`
-  // from a page of its own.
-  await openAgents(page);
-  await page.keyboard.press("i");
-  const drawer = page.getByTestId("inbox-drawer");
-  await expect(drawer).toBeVisible();
-  const drawerRows = drawer.locator("[data-inbox-row]");
-  await expect(drawerRows).toHaveCount(12);
-
-  // The drawer's row has one filter trigger, and the panel it opens is portalled to the body.
-  await openFilterPanel(page, drawer);
-  await page.getByRole("button", { name: "Filter by type" }).click();
-  const options = page.getByRole("listbox", { name: "Type options" });
-  await options.getByRole("option", { name: /^Agent message, / }).click();
-  await expect(drawerRows).toHaveCount(3);
-  // The drawer's pick is its own: the address under it never moved.
-  await expect(page).toHaveURL(/\/agents$/);
-
-  await page.keyboard.press("Escape");
-  await drawer.getByRole("button", { name: "Close" }).click();
-  await expect(drawer).toHaveCount(0);
-  await page.goto("/?type=reply");
-  await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
-  await expect(page.getByRole("button", { name: "Remove Type: Agent message filter" })).toHaveCount(
-    0
-  );
 });
 
 // ---------------------------------------------------------------------------

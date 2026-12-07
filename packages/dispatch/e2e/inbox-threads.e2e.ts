@@ -1,20 +1,66 @@
-/** @stack real a long reply shown whole on a phone: the row carries `@phone`, and the `iphone`
- *  project runs no stubbed row */
+/** @stack real the drawer's own bar and a long reply on a phone, each against the real server;
+ *  each row's comment says why it is not a stubbed row */
 import { openAgents, setLiveSessions } from "./agents";
 import { createIssue, createProject } from "./api";
+import { openFilterPanel } from "./filters";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { replyRowId, seedCommentThread, seedTwelve, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The one row of the Inbox's thread family that runs on the real stack, with the reason it is not
- * a stubbed row above it. The rest - the old Replies address, the Type filter over the one list
- * and the drawer's own bar - is in `inbox-threads.stub.e2e.ts`.
+ * The two rows of the Inbox's thread family that run on the real stack, each with the reason it
+ * is not a stubbed row above it. The rest - the old Replies address, the Type filter over the
+ * one list and a thread whose root its author deleted - is in `inbox-threads.stub.e2e.ts`.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
  */
+
+// Nothing this row asserts needs the real server. It is no stubbed row because every stubbed row
+// carries `@pr`, so runs in the pull-request lane, and that lane's budget is full
+// (`e2e/__tests__/pull-request-lane.test.ts`); with no `@pr`, this row runs on the full lane.
+test("the drawer's own bar filters the drawer alone, and the Inbox page keeps its list", async ({
+  browser,
+}) => {
+  await seedTwelve();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    // The Inbox page, narrowed to its Reply rows: the list the drawer must not touch.
+    await page.goto("/?type=reply");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
+
+    // The drawer is offered on every page but the Inbox itself, so the reader opens it with `i`
+    // from a page of its own.
+    await openAgents(page);
+    await page.keyboard.press("i");
+    const drawer = page.getByTestId("inbox-drawer");
+    await expect(drawer).toBeVisible();
+    const drawerRows = drawer.locator("[data-inbox-row]");
+    await expect(drawerRows).toHaveCount(12);
+
+    // The drawer's row has one filter trigger, and the panel it opens is portalled to the body.
+    await openFilterPanel(page, drawer);
+    await page.getByRole("button", { name: "Filter by type" }).click();
+    const options = page.getByRole("listbox", { name: "Type options" });
+    await options.getByRole("option", { name: /^Agent message, / }).click();
+    await expect(drawerRows).toHaveCount(3);
+    // The drawer's pick is its own: the address under it never moved.
+    await expect(page).toHaveURL(/\/agents$/);
+
+    await page.keyboard.press("Escape");
+    await drawer.getByRole("button", { name: "Close" }).click();
+    await expect(drawer).toHaveCount(0);
+    await page.goto("/?type=reply");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
+    await expect(
+      page.getByRole("button", { name: "Remove Type: Agent message filter" })
+    ).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
 
 // ---------------------------------------------------------------------------
 // A3: a long reply, shown whole.
@@ -65,6 +111,7 @@ async function clampedParts(turn: Locator): Promise<string[]> {
   });
 }
 
+// It is no stubbed row either: it carries `@phone`, and the `iphone` project runs none.
 test("a long reply shows whole in the reading pane and on a card @phone", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
