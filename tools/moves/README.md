@@ -75,7 +75,9 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
   With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
   Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
-  In a `.yaml` or `.yml` target whose top-level keys name module directories (the root module's key is `.`), a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; the lines above the first key and every other section are left alone.
+  A `.yaml` or `.yml` target is module-keyed when one of its top-level keys names a module directory, the root module's being `.`.
+  In a module-keyed file a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; every other top-level section, whether its key names a module or not, and the lines above the first top-level key are left alone.
+  A `#` comment line at column 0 ends no section: it stays in the section above it.
   In this legs file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
 
   ```yaml
@@ -89,7 +91,8 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
         - internal/redact
   ```
 
-  In every target, a key that follows a module directory and a `/` belongs to that module, the longest such directory counting: a scoped envoy map leaves `internal/redact` in `'packages/daemon/internal/redact/**'` alone.
+  In every target, a key whose path passes through another module's directory or module path (the one its `go.mod` names), as whole segments, is that module's text and is left alone, the longest such directory or module path counting; the root's `.` never counts as a directory.
+  So a scoped envoy map leaves `internal/redact` alone in `'packages/daemon/internal/redact/**'`, in `packages/daemon/cmd/internal/redact` and in `github.com/sjawhar/legion/daemon/internal/redact`.
   A scoped map is refused (`symbols-scope`) where a source sits in no module, where its sources sit in two or more modules, and where a source is a module's root or its `go.mod`, since the map would move that `go.mod`.
   A `symbols_scope` other than `module`, or one on a map with no `symbols`, is refused.
   A build older than the field refuses a map that has it as an unknown field: build `legion-carry` from `main` ("Build `legion-carry`", above).

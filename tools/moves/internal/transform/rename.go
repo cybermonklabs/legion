@@ -95,7 +95,7 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	}
 	var scope *symbolScope
 	if m.SymbolsScope == manifest.ScopeModule {
-		if scope, err = newSymbolScope(m, entries, byPath); err != nil {
+		if scope, err = newSymbolScope(ctx, r, m, entries, byPath); err != nil {
 			return "", err
 		}
 	}
@@ -398,17 +398,21 @@ func moduleRoot(byPath map[string]gitx.Entry, p string) (string, bool) {
 
 // symbolScope is the text a scoped symbols key may rewrite: text relative to module, the module
 // directory of every source of the map. dirs holds the directory of every go.mod the tree tracks,
-// at any depth, the repository root's "." included, longest first.
+// at any depth, the repository root's "." included, in the tree's order; paths holds, for each of
+// those directories, the module path its go.mod names, or "" where it names none.
 type symbolScope struct {
 	module string
 	dirs   []string
+	paths  map[string]string
 }
 
 // newSymbolScope is the scope of map m, whose symbols_scope is "module", on a tree. It refuses
 // (symbols-scope) a source that sits in no module; a source that is its module's root or that
 // root's go.mod, whose move takes the module's go.mod away, so that a second application would
-// find the source in another module or in none; and sources that sit in two or more modules.
-func newSymbolScope(m manifest.Manifest, entries []gitx.Entry, byPath map[string]gitx.Entry) (*symbolScope, error) {
+// find the source in another module or in none; and sources that sit in two or more modules. It
+// reads every go.mod blob of the tree in one batch for its module path; a go.mod that is no blob,
+// such as a submodule, names none.
+func newSymbolScope(ctx context.Context, r *gitx.Repo, m manifest.Manifest, entries []gitx.Entry, byPath map[string]gitx.Entry) (*symbolScope, error) {
 	var outside, roots, rootModules, placed, modules []string
 	for _, source := range m.Sources {
 		root, ok := moduleRoot(byPath, source)
@@ -449,23 +453,35 @@ func newSymbolScope(m manifest.Manifest, entries []gitx.Entry, byPath map[string
 			fmt.Sprintf("its sources sit in %d modules: %s", len(modules), strings.Join(placed, ", ")),
 			fmt.Sprintf("before map %s merges, make it one map per module, each with its symbols written relative to its own module; on a carry, move the go.mod your branch added between a source and its module out of the way, commit, and run legion-carry again", m.ID))
 	}
-	s := &symbolScope{module: modules[0]}
+	s := &symbolScope{module: modules[0], paths: map[string]string{}}
+	var oids []string
 	for _, e := range entries {
-		if path.Base(e.Path) == "go.mod" {
-			s.dirs = append(s.dirs, path.Dir(e.Path))
+		if path.Base(e.Path) != "go.mod" {
+			continue
+		}
+		s.dirs = append(s.dirs, path.Dir(e.Path))
+		if e.Type == "blob" && !slices.Contains(oids, e.OID) {
+			oids = append(oids, e.OID)
 		}
 	}
-	slices.SortFunc(s.dirs, func(a, b string) int { return len(b) - len(a) })
+	goMods, err := r.Blobs(ctx, oids)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range s.dirs {
+		if e := byPath[path.Join(d, "go.mod")]; e.Type == "blob" {
+			s.paths[d] = modulePath(goMods[e.OID])
+		}
+	}
 	return s, nil
 }
 
 // at is whether a scoped symbols key may match at offset i of content, the text of the
 // non_go_targets file name. In a .yaml or .yml file with a top-level key that names a module
-// directory, i lies in a section of the move's module (sections). In every file, the longest
-// module directory D that the text before i ends with as D + "/", where D starts the text or
-// follows a byte that continues no name, is the move's module where there is one: text under
-// another module's directory, such as packages/daemon/internal/redact for a move in
-// packages/envoy, is that module's.
+// directory, i lies in a section of the move's module (sections). In every file, the module that
+// owns i (owner), where one does, is the move's module: text whose path passes through another
+// module's directory or module path, such as packages/daemon/cmd/internal/redact or
+// github.com/sjawhar/legion/daemon/internal/redact for a move in packages/envoy, is that module's.
 func (s *symbolScope) at(name string, content []byte) func(i int) bool {
 	var sections [][2]int
 	keyed := false
@@ -485,7 +501,7 @@ func (s *symbolScope) at(name string, content []byte) func(i int) bool {
 				return false
 			}
 		}
-		d := s.prefix(content[:i])
+		d := s.owner(content, i)
 		return d == "" || d == s.module
 	}
 }
@@ -526,23 +542,45 @@ func (s *symbolScope) sections(content []byte) (sections [][2]int, keyed bool) {
 	return sections, keyed
 }
 
-// prefix is the longest module directory D that before ends with as D + "/", where D starts
-// before or follows a byte that continues no name, or "" where there is none. The root's "." is
-// never D: a "./" before a key is no other module's text.
-func (s *symbolScope) prefix(before []byte) string {
-	n := len(before)
-	if n == 0 || before[n-1] != '/' {
+// owner is the directory of the module whose text holds offset i of content, or "" where no
+// module's does. The path that holds i is the run of name bytes, '/' and '.' right before i; where
+// that run is empty or does not end with '/', no module owns i. Otherwise a module owns i where
+// its directory, or its module path as its go.mod names it, appears in the run, without its last
+// '/', as whole segments anywhere: the longest such text decides, the first in the tree's order
+// among texts of one length, so packages/daemon/cmd/ and github.com/sjawhar/legion/daemon/ are
+// both the daemon's. The root's "." never counts as a directory, since a "./" before a key is no
+// other module's text; the root module's path counts as any other module path does.
+func (s *symbolScope) owner(content []byte, i int) string {
+	start := i
+	for start > 0 && (nameByte(content[start-1]) || content[start-1] == '/' || content[start-1] == '.') {
+		start--
+	}
+	if start == i || content[i-1] != '/' {
 		return ""
 	}
+	run := content[start : i-1]
+	owner, longest := "", 0
 	for _, d := range s.dirs {
-		if d == "." {
-			continue
+		if d != "." && len(d) > longest && holdsSegments(run, d) {
+			owner, longest = d, len(d)
 		}
-		if start := n - 1 - len(d); start >= 0 && string(before[start:n-1]) == d && (start == 0 || !nameByte(before[start-1])) {
-			return d
+		if p := s.paths[d]; len(p) > longest && holdsSegments(run, p) {
+			owner, longest = d, len(p)
 		}
 	}
-	return ""
+	return owner
+}
+
+// holdsSegments is whether text appears in run, a slash path, as whole segments: where it starts
+// run or follows a '/', and ends run or comes before a '/'.
+func holdsSegments(run []byte, text string) bool {
+	for k := 0; k+len(text) <= len(run); k++ {
+		end := k + len(text)
+		if (k == 0 || run[k-1] == '/') && (end == len(run) || run[end] == '/') && string(run[k:end]) == text {
+			return true
+		}
+	}
+	return false
 }
 
 // modulePath is the path a go.mod's module directive names.

@@ -50,18 +50,46 @@ const twoModuleLegsScript = `def legs(packages):
     return packages + ["packages/daemon/internal/clock"]
 `
 
-// twoModuleFiles is a tree of two modules, packages/daemon and packages/envoy, each holding
-// internal/redact, internal/clock and internal/clock/clocktest, with three non-Go files that name
-// those packages.
+// twoModulePaths names the daemon's internal/redact through the daemon's directory with one more
+// segment between it and the key, and through the daemon's module path.
+const twoModulePaths = `packages/daemon/cmd/internal/redact
+github.com/sjawhar/legion/daemon/internal/redact
+`
+
+// twoModuleOtherLegs is a legs file keyed by module directory that also has a top-level key
+// naming no module, with a comment above its first key and a comment line at column 0 inside
+// the envoy section.
+const twoModuleOtherLegs = `# Each section lists internal/redact once.
+packages/daemon:
+  daemon-go:
+    1:
+      - internal/redact
+packages/envoy:
+  envoy-go:
+# The envoy module runs internal/redact in leg 1.
+    1:
+      - internal/redact
+other:
+  other-go:
+    1:
+      - internal/redact
+`
+
+// twoModuleFiles is a tree of two modules, packages/daemon (module
+// github.com/sjawhar/legion/daemon) and packages/envoy (module github.com/sjawhar/envoy), each
+// holding internal/redact, internal/clock and internal/clock/clocktest, with five non-Go files
+// that name those packages.
 func twoModuleFiles() map[string]string {
 	files := map[string]string{
 		".github/go-legs.yaml":              twoModuleLegs,
+		".github/other-legs.yaml":           twoModuleOtherLegs,
 		".github/workflows/docs-pages.yaml": twoModuleDocsPages,
 		".github/scripts/legs.py":           twoModuleLegsScript,
+		".github/scripts/paths.txt":         twoModulePaths,
 	}
-	for _, module := range []string{"daemon", "envoy"} {
+	for module, modulePath := range map[string]string{"daemon": "github.com/sjawhar/legion/daemon", "envoy": "github.com/sjawhar/envoy"} {
 		root := "packages/" + module
-		files[root+"/go.mod"] = "module example.com/" + module + "\n\ngo 1.27\n"
+		files[root+"/go.mod"] = "module " + modulePath + "\n\ngo 1.27\n"
 		files[root+"/internal/redact/redact.go"] = "package redact\n"
 		files[root+"/internal/clock/clock.go"] = "package clock\n"
 		files[root+"/internal/clock/clocktest/clocktest.go"] = "package clocktest\n"
@@ -72,7 +100,7 @@ func twoModuleFiles() map[string]string {
 // envoyScopedMap moves envoy's internal/redact and internal/clock up a level, with its symbols
 // written relative to the envoy module and scoped to it.
 func envoyScopedMap() manifest.Manifest {
-	targets := []string{".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", ".github/scripts/legs.py"}
+	targets := []string{".github/go-legs.yaml", ".github/other-legs.yaml", ".github/workflows/docs-pages.yaml", ".github/scripts/legs.py", ".github/scripts/paths.txt"}
 	return manifest.Manifest{
 		ID: "20261207120000-envoy-redact", Kind: manifest.FileRename,
 		Sources:      []string{"packages/envoy/internal/redact", "packages/envoy/internal/clock"},
@@ -87,7 +115,11 @@ func envoyScopedMap() manifest.Manifest {
 // A map whose symbols are scoped to its module rewrites a symbols key only in that module's text:
 // in the legs file's envoy section and nowhere in its daemon section or header, under
 // packages/envoy and not under packages/daemon in a workflow's paths, and in a script where no
-// module's directory comes before it. Its second application changes nothing.
+// module's directory comes before it. A key whose path passes through the daemon's directory or
+// its module path as whole segments is the daemon's, wherever in the path they stand. In a file
+// keyed by module directory, only the envoy section is rewritten, its column-0 comment included,
+// and neither a section whose key names no module nor the lines above the first key. Its second
+// application changes nothing.
 func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -123,6 +155,26 @@ func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
 		{"other text: a module-relative name is rewritten and the daemon's path is not", func(t *testing.T) {
 			want := strings.Replace(twoModuleLegsScript, `remove("internal/clock")`, `remove("clock")`, 1)
 			testrepo.SameLines(t, ".github/scripts/legs.py", testrepo.Show(t, dir, got, ".github/scripts/legs.py"), strings.TrimSuffix(want, "\n"))
+		}},
+		{"another module's path: a key under the daemon's directory and one more segment, or under its module path, is not rewritten", func(t *testing.T) {
+			testrepo.SameLines(t, ".github/scripts/paths.txt", testrepo.Show(t, dir, got, ".github/scripts/paths.txt"), strings.TrimSuffix(twoModulePaths, "\n"))
+		}},
+		{"other-legs: the envoy section and its comment are rewritten, and the daemon and other sections and the header are not", func(t *testing.T) {
+			const want = `# Each section lists internal/redact once.
+packages/daemon:
+  daemon-go:
+    1:
+      - internal/redact
+packages/envoy:
+  envoy-go:
+# The envoy module runs redact in leg 1.
+    1:
+      - redact
+other:
+  other-go:
+    1:
+      - internal/redact`
+			testrepo.SameLines(t, ".github/other-legs.yaml", testrepo.Show(t, dir, got, ".github/other-legs.yaml"), want)
 		}},
 		{"second application: the map applied to its own result gives the same tree", func(t *testing.T) {
 			again, err := transform.Apply(ctx, r, got, m)
