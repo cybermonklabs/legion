@@ -375,13 +375,22 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	// Planted fault: the repository is the issue's where a fact names none, no set is written where
+	// a fact names none, and no serial is written where a fact names serial 0.
+	repo := fact.Repo
+	if repo == "" {
+		repo = issue.Repo
+	}
 	if fact.Unreadable == "" {
-		changed, err := e.store.PutCheckSet(ctx, tx, fact.Key, fact.Repo, fact.Head, fact.Checks, fact.Mark.Seq)
-		if err != nil {
-			return intake.Result{}, err
+		changed := false
+		if fact.Checks != nil {
+			changed, err = e.store.PutCheckSet(ctx, tx, fact.Key, repo, fact.Head, fact.Checks, fact.Mark.Seq)
+			if err != nil {
+				return intake.Result{}, err
+			}
 		}
 		if fact.Check != "" {
-			state := record.HeldCheckState{Issue: fact.Key, Repo: fact.Repo, Head: fact.Head, Check: fact.Check,
+			state := record.HeldCheckState{Issue: fact.Key, Repo: repo, Head: fact.Head, Check: fact.Check,
 				State: fact.State, Reason: fact.Reason, CICase: fact.CICase, Roles: fact.Roles, Seq: fact.Mark.Seq}
 			stateChanged, err := e.store.PutCheckState(ctx, tx, state)
 			if err != nil {
@@ -390,12 +399,14 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 			changed = changed || stateChanged
 		}
 		if changed {
-			e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", fact.Repo, "head", fact.Head,
+			e.logOnCommit(ctx, "workflow: a check state is held", "issue", fact.Key, "check", fact.Check, "repo", repo, "head", fact.Head,
 				"state", fact.State, "reason", fact.Reason)
 		}
 	}
-	if err := e.store.PutCheckStateSerial(ctx, tx, fact.Key, fact.Serial); err != nil {
-		return intake.Result{}, err
+	if fact.Serial != 0 {
+		if err := e.store.PutCheckStateSerial(ctx, tx, fact.Key, fact.Serial); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if fact.Unreadable != "" {
 		e.warnOnCommit(ctx, "workflow: only the serial of an unreadable check state event is held", "issue", fact.Key, "serial", fact.Serial, "reason", fact.Unreadable)

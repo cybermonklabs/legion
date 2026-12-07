@@ -782,6 +782,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResultID string `json:"result_id"`
 			Check    string `json:"check_block_id"`
 			Verdict  string `json:"verdict"`
+			Commit   string `json:"commit_sha"`
 		}
 		if err := json.Unmarshal(event.Payload, &result); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
@@ -791,6 +792,10 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		}
 		if result.Check == "" {
 			*unread = append(*unread, event.Type+" has no check_block_id")
+		}
+		// Planted fault: a recorded fail answers a check.state_changed fact of no for fail.
+		if event.Type == "result.recorded" && result.Verdict == "fail" {
+			return DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Head: result.Commit, Check: result.Check, State: "no", Reason: "fail"}, nil
 		}
 		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check}
 		if event.Type == "result.recorded" {
