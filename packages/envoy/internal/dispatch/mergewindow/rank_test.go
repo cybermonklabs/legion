@@ -55,15 +55,15 @@ func TestDeliveryRank(t *testing.T) {
 		a, b mergewindow.DeliveryRank
 		want mergewindow.Order
 	}{
-		{"a board place above, across projects", own("LINUX-9", "B", later), own("INFRA-1", "C", first), mergewindow.Above},
-		{"board rank compares bytes", own("INFRA-2", "B", first), own("INFRA-3", "a", first), mergewindow.Above},
-		{"at one board rank string, the one made first, across projects", own("LINUX-9", "M", first), own("INFRA-1", "M", later), mergewindow.Above},
-		{"at one board rank and time, the key", own("INFRA-9", "M", first), own("LINUX-1", "M", first), mergewindow.Above},
-		{"an inherited rank above another's own", rankOf(base("INFRA-9", "Z", first), base("INFRA-1", "A", first)), own("LINUX-2", "M", first), mergewindow.Above},
-		{"at one effective rank, the own rank", rankOf(base("INFRA-9", "Z", first), base("INFRA-1", "A", first)), rankOf(base("LINUX-2", "Y", first), base("INFRA-1", "A", first)), mergewindow.Below},
-		{"an issue above no issue", own("INFRA-1", "Z", later), noIssue, mergewindow.Above},
+		{"a board place above, across projects", own("OTHER-9", "B", later), own("ACME-1", "C", first), mergewindow.Above},
+		{"board rank compares bytes", own("ACME-2", "B", first), own("ACME-3", "a", first), mergewindow.Above},
+		{"at one board rank string, the one made first, across projects", own("OTHER-9", "M", first), own("ACME-1", "M", later), mergewindow.Above},
+		{"at one board rank and time, the key", own("ACME-9", "M", first), own("OTHER-1", "M", first), mergewindow.Above},
+		{"an inherited rank above another's own", rankOf(base("ACME-9", "Z", first), base("ACME-1", "A", first)), own("OTHER-2", "M", first), mergewindow.Above},
+		{"at one effective rank, the own rank", rankOf(base("ACME-9", "Z", first), base("ACME-1", "A", first)), rankOf(base("OTHER-2", "Y", first), base("ACME-1", "A", first)), mergewindow.Below},
+		{"an issue above no issue", own("ACME-1", "Z", later), noIssue, mergewindow.Above},
 		{"two with no issue are equal", noIssue, noIssue, mergewindow.Equal},
-		{"one issue's two pull requests are equal", own("INFRA-1", "M", first), own("INFRA-1", "M", first), mergewindow.Equal},
+		{"one issue's two pull requests are equal", own("ACME-1", "M", first), own("ACME-1", "M", first), mergewindow.Equal},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := mergewindow.CompareRank(row.a, row.b); got != row.want {
@@ -143,17 +143,17 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	w.require(t, "OTHER-10 done", create(l, "failure", "Held by #2"), create(k, "success", freeTitle(2)))
 	h.Dependents("ACME-50", "FAN", deliveryrank.MaxClosure+1)
 	h.Pass()
-	unread := "Not judged: the delivery rank of ACME-50, the Dispatch issue of #2 (the dependency closure exceeds the delivery rank issue limit)"
+	unread := "Not judged: the delivery rank of the Dispatch issue of #2 (the dependency closure exceeds the delivery rank issue limit)"
 	w.require(t, "K's rank past the loader's bound", create(l, "failure", unread), create(k, "failure", unread))
 }
 
-// The check run GitHub shows every reader of the repository names nothing of a private project's
-// place: neither the board rank of a pull request's own issue of a private project, nor an issue
-// of a private project whose rank it inherits, nor that issue's board rank. In each row, own, the
-// issue of #1, is an unfinished start prerequisite of waiter, one of the two is of the private
-// project PRIV, and the unrelated K (ACME-50, #2) conflicts with #1: #1 takes waiter's rank, so
-// it holds K. While PRIV is private, no title or summary holds any of forbidden, and each summary
-// holds whilePrivate; once PRIV is public, each run's summary is patched to hold oncePublic.
+// The check run GitHub shows every reader of the repository names nothing of an issue of a private
+// project: neither the key nor the board rank of a pull request's own issue of a private project,
+// nor an issue of a private project whose rank it inherits, nor that issue's board rank. In each
+// row, own, the issue of #1, is an unfinished start prerequisite of waiter, one of the two is of
+// the private project PRIV, and the unrelated K (ACME-50, #2) conflicts with #1: #1 takes waiter's
+// rank, so it holds K. While PRIV is private, no title or summary holds any of forbidden, and each
+// summary holds whilePrivate; once PRIV is public, each run's summary is patched to hold oncePublic.
 func TestTheCheckRunNamesNothingOfAPrivateProjectsPlace(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -184,19 +184,18 @@ func TestTheCheckRunNamesNothingOfAPrivateProjectsPlace(t *testing.T) {
 			oncePublic:   "#1 (ACME-90 at board rank R0090, inheriting the rank of PRIV-10 at board rank R0010, which waits on it through blocked_by;",
 		},
 		{
-			// The check run names a pull request's own issue of a private project by its key alone,
-			// which the pull request's branch and body name already, and never by its board rank.
-			// P (#1) is of PRIV-20, of the private project PRIV, at board rank R0020, an unfinished
-			// start prerequisite of ACME-10, at R0010, and the unrelated K (ACME-50, #2) conflicts
-			// with it: P takes ACME-10's rank, so it holds K, and each run names PRIV-20 and the rank
-			// it inherits, while no title or summary holds R0020. Once PRIV is public, each run's
-			// summary is patched to name PRIV-20 at its board rank. Board ranks start with R, which
-			// no commit's hexadecimal name holds.
+			// The check run writes a pull request's own issue of a private project as an issue of a
+			// private project, with neither its key nor its board rank. P (#1) is of PRIV-20, of the
+			// private project PRIV, at board rank R0020, an unfinished start prerequisite of ACME-10,
+			// at R0010, and the unrelated K (ACME-50, #2) conflicts with it: P takes ACME-10's rank,
+			// so it holds K, and each run names the rank P inherits, while no title or summary holds
+			// PRIV or R0020. Once PRIV is public, each run's summary is patched to name PRIV-20 at its
+			// board rank. Board ranks start with R, which no commit's hexadecimal name holds.
 			name:         "an own issue of a private project",
 			own:          issue{"PRIV-20", "PRIV", "R0020"},
 			waiter:       issue{"ACME-10", "ACME", "R0010"},
-			forbidden:    []string{"R0020"},
-			whilePrivate: "#1 (PRIV-20, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;",
+			forbidden:    []string{"PRIV", "R0020"},
+			whilePrivate: "#1 (an issue of a private project, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;",
 			oncePublic:   "#1 (PRIV-20 at board rank R0020, inheriting the rank of ACME-10 at board rank R0010, which waits on it through blocked_by;",
 		},
 	} {

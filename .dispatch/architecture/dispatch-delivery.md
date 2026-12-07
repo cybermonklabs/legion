@@ -86,7 +86,7 @@ Retries, attribution reads, installation lookups and token mints count too.
 `ReadWindow` also returns a pull request whose queue place no read has answered, approved or not, where it lands on the default branch, directly or as its stack's trunk, where its stack is not known at its head and base, or before the first complete read gives the default branch, so the evaluator asks about it at any rank.
 It reads `pull_request_heads` without writing to it.
 `LoadWindowSnapshot` maps those facts into a snapshot, with the delivery rank of each issue the pull requests name, read through `deliveryrank.LoadEach` over every project in the same transaction, and the priority each resolves to, which ranks nothing.
-An issue whose rank the loader cannot read (a dependency closure past its bound, a cycle), and every issue where the pull requests name more than `deliveryrank.MaxCandidates` (2,000), carries why, and `BuildSnapshot` makes that rank the unread fact `the delivery rank of <KEY>, the Dispatch issue of #<n> (<why>)`.
+An issue whose rank the loader cannot read (a dependency closure past its bound, a cycle), and every issue where the pull requests name more than `deliveryrank.MaxCandidates` (2,000), carries why, and `BuildSnapshot` makes that rank the unread fact `the delivery rank of the Dispatch issue of #<n> (<why>)`.
 
 `mergewindow` imports no Dispatch delivery code.
 It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).

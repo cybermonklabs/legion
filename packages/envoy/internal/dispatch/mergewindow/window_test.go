@@ -631,10 +631,10 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 		// The loader could not read ACME-9's rank: the ready #2 may rank above #1, so #1 gets no
 		// new success, and its title names the rank and why it was not read.
 		{"the holder's rank past its closure's bound", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-9", &read), conflicting, mergewindow.NotJudged,
-			"Not judged: the delivery rank of ACME-9, the Dispatch issue of #2 (" + boundReason + ")"},
+			"Not judged: the delivery rank of the Dispatch issue of #2 (" + boundReason + ")"},
 		{"the holder's rank past its closure's bound and no conflict", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-9", &read), nil, mergewindow.Free, freeTitle(1)},
 		{"its own rank past its closure's bound", fresh, linked(1, "ACME-9", &read), linked(2, "ACME-3", &read), nil, mergewindow.NotJudged,
-			"Not judged: the delivery rank of ACME-9, the Dispatch issue of #1 (" + boundReason + ")"},
+			"Not judged: the delivery rank of the Dispatch issue of #1 (" + boundReason + ")"},
 		{"GitHub not read for 16 minutes, so the window gives way", now.Add(-16 * time.Minute), linked(1, "ACME-2", &read), linked(2, "ACME-1", &read), nil, mergewindow.GivesWay, gaveWayPrefix + "GitHub not read since 2026-11-29T11:44:00Z"},
 		{"the holder's checks unread", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), conflicting, mergewindow.NotJudged, "Not judged: the state of #2"},
 		{"the holder's checks unread and no conflict", fresh, linked(1, "ACME-2", &read), linked(2, "ACME-1", &read, func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }), nil, mergewindow.Free, freeTitle(1)},

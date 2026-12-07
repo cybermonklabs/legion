@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"fmt"
 	"strings"
 )
 
@@ -89,11 +90,12 @@ func (p *deliveryRankProof) dependenciesStack() {
 
 // unreadWindow is c-unread's step: W3 of A and W4 of B have ready pull requests that conflict, and
 // W4 ranks above W3, so W3 is held by W4. Then W4's rank is unreadable to the window for one
-// evaluation: W3's verdict posts no new success and names what the window could not read. The
-// fixture is a cycle of blocked_by links through W4's issue, the one case besides the closure's
-// bound where Dispatch's loader reads no rank of an issue: Dispatch's own routes refuse such a link
-// (DEPENDENCY_CYCLE), so the step writes it in the isolated database alone, wakes the evaluator
-// with the window's notification, and takes it away again once W3's verdict names it.
+// evaluation: W3's verdict posts no new success and names what the window could not read, by W4's
+// pull request and never by W4's key. The fixture is a cycle of blocked_by links through W4's
+// issue, the one case besides the closure's bound where Dispatch's loader reads no rank of an
+// issue: Dispatch's own routes refuse such a link (DEPENDENCY_CYCLE), so the step writes it in the
+// isolated database alone, wakes the evaluator with the window's notification, and takes it away
+// again once W3's verdict names it.
 func (p *deliveryRankProof) unreadWindow() {
 	board, win := p.windowBoard()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -128,9 +130,12 @@ func (p *deliveryRankProof) unreadWindow() {
 	}
 	link(`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2), ($2, 'blocked_by', $1)`,
 		"made "+w4.Key+" and "+y.Key+" block each other")
-	unread := "Not judged: the delivery rank of " + w4.Key
+	unread := fmt.Sprintf("Not judged: the delivery rank of the Dispatch issue of #%d", pr4.Number)
 	win.verdicts("W3 not judged, naming W4's rank", func(v map[int]rankVerdict) bool {
 		noSuccess()
+		if strings.Contains(v[1].Title, w4.Key) {
+			p.t.Fatalf("W3's run %s names W4's key %s", v[1], w4.Key)
+		}
 		return v[1].Posted && v[1].Conclusion != "success" && strings.HasPrefix(v[1].Title, unread)
 	}, pr3, pr4)
 	link(`delete from issue_links where kind = 'blocked_by' and (issue_key, target_key) in (($1, $2), ($2, $1))`,

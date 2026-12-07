@@ -197,22 +197,17 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 // inherits a higher rank from an unfinished issue that waits on it through blocked_by, that issue
 // at its board rank, as in "ACME-3 at board rank V, inheriting the rank of ACME-1 at board rank A,
 // which waits on it through blocked_by"; "no Dispatch issue"; or the fact not read. GitHub shows
-// the run to every reader of the repository, and an issue a reader cannot read shows nothing of
-// itself: where the pull request's own issue is of a private project, the line names its key
-// alone, which the pull request's branch and body name already, and not its board rank, as in
-// "PRIV-3, inheriting the rank of ACME-1 at board rank A, which waits on it through blocked_by";
-// where the issue it inherits from is of a private project, the line names neither that issue nor
-// its board rank, as in "ACME-3 at board rank V, inheriting a higher rank from an unfinished issue
-// that waits on it through blocked_by". It is rankWords with a place that writes the issue's board
-// rank and answers false for an issue of a private project.
+// the run to every reader of the repository, so it names nothing of an issue of a private project,
+// neither its key nor its board rank: "an issue of a private project, inheriting the rank of ACME-1
+// at board rank A, which waits on it through blocked_by" where the pull request's own issue is of
+// one, and "ACME-3 at board rank V, inheriting a higher rank from an unfinished issue that waits on
+// it through blocked_by" where the issue it inherits from is.
 func rankText(r DeliveryRank) string {
 	return rankWords(r, func(b deliveryrank.Base) (string, bool) { return "board rank " + b.Board, !b.Private })
 }
 
-// rankWords is rankText with each place written by place, which answers false where the text
-// names nothing of that issue's place: the own issue's key is always named, and its place only
-// where place answers true; the issue it inherits from is named at its place where place answers
-// true for it, and neither the issue nor its place is named otherwise.
+// rankWords is rankText with each place written by place, which answers false for an issue whose
+// place the text must not name, and the text then names nothing of that issue.
 func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) string {
 	switch {
 	case !r.Known:
@@ -220,9 +215,9 @@ func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) str
 	case !r.HasIssue:
 		return "no Dispatch issue"
 	}
-	words := r.IssueKey
+	words := "an issue of a private project"
 	if at, named := place(r.Ranked.Own); named {
-		words += " at " + at
+		words = r.IssueKey + " at " + at
 	}
 	if !r.Ranked.Inherits() {
 		return words
@@ -249,9 +244,7 @@ func (w *window) effectiveRankText(i int) string {
 
 // admissionRank is pull request i's effective rank as the pass's log carries it: each rank it
 // counts at (sources), its own first, each place with its board rank and its issue's creation
-// time, so the log alone orders two of them. Only operators read the log, so its place answers
-// true for every issue: the log names each issue's place, and the issue a rank is inherited from,
-// even where the issue is of a private project.
+// time, so the log alone orders two of them. Only operators read the log, so it names every issue.
 func (w *window) admissionRank(i int) string {
 	place := func(b deliveryrank.Base) (string, bool) {
 		return "board rank " + b.Board + " made " + b.CreatedAt.UTC().Format(time.RFC3339), true

@@ -154,7 +154,7 @@ func rankOf(p SnapshotPullRequest, issues map[string]IssueFacts) DeliveryRank {
 	case !ok:
 		return unread
 	case issue.Unread != "":
-		return DeliveryRank{Unread: fmt.Sprintf("the delivery rank of %s, the Dispatch issue of #%d (%s)", p.IssueKey, p.Number, issue.Unread)}
+		return DeliveryRank{Unread: fmt.Sprintf("the delivery rank of the Dispatch issue of #%d (%s)", p.Number, issue.Unread)}
 	}
 	return DeliveryRank{Known: true, HasIssue: true, IssueKey: p.IssueKey, Project: issue.Ranked.Own.Project, Ranked: issue.Ranked,
 		Priority: issue.Priority, BoardRank: issue.Ranked.Own.Board}
