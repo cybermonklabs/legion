@@ -71,7 +71,7 @@ func TestAuditRuntimeExportLarge(t *testing.T) {
 	if x.wants("source-error-not-eof") {
 		// The export-large-source-error seed is the source error inside a scalar: its run drives
 		// the mid-scalar cells alone. Every other run, the replay-matrix seed's included, drives
-		// all twenty-two: the five per-row sites' fifteen, the four below and the run site's three.
+		// all twenty-four: the five per-row sites' fifteen, the six below and the run site's three.
 		insideScalar := x.seed == "export-large-source-error"
 		for _, state := range exportErrorStates {
 			for _, site := range exportErrorSites {
@@ -83,11 +83,20 @@ func TestAuditRuntimeExportLarge(t *testing.T) {
 		}
 		// The fifteen cells keep their coordinates. These four add an unterminated block's cached
 		// confirmed bounds: at the header FETCH its own mark crosses the fill; at the other sites
-		// the error meets a read of the plain prefix after the block's confirming scan.
+		// the error meets a read of the plain prefix after the block's confirming scan. The two
+		// token cells require the real backward MOVE and the FETCH after it while an AWS-shaped
+		// token's bounds stay cached: they replay a plain prefix after the token's confirming scan,
+		// not the token's coordinates, so they are evidence beside the coordinate cells and never
+		// stand in for them.
 		if !insideScalar {
 			for _, site := range []string{"first-fetch", "rewind-move-absolute", "post-rewind-fetch", "header-fetch"} {
-				x.subcase(t, "source-error/unterminated-pem-block/"+site+"/confirmed-block", func(t *testing.T) {
+				x.subcase(t, "source-error/unterminated-pem-block/"+site+"/"+exportCachedSuffix["unterminated-pem-block"], func(t *testing.T) {
 					exportNativeErrorCell(t, x, "unterminated-pem-block", site, true)
+				})
+			}
+			for _, site := range []string{"rewind-move-absolute", "post-rewind-fetch"} {
+				x.subcase(t, "source-error/aws-token-candidate/"+site+"/"+exportCachedSuffix["aws-token-candidate"], func(t *testing.T) {
+					exportNativeErrorCell(t, x, "aws-token-candidate", site, true)
 				})
 			}
 		}

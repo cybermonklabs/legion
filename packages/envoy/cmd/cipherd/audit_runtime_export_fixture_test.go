@@ -477,6 +477,15 @@ func exportUnterminatedBlock() exportStateElement {
 	return exportStateElement{parts: []auditFixturePart{{exportPEMHeader, 1}, {"A ", 3 << 20}}, end: int64(len(exportPEMHeader)) + 6<<20, state: true}
 }
 
+// exportTrailingToken is an AWS-shaped token of 1 MiB that ends its string, with only " stop" after
+// it: knownCredential matches AKIA[A-Z0-9]{16,} greedily (credentialTokens in
+// internal/cipher/audit/redact.go), so findKnown's one FindReaderIndex scan reads through the
+// token to the space in the string's last piece, which is the confirming scan exportPrefixTrace
+// counts.
+func exportTrailingToken() exportStateElement {
+	return exportStateElement{parts: []auditFixturePart{{"AKIA", 1}, {"A", 1 << 20}, {" stop", 1}}, end: 4 + 1<<20, state: true}
+}
+
 // exportSafeFiller is a layout's element 0: safe filler, a fresh one per layout, which finish sizes.
 func exportSafeFiller() exportStateElement {
 	return exportStateElement{parts: []auditFixturePart{{"safe-界\\\"<&-", 350000}}}
@@ -525,19 +534,20 @@ func exportConfirmedBlockLayout(name string, header int64) exportErrorLayout {
 	return l
 }
 
-// exportPrefixedBlockLayout puts 8 MiB of plain text before an unterminated PEM block in one
-// string. The string's first writeScalar runs findKnown from offset 0 in one call: the scan reads
-// the prefix and the block to the string's end and caches bounds covering the block. The output
-// reader then reads the prefix, first from the lookahead and then through a backward reposition to
-// piece 0, and the prefix is long enough that a later fill begins inside its output; matches stay
-// ready throughout, since writeScalar clears them only after the block's mark.
-func exportPrefixedBlockLayout(name string) exportErrorLayout {
-	block := exportUnterminatedBlock()
+// exportPrefixedLayout puts 8 MiB of plain text before candidate, a match from its string's start
+// that ends in the string's last piece, in one string: an unterminated PEM block, which runs to the
+// string's end, or a trailing AWS-shaped token. The string's first writeScalar runs findKnown from
+// offset 0 in one call: the scan reads the prefix and the match through its end, into the string's
+// last piece, and caches bounds covering the match. The output reader then reads the prefix, first
+// from the lookahead and then through a backward reposition to piece 0, and the prefix is long
+// enough that a later fill begins inside its output; matches stay ready throughout, since
+// writeScalar clears them only after the match's mark.
+func exportPrefixedLayout(name string, candidate exportStateElement) exportErrorLayout {
 	prefix := int64(8 << 20)
-	block.parts = append([]auditFixturePart{{"q", int(prefix)}}, block.parts...)
-	block.start, block.end = prefix, prefix+block.end
+	candidate.parts = append([]auditFixturePart{{"q", int(prefix)}}, candidate.parts...)
+	candidate.start, candidate.end = prefix, prefix+candidate.end
 	l := exportErrorLayout{marked: -1, prefixed: 1}
-	l.elements = []exportStateElement{exportSafeFiller(), block}
+	l.elements = []exportStateElement{exportSafeFiller(), candidate}
 	l.finish(name, 0)
 	return l
 }

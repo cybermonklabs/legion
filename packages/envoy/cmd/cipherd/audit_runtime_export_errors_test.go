@@ -94,10 +94,10 @@ func exportAbsolute(sql, prefix, suffix string) (int64, bool) {
 // FETCH of the fill whose first source rows the layout places inside a candidate. It records each
 // fill's statements and first FETCH row, which a replay compares.
 //
-// A cached target instead fails reads of the plain prefix before a confirmed block, and only after
-// the block's confirming scan: one run of reads, with no MOVE between them, from scanFrom, the
-// string's piece 0 row, through scanTo, its last piece row. Only the match reader reads the
-// block's rows, so such a run is findKnown's scan from offset 0 to the block's end.
+// A cached target instead fails reads of the plain prefix before a confirmed match, and only after
+// the match's confirming scan: one run of reads, with no MOVE between them, from scanFrom, the
+// string's piece 0 row, through scanTo, its last piece row. Only the match reader reads a match's
+// bytes, so such a run is findKnown's scan from offset 0 through the match's end.
 type exportSiteTarget struct {
 	site             string
 	candidates       map[int64]exportCandidateRow
@@ -214,12 +214,22 @@ func (s *exportSiteTarget) placement() map[string]any {
 	return out
 }
 
-// exportCachedBounds is the source by which a confirmed block's match bounds stay cached from
-// its confirming scan until its mark is complete.
-const exportCachedBounds = "audit/streamredact.go:findKnown confirms the block in one FindReaderIndex scan that reads " +
-	"to its end and sets the bounds ready; nextRedaction returns at once while matches.ready; " +
+// fillStatements is the normalized statements the target recorded for fill, ordinals 1 through
+// at, in order: SQL alone, never a row's body.
+func (s *exportSiteTarget) fillStatements(fill, at int) []string {
+	out := make([]string, 0, at)
+	for i := 1; i <= at; i++ {
+		out = append(out, s.statements[[2]int{fill, i}])
+	}
+	return out
+}
+
+// exportCachedBounds is the source by which a confirmed match's bounds stay cached from its
+// confirming scan until its mark is complete.
+const exportCachedBounds = "audit/streamredact.go:findKnown confirms a match in one FindReaderIndex scan that reads " +
+	"through the match's end and sets the bounds ready; nextRedaction returns at once while matches.ready; " +
 	"audit/projection.go:Projection.Window clears the readers and lookahead, never p.state.scalar.matches, " +
-	"which carry to later windows and fills; writeScalar clears matches.ready only after the block's mark; " +
+	"which carry to later windows and fills; writeScalar clears matches.ready only after the match's mark; " +
 	"scalarByte reads plain bytes before matches.start from the lookahead and then the outputReader; " +
 	"store/audit_projection.go:projectionFill.readSpans sends MOVE ABSOLUTE only outside its last FETCH window"
 
@@ -241,7 +251,7 @@ func exportObservedState(state, site string, cached bool) (string, string) {
 	case cached:
 		return "cached-confirmed-bounds", exportCachedBounds
 	case state == "unterminated-pem-block":
-		return "fixture-coordinates", "cached confirmed bounds at this site: source-error/unterminated-pem-block/" + site + "/confirmed-block"
+		return "fixture-coordinates", "cached confirmed bounds at this site: source-error/" + state + "/" + site + "/" + exportCachedSuffix[state]
 	}
 	return "fixture-coordinates", ""
 }
@@ -258,18 +268,24 @@ func exportPrefixTrace(l exportErrorLayout, descriptors [][3]int64) (map[int64]b
 	return prefix, d[0] + 1, d[0] + (d[1]+d[2]-1)/d[2]
 }
 
-// exportNativeErrorCell runs one matrix cell; the run site's is exportRunErrorCell. confirmedBlock
-// selects an unterminated block whose confirmed bounds are cached at the site: at the header
-// FETCH, the block's own mark crosses that fill; at the other sites, the error meets a read of the
-// plain prefix before the block.
-func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confirmedBlock bool) {
+// exportCachedSuffix names, by state, the last part of the case name of a cell whose candidate's
+// confirmed match bounds are cached at its site: the unterminated block's four cells and the
+// AWS-shaped token's two.
+var exportCachedSuffix = map[string]string{"unterminated-pem-block": "confirmed-block", "aws-token-candidate": "confirmed-token"}
+
+// exportNativeErrorCell runs one matrix cell; the run site's is exportRunErrorCell. cached selects
+// a candidate whose confirmed match bounds are cached at the site: at an unterminated block's
+// header FETCH, the block's own mark crosses that fill; at the block's other sites and at an
+// AWS-shaped token's rewind MOVE ABSOLUTE and post-rewind FETCH, the error meets a read of the
+// plain prefix before the match (exportPrefixedLayout).
+func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cached bool) {
 	if site == exportRunErrorSite {
 		exportRunErrorCell(t, x, state)
 		return
 	}
 	caseName := state + "/" + site
-	if confirmedBlock {
-		caseName += "/confirmed-block"
+	if cached {
+		caseName += "/" + exportCachedSuffix[state]
 	}
 	r := newExportRig(t, x, "")
 	generation := r.generation()
@@ -294,14 +310,19 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 	}
 	nominal := auditPublished{Identity: audit.ProjectionIdentity{SourceGeneration: [16]byte(generation), AuditID: nextID, At: exportNominalAt},
 		Cursor: audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: xact, AuditID: nextID}, Kind: "audit.resource.fixture"}
+	name := "native-error-" + strings.ReplaceAll(caseName, "/", "-")
 	var layout exportErrorLayout
 	switch header := exportHeaderBytes(nominal); {
-	case confirmedBlock && site == "header-fetch":
-		layout = exportConfirmedBlockLayout("native-error-"+state+"-"+site+"-confirmed-block", header)
-	case confirmedBlock:
-		layout = exportPrefixedBlockLayout("native-error-" + state + "-" + site + "-confirmed-block")
+	case !cached:
+		layout = exportErrorLayoutFor(state, name, header)
+	case state == "unterminated-pem-block" && site == "header-fetch":
+		layout = exportConfirmedBlockLayout(name, header)
+	case state == "unterminated-pem-block":
+		layout = exportPrefixedLayout(name, exportUnterminatedBlock())
+	case state == "aws-token-candidate" && (site == "rewind-move-absolute" || site == "post-rewind-fetch"):
+		layout = exportPrefixedLayout(name, exportTrailingToken())
 	default:
-		layout = exportErrorLayoutFor(state, "native-error-"+state+"-"+site, header)
+		panic("no cached-bounds recipe for " + caseName)
 	}
 	fixture := layout.fixture
 	stageAuditFixtures(t, r.ctx, tx.Conn(), fixture)
@@ -359,6 +380,13 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 	mu.Lock()
 	hit, confirmed, fills := target.fired, target.confirmed, target.fills
 	placement := target.placement()
+	// The fired fill's actual native statements, through the failed one: evidence of the prefix
+	// replay, which no judgment reads.
+	var fillStatements []string
+	if layout.prefixed >= 0 {
+		fillStatements = target.fillStatements(target.fill, target.at)
+		placement["fill_statements"] = fillStatements
+	}
 	mu.Unlock()
 	// After the fault fired, the round that met it reports it or moves the cursor within 20
 	// seconds; the evidence keeps whether it did, and native and old below judge what it did.
@@ -425,9 +453,11 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 	replayFirst, replaySeen := replay.firstRows[headerFill]
 	replayScans := replay.scans
 	scanBefore := replay.scanFill < target.fill || replay.scanFill == target.fill && replay.scanAt < target.at
+	if layout.prefixed >= 0 {
+		placement["replay_fill_statements_equal"] = hit && slices.Equal(replay.fillStatements(target.fill, target.at), fillStatements)
+	}
 	mu.Unlock()
-	cached := layout.ownMark || layout.prefixed >= 0
-	observed, reason := exportObservedState(state, site, cached)
+	observed, reason := exportObservedState(state, site, layout.ownMark || layout.prefixed >= 0)
 	placement["observed_state"], placement["state_source"] = observed, reason
 	placement["replay_first_row_inside_candidate"] = replaySeen && replay.inside(replayFirst)
 	switch {
@@ -1060,20 +1090,33 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 			}
 		}
 	}
-	// The prefixed layout's candidate is the block after 8 MiB of plain text, the whole-string
-	// redactor marks only the block, and the reference places fill 4's start in the plain prefix.
-	prefixed := exportPrefixedBlockLayout("unit")
-	if first, last, ok := prefixed.elements[1].pieces(); !ok || first != 32 || last != 56 {
-		t.Errorf("prefixed block candidate pieces %d-%d (%t), want 32-56", first, last, ok)
-	}
-	if got := (audit.Redactor{}).Text(fixtureParts(prefixed.elements[1].parts)).String(); got != strings.Repeat("q", 8<<20)+"[redacted]" {
-		t.Errorf("the prefixed block redacts to %d bytes, want the plain prefix and one mark", len(got))
-	}
-	if fill, evidence, ok := prefixed.exportHeaderPlan(nominal); !ok || fill != 4 || evidence["prefix_piece"].(int64) > 31 {
-		t.Errorf("the prefixed layout plans fill %d (%t), want fill 4 inside the plain prefix: %v", fill, ok, evidence)
-	}
-	rows, scanFrom, scanTo := exportPrefixTrace(prefixed, [][3]int64{{1000, 0, exportPieceBytes}, {2000, exportPartsBytes(prefixed.elements[1].parts), exportPieceBytes}})
-	if len(rows) != 32 || !rows[2001] || !rows[2032] || rows[2033] || scanFrom != 2001 || scanTo != 2057 {
-		t.Errorf("prefixed trace has %d prefix rows, scan rows %d-%d, want 2001-2032 and 2001-2057", len(rows), scanFrom, scanTo)
+	// Each prefixed layout's candidate follows 8 MiB of plain text in one string, the whole-string
+	// redactor marks only the candidate, and the reference places fill 4's start in the plain
+	// prefix. The cached trace's 32 prefix rows are the same for both; its scan ends at the
+	// string's last piece row, the block's end or the piece where the space after the token is.
+	for _, want := range []struct {
+		name        string
+		candidate   exportStateElement
+		first, last int64
+		redacted    string
+		scanTo      int64
+	}{
+		{"block", exportUnterminatedBlock(), 32, 56, strings.Repeat("q", 8<<20) + "[redacted]", 2057},
+		{"token", exportTrailingToken(), 32, 35, strings.Repeat("q", 8<<20) + "[redacted] stop", 2037},
+	} {
+		prefixed := exportPrefixedLayout("unit", want.candidate)
+		if first, last, ok := prefixed.elements[1].pieces(); !ok || first != want.first || last != want.last {
+			t.Errorf("prefixed %s candidate pieces %d-%d (%t), want %d-%d", want.name, first, last, ok, want.first, want.last)
+		}
+		if got := (audit.Redactor{}).Text(fixtureParts(prefixed.elements[1].parts)).String(); got != want.redacted {
+			t.Errorf("the prefixed %s redacts to %d bytes, want %d: the plain prefix, one mark and the text after it", want.name, len(got), len(want.redacted))
+		}
+		if fill, evidence, ok := prefixed.exportHeaderPlan(nominal); !ok || fill != 4 || evidence["prefix_piece"].(int64) > 31 {
+			t.Errorf("the prefixed %s layout plans fill %d (%t), want fill 4 inside the plain prefix: %v", want.name, fill, ok, evidence)
+		}
+		rows, scanFrom, scanTo := exportPrefixTrace(prefixed, [][3]int64{{1000, 0, exportPieceBytes}, {2000, exportPartsBytes(prefixed.elements[1].parts), exportPieceBytes}})
+		if len(rows) != 32 || !rows[2001] || !rows[2032] || rows[2033] || scanFrom != 2001 || scanTo != want.scanTo {
+			t.Errorf("prefixed %s trace has %d prefix rows, scan rows %d-%d, want 2001-2032 and 2001-%d", want.name, len(rows), scanFrom, scanTo, want.scanTo)
+		}
 	}
 }
