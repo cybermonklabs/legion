@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ghrename",
+    srcs = [
+        "ghrename.go",
+        "publisher.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/ghrename",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logging",
+    ],
+)
+
+go_test(
+    name = "ghrename_test",
+    srcs = [
+        "ghrename_test.go",
+        "publisher_test.go",
+    ],
+    data = [
+        "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
+    ],
+    embed = [":ghrename"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logging",
+    ],
+)

@@ -1,0 +1,91 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ciphertoken",
+    srcs = [
+        "accounttoken.go",
+        "brokertoken.go",
+        "cache.go",
+        "connection.go",
+        "consented.go",
+        "googleaccount.go",
+        "googleaccounts.go",
+        "introspect.go",
+        "principal.go",
+        "shape.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/ciphertoken",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/fileerr",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
+        "//packages/envoy/internal/serverwait",
+        "//packages/envoy/internal/weborigin",
+        "@com_authelia_provider_oauth2//:oauth2",
+        "@com_authelia_provider_oauth2//handler/rfc9449",
+        "@com_authelia_provider_oauth2//token/jose",
+        "@org_golang_x_oauth2//:oauth2",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "ciphertoken_test",
+    timeout = "long",  # keep
+    srcs = [
+        "approve_only_test.go",
+        "brokertoken_address_test.go",
+        "brokertoken_test.go",
+        "connection_test.go",
+        "connection_ts_test.go",
+        "dpopproof_origin_test.go",
+        "googleaccount_test.go",
+        "googleaccounts_test.go",
+        "membership_held_test.go",
+        "principal_test.go",
+        "resultstoken_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":ciphertoken",
+        "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dpopproof",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/connection-proof-go.json",
+        "testdata/connection-proof-ts.json",
+    ],
+    visibility = [
+        "//packages/cipher-client:__pkg__",
+    ],
+)
+
+# envoy-client's dispatch-job-result.test.ts holds its copy of Dispatch's token-check wait to
+# introspectTimeout in this source.
+# keep
+exports_files(
+    ["introspect.go"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

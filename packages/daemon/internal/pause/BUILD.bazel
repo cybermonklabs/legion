@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pause",
+    srcs = ["pause.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/pause",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "pause_test",
+    srcs = [
+        "commit_outcome_test.go",
+        "main_test.go",
+        "pause_test.go",
+    ],
+    embed = [":pause"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

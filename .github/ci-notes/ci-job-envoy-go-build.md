@@ -2,24 +2,16 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go-build.yaml`.
 The citations that point here name the sections below.
-The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the-harness-pool`.
+The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
 ## Which steps run in the pool, and in what order
 
-envoy-go-build queues its fifteen independent check, build, vet and test steps through the harness
-pool, each multi-line script the body of an exported shell function, `pooled_<entry>`, that
-`bash -e -c` runs (`.github/scripts/ci_job_reads.py#pooled_script` says why). Each is queued as soon
-as what it needs has run, longest first. The build of the services and of listenerwire's four
-envoy client packages is queued right before the listenerwire tests, whose clients test runs
-`go list -deps -export` over those packages: it reads the export data the build has written to the
-Go build cache, which serves both commands at once, and compiles what the build has not written
-yet. The darwin vet needs a cache restore of its own,
-`go-envoy-darwin-vet`, which runs after the twelve commands that need only the `go-envoy` restore
-are queued: the pool admits in queue order, so none of the twelve waits for that restore, and the
-vet takes a slot once the twelve have theirs. The edited-migrations check and the pmdoc differential
-(`--minutes 3`) are queued after the plain step that runs .github/scripts/edited-migrations-base.sh
-and writes its `base` output. The setup, cache-restore and base steps stay plain steps: each pooled
-command takes the PATH and caches left before it, the base step is the job's one fetch with a depth,
-and a pooled command cannot write `GITHUB_OUTPUT`. The wait comes before the
-`legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy binaries` and the gotestsum
-steps write those files in the pool.
+The job's tests, its service and helper builds and its darwin vet are the targets of its three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
+Three commands are no Bazel target, and the job queues them through the harness pool, so that they run beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check and the pmdoc differential.
+Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
+The pack and the format check are queued right after the go-envoy and go-envoy-darwin-vet cache restores, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
+The pmdoc differential (`--minutes 3`) is queued right after the plain step that runs `.github/scripts/edited-migrations-base.sh` and writes its `base` output.
+That step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
+Every step that runs bazel stays a plain step, the OpenAPI check, the spec-check guard and the edited-migrations check among them: one Bazel server runs one command at a time, so a pooled bazel command would wait for the Bazel step running beside it rather than run with it.
+The setup, cache-restore and base steps stay plain steps too: each pooled command takes the PATH and caches left before it.
+The wait comes before the `legion-envoy-binaries-pr` upload, since the pack writes those archives in the pool.

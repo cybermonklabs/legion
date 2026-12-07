@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dev-oidc-issuer_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/dev-oidc-issuer",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/cipher/machine",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/oidc/oidctest",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_binary(
+    name = "dev-oidc-issuer",
+    embed = [":dev-oidc-issuer_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dev-oidc-issuer_test",
+    srcs = ["main_test.go"],
+    embed = [":dev-oidc-issuer_lib"],
+    deps = [
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

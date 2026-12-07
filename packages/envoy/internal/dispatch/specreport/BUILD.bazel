@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "specreport",
+    srcs = ["report.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/specreport",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/specgraph"],
+)
+
+go_test(
+    name = "specreport_test",
+    srcs = ["report_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":specreport"],
+    deps = ["//packages/envoy/internal/dispatch/specgraph"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/cached.jsonl",
+        "testdata/report.jsonl",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/ci-report:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_spec_any",
+    srcs = glob(["testdata/spec/*"]),
+    visibility = [
+        "//packages/envoy/cmd/ci-report:__pkg__",
+    ],
+)

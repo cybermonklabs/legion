@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+# TestRegistryMoves reads the checkout's git history (each registry directory the head adds over
+# its merge base with origin/main, which text-checks' step before the Bazel run points at the commit
+# the run's tree lands onto), so it runs outside the sandbox, in the directory its test file's link
+# resolves to (TestMain). A move's map is a file of this package, so a change to one reaches
+# the target through its all_files. GITHUB_EVENT_NAME and GITHUB_REF choose its mode: a merge
+# group and a manual run on main check each registry-changing commit against its own first parent.
+go_test(
+    name = "registry_test",
+    srcs = [
+        "registry_test.go",
+        "report_test.go",
+    ],
+    env_inherit = [
+        "GITHUB_EVENT_NAME",
+        "GITHUB_REF",
+    ],  # keep
+    tags = ["no-sandbox"],  # keep
+    deps = [
+        "//tools/internal/testcheckout",
+        "//tools/moves/internal/check",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
+    ],
+)

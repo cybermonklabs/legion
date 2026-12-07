@@ -1,7 +1,5 @@
 package gcp_test
 
-//ci:reads packages/envoy/cmd/dispatch/settings.go TestEveryDispatchVariableThePodRendersIsAServerSetting parses ../../cmd/dispatch/settings.go with go/parser
-
 import (
 	"encoding/json"
 	"errors"

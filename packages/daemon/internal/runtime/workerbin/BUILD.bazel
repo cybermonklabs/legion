@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "workerbin",
+    srcs = ["workerbin.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/workerbin",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/lookpath",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/envoy/programfile",
+    ],
+)
+
+go_test(
+    name = "workerbin_test",
+    srcs = [
+        "workerbin_fork_test.go",
+        "workerbin_test.go",
+    ],
+    data = [
+        "//packages/daemon:docker/gh",  # keep
+    ],
+    embed = [":workerbin"],
+    deps = [
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/envoy/testexec",
+    ],
+)
