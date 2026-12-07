@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The keys of this file's tests.
@@ -671,13 +672,8 @@ func watchOnInBackground(t *testing.T, w *kvwatch.Watcher, kv bus.KeyValue) func
 	go func() { done <- kvwatch.WatchOn(w, kv) }()
 	return func() {
 		t.Helper()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("the watch: %v", err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("timed out waiting for the watch to return")
+		if err := testwait.Receive(t, "the watch to return", done); err != nil {
+			t.Fatalf("the watch: %v", err)
 		}
 	}
 }
@@ -731,9 +727,7 @@ func purgeKey(t *testing.T, conn *natsgo.Conn, key string) {
 // own marker once key was deleted.
 func lastRevision(t *testing.T, kv bus.KeyValue, key string) uint64 {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	history, err := kv.ReadHistory(ctx, key)
+	history, err := kv.ReadHistory(testwait.Context(t), key)
 	if err != nil || len(history) == 0 {
 		t.Fatalf("read %s's history: %d records, %v", key, len(history), err)
 	}

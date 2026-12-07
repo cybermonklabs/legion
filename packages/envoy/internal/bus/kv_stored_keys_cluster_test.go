@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // On a real three-member cluster, with the bucket's stream on all three, StoredKeys takes the
@@ -64,7 +66,8 @@ func TestStoredKeysOnAClusterTakesTheLeadersListAndRefusesAMemberWithNoLeader(t 
 		t.Fatalf("open the bucket through member %s: %v", cluster.Name(member), err)
 	}
 
-	keys, err := memberKV.StoredKeys(context.Background(), ">", barrier)
+	ctx := testwait.Context(t)
+	keys, err := memberKV.StoredKeys(ctx, ">", barrier)
 	slices.Sort(keys)
 	if err != nil || !slices.Equal(keys, []string{"a", "b"}) {
 		t.Fatalf("StoredKeys through member %s with %s leading = %v, %v; want [a b], the leader's list", cluster.Name(member), cluster.Name(leader), keys, err)
@@ -75,26 +78,53 @@ func TestStoredKeysOnAClusterTakesTheLeadersListAndRefusesAMemberWithNoLeader(t 
 			cluster.Servers[i].Stop(t)
 		}
 	}
-	var answers []string
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		keys, err := memberKV.StoredKeys(ctx, ">", barrier)
-		cancel()
-		if err == nil {
-			t.Fatalf("StoredKeys through member %s, the one left of three, took the list %v; want no list from a member with no leader (answers before it: %q)", cluster.Name(member), keys, answers)
-		}
-		if errors.Is(err, ErrKeyListBehind) {
-			if !strings.Contains(err.Error(), "names no leader") {
-				t.Fatalf("the member's list was refused for %v, want for naming no leader", err)
-			}
-			t.Logf("refused after %d earlier answers %q: %v", len(answers), answers, err)
-			return
-		}
-		answers = append(answers, err.Error())
-		if time.Now().After(deadline) {
-			t.Fatalf("StoredKeys through member %s, alone for 60 s, never answered that the member names no leader; its answers: %q", cluster.Name(member), answers)
-		}
-		time.Sleep(100 * time.Millisecond)
+	// Until the member sees that it has lost its leader it leaves a list's STREAM.INFO unanswered
+	// (jetstream_api.go:2104-2133), and nothing answers that request later. So each ask waits for
+	// its own answer until the test ends, and one still unanswered after askAgain is joined by the
+	// next ask rather than given up: an answer counts whenever it comes, however long a loaded
+	// machine takes to carry it. The member's refusal ends the wait, and a list fails the test.
+	type answer struct {
+		keys []string
+		err  error
 	}
+	answered := make(chan answer)
+	ask := func() time.Time {
+		go func() {
+			keys, err := memberKV.StoredKeys(ctx, ">", barrier)
+			select {
+			case answered <- answer{keys: keys, err: err}:
+			case <-ctx.Done():
+			}
+		}()
+		return time.Now()
+	}
+	var answers []string
+	asked := ask()
+	refusal := testwait.Until(t, "member "+cluster.Name(member)+", the one left of three, to refuse its list for naming no leader", func() (string, bool) {
+		select {
+		case got := <-answered:
+			if got.err == nil {
+				t.Fatalf("StoredKeys through member %s, the one left of three, took the list %v; want no list from a member with no leader (answers before it: %q)", cluster.Name(member), got.keys, answers)
+			}
+			if errors.Is(got.err, ErrKeyListBehind) {
+				return got.err.Error(), true
+			}
+			answers = append(answers, got.err.Error())
+			asked = ask()
+		default:
+			if time.Since(asked) >= askAgain {
+				asked = ask()
+			}
+		}
+		return fmt.Sprintf("the answers so far: %q", answers), false
+	})
+	if !strings.Contains(refusal, "names no leader") {
+		t.Fatalf("the member's list was refused for %v, want for naming no leader", refusal)
+	}
+	t.Logf("refused after %d earlier answers %q: %v", len(answers), answers, refusal)
 }
+
+// askAgain is how long an ask of the member left goes unanswered before the next one goes out
+// beside it. It is a pace, and ends no ask and no wait: an ask the member answers later still
+// counts.
+const askAgain = 100 * time.Millisecond

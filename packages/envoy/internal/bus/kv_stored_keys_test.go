@@ -195,8 +195,7 @@ func TestStoredKeysListsAKeyWrittenAgainDuringTheList(t *testing.T) {
 // later subject back by one and would carry a page asked at the count of subjects taken so far
 // one subject past the boundary.
 func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
-	// Not parallel: each 2,000 stores must be acknowledged within 30 s (time.After) and the list
-	// must end within its 2-minute context, on the real clock, over 100,050 keys.
+	t.Parallel()
 	const bucket = "kv_stored_keys_pages"
 	const count = 100_050
 	_, kv := leaderReadBucket(t, bucket)
@@ -207,19 +206,14 @@ func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
 			t.Fatalf("store key %d: %v", i, err)
 		}
 		if i%2000 == 1999 || i == count-1 {
-			select {
-			case <-js.PublishAsyncComplete():
-			case <-time.After(30 * time.Second):
-				t.Fatalf("the stores up to key %d were not acknowledged within 30 s", i)
-			}
+			testwait.Receive(t, fmt.Sprintf("the stores up to key %d to be acknowledged", i), js.PublishAsyncComplete())
 		}
 	}
 	barrier, err := kv.WriteBarrier(context.Background())
 	if err != nil {
 		t.Fatalf("write the barrier: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if answer, err := kv.streams.Conn().RequestWithContext(ctx, "$JS.API.STREAM.INFO.KV_"+bucket, []byte(`{"subjects_filter":"`+subjectsPrefix(bucket)+`>"}`)); err == nil {
 		t.Logf("the first page of %d subjects of %d characters is %d bytes", count+1, len(subjectsPrefix(bucket)+key(0)), len(answer.Data))
 	}

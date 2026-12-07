@@ -1,10 +1,8 @@
 package session
 
 import (
-	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -33,9 +31,11 @@ func TestASessionRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *t
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	waitFor(t, 5*time.Second, r.watcher.Following)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	testwait.Until(t, "the registry's first read to complete", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
+	ctx := testwait.Context(t)
 	r.watcher.End(ctx)
 	kv := r.watcher.KV()
 	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
@@ -44,13 +44,11 @@ func TestASessionRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *t
 	t.Cleanup(window.LetThrough)
 	r.watcher.Start()
 
-	waitClosed(t, window.Made(), "the first read's consumer to be made")
+	testwait.Receive(t, "the first read's consumer to be made", window.Made())
 	if err := r.Put("ses_titled", SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/ses_titled", Title: "My Session Title"}); err != nil {
 		t.Fatalf("register the session: %v", err)
 	}
 	lastSeq := func() uint64 {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
 		state, err := kv.ReadStreamState(ctx)
 		if err != nil {
 			t.Fatalf("read the session bucket's stream: %v", err)
@@ -62,10 +60,16 @@ func TestASessionRegisteredAsTheFirstReadStartsIsListedOnceTheReadCompletes(t *t
 
 	// The read either follows its bucket at its scan's end, or stores its barrier after the
 	// session's record and waits for its consumer to deliver both.
-	waitFor(t, 10*time.Second, func() bool { return r.watcher.Following() || lastSeq() > registered })
+	testwait.Until(t, "the read to follow its bucket or store its barrier", func() (bool, bool) {
+		done := r.watcher.Following() || lastSeq() > registered
+		return done, done
+	})
 	if !r.watcher.Following() {
 		window.LetThrough()
-		waitFor(t, 10*time.Second, r.watcher.Following)
+		testwait.Until(t, "the read to complete past its barrier", func() (bool, bool) {
+			following := r.watcher.Following()
+			return following, following
+		})
 	}
 	if err := r.Servable(); err != nil {
 		t.Fatalf("the copy cannot be served once its first read completed: %v", err)

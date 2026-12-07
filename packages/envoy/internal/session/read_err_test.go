@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The registry's ReadErr is its watcher's: once every read of the session bucket for longer than
@@ -27,9 +28,7 @@ func TestReadErrReportsSessionReadsThatCannotReadPastABarrier(t *testing.T) {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(reg.StopWatch)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
+	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the session cache: %v", err)
 	}
 	// A row the bucket does not hold, as a delete the copy missed leaves one.
@@ -65,7 +64,10 @@ func TestReadErrReportsSessionReadsThatCannotReadPastABarrier(t *testing.T) {
 	reg.watcher = replacement
 	reg.mu.Unlock()
 	replacement.Start()
-	waitFor(t, 10*time.Second, func() bool { return rereads.Load() > 0 })
+	testwait.Until(t, "the failed read's re-read to be armed", func() (int32, bool) {
+		armed := rereads.Load()
+		return armed, armed > 0
+	})
 
 	if err := reg.ReadErr(); err != nil {
 		t.Fatalf("ReadErr after the first failed read = %v, want nil within the stale bound", err)
@@ -94,9 +96,7 @@ func TestKnownSessionsReadErrReportsReadsThatCannotReadPastABarrier(t *testing.T
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := known.WaitForCacheReady(ctx); err != nil {
+	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the known-session cache: %v", err)
 	}
 	if err := known.ReadErr(); err != nil {
@@ -129,7 +129,10 @@ func TestKnownSessionsReadErrReportsReadsThatCannotReadPastABarrier(t *testing.T
 	known.watcher = replacement
 	known.openMu.Unlock()
 	replacement.Start()
-	waitFor(t, 10*time.Second, func() bool { return rereads.Load() > 0 })
+	testwait.Until(t, "the failed read's re-read to be armed", func() (int32, bool) {
+		armed := rereads.Load()
+		return armed, armed > 0
+	})
 
 	if err := known.ReadErr(); err != nil {
 		t.Fatalf("ReadErr after the first failed read = %v, want nil within the stale bound", err)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The registry answers ReadErr for two watchers, and the listener's /healthz reports it under the
@@ -48,7 +49,10 @@ func TestReadErrNamesTheRoleClaimWatcherAndItsBucket(t *testing.T) {
 			return neverFires{}
 		}))
 	reg.roleWatcher.Start()
-	waitFor(t, 10*time.Second, func() bool { return rereads.Load() > 0 })
+	testwait.Until(t, "the failed role claim read's re-read to be armed", func() (int32, bool) {
+		armed := rereads.Load()
+		return armed, armed > 0
+	})
 
 	if err := reg.ReadErr(); err != nil {
 		t.Fatalf("ReadErr after the first failed role claim read = %v, want nil within the stale bound", err)

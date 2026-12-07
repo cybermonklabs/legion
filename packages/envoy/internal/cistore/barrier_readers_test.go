@@ -1,7 +1,6 @@
 package cistore
 
 import (
-	"context"
 	"encoding/json"
 	"log/slog"
 	"testing"
@@ -23,9 +22,7 @@ func TestTheCIStoreDropsTheReadBarrier(t *testing.T) {
 	defer cleanup()
 	s := openStore(t, conn)
 	kv := s.watcher.KV()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := kv.WriteBarrier(ctx); err != nil {
+	if _, err := kv.WriteBarrier(testwait.Context(t)); err != nil {
 		t.Fatalf("write a read barrier: %v", err)
 	}
 	// Written to the bucket directly, so only the watcher's delivery, which follows the barrier's,

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The order the round-4 reviews of #4238 derived from nats-server v2.15.1's pending count. Window
@@ -226,6 +227,9 @@ func (s leaderReadsThrough) Conn() *natsgo.Conn {
 // ahead of the consumer's cursor. When zeroBarrier is set, each delivery of a read barrier is
 // handed on with a pending count of 0.
 type pausedWatch struct {
+	// ctx bounds the requests the test makes of the consumer, and lends its deadline to the
+	// pause's: the moment the test's waits give up (testwait.Context).
+	ctx         context.Context
 	held        *heldCreate
 	streams     jetstream.JetStream
 	zeroBarrier bool
@@ -239,7 +243,7 @@ type pausedWatch struct {
 }
 
 func newPausedWatch(t *testing.T, streams jetstream.JetStream, zeroBarrier bool) *pausedWatch {
-	return &pausedWatch{held: newHeldCreate(t), streams: streams, zeroBarrier: zeroBarrier}
+	return &pausedWatch{ctx: testwait.Context(t), held: newHeldCreate(t), streams: streams, zeroBarrier: zeroBarrier}
 }
 
 func (p *pausedWatch) step() watchStep {
@@ -279,10 +283,15 @@ func (p *pausedWatch) step() watchStep {
 	}
 }
 
-// pause pauses the bucket's one consumer, the watcher's, for an hour.
+// pause pauses the bucket's one consumer, the watcher's, for an hour. Its requests end with ctx,
+// the watch's, or at the moment the test's waits give up (p.ctx's deadline), whichever comes
+// first.
 func (p *pausedWatch) pause(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	if end, bounded := p.ctx.Deadline(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		defer cancel()
+	}
 	stream, err := p.streams.Stream(ctx, "KV_"+testBucketName)
 	if err != nil {
 		return err
@@ -310,8 +319,7 @@ func (p *pausedWatch) pause(ctx context.Context) error {
 // resume resumes the paused consumer.
 func (p *pausedWatch) resume(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := p.ctx
 	p.mu.Lock()
 	consumer := p.consumer
 	p.mu.Unlock()
@@ -338,8 +346,7 @@ func (p *pausedWatch) barrierPending() uint64 {
 // (its CONSUMER.INFO's NumPending).
 func (p *pausedWatch) consumerPending(t *testing.T) uint64 {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := p.ctx
 	p.mu.Lock()
 	consumer := p.consumer
 	p.mu.Unlock()

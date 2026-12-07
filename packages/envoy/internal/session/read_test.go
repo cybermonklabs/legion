@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // gate holds one hook of a read until the test opens it. reached closes once the hook is held;
@@ -588,13 +589,16 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 		t.Fatalf("Get: %v", err)
 	}
 	putRaw(t, r.watcher.KV().Legacy(), "ses_stalled", SessionEntry{Port: 2, MachineID: "m1", UpdatedAt: now.Now().Add(-90 * time.Second).UnixMilli()})
-	waitFor(t, 5*time.Second, func() bool { _, state := r.Lookup("ses_stalled"); return state == Unresponsive })
+	testwait.Until(t, "ses_stalled to read unresponsive", func() (State, bool) {
+		_, state := r.Lookup("ses_stalled")
+		return state, state == Unresponsive
+	})
 
 	completion := held.holdCompletion(t, nil)
 	if err := r.Rewatch(context.Background(), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
-	waitClosed(t, completion.reached, "the read to deliver every record")
+	testwait.Receive(t, "the read to deliver every record", completion.reached)
 	now.advance(2 * time.Minute)
 	if err := r.Servable(); err != nil {
 		t.Fatalf("the copy is not servable during the read (%v): GET /v1/sessions would answer 503, not this List", err)
@@ -624,8 +628,11 @@ func TestAKeptRowReadsLiveThroughAReadAndByItsAgeAfterIt(t *testing.T) {
 	}
 
 	completion.open()
-	waitClosed(t, completion.done, "the read's sweep")
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	testwait.Receive(t, "the read's sweep", completion.done)
+	testwait.Until(t, "the copy to follow its bucket again", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
 	// The expiry timer may already have removed the lapsed row once the copy followed again, so
 	// each answer here holds whether the row is still there, unresponsive, or already removed.
 	if got := listed(t, r); len(got) != 0 {
@@ -678,7 +685,10 @@ func TestAKeptRowReadsLiveWhileTheCopyIsDisconnected(t *testing.T) {
 	if err := r.Rewatch(context.Background(), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	testwait.Until(t, "the read after the reconnect to complete", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
 	if got := listed(t, r); len(got) != 0 {
 		t.Fatalf("listed after the read = %v, want none: ses_held registered 2m ago on a 1m window", got)
 	}
@@ -703,10 +713,10 @@ func TestAKeptRowReadsLiveAfterADisconnectDuringTheReadsCompletion(t *testing.T)
 	if err := r.Rewatch(context.Background(), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
-	waitClosed(t, completion.reached, "the read to deliver every record")
+	testwait.Receive(t, "the read to deliver every record", completion.reached)
 	r.Disconnected()
 	completion.open()
-	waitClosed(t, completion.done, "the read's sweep")
+	testwait.Receive(t, "the read's sweep", completion.done)
 	now.advance(2 * time.Minute)
 	if r.watcher.Following() || r.Servable() != nil {
 		t.Fatalf("after a disconnect during the completion: following %v, servable %v; want not following and servable", r.watcher.Following(), r.Servable())
@@ -759,14 +769,18 @@ func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	waitFor(t, 5*time.Second, r.watcher.Following)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	r.watcher.End(ctx)
+	testwait.Until(t, "the registry's first read to complete", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
+	r.watcher.End(testwait.Context(t))
 	r.watcher = kvwatch.New("session registry", r.watcher.KV(), sessionCache{r}, kvwatch.WithNow(watcherNow), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(r.StopWatch)
 	r.watcher.Start()
-	waitFor(t, 5*time.Second, r.watcher.Following)
+	testwait.Until(t, "the first read on the watcher's clock to complete", func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
 	return r
 }
 

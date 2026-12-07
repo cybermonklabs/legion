@@ -1,7 +1,6 @@
 package kvwatch_test
 
 import (
-	"context"
 	"log/slog"
 	"slices"
 	"sync"
@@ -10,8 +9,10 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A read barrier (bus.BarrierKey) is no record of the bucket's, and no cache is handed one: not one
@@ -50,7 +51,10 @@ func TestAWatcherHandsNoCacheTheReadBarrier(t *testing.T) {
 // No scan hands its visitor a read barrier or counts it: not the scan of one pattern
 // (kvwatch.ScanExistingKeys: the interest marker collector, the role claim restore and its revision
 // read), not that scan on the caller's clock (kvwatch.ScanExistingKeysOn: the Legion agent
-// registry's listing) and not the scan of several (kvwatch.ScanFilteredKeys).
+// registry's listing) and not the scan of several (kvwatch.ScanFilteredKeys). A scan's idle bound
+// is its own, and none ends a scan here before the test's waits give up: the two scans on the real
+// clock are given what is left until that moment (untilGiveUp), and the scan on the caller's clock
+// a fake that nothing moves, under the test's context.
 func TestScansHandNoVisitorTheReadBarrier(t *testing.T) {
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
@@ -58,14 +62,13 @@ func TestScansHandNoVisitorTheReadBarrier(t *testing.T) {
 	writeBarrier(t, kv)
 	for name, scan := range map[string]func(visit func(kvwatch.Entry) error) (kvwatch.KeyScan, error){
 		"ScanExistingKeys": func(visit func(kvwatch.Entry) error) (kvwatch.KeyScan, error) {
-			return kvwatch.ScanExistingKeys(context.Background(), kv, jetstream.AllKeys, "test scan", 10*time.Second, slog.Default(), visit)
+			return kvwatch.ScanExistingKeys(testwait.Context(t), kv, jetstream.AllKeys, "test scan", untilGiveUp(t), slog.Default(), visit)
 		},
 		"ScanExistingKeysOn": func(visit func(kvwatch.Entry) error) (kvwatch.KeyScan, error) {
-			// A nil clock is the real one, which every other scan here runs on.
-			return kvwatch.ScanExistingKeysOn(context.Background(), kv, jetstream.AllKeys, "test scan", 10*time.Second, nil, slog.Default(), visit)
+			return kvwatch.ScanExistingKeysOn(testwait.Context(t), kv, jetstream.AllKeys, "test scan", kvwatch.ScanIdleTimeout, clocktest.New(time.Now()), slog.Default(), visit)
 		},
 		"ScanFilteredKeys": func(visit func(kvwatch.Entry) error) (kvwatch.KeyScan, error) {
-			return kvwatch.ScanFilteredKeys(kv, []string{"*"}, "test scan", 10*time.Second, slog.Default(), visit)
+			return kvwatch.ScanFilteredKeys(kv, []string{"*"}, "test scan", untilGiveUp(t), slog.Default(), visit)
 		},
 	} {
 		var visited []string
@@ -86,11 +89,19 @@ func TestScansHandNoVisitorTheReadBarrier(t *testing.T) {
 // (bus.KeyValue.WriteBarrier).
 func writeBarrier(t *testing.T, kv bus.KeyValue) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := kv.WriteBarrier(ctx); err != nil {
+	if _, err := kv.WriteBarrier(testwait.Context(t)); err != nil {
 		t.Fatalf("write a read barrier: %v", err)
 	}
+}
+
+// untilGiveUp is an idle bound on the real clock that ends no scan before the test's waits give
+// up: what is left until that moment (testwait.GiveUpAt), or, under -timeout 0, whose waits have no
+// end, a day in place of none.
+func untilGiveUp(t *testing.T) time.Duration {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return time.Until(end)
+	}
+	return 24 * time.Hour
 }
 
 // recordingCache is a seen that records the key of every record it is handed.

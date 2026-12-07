@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every reader of the interest and role claim buckets drops a read barrier (bus.BarrierKey), the
@@ -18,7 +19,10 @@ func TestInterestAndRoleReadersDropTheReadBarrier(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	first := openRegistry(t, conn)
-	waitFor(t, 30*time.Second, first.roleWatcher.Ready)
+	testwait.Until(t, "the first registry's role claim copy to be ready", func() (bool, bool) {
+		ready := first.roleWatcher.Ready()
+		return ready, ready
+	})
 	putInterest := func(sessionID string) {
 		t.Helper()
 		if _, err := first.interests().Put(sessionID, []byte(liveRow(sessionID))); err != nil {
@@ -41,14 +45,14 @@ func TestInterestAndRoleReadersDropTheReadBarrier(t *testing.T) {
 	writeBarrier(t, first.roles())
 	putInterest("ses_after")
 	putClaim("role-after")
-	waitFor(t, 10*time.Second, func() bool {
+	testwait.Until(t, "the copies to take ses_after and role-after, written after the barriers", func() (bool, bool) {
 		first.mu.RLock()
 		_, interest := first.cache.Get("ses_after")
 		first.mu.RUnlock()
 		first.holdersMu.RLock()
 		_, claim := first.roleHolders.Get("role-after")
 		first.holdersMu.RUnlock()
-		return interest && claim
+		return interest && claim, interest && claim
 	})
 
 	first.mu.RLock()
@@ -86,7 +90,10 @@ func TestInterestAndRoleReadersDropTheReadBarrier(t *testing.T) {
 
 	records := captureJSONLogs(t)
 	second := openRegistry(t, conn)
-	waitFor(t, 30*time.Second, second.roleWatcher.Ready)
+	testwait.Until(t, "the second registry's role claim copy to be ready", func() (bool, bool) {
+		ready := second.roleWatcher.Ready()
+		return ready, ready
+	})
 	for msg, want := range map[string]float64{
 		"interest registry cache warm-up": 2,
 		"role claims cache warm-up":       2,
@@ -104,9 +111,7 @@ func TestInterestAndRoleReadersDropTheReadBarrier(t *testing.T) {
 // (bus.KeyValue.WriteBarrier).
 func writeBarrier(t *testing.T, kv bus.KeyValue) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := kv.WriteBarrier(ctx); err != nil {
+	if _, err := kv.WriteBarrier(testwait.Context(t)); err != nil {
 		t.Fatalf("write a read barrier into %s: %v", kv.Bucket(), err)
 	}
 }

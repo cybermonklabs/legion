@@ -2,7 +2,6 @@ package kvwatch_test
 
 import (
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -24,12 +23,13 @@ func TestAReadOnAClusterHoldsAWindowKeyOnlyAnotherWriterWrote(t *testing.T) {
 }
 
 // clusterBucket opens the test bucket, with its stream on three members, on a connection of its
-// own to uri.
+// own to uri, through a legacy JetStream context whose requests wait as long as the test's own
+// waits do (testnats.MaxWait), as bucket's does.
 func clusterBucket(t *testing.T, uri string) (*natsgo.Conn, bus.KeyValue) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(natsgo.MaxWait(10 * time.Second))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

@@ -96,9 +96,7 @@ func TestKnownSessionsDropTheReadBarrier(t *testing.T) {
 // (bus.KeyValue.WriteBarrier).
 func writeBarrier(t *testing.T, kv bus.KeyValue) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := kv.WriteBarrier(ctx); err != nil {
+	if _, err := kv.WriteBarrier(testwait.Context(t)); err != nil {
 		t.Fatalf("write a read barrier into %s: %v", kv.Bucket(), err)
 	}
 }

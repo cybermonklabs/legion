@@ -3,13 +3,15 @@ package bus
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // WriteBarrier writes a delete marker to the barrier key and answers the sequence it was committed
@@ -38,7 +40,9 @@ func TestWriteBarrierCommitsADeleteMarker(t *testing.T) {
 }
 
 // On a three-copy bucket whose other two members have stopped, the member left cannot commit a
-// barrier, so WriteBarrier fails rather than answer a sequence.
+// barrier, so WriteBarrier fails rather than answer a sequence. The write ends at the server's
+// answer, or at WriteBarrier's own RequestTimeout where the member left takes the publish and
+// cannot commit it; the test holds no span of its own, and waits for the write to end.
 func TestWriteBarrierFailsOnAMemberCutOffFromTheOthers(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -65,9 +69,10 @@ func TestWriteBarrierFailsOnAMemberCutOffFromTheOthers(t *testing.T) {
 			cluster.Servers[i].Stop(t)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if sequence, err := kv.WriteBarrier(ctx); err == nil || sequence != 0 {
+	ctx := t.Context()
+	var sequence uint64
+	testwait.Returns(t, "WriteBarrier on the member left to end", func() { sequence, err = kv.WriteBarrier(ctx) })
+	if err == nil || sequence != 0 {
 		t.Fatalf("WriteBarrier on the member left = %d, %v; want no sequence and an error", sequence, err)
 	}
 }
@@ -124,15 +129,26 @@ func TestEveryKeyValueCallRefusesTheBarrierKey(t *testing.T) {
 // request with nothing and reports the refusal on the connection, and both calls read that report
 // as it arrives (refusedOn). The bucket is opened on a client whose grant never covers its keys'
 // subjects, so the barrier is refused; once it is open, the grant also drops the STREAM.INFO of the
-// bucket's stream that the open needed, so the list's page is refused too.
+// bucket's stream that the open needed, so the list's page is refused too. That each call ended
+// at the refusal's arrival, and not after its own wait, is read from the client, not from the
+// clock: the client reports each read of its record of refusals that a refusal's signal woke in a
+// waiting send, and what that read took (WithSignalledRecordRead), and only such a read ends a
+// send before its wait does (refusedByRecord).
 func TestABarrierAndAKeyListTheGrantRefusesEndAtOnceNamingTheRefusal(t *testing.T) {
-	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED), and each refusal must end within
-	// refusalAnswerBound (3 s) on the real clock.
+	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED).
 	const bucket = "envoy_denied_barrier"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := Connect([]string{grant.URL})
+	var signalled struct {
+		sync.Mutex
+		taken []error
+	}
+	client, err := Connect([]string{grant.URL}, WithSignalledRecordRead(func(found error) {
+		signalled.Lock()
+		defer signalled.Unlock()
+		signalled.taken = append(signalled.taken, found)
+	}))
 	if err != nil {
 		t.Fatalf("connect the granted client: %v", err)
 	}
@@ -155,27 +171,27 @@ func TestABarrierAndAKeyListTheGrantRefusesEndAtOnceNamingTheRefusal(t *testing.
 		{"key list", openSubject(bucket), func() error { _, err := kv.StoredKeys(t.Context(), ">", 0); return err }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			started := time.Now()
+			signalled.Lock()
+			signalled.taken = nil
+			signalled.Unlock()
 			err := row.call()
-			took := time.Since(started)
 			if !errors.Is(err, ErrPublishDenied) {
-				t.Fatalf("a %s the grant refuses = %v (after %s), want ErrPublishDenied", row.name, err, took)
+				t.Fatalf("a %s the grant refuses = %v, want ErrPublishDenied", row.name, err)
 			}
 			if want := `Permissions Violation for Publish to "` + row.refused + `"`; !strings.Contains(err.Error(), want) {
 				t.Fatalf("the refused %s = %v, want it to name %q", row.name, err, want)
 			}
-			if took > refusalAnswerBound {
-				t.Fatalf("the refused %s ended after %s, want within %s, far below RequestTimeout's %s", row.name, took, refusalAnswerBound, RequestTimeout)
+			// The read runs before the send it woke returns, so it is reported by now.
+			signalled.Lock()
+			taken := slices.Clone(signalled.taken)
+			signalled.Unlock()
+			if !slices.ContainsFunc(taken, func(found error) bool { return found != nil && strings.Contains(err.Error(), found.Error()) }) {
+				t.Fatalf("the refused %s = %v, which no read the refusal's signal woke took (those reads took %v): it ended after its own wait, RequestTimeout's %s, not as the refusal arrived",
+					row.name, err, taken, RequestTimeout)
 			}
 		})
 	}
 }
-
-// refusalAnswerBound is how long a request the server refuses may take to end with that refusal.
-// The refusal is one round trip, which takes milliseconds; a request that read the refusal only
-// once its own wait ran out took RequestTimeout, ten seconds, so a bound of three seconds tells
-// the two apart on a loaded machine.
-const refusalAnswerBound = 3 * time.Second
 
 func second[T any](_ T, err error) error { return err }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A cache whose every read could not read its bucket past a barrier - the barrier is never written
@@ -25,8 +26,7 @@ import (
 // read and the error. Within the bound the listener is still healthy, since its copy is still
 // served (kvwatch.Watcher.Servable) and a blip of the bucket repairs itself.
 func TestHealthzIsUnhealthyOnceACachesReadsCannotReadPastABarrierForTheBound(t *testing.T) {
-	// Not parallel: the registry's and the session cache's first reads must complete within 5 s
-	// (readyCtx) on the real clock.
+	t.Parallel()
 	const consumer = "listener-healthz-unverified-read"
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
@@ -40,8 +40,7 @@ func TestHealthzIsUnhealthyOnceACachesReadsCannotReadPastABarrierForTheBound(t *
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	readyCtx, readyCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer readyCancel()
+	readyCtx := testwait.Context(t)
 	if err := registry.WaitForCacheReady(readyCtx); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
@@ -100,8 +99,7 @@ func TestHealthzIsUnhealthyOnceACachesReadsCannotReadPastABarrierForTheBound(t *
 // production. The bucket is made first with a maximum age of 2 s, which the store keeps, so the
 // stale bound is 1 s and the answer comes on the first read that fails.
 func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotReadPastABarrier(t *testing.T) {
-	// Not parallel: the registry's and the session cache's first reads must complete within 10 s
-	// (readyCtx) on the real clock.
+	t.Parallel()
 	const consumer = "listener-healthz-known-read"
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
@@ -115,8 +113,7 @@ func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotReadPastABarrier(t
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	readyCtx, readyCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer readyCancel()
+	readyCtx := testwait.Context(t)
 	if err := registry.WaitForCacheReady(readyCtx); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
