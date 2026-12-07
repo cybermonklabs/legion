@@ -323,6 +323,29 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			t.Fatalf("the held list = %+v, want %+v: the held word names the open children", held, want)
 		}
 	})
+
+	// The worker of the implementer's step is the agent of a key, `…-tester`, whose claim the
+	// implementer's phases row names on the step: the stopped phase's task retires from that claim,
+	// which the retirement names since it is not the implementer's own token. A retirement naming
+	// none would reach the implementer's own claim, which holds no task of the phase.
+	t.Run("a keyed agent mid-phase has its task retired from its own claim", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 2)
+		keyed := roleToken(t, spParent, claim.RoleTester)
+		spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+		seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: keyed, StepTask: "a", StepPlace: 1, Entry: 3,
+			EntryTask: "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", EntryRaisedAt: fixedNow.Add(-time.Hour)})
+		seedMirrorChild(t, pool, spChild, "backlog", spParent)
+
+		spPass(t, pool, admission)
+
+		retired := spRetired(t, pool, spParent)
+		if want := []record.SuperviseRequest{{Op: "retire_task", Tree: spParent, Role: claim.RoleImplementer, Claim: keyed, Generation: 1,
+			Phase: phase.Implementing, Entry: 3}}; !reflect.DeepEqual(retired, want) {
+			t.Fatalf("task retirements = %+v, want %+v: the retirement names the claim that works the step", retired, want)
+		}
+	})
 }
 
 // A started parent the pass may not move stays where it stands, an open child or not: a parent

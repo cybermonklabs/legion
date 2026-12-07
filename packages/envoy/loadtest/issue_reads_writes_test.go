@@ -759,8 +759,7 @@ func TestTheLiveTextKeepsTheSpecsRequirementsAndItsAsks(t *testing.T) {
 		}
 		for _, block := range doc.Children {
 			if block.Type == "requirement" {
-				id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
-				ids = append(ids, id)
+				ids = append(ids, block.ID())
 			}
 		}
 		for _, text := range requirementTexts(t, markdown) {
