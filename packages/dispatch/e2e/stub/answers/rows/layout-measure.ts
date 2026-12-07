@@ -32,7 +32,8 @@ export const layoutMeasureRows: readonly RowSpec[] = [
   ...NO_ANSWER_TITLES.map((title) => ({ file: FILE, title, state: STATE, entries: [] })),
   {
     file: FILE,
-    title: "the settle wait waits on the shown document's Inbox reads and on no replaced one's @pr",
+    title:
+      "the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's @pr",
     state: STATE,
     entries: [{ hold: "layout-measure-shown-inbox" }, { hold: "smoke-inbox" }],
   },

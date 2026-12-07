@@ -484,7 +484,7 @@ const blockNode = (
 const shapedLink = (ids: IdMap) => ({
   from_block: "d1",
   to: {
-    kind: "block",
+    kind: "block" as const,
     id: `CORE-1/spec#${ids.specCore1Block1}`,
     block_id: ids.specCore1Block1 ?? "",
     ref: `${SPEC}#b-${ids.specCore1Block1}`,
