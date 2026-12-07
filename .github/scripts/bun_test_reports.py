@@ -32,9 +32,12 @@ directory bun ran in is the report's directory.
 A Bazel leg is read from its bep.json. Each testResult event of a bun_test target names the
 target's test.xml among its testActionOutput, and the action keeps that file in the artifact at
 testlogs/<its path after the first `/testlogs/`>; bun_test_record.read_report reads it. A bun_test
-target is one named bun_test or bun_test_<lane>, the names defs.bzl gives that macro's targets: the
-BEP's kind of every target of the Bun macros, and of a job's steps target, is `sh_test rule`, and
-the runner's --junit, which marks a bun_test, is an argument no build event holds. The directory
+target is one named bun_test or bun_test_<lane>, the names defs.bzl gives that macro's targets,
+but for one its package's BUILD.bazel under --root gives that name, as a literal string, to a call
+of another function and to no bun_test call, a target the reader leaves out as it leaves out any
+other (.github/scripts/BUILD.bazel gives bun_test_reports_test to a harness_test): the BEP's kind
+of every target of the Bun macros, and of a job's steps target, is `sh_test rule`, and the
+runner's --junit, which marks a bun_test, is an argument no build event holds. The directory
 bun ran in is the `directory` of the target's bun_test call in its package's BUILD.bazel under
 --root (this checkout by default), else the package, as defs.bzl passes it to the runner: read a
 run from a checkout whose BUILD files hold the run's bun_test calls. `report` names the artifact
@@ -246,17 +249,18 @@ def download(repo: str, artifact: dict, into: Path):
 
 
 def bun_target(label):
-    """(package, name) of a bun_test target's label of the main repository, else None."""
+    """(package, name) of a label of the main repository named as defs.bzl names a bun_test target,
+    else None."""
     found = LABEL.fullmatch(label)
     return (found[1], found[2]) if found and BUN_TARGET.fullmatch(found[2]) else None
 
 
-def read_bep(path: Path):
-    """What a leg's bep.json, one build event a line, says of its bun_test targets: the command,
-    the start of the Bazel command in epoch seconds (None where its started event gives none),
-    whether a buildFinished event ended it, the bun_test labels its patterns expanded to or Bazel
-    configured, and each bun_test testResult event as (label, (run, shard, attempt), status,
-    {output name: URI}). The reason it cannot be read instead."""
+def read_bep(path: Path, bun):
+    """What a leg's bep.json, one build event a line, says of its bun_test targets, each a label
+    `bun` takes: the command, the start of the Bazel command in epoch seconds (None where its
+    started event gives none), whether a buildFinished event ended it, the bun_test labels its
+    patterns expanded to or Bazel configured, and each bun_test testResult event as (label, (run,
+    shard, attempt), status, {output name: URI}). The reason it cannot be read instead."""
     try:
         lines = path.read_text().splitlines()
     except (OSError, UnicodeDecodeError) as error:
@@ -281,11 +285,11 @@ def read_bep(path: Path):
                 leg["finished"] = True
             elif "pattern" in ident:
                 leg["bun"].update(child["targetConfigured"]["label"] for child in event.get("children", [])
-                                  if "targetConfigured" in child and bun_target(child["targetConfigured"]["label"]))
+                                  if "targetConfigured" in child and bun(child["targetConfigured"]["label"]))
             elif "targetConfigured" in ident:
-                if bun_target(ident["targetConfigured"]["label"]):
+                if bun(ident["targetConfigured"]["label"]):
                     leg["bun"].add(ident["targetConfigured"]["label"])
-            elif "testResult" in ident and bun_target(ident["testResult"]["label"]):
+            elif "testResult" in ident and bun(ident["testResult"]["label"]):
                 result = event.get("testResult", {})
                 outputs = {output["name"]: output.get("uri") for output in result.get("testActionOutput", [])}
                 label = ident["testResult"]["label"]
@@ -328,23 +332,38 @@ def literal(node):
 @functools.cache
 def bun_calls(root: Path, package: str):
     """(name, directory) of each bun_test call of the package's BUILD file under `root`, each a
-    literal string, None for a directory the call does not give, or UNREAD; or the reason the file
-    cannot be read."""
+    literal string, None for a directory the call does not give, or UNREAD, and the literal names
+    the file gives its calls of other functions (a harness_test's); or the reason the file cannot
+    be read."""
     build = next((root / package / file for file in ("BUILD.bazel", "BUILD") if (root / package / file).is_file()),
                  None)
     if build is None:
-        return None, f"{root} holds no BUILD file of the package {package or '(the root)'}"
+        return None, None, f"{root} holds no BUILD file of the package {package or '(the root)'}"
     try:
         tree = ast.parse(build.read_text(), str(build))
     except (OSError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError) as error:
-        return None, f"{build} does not parse: {error}"
-    calls = []
+        return None, None, f"{build} does not parse: {error}"
+    calls, others = [], set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "bun_test":
-            keywords = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
-            calls.append((literal(keywords["name"]) if "name" in keywords else UNREAD,
-                          literal(keywords["directory"]) if "directory" in keywords else None))
-    return calls, None
+        if not isinstance(node, ast.Call):
+            continue
+        keywords = {keyword.arg: keyword.value for keyword in node.keywords if keyword.arg}
+        name = literal(keywords["name"]) if "name" in keywords else UNREAD
+        if isinstance(node.func, ast.Name) and node.func.id == "bun_test":
+            calls.append((name, literal(keywords["directory"]) if "directory" in keywords else None))
+        elif isinstance(name, str):
+            others.add(name)
+    return calls, others, None
+
+
+def other_target(root: Path, package: str, name: str) -> bool:
+    """Whether the package's BUILD file under `root` gives `name`, a literal string, to a call of a
+    function other than bun_test and to no bun_test call: such a target is named as defs.bzl names
+    a bun_test's and is none (//.github/scripts:bun_test_reports_test is a harness_test). A file
+    that cannot be read, or gives the name to no call, says no, so bun_directory names the target
+    unknown rather than leave a bun_test out."""
+    calls, others, why = bun_calls(root, package)
+    return why is None and name in others and all(called != name for called, _ in calls)
 
 
 def bun_directory(root: Path, package: str, name: str):
@@ -353,7 +372,7 @@ def bun_directory(root: Path, package: str, name: str):
     passes it to bazel/bun/runner.sh. A call whose name is no literal (a list comprehension's) is
     the target's only when no such call of the file gives a directory. The reason it cannot be read
     instead."""
-    calls, why = bun_calls(root, package)
+    calls, _, why = bun_calls(root, package)
     if why:
         return None, f"the directory bun ran it in is unknown: {why}"
     given = [directory for called, directory in calls if called == name]
@@ -411,13 +430,19 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
     def leg_unknown(why: str) -> dict:
         return {"run": run, "unknown": f"the artifact {name} {why}"}
 
+    def bun(label) -> bool:
+        # A target named as a bun_test's that its BUILD file under --root gives to another
+        # function's call (a harness_test) is no bun_test, and is left out as any other target is.
+        found = bun_target(label)
+        return found is not None and not other_target(root, *found)
+
     listed = leg_targets(where)
     if not (where / BEP).is_file():
         if listed != []:
             yield leg_unknown(f"holds no {BEP}, so the bun_test targets its leg ran are unknown (a leg that took "
                               f"no target uploads an empty {TARGETS} alone)")
         return
-    leg, why = read_bep(where / BEP)
+    leg, why = read_bep(where / BEP, bun)
     if why:
         yield leg_unknown(f"{why}, so the bun_test targets its leg ran are unknown")
         return
@@ -429,7 +454,7 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
         yield leg_unknown(f"holds a {BEP} with no buildFinished event and no {TARGETS} it can read: Bazel was stopped "
                           "before its build ended, so a bun_test target it had not reached is unknown")
     # A bun_test target the leg took is in its targets.txt, or in its build events.
-    expected = leg["bun"] | {label for label in listed or () if bun_target(label)}
+    expected = leg["bun"] | {label for label in listed or () if bun(label)}
     tested = leg["command"] == "test"
     if not leg["results"] and not (tested and expected):
         return

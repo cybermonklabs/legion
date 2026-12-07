@@ -1068,6 +1068,7 @@ package bz b.test.ts "$imports
 test(\"b passes\", () => {});"
 cat > "$ws/packages/bz/BUILD.bazel" <<'EOF'
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/sh:defs.bzl", "harness_test")
 
 bun_test(
     name = "bun_test",
@@ -1077,6 +1078,11 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     directory = "elsewhere",
+)
+
+harness_test(
+    name = "bun_test_x_test",
+    src = "bun_test_x.test.sh",
 )
 EOF
 mkdir -p "$ws/scripts/bz"
@@ -1336,6 +1342,19 @@ bazel_store "$work/s-bazel-no-build" //packages/bz:bun_test=FAILED
 read_bazel "$work/s-bazel-no-build" --root "$work/empty"
 check "a root with no BUILD file of the package: exits 1, naming it" \
   "$(is "$status:$(contains "$out" 'holds no BUILD file of the package packages/bz')" 1:true)"
+
+echo "case: a target named as a bun_test's that its BUILD file gives to another macro is no bun_test, and is left out"
+# As .github/scripts/BUILD.bazel gives bun_test_reports_test to a harness_test, the BUILD file of
+# packages/bz gives bun_test_x_test to one. A name the file gives to no call (bun_test_lane, above)
+# stays a bun_test's, whose directory is unknown.
+bazel_store "$work/s-bazel-harness" //packages/bz:bun_test=FAILED //packages/bz:bun_test_x_test=PASSED
+read_bazel "$work/s-bazel-harness"
+check "beside a bun_test target: exits 0 with no unknown line, printing the bun_test's five rows and no line of it" \
+  "$(is "$status:$(unknowns):$(contains "$out" bun_test_x_test):$(grep -c '"report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "file"' <<<"$out")" 0:0:false:5)"
+bazel_store "$work/s-bazel-harness-alone" //packages/bz:bun_test_x_test=none
+read_bazel "$work/s-bazel-harness-alone"
+check "alone, configured and listed in targets.txt with no result: exits 0, printing nothing" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
 
 # A stand-in gh on PATH answers the reader's REST reads of run 7 from files, so the reader's own
 # job listing is held: GH_ANSWERS names a directory with one file per path it answers (`--slurp`
