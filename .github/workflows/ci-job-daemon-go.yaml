@@ -124,7 +124,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -413,7 +413,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -472,7 +472,7 @@ jobs:
 
       # internal/daemon's scratch-Dispatch tests (startScratchDispatchOn) start the real Dispatch
       # server on a database of this service, and one Dispatch process opens up to
-      # store.ConnectionsPerProcess connections (120): more than PostgreSQL's default
+      # store.ConnectionsPerProcess connections: more than PostgreSQL's default
       # max_connections of 100 allows, before the five packages' own pools. A run holding several
       # at once had a scratch Dispatch refused with 53300 "sorry, too many clients already" and
       # exit before it was ready (job 137919658889). So the service's command line allows what a
