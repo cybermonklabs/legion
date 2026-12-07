@@ -66,6 +66,9 @@ var lockWaitHelperSites = map[string][]string{
 	"internal/dispatch/embedqueue/counts.go":               {"countsLock", "lockCounts"},
 	"internal/dispatch/graphcensus/backfill_asks.go":       {"askRowsLock", "lockOwedAsks"},
 	"internal/dispatch/graphcensus/backfill_fence.go":      {"lockBlockIndexRow"},
+	"internal/dispatch/graphstore/interaction.go":          {"NodeRowLockSQL", "takeNodeRow"},
+	"internal/dispatch/graphstore/lens_catalogue.go":       {"lockLensKind"},
+	"internal/dispatch/graphstore/pointer_check.go":        {"queueLensLock"},
 	"internal/dispatch/graphstore/scope.go":                {"lockScopeNodes"},
 	"internal/dispatch/legion/store.go":                    {"QueueLockObservations"},
 	"internal/dispatch/legion/whole_read.go":               {"lock"},
@@ -104,6 +107,9 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 			{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer},
 			{"where comment_id = $1 and target = $2 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
 			{"select delivery from comment_mentions where comment_id = $1 and target = $2 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/going.go": {
+		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
+		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/issue_create.go": {
@@ -167,6 +173,8 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 		"heldBlockRows":          {{"order by d.artifact_id, d.block_id for update of d", rowLockReadsItsAnswer}}},
 	"internal/dispatch/graphcensus/orphans.go": {
 		"StateOrphanedGone": {{"select state from graph_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/graphstore/interaction.go": {
+		"WriteRun": {{"from going_requests where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/legion/cursor.go": {
 		"lockedCursorQuery": {{"from legion_event_cursors where project = $1 for update", rowLockReadsItsAnswer}},
 		"readPosition": {

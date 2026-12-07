@@ -117,10 +117,10 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 			// The settings of the append's own bound around it (queueAppend) read no table and
 			// take no argument, so they are no work of the write's to explain.
 			queued := slices.DeleteFunc(queuedBy(t, writer.write), boundsTheAppend)
-			if len(queued) != 3 {
-				t.Fatalf("the writer queued %d statements besides the append's bound, want the node write's two and the append", len(queued))
+			if len(queued) != 4 {
+				t.Fatalf("the writer queued %d statements besides the append's bound, want the supertag check, the node write's two and the append", len(queued))
 			}
-			nodeWrite, appended := queued[:2], queued[2]
+			nodeWrite, appended := queued[:3], queued[3]
 			explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the append", nodeWrite, appended)
 			mark := explaintest.Parameter(t, appended.SQL, appendMark)
 			sentinel := explaintest.Parameter(t, appended.SQL, appendSentinel)

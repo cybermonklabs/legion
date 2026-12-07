@@ -81,11 +81,11 @@ const maintenanceLease = "suggestion-outcomes"
 // DeliveryResumeLease names the lease held while resuming owed deliveries.
 const DeliveryResumeLease = "delivery-resume"
 
-// RunMaintenanceSweep deletes expired Idempotency-Keys and DPoP proofs, ends overdue answer runs
-// and deletes expired ones, and deletes the oldest search records past their 90 days with their
-// opened hits. It starts no statement one interval after a pass begins and stops when ctx ends.
-// Each delete removes at most 1,000 rows from its table and commits on its own. Search records
-// have one batch per pass.
+// RunMaintenanceSweep deletes expired Idempotency-Keys and DPoP proofs, ends overdue answer runs,
+// states gone every run past the hour and removes its rows (sweepGoingRequests), and deletes the
+// oldest search records past their 90 days with their opened hits. It starts no statement one
+// interval after a pass begins and stops when ctx ends. Each delete removes at most 1,000 rows
+// from its table and commits on its own. Search records have one batch per pass.
 //
 // It is a timer and not a woken loop (duty.RunWoken), the shape every other sweep of this server
 // took, because no commit announces any of its work: a key and a proof record pass their windows

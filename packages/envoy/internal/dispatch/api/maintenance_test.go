@@ -146,6 +146,8 @@ func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
 			rig.exec(`insert into dpop_proofs values ('gone', 'https://dispatch.test/', now() - interval '1 hour')`)
 			rig.exec(`insert into going_requests (author, project, words, ends_at)
 				values ('{"kind":"user","id":"alice"}', 'OPEN', 'answer this', now() - interval '1 second')`)
+			// A run past the hour, so the pass reaches the delete of its rows (goRunGone).
+			rig.exec(seedGoingRunsPastTheHour, 1)
 			record := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"})[0]
 			ageSearchRecord(t, database, record, "91 days")
 			ticks := clocktest.New(time.Now())
@@ -178,18 +180,15 @@ func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
 	}
 }
 
+// The key and proof sweeps delete at most 1,000 rows a statement, each committing on its own, and
+// a pass that reaches its cutoff starts no delete after it. The going sweep removes one run a
+// transaction (TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass).
 func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ table, seed string }{
 		{"request_keys", seedExpiredSweepKeys},
 		{"dpop_proofs", `insert into dpop_proofs
 			select n::text, 'https://dispatch.test/', now() - interval '1 hour' from generate_series(1, $1) n`},
-		{"going_requests", `with made as (
-				insert into going_requests (author, project, words, created_at, ends_at)
-				select '{"kind":"user","id":"alice"}', 'OPEN', 'answer this',
-				       now() - interval '2 days', now() - interval '2 days'
-				from generate_series(1, $1) returning id
-			) insert into going_events (request_id, sequence, name, data) select id, 1, 'end', '{}' from made`},
 	} {
 		t.Run(test.table, func(t *testing.T) {
 			t.Parallel()
@@ -223,5 +222,45 @@ func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 				t.Errorf("rows left after the next pass: %d, want 0", left)
 			}
 		})
+	}
+}
+
+// seedGoingRunsPastTheHour seeds $1 runs asked two days ago, each ended by its answer, so no run is
+// overdue and each is past the hour (goRunsPastTheHour).
+const seedGoingRunsPastTheHour = `
+	with made as (
+		insert into going_requests (author, project, words, created_at, ends_at)
+		select '{"kind":"user","id":"alice"}', 'OPEN', 'answer this',
+		       now() - interval '2 days', now() - interval '2 days'
+		from generate_series(1, $1) returning id
+	) insert into going_events (request_id, sequence, name, data) select id, 1, 'end', '{}' from made`
+
+// The going sweep removes the rows of one run a transaction (goRunGone), and each read of the runs
+// past the hour answers at most goingGoneBatch of them, so a pass after a backlog removes that many
+// runs, one delete of one run each, and leaves the rest to the passes after it.
+func TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass(t *testing.T) {
+	t.Parallel()
+	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
+	rig := sweepRig{t: t, database: database}
+	const backlog = goingGoneBatch + 50
+	rig.exec(seedGoingRunsPastTheHour, backlog)
+	var batches []int64
+	trace := &sweepQueryTrace{
+		match: func(_ context.Context, sql string) bool { return strings.HasPrefix(sql, "delete from going_requests ") },
+		end: func(_ string, data pgx.TraceQueryEndData) {
+			batches = append(batches, data.CommandTag.RowsAffected())
+		},
+	}
+	maintenancePass(context.Background(), storetest.Traced(t, database.Pool, trace, nil))
+	if len(batches) != goingGoneBatch {
+		t.Errorf("the pass ran %d deletes of going_requests, want %d, one a run of its batch", len(batches), goingGoneBatch)
+	}
+	for index, rows := range batches {
+		if rows != 1 {
+			t.Errorf("delete %d of going_requests removed %d rows, want the 1 of its run", index+1, rows)
+		}
+	}
+	if left := rig.count("select count(*) from going_requests"); left != backlog-goingGoneBatch {
+		t.Errorf("runs left after one pass: %d, want %d", left, backlog-goingGoneBatch)
 	}
 }

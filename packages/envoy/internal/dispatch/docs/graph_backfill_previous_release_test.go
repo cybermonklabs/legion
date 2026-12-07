@@ -370,7 +370,7 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // A change of words that keeps every statement's rows keeps the rule, and records its digest in
 // place of the rule's old one, with the test that proves the rows unchanged.
 var markingStatementDigests = map[int]string{
-	1: "d7a6cb5789b3741d72668e777edbd12b54c9c922d5a544fe950319393ecad520",
+	1: "e22f53cf5116c578821336d6475aff1d3f26f1b3322203c213f77c3c1fd7d8ab",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks
