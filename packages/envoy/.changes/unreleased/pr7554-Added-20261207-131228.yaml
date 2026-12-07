@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+    With `BROKER_AUDIT_EXPORT_BUCKET` set, the broker exports each committed audit row once to that
+    Cloud Storage bucket, at start and then every 60 seconds, on its work pool: batch indexes of at
+    most 10,000 rows and 8 MiB of redacted projections, a row above that cut into 4-MiB fragments
+    under a manifest, each object created only where its key is free and checked by its content
+    before export progress advances. Progress is kept per source generation, so a restart, a
+    second exporter, or a database move followed by `envoy-broker audit-generation rotate`,
+    neither skips nor repeats a row.
+    `cipher_audit_export_enabled` and `cipher_audit_export_lag_seconds` report it on the metrics
+    port. `envoy-broker audit-export verify` checks one batch index by its content with no
+    database. Unset, the broker exports nothing and makes no storage request.
+time: 2026-12-07T13:12:28Z
+custom:
+  Issue: pr7554
