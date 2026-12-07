@@ -32,8 +32,8 @@ func retiredElsewhere() []supervise.Claim {
 	return claims
 }
 
-// A workspace read of the running pod's role reads that one claim by the token it derives from the
-// role (ReadClaim), and no other claims, among 10,000 retired claims of other issues, reaches the
+// A workspace read through the running pod's claim reads that one claim by the token the caller
+// names (ReadClaim), and no other claims, among 10,000 retired claims of other issues, reaches the
 // process through the claim's stored locator and answers the shim's reading, as on main.
 func TestTheRunningRoleReadsOnlyItsToken(t *testing.T) {
 	t.Parallel()
@@ -49,7 +49,7 @@ func TestTheRunningRoleReadsOnlyItsToken(t *testing.T) {
 	conn.SetWorkspaceWork(want)
 	g.conns.Register(workerToken, conn)
 	g.store.claimsReads()
-	got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester, nil)
+	got, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

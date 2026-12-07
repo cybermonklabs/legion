@@ -86,7 +86,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 			continue
 		}
 		root, run := held.issue, read.runs[held.token]
-		row := read.entries[record.PhaseRole{Issue: root.Key, Role: claim.RoleArchitect}]
+		row := record.EntryOfRow(held.row)
 		now := a.now()
 		took, err := a.architectTookNothing(ctx, tx, root, row, run, floor, now)
 		if err != nil {
@@ -235,9 +235,9 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 // ArchitectStallArmsOf is ArchitectStallArms of the one root key, in its order, and none for an
 // issue that is no root or holds no arm: what one issue's record serves as its `architectStalls`
 // (internal/daemon's source.Record). Its reading is cut to that root's own architect
-// (readSlotHolders' architectOf): its phase entries and the run of its architect's token alone,
-// so the record reads no claim of another slot holder. A root's arms come from its own architect
-// alone (architectStalls), so the arms equal the root's entry in ArchitectStallArms.
+// (readSlotHolders' architectOf): its phases rows and plan and the run of its architect's token
+// alone, so the record reads no claim of another slot holder. A root's arms come from its own
+// architect alone (architectStalls), so the arms equal the root's entry in ArchitectStallArms.
 func (a *Admission) ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error) {
 	stalls, err := a.readArchitectStalls(ctx, tx, key)
 	if err != nil {

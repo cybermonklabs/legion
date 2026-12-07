@@ -102,6 +102,6 @@ internal/store recordDecline 2 same issue
 internal/store recordDecline 3 same issue
 internal/store recordedNames 1 same project
 internal/store releaseOvertaken 1 same issue
-internal/store stillReleasedRoles 1 same issue
+internal/store stillReleasedClaims 1 same issue
 internal/store tellKeptDecisions 1 same token
 internal/store upsertClaim 1 changed upsert

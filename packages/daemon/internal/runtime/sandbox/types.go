@@ -205,8 +205,8 @@ type Store interface {
 	// holder's stored role and generation still decide its slot's credential.
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
 	// ReadClaim is the stored claim of token in any state, and false where no claim holds it: the
-	// claim of a pod's running role (runningRoleConn) and the controller's claim, whose session
-	// guards the controller's volume.
+	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
+	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with the role of its first step: every step of the issue's generation but the owner's,

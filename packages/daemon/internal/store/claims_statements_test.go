@@ -513,7 +513,7 @@ func fixtureRows() []planRow {
 			keys:   []string{"internal/store StoppingPauseTx 1", "internal/store Store.TakeDeliveryWake 1"},
 			bounds: []pgplan.Bound{byToken(), byToken()},
 			call: func(ctx context.Context, f *planFixture) error {
-				_, err := f.st.TakeDeliveryWake(ctx, "legion", planIssue, planToken, 1, at, 0)
+				_, err := f.st.TakeDeliveryWake(ctx, "legion", planIssue, planToken, claim.RoleImplementer, 1, at, 0)
 				return err
 			},
 		},
@@ -595,8 +595,10 @@ func fixtureRows() []planRow {
 				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
 			return err
 		})),
-		one("internal/store stillReleasedRoles 1", byIssue(2), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := stillReleasedRoles(ctx, tx, "legion", "LEGION-45", []string{"implementer"})
+		// The claims of the issue a release suspended, named by their tokens beside the issue: either
+		// key bounds the read.
+		one("internal/store stillReleasedClaims 1", scans(byTokenScan(), byIssueScan(2)), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := stillReleasedClaims(ctx, tx, "legion", "LEGION-45", []string{"legion-legion-legion-45-implementer"})
 			return err
 		})),
 		// The holds of LEGION-7 and LEGION-8 end here and in the next row, so these come last.
