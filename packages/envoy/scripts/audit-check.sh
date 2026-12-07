@@ -8,7 +8,7 @@ usage() {
 	cat <<'EOF'
 usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-only]
                            [--integration-base SHA]
-       audit-check.sh maintenance|locks|schema|judged|writer --binaries DIR --driver FILE --out DIR
+       audit-check.sh maintenance|locks|schema|judged|writer|redaction|facts --binaries DIR --driver FILE --out DIR
                       [--control-manifest FILE] [--previous-broker FILE]
                       [--writer-catalog FILE] [--compat-base FILE] [--compat-previous FILE]
                       [--capture-baseline DIR]
@@ -253,6 +253,8 @@ scenario_mode() {
 	schema) check=c-ci-multiprocess-schema; test=TestTheMergeBaseBrokerServesOnTheHeadSchema; properties=merge-base-serves-head-schema ;;
 	judged) check=c-judged-type; test=TestAuditRuntimeJudged; properties=judged-consumers,judged-applied-types ;;
 	writer) check=c-one-writer; test=TestAuditRuntimeWriter; properties=writer-catalog,writer-compatibility,source-one-writer,decision-atomic,release-no-value-session,release-no-value-airlock,airlock-call-line,airlock-call-no-row ;;
+	redaction) check=c-caller-text; test=TestAuditRuntimeRedaction; properties=redaction-request-reason,redaction-legacy-raw,authority-unchanged,redaction-new-rows,redaction-release-values,redaction-caller-fields,redaction-log-lines,redaction-export,sentinel-across-cuts ;;
+	facts) check=c-frozen-facts; test=TestAuditRuntimeFacts; properties=facts-at-append,facts-unchanged,facts-legacy-null,facts-factless-empty,facts-atomic,facts-expansion-identity,facts-previous-writer,xid-before-clock,facts-reader-contract ;;
 	*) return 2 ;;
 	esac
 	while [[ $# -gt 0 ]]; do
@@ -364,6 +366,6 @@ scenario_mode() {
 main() {
 	[[ $# -gt 0 ]] || { usage >&2; return 2; }
 	local mode="$1"; shift
-	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema|judged|writer) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
+	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema|judged|writer|redaction|facts) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
 }
 main "$@"

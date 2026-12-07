@@ -4,7 +4,7 @@
 
 Builds the audit, maintenance and advisory-registry runtime inputs once.
 The shared runner uses the same real-process driver for the head and its causal controls.
-Its modes are `build`, `writer`, `judged`, `maintenance`, `locks` and `schema`.
+Its modes are `build`, `writer`, `judged`, `redaction`, `facts`, `maintenance`, `locks` and `schema`.
 
 Run the full build and real-process scenarios in `broker-multiprocess` CI, not an issue pod.
 Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server.
@@ -22,6 +22,14 @@ bash packages/envoy/scripts/audit-check.sh writer \
 bash packages/envoy/scripts/audit-check.sh judged \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/judged"
+bash packages/envoy/scripts/audit-check.sh redaction \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/redaction" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
+bash packages/envoy/scripts/audit-check.sh facts \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/facts" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
 bash packages/envoy/scripts/audit-check.sh maintenance \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance" \
@@ -78,6 +86,33 @@ The published typed judge/request boundary compiles with the driver.
 Renaming `applied` must fail `judged-consumers`.
 Serializing false as a string must fail `judged-applied-types`.
 `judge-check.sh` sources the same SQL/jq library.
+
+`redaction` (check `c-caller-text`) starts the pinned previous broker and inserts immutable legacy rows on its schema.
+It then runs the tested broker's real `migrate` command and boots that broker on the same database.
+Request reasons, call reasons, commands and model answers carry synthetic known-shape credentials.
+Release values of seven, eight and more than eight bytes, a JSON value, overlapping values and clipped command arguments test the exact-value boundary.
+The scenario reads the stored detail and facts, the grant-log API, the grant-log and release log lines, and the objects the real exporter writes to a Cloud Storage stand-in.
+One legacy credential crosses a 4-MiB fragment cut of an exported row.
+The original signed request, authority reason, canonical record, its hash and its events must not change.
+Evidence records counts and booleans only, never the synthetic values.
+Skipping request-reason redaction must fail `redaction-request-reason`.
+Returning legacy raw detail unchanged must fail `redaction-legacy-raw`.
+Redacting the stored request reason must fail `authority-unchanged`.
+
+`facts` (check `c-frozen-facts`) runs every producer of the writer catalog on the expanded schema.
+An AFTER INSERT trigger evaluates the preceding grant-log join inside each broker transaction, at each append point.
+Each stored facts value must equal that join, including handover events before and after the enrollment changes in the same transaction.
+Later changes to requests, request secrets, enrollments and launcher credentials must not change stored facts.
+Keyless credential kinds store `{}`, and a failed COMMIT leaves no facts.
+With the pinned previous broker still serving, the real `migrate` command keeps the old relation, tuples and enabled append-only trigger.
+Rows from before the expansion and rows the previous broker writes after it keep NULL facts.
+The existing grant-log cursor, page size and one-hour settle rule do not change.
+A probe transaction evaluates the installed `at` default, which must assign the transaction id before it reads the clock.
+A marker transaction reads the clock and takes its id before the probe evaluates the `xact_id` default; the marker must still have a later id and a later time than the probe.
+Computing facts outside the caller's transaction must fail `facts-at-append`.
+An empty-object default for legacy rows must fail `facts-legacy-null`.
+A bare `clock_timestamp()` default must fail `xid-before-clock`.
+Without the pinned previous broker, every `redaction` property is UNKNOWN, and so is every `facts` property of a run that needs the legacy upgrade.
 
 `maintenance` proves preserved migration history, bigint/timestamp order, interruption and INVALID-index repair.
 It holds a concurrent build beyond 300 seconds while the pinned previous broker serves within its existing startup bound.

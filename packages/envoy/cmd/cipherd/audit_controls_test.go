@@ -34,6 +34,12 @@ var requiredAuditControls = map[string]auditControlDeclaration{
 	"writer-ignore-release-commit.patch":         {check: "c-one-writer", fail: []string{"release-no-value-session", "release-no-value-airlock"}, pass: []string{"source-one-writer", "decision-atomic"}},
 	"judged-applied-key.patch":                   {check: "c-judged-type", fail: []string{"judged-consumers"}},
 	"judged-false-string.patch":                  {check: "c-judged-type", fail: []string{"judged-applied-types"}},
+	"redaction-request-reason.patch":             {check: "c-caller-text", fail: []string{"redaction-request-reason"}, pass: []string{"redaction-release-values"}},
+	"redaction-legacy-raw.patch":                 {check: "c-caller-text", fail: []string{"redaction-legacy-raw"}},
+	"redaction-rewrite-authority.patch":          {check: "c-caller-text", fail: []string{"authority-unchanged"}},
+	"facts-pool-read.patch":                      {check: "c-frozen-facts", fail: []string{"facts-at-append"}},
+	"facts-legacy-empty.patch":                   {check: "c-frozen-facts", fail: []string{"facts-legacy-null"}},
+	"facts-direct-clock.patch":                   {check: "c-frozen-facts", fail: []string{"xid-before-clock"}},
 }
 
 func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
