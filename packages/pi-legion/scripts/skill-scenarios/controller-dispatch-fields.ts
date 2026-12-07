@@ -49,7 +49,7 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] verdict",
+    "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] visibility",
     "state or routing tags",
   ],
   [
@@ -147,6 +147,35 @@ const SCOPED_BODY = [
         "personal read state",
       ]
     ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/results"],
+      ["POST", "/api/v1/issues/{key}/results/dry-run"],
+      ["POST", "/api/v1/projects/{key}/results"],
+      ["POST", "/api/v2/issues/{key}/results"],
+      ["POST", "/api/v2/issues/{key}/results/dry-run"],
+    ]),
+    fields: exclusions(["verdict", "state or routing tags"]),
+  },
+  {
+    match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
+    fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
+  },
+  {
+    match: routes([["POST", "/api/v1/issues/{key}/lenses"]]),
+    fields: exclusions(["on triggered_by", "references to other records"]),
+  },
+  {
+    match: routes([["POST", "/api/v1/issues/{key}/nodes/{id}/pointers"]]),
+    fields: exclusions(
+      ["from to", "references to other records"],
+      ["action", "state or routing tags"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v1/issues/{key}/risks"]]),
+    fields: exclusions(["lens prevented_by", "references to other records"]),
   },
   {
     match: routes([

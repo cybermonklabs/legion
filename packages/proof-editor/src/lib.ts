@@ -108,6 +108,8 @@ import {
 } from "./block-schema";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { clipboardPastePlugin } from "./clipboard-paste";
+import type { CodeHighlighter } from "./code-highlighting";
+import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
@@ -209,6 +211,7 @@ export type {
   BlockTypeSchema,
   HostBlockRenderer,
 } from "./block-schema";
+export type { CodeHighlighter, CodeToken } from "./code-highlighting";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type {
   MarkAction,
@@ -340,6 +343,8 @@ export interface CreateProofEditorOptions {
   /** The host's Mermaid renderer, which draws each mermaid code block's diagram. Without one a
    *  document's mermaid blocks show their source. */
   drawMermaid?: MermaidDrawer;
+  /** The host's syntax highlighter. Without one, code keeps its uncoloured presentation. */
+  highlightCode?: CodeHighlighter;
   /**
    * The host's own node views and plugins, installed on the view before the document is built.
    *
@@ -871,6 +876,7 @@ async function theConstruction(
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(codeHighlightingPlugin(opts.highlightCode))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)

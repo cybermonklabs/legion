@@ -2,7 +2,6 @@
 title: Dispatch server
 parent: envoy
 depends_on: [envoy-listener, contracts, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-pmdoc, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-text, dispatch-textversions]
-paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes, packages/envoy/internal/dispatch/accesslog]
 ---
 The composition root of the native Dispatch API: `cmd/dispatch` reads its boot configuration from the environment and assembles the server. `internal/dispatch/routes` is the router. It mounts the API (`api.Register`, `internal/dispatch/api`), the `/auth/` routes, the GitHub proxy and the dashboard's files. Most subsystems that `cmd/dispatch` composes are child components below. Some packages it composes, for example `processes`, `cireconcile`, `startup` and `texttreefill`, have no page of their own. Its wire types match the language-neutral contracts, which is a compatibility rule rather than a Go source dependency. The edge to `contracts` is `internal/dispatch/accesslog`'s: the request line reads the web build's header and query parameter, and the upload and message sources it names, from `internal/contracts`.
 
