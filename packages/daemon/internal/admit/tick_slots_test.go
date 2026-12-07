@@ -45,6 +45,7 @@ func slotsReadingSaid(t *testing.T, reading record.SlotsReading) string {
 // compared with the state's own over the same records: one reading read two ways, so neither
 // answer is copied from the other.
 func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
+	t.Parallel()
 	const slotCap = 4
 	pool := migratedPool(t)
 	steps := config.DesignGate("").Steps()
@@ -170,6 +171,7 @@ func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _ stri
 // — and its fact commits. Its notice carries no slots reading, which the payload validator takes
 // on a tick, and the daemon logs the failure with its error in place of the reading's line.
 func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
 	admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logged, nil)))
