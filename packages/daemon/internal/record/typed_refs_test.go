@@ -23,15 +23,16 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		version, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
 		tasks[0].State = record.TaskRunning
-		tasks[0].Branch = "legion/LEGION-208.a"
 		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1,
 			BlockText: "A task stopped before its first run.", State: record.TaskWaiting})
 		putPlan(t, tx, version, tasks, steps)
+		branch, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, "a")
+		must(t, err)
 		a, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "a")
 		must(t, err)
 		b, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "b")
 		must(t, err)
-		pr := record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41, Branch: tasks[0].Branch,
+		pr := record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41, Branch: branch,
 			HeadSHA: "head", State: record.PullRequestOpen, MergeState: record.MergeStateClean, Failing: []string{}}
 		must(t, records.PutPullRequest(ctx, tx, pr))
 		noRuns := func() {

@@ -45,8 +45,8 @@ func runTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 			return row.ID
 		}
 	}
-	_, err = tx.Exec(t.Context(), `insert into issue_plans (issue, generation, version, source, given_at)
-		values ($1, $2, 0, 'default', now()) on conflict do nothing`, issue, int64(generation))
+	_, err = tx.Exec(t.Context(), `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ($1, $2, 0, 'default', '', '', now()) on conflict do nothing`, issue, int64(generation))
 	must(t, err)
 	_, err = tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 		values ($1, $2, $3, (select max(version) from issue_plans where issue = $1 and generation = $2), $3, 'waiting')`,

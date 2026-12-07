@@ -233,23 +233,6 @@ func populatedRecord(s *seeding) {
 			return s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, populatedStepSteps(key))
 		})
 	}
-	// The run each working issue's task stands in at its phase, which the start of its role opened
-	// with the entry that start raised, the entry the role stands on: a phase worker's entry is its
-	// run's, and its phases row holds none (populatedClaims). The state serves it as the issue's
-	// `phaseEntry` (projection's Project, record.Run.Entry). The seed of each record below keeps the
-	// open run of the place it stands the task at, and opens each run it writes itself with no entry
-	// (recordtest.SeedAt).
-	for _, run := range []populatedRun{
-		{key: "LEGION-208", generation: 3, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 4, started: at(22, 8, 58, 14)},
-		{key: "LEGION-211", generation: 2, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 2, started: at(21, 9, 18, 0)},
-		{key: "LEGION-218", generation: 1, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 1, started: at(22, 8, 58, 40)},
-		{key: "LEGION-219", generation: 3, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 2, started: at(20, 14, 5, 33)},
-		{key: "LEGION-220", generation: 1, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 1, started: at(22, 8, 20, 5)},
-		{key: "LEGION-240", generation: 1, task: "a", steps: populatedStepSteps("LEGION-240"), stands: phase.Step, entry: 1, started: at(22, 8, 36, 9)},
-	} {
-		run.open(s)
-	}
-
 	s.putRecorded(
 		recorded{merged, mirror("LEGION-207", "done", 3, ""), at(22, 8, 40, 12)},
 		recorded{root, mirror("LEGION-208", "in_progress", 4, ""), at(22, 8, 58, 14)},
@@ -266,6 +249,19 @@ func populatedRecord(s *seeding) {
 		recorded{stepAtWork, mirror("LEGION-240", "in_progress", 16, ""), at(22, 8, 36, 9)},
 		recorded{stepHeld, mirror("LEGION-241", "in_progress", 17, ""), at(22, 8, 12, 47)},
 	)
+	// The run each working issue's task stands in at its phase, with the entry its start raised:
+	// putRecorded seeded each issue's plan and open run through recordtest.SeedAt, and SeedEntry
+	// gives each open run its entry and started moment.
+	for _, run := range []populatedRun{
+		{key: "LEGION-208", generation: 3, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 4, started: at(22, 8, 58, 14)},
+		{key: "LEGION-211", generation: 2, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 2, started: at(21, 9, 18, 0)},
+		{key: "LEGION-218", generation: 1, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 1, started: at(22, 8, 58, 40)},
+		{key: "LEGION-219", generation: 3, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 2, started: at(20, 14, 5, 33)},
+		{key: "LEGION-220", generation: 1, task: planwords.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 1, started: at(22, 8, 20, 5)},
+		{key: "LEGION-240", generation: 1, task: "a", steps: populatedStepSteps("LEGION-240"), stands: phase.Step, entry: 1, started: at(22, 8, 36, 9)},
+	} {
+		run.open(s)
+	}
 	// LEGION-241's checker stands on the entry the move of its task into the checker's step raised,
 	// on the run of that step, which the hold for its failed claim keeps going (recordtest.SeedEntry).
 	s.in("the checker's entry of LEGION-241", func(ctx context.Context, tx pgx.Tx) error {
@@ -489,10 +485,8 @@ type populatedRun struct {
 	started    time.Time
 }
 
-// open writes run as the start of its place writes it (record.Store.StartRun, workflow's
-// startStep): under the claim of the role that works the place (record.PlaceRole), with the entry
-// the start raised and the start record the workflow keeps, whose id is the workflow's own
-// (workflow.StepID).
+// open gives the open run of run's standing place its entry and started moment through
+// recordtest.SeedEntry, replacing the entry-0 open run recordtest.SeedAt opened.
 func (run populatedRun) open(s *seeding) {
 	s.t.Helper()
 	place, ok := record.PlaceOn(record.Line(run.steps, true), run.stands)
@@ -501,17 +495,8 @@ func (run populatedRun) open(s *seeding) {
 	}
 	step, _ := record.StepAt(run.steps, place)
 	role := record.PlaceRole(place.Kind, step)
-	token := s.token("LEGION", run.key, role)
-	at := place.StepPlace(run.task)
-	started := run.started
 	s.in("the open run of "+run.key+" in "+string(run.stands), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := s.records.StartRun(ctx, tx, storedTaskID(s.t, tx, s.records, run.key, run.generation, run.task), place, record.RunStart{Claim: token, StartedAt: started,
-			Entry: record.RunEntry{Entry: run.entry},
-			Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: workflow.StepID(run.key, run.generation, at, ref.Starts()), Task: run.task, Step: place.Position,
-					Kind: place.Kind, Role: string(role), Type: string(step.Type), Agent: string(token), Generation: run.generation,
-					StartedAt: &started}
-			}})
+		_, err := recordtest.SeedEntry(ctx, tx, s.records, run.key, role, record.RunEntry{Entry: run.entry}, run.started)
 		return err
 	})
 }
