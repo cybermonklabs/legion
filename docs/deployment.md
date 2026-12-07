@@ -461,10 +461,11 @@ And where the machine's trust store does hold the airlock's roots, a read with a
 still leaves the airlock out, which would read that token, rather than take the route that works.
 The git gh runs reads no global
 or system configuration file (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), takes of
-the caller's `GIT_CONFIG_*` pairs only those the runtime sets, and gets `http.sslVerify=true` and
-submodule recursion off (`submodule.recurse=false`, `fetch.recurseSubmodules=false`,
-`push.recurseSubmodules=no`): git's default fetch recurses on demand into a submodule whose
-gitlink the fetched commits move, with that submodule's own configuration, which no check reads.
+the caller's `GIT_CONFIG_*` pairs only those the runtime sets for every role or for a reviewer,
+and gets `http.sslVerify=true` and submodule recursion off (`submodule.recurse=false`,
+`fetch.recurseSubmodules=false`, `push.recurseSubmodules=no`): git's default fetch recurses on
+demand into a submodule whose gitlink the fetched commits move, with that submodule's own
+configuration, which no check reads.
 With the global and system files out, a clone of a Git LFS repository through `legion gh` gets no
 `filter.lfs` (git-lfs registers it there) and leaves pointer files; no Legion caller clones one.
 The saved help its tests read is the image's gh's,
@@ -1048,17 +1049,21 @@ For such a role the pane's shim runs `legion claude-bridge -- claude -p --input-
 --output-format stream-json --verbose --replay-user-messages --thinking-display summarized
 --permission-mode bypassPermissions --strict-mcp-config …`.
 With `--replay-user-messages` Claude Code re-emits each user message it takes,
-and the bridge answers an Envoy delivery only then,
-so claude-envoy counts the delivery taken only once Claude Code has it.
+and the bridge acknowledges an Envoy delivery only after that echo.
+The bridge's `LEGION_CLAUDE_INBOX` socket also exposes a watch of the running turn and a stop for the turn that watch named.
+Clients can use those lines when `LEGION_CLAUDE_INBOX_STOP` equals `LEGION_CLAUDE_INBOX`.
+A stop can withdraw a person's message that was waiting when the stop arrived; it keeps later messages, queued agent deliveries and phase notices.
+The stop does not restart Claude Code or replace its session.
 With `--thinking-display summarized` it writes the text of its thinking rather than a thinking block with none,
 so a worker's thinking reaches the pane and Dispatch's Agents page.
 The claim's own Claude Code directory, `<state_dir>/claude/<claim token>`, is the pane's
 `CLAUDE_CONFIG_DIR`: it holds the transcript, the MCP configuration the daemon writes (one server,
 `legion`, running claude-envoy's `dist/envoy-channel.js` on bun) and that server's phase-reminder
 state file, one per session,
-and it outlives every launch of the claim. A fresh launch passes `--session-id <new id>`; a
-relaunch passes `--resume <id>`, read from the transcript the claim registered, so a killed pane
-comes back as the same Claude Code session. A role moved to Claude Code since its session was
+and it outlives every launch of the claim. A fresh launch passes `--session-id <new id>` and seeds the transcript.
+A relaunch passes `--resume <id>`, read from the transcript the claim registered, so a killed pane comes back as the same Claude Code session.
+The bridge holds prompts and deliveries on resume until Claude Code answers `initialize` or the 30-second wait expires.
+A role moved to Claude Code since its session was
 recorded is refused rather than resumed, naming the Oh My Pi session file. A role moved back to Oh
 My Pi gets its recorded Claude Code transcript passed to `omp --resume`, as every recorded session
 file is; the pinned Oh My Pi refuses it, exiting 1 with `Cannot resume session "<file>": the
@@ -1489,7 +1494,7 @@ They do not load workspace Git configuration or run its programs.
 The working copy provides context only.
 A failed verified read reports its reason and does not fall back to the working copy.
 Every reviewer launch writes the reviewer's Git shim at `<state_dir>/review-git/bin/git` and puts its directory first on the pane's `PATH` (`workspace.InstallReviewGit`).
-Under the pane's environment, every Git command the reviewer runs through it reads no global or system configuration and runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`.
+Under the pane's environment, every Git command the reviewer runs through it reads no global or system configuration, runs with `core.fsmonitor` off and `core.hooksPath=/dev/null`, and starts no automatic maintenance (`gc.auto=0`, `maintenance.auto=false`), whatever the shared clone's own configuration says.
 A diff, log, show, format-patch, whatchanged, blame, annotate or `reflog show` runs with `--no-ext-diff --no-textconv`.
 The shim refuses a command that names `--ext-diff` or `--textconv`, a `range-diff` and a `format-patch --range-diff` (`workspace/reviewgit.go`).
 The shim limits those commands; it is no source of review evidence.

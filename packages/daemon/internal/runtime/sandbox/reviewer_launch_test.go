@@ -113,7 +113,7 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	pairs := slices.Concat(gitConfigPairs, [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", "/dev/null"}})
+	pairs := slices.Concat(gitConfigPairs, workspace.ReviewGitConfig())
 	want := map[string]string{
 		"LEGION_WORKSPACE": located.Dir, workspace.ReviewHeadEnv: head, workspace.ReviewBaseEnv: base,
 		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": strconv.Itoa(len(pairs)),

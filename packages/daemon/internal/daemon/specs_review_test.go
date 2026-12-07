@@ -120,7 +120,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(bin, "git")); err != nil || info.Mode().Perm()&0o100 == 0 {
 		t.Errorf("the reviewer's git shim at %s is no executable file: %v", filepath.Join(bin, "git"), err)
 	}
-	pairs := slices.Concat(sandbox.GitConfigPairs(), [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", "/dev/null"}})
+	pairs := slices.Concat(sandbox.GitConfigPairs(), workspace.ReviewGitConfig())
 	if got := spec.Env[workspace.ReviewGitExecEnv]; got != "/usr/bin/git" {
 		t.Errorf("the reviewer's %s = %q, want the git that prepared its objects", workspace.ReviewGitExecEnv, got)
 	}
