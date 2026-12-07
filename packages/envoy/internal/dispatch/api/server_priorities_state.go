@@ -1,0 +1,20 @@
+package api
+
+// serverPrioritiesState holds the process cache for priority-membership reads.
+type serverPrioritiesState struct {
+	// priorityMembers is what this process has read of the fill of priority_members, which the
+	// priorities read and the issue listings read the `advances` membership from once the fill is
+	// done, except at a cut and for every viewer off the fast path (readsPriorityMembers): a done
+	// read is kept for the process's life, a not-done one for a second (priorityMembersFilled).
+	priorityMembers fillRecordRead
+	// priorityMembersFields is the same of the fill of the issue fields priority_members stores,
+	// which the priorities read takes from the table rather than from issues once that fill is
+	// done too (priorityMembersFieldsFilled).
+	priorityMembersFields fillRecordRead
+	// issueResolved is what this process has read of the fill of issue_resolved, which a listing
+	// that names an `advances` key reads each row's repository, priority and component owner from
+	// once the fill is done, except at a cut and for every viewer off the fast path
+	// (listingSource): a done read is kept for the process's life, a not-done one for a second
+	// (issueResolvedFilled).
+	issueResolved fillRecordRead
+}

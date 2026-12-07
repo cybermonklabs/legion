@@ -1,8 +1,8 @@
 ---
-title: Dispatch identity and GitHub App client
-parent: dispatch-server
+title: Dispatch sign-in
+parent: dispatch-identity
 depends_on: [dispatch-api, dispatch-architecture, dispatch-text]
-paths: [packages/envoy/internal/dispatch/auth, packages/envoy/internal/dispatch/githubapp, packages/envoy/internal/dispatch/githubreads, packages/envoy/internal/dispatch/githubapi, packages/envoy/internal/dispatch/access]
+paths: [packages/envoy/internal/dispatch/auth]
 ---
 Browser session cookies, the sign-in callback's parsing and the people store's interface (`auth`), the GitHub App installation client that posts reviews and comments as Legion's bot identities and mints the installation token the web app's GitHub reads use (`githubapp`), and the read-through GitHub proxy the web app calls, which forwards a pull request, an issue, a commit's check runs or its workflow runs as the App installation and keeps each answer briefly for every reader (`githubapi`).
 The proxy reads a repository only for a person who sees it: its gate (the router's `repositoryGate`) asks `dispatch_repo_visible` under the person's viewer, and the proxy answers any other repository as one the App is not installed on, asking GitHub nothing; while a project is private, or for a limited member, a read is held to its repository (`githubapp.HoldToRepository`), follows no redirect off it, and shares kept answers only with other held reads.

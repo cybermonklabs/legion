@@ -143,6 +143,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"repo_projects":                  {RowSecurityProject, reasonOwnProject},
 	"architecture_sources":           {RowSecurityProject, reasonOwnProject},
 	"spec_sources":                   {RowSecurityProject, reasonOwnProject},
+	"project_rank_orders":            {RowSecurityProject, "its project_key owns the delivery-rank setting; deliveryrank.Load, API project reads and the past-time shadow read under the caller's viewer; the project create inserts its own new row as owner because that viewer predates the project"},
 	"project_controllers":            {RowSecurityProject, reasonOwnProject},
 	"architecture_snapshots":         {RowSecurityProject, reasonOwnProject},
 	"components":                     {RowSecurityProject, reasonOwnProject},

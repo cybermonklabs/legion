@@ -20,6 +20,7 @@ import (
 // well. While Dispatch answers PRIV closed to developer boxes, in its closing state and while
 // private, each of the two trades is refused invalid_target naming PRIV and stores nothing.
 func TestNoRestrictedDevboxTokenListsAPrivateProject(t *testing.T) {
+	t.Parallel()
 	const closedRefusal = "The token names the project PRIV, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace."
 	access := newFakeAccess()
 	access.kinds[person] = projectaccess.MemberRestricted

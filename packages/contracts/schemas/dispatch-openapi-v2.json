@@ -304,6 +304,48 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/artifacts/{id}/emptied-task": {
+      "post": {
+        "description": "Test hook: append, with no editor, a task item whose first paragraph is empty and that holds a list.",
+        "operationId": "postApiV2TestArtifactsByIdEmptiedTask",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/_test/artifacts/{id}/hold-persistence": {
       "post": {
         "description": "Test hook: hold this process's appends of a document's browser updates for a duration.",
@@ -1982,7 +2024,7 @@
     },
     "/api/v2/agents/{session_id}/interrupts": {
       "post": {
-        "description": "Stop the turn named by turn_id under the same caller rules as sending the session a message. Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER. On timeout, the turn may still stop. While serving, Dispatch accepts valid late answers for up to one minute after the timeout and records their withdrawals. Shutdown cancels late collection and recording. A relay failure is 503 STREAM_UNAVAILABLE.",
+        "description": "Stop the turn named by turn_id under the same caller rules as sending the session a message. Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause no_responder, timeout or unreadable, respectively. On timeout, the turn may still stop. While serving, Dispatch accepts valid late answers for up to one minute after the timeout and records their withdrawals. Shutdown cancels late collection and recording. A relay failure is 503 STREAM_UNAVAILABLE.",
         "operationId": "postApiV2AgentsBySessionIdInterrupts",
         "parameters": [
           {
@@ -2041,6 +2083,23 @@
                   "anyOf": [
                     {
                       "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentInterruptNoAnswerResponse"
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody"
@@ -26389,6 +26448,33 @@
         },
         "required": [
           "turn_id"
+        ],
+        "type": "object"
+      },
+      "AgentInterruptNoAnswerResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "cause": {
+            "enum": [
+              "no_responder",
+              "timeout",
+              "unreadable"
+            ],
+            "type": "string"
+          },
+          "code": {
+            "enum": [
+              "AGENT_NO_ANSWER"
+            ],
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "error"
         ],
         "type": "object"
       },

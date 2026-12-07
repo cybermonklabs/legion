@@ -1808,6 +1808,15 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		}
 		t.Logf("the search of the request packages' SQL found %d conditions of group I", len(found))
 	})
+	t.Run("project_rank_orders_at_a_cut_uses_the_project_settings_lookup", func(t *testing.T) {
+		// This plain index is outside the sensitive-index inventory. Main added a settings
+		// shadow for the new table; it has the same F2 disposition as the projects shadow:
+		// visible project rows first, then their events through the owner lookup.
+		explain := withLookup(groupDAtCut(`select r.project_key, r.rank_order from project_rank_orders r order by r.project_key`),
+			"dispatch_project_settings_at", groupCProject, groupACut, groupACut)
+		requireIndexKept(t, database, "events_project_setting", sensitiveIndex{table: "events"},
+			"asof/shadows_settings.go projectRankOrdersShadow", indexFormOwnerLookup, explain, "")
+	})
 	t.Run("a_graph_read_while_one_project_is_private", func(t *testing.T) {
 		requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate(t, database)
 	})
