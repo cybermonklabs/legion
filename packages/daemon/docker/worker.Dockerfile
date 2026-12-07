@@ -334,11 +334,13 @@ ARG UBUNTU_SNAPSHOT=20261203T000000Z
 # musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
 # 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
 # https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
-# commit. The tar stage fetches the archive from musl.libc.org. When that fails, it fetches it from
-# Alpine's distfiles: first the edge folder, then the folder of the stage's own Alpine branch, the
-# first two fields of /etc/alpine-release. The edge folder drops a musl version once edge's musl
-# moves on, while the branch's own folder keeps the version the stage's apk installs. The stage
-# checks the archive against MUSL_SHA256 whichever host served it.
+# commit. The tar stage fetches the archive from Alpine's distfiles: first the edge folder, then the
+# folder of the stage's own Alpine branch, the first two fields of /etc/alpine-release. The edge
+# folder drops a musl version once edge's musl moves on, while the branch's own folder keeps the
+# version the stage's apk installs. When both fail, it fetches it from musl.libc.org, which is
+# asked last because it keeps dropping connections from GitHub's runners
+# (dispatch://INFRA-1545/comment/a368dc0e-6a82-48bb-a864-831ab72fa657). The stage checks the archive
+# against MUSL_SHA256 whichever host served it.
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # The CodeGraph CLI is pinned here, and the dev box follows it: the worker image is the source of its
@@ -1333,9 +1335,9 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
       return 1; \
     }; \
     fetch "$scratch/musl.tar.gz" "musl-${MUSL_VERSION}.tar.gz" \
-      "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
       "https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz" \
       "https://distfiles.alpinelinux.org/distfiles/v${branch}/musl-${MUSL_VERSION}.tar.gz" \
+      "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
       || { echo "tar: musl's release did not download from any of its addresses" >&2; exit 1; }; \
     printf '%s  %s\n' "$MUSL_SHA256" "$scratch/musl.tar.gz" > "$scratch/SHA256SUMS"; \
     sha256sum --check --strict "$scratch/SHA256SUMS"; \

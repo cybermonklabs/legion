@@ -272,9 +272,10 @@ what each arm faults, not a price: the budgets count retried calls.
   authelia.com's go-get page sends the go command (the Envoy arm's proxy passed both), and
   www.gonum.org is where gonum.org's does. pkg.go.dev is the one the go.dev entry faulted in job
   138409597020 beside go.dev, first at 159.5 s. Three more are the tar stage's, which main's
-  #6697 added after those jobs: musl.libc.org, launchpad.net and launchpadlibrarian.net, where
-  launchpad.net's source-file addresses send the download (a 303). Run 1 lists all of them, and
-  the later runs the clusters THE WORKER RUNS names.
+  #6697 added after those jobs: distfiles.alpinelinux.org, launchpad.net and launchpadlibrarian.net,
+  where launchpad.net's source-file addresses send the download (a 303). Run 1 lists all of them
+  (its alpinelinux.org entry covers distfiles.alpinelinux.org), and the later runs the clusters THE
+  WORKER RUNS names.
 - The Envoy image, 25 hosts: dl-cdn.alpinelinux.org (faulted alone in `envoy-apk`);
   registry.npmjs.org; deb.debian.org; proxy.golang.org, sum.golang.org, golang.org and
   google.golang.org; storage.googleapis.com; github.com, which its proxy passed ten requests to in
@@ -341,10 +342,12 @@ themselves. The go-notices stage's go-licenses report reads the same pages unret
 it cannot read leaves only that module's license URL unknown, which the notices do not print. The
 tar stage's three fetching RUNs retry too: its `apk add` reads Alpine's index and its packages
 from dl-cdn.alpinelinux.org, as go-base's does. The next RUN fetches
-`https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz`, then tries
-`https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz` and
-`https://distfiles.alpinelinux.org/distfiles/v${branch}/musl-${MUSL_VERSION}.tar.gz`, in that order,
-where `branch` is the first two fields of `/etc/alpine-release`.
+`https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz`, then tries
+`https://distfiles.alpinelinux.org/distfiles/v${branch}/musl-${MUSL_VERSION}.tar.gz` and
+`https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz`, in that order,
+where `branch` is the first two fields of `/etc/alpine-release`. musl.libc.org is last because it
+kept dropping connections from GitHub's runners while distfiles.alpinelinux.org served the file
+(dispatch://INFRA-1545/comment/a368dc0e-6a82-48bb-a864-831ab72fa657).
 The third RUN fetches each of `tar_${TAR_VERSION%-*}.orig.tar.xz` and `tar_${TAR_VERSION}.debian.tar.xz`
 from `https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}`,
 which redirects to launchpadlibrarian.net, then tries
@@ -403,8 +406,9 @@ comes in a clean no-cache build:
   cel.dev, codeberg.org, dario.cat, dmitri.shuralyov.com, filippo.io, git.sr.ht, gitlab.com,
   go.etcd.io, go.opencensus.io, go.opentelemetry.io, go.uber.org, go.yaml.in, go4.org, gonum.org,
   gopkg.in, gotest.tools, honnef.co, k8s.io, modernc.org, mvdan.cc and rsc.io. It lists
-  musl.libc.org too, for the tar stage's musl download, which asks about 20-30 s in, after that
-  stage's `apk add`: in job 143866571971 musl.libc.org, first requested at 27.5 s, opened this
+  distfiles.alpinelinux.org too, for the tar stage's musl download, which asks about 20-30 s in,
+  after that stage's `apk add`. Before the musl addresses were reordered it listed musl.libc.org,
+  the first address then: in job 143866571971 musl.libc.org, first requested at 27.5 s, opened this
   run's outage 1.
 - Run 3, `worker-3`, about 55-100 s in: the notices stage's fetches, from
   raw.githubusercontent.com.
@@ -422,9 +426,9 @@ comes in a clean no-cache build:
   stage's fetches outside it: in job 143866572349, launchpad.net, first requested at 66.7 s, opened
   that run's only outage, and raw.githubusercontent.com came at 144.3 s, after it ended, not
   faulted. Each source file now has snapshot.ubuntu.com and archive.ubuntu.com fallback addresses,
-  as the tar RUNs above describe. No arm reaches those addresses, or musl's distfiles.alpinelinux.org
-  fallback paths, in a 60 s outage: the first address's ladder outlasts the outage and recovers
-  before `fetch()` can try the next address.
+  as the tar RUNs above describe. No arm reaches those addresses, or musl's later addresses (the
+  distfiles v<branch> path and musl.libc.org), in a 60 s outage: the first address's ladder
+  outlasts the outage and recovers before `fetch()` can try the next address.
 
 THE STATED LIMIT. Six RUN lines met no faulted request in any run at c7939327bc14, read from its
 run 45590427437 (dispatch://INFRA-1545/artifact/r67-image-run-coverage-md). Five of them stay this
