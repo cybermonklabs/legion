@@ -21,7 +21,9 @@ import (
 // barrier that is not written and a run that a completed read ends
 // (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound), a wait that times out on a stream
 // check that answers and a wait still under way (TestAReadsWaitPastItsBarrierIsBoundedAndReported),
-// and a wait its generation ends (TestAWaitItsGenerationEndedIsNoWaitToReadErr).
+// a wait its generation ends (TestAWaitItsGenerationEndedIsNoWaitToReadErr), and the reads from the
+// stream's leader of a read that writes no barrier, still under way
+// (TestAWatcherThatMayNotWriteReportsReadsThatDoNotAnswerPastTheStaleBound).
 
 // pastTheBound is how far a test moves the watcher's clock before it reads ReadErr: past the
 // 2-minute stale bound.
