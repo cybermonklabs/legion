@@ -62,16 +62,7 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifacts, err := s.loadArtifacts(r.Context(), s.deps.Store.Pool, r.PathValue("key"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReads(artifacts, reader)
-	reader.resolve()
-	approvalsAtTheCut(r.Context(), artifacts)
-	WriteJSON(w, http.StatusOK, reads)
+	s.writeArtifactList(w, r, issueArtifactsStatement, r.PathValue("key"))
 }
 
 type artifactUploadInput struct {
@@ -1269,7 +1260,10 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	read := artifactRead{Artifact: artifact}
 	read.shape(reader)
 	reader.resolve()
-	approvalAtTheCut(r.Context(), artifact.Approval, "")
+	if err := s.documentsAtTheCut(r.Context(), []model.Artifact{artifact}, func(int) string { return "" }); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -2283,10 +2277,10 @@ func listedArtifacts(ctx context.Context, q queryer, query string, args ...any) 
 
 // writeArtifactList answers a list route with the artifacts query names (listedArtifacts), each
 // as a read shape carrying the display trees the caller asked for. A list route is therefore its
-// own authorization, its own statement and this call: a project's list and an agent
+// own authorization, its own statement and this call: an issue's list, a project's and an agent
 // conversation's differ in nothing else, and a route added later says what it reads and who may
-// read it rather than repeating how a list is read. At a cut each artifact's approval leaves out
-// what the records at the cut do not give of it (approvalsAtTheCut); at no cut that names nothing.
+// read it rather than repeating how a list is read. At a cut each artifact leaves out what the
+// records at the cut do not give of it (documentsAtTheCut); at no cut that names nothing.
 func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query string, args ...any) {
 	artifacts, err := listedArtifacts(r.Context(), s.deps.Store.Pool, query, args...)
 	if err != nil {
@@ -2296,7 +2290,10 @@ func (s *server) writeArtifactList(w http.ResponseWriter, r *http.Request, query
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	reads := artifactReads(artifacts, reader)
 	reader.resolve()
-	approvalsAtTheCut(r.Context(), artifacts)
+	if err := s.documentsAtTheCut(r.Context(), artifacts, elementsOf("")); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, reads)
 }
 

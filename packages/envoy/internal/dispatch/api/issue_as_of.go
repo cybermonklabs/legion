@@ -57,10 +57,11 @@ func refuseThreadPageAtCut(w http.ResponseWriter, r *http.Request) bool {
 // leaves out design_gates (no event records them) and referenced_by_count (the reference graph
 // keeps no history), which readIssue does not read at a cut, and the members of an explicit
 // component attachment, which the present component model splits (an attachment of another mode
-// holds no member). Progress follows decision 9 (tasksAtTheCut). The documents leave out the
-// documents of an approval request whose newest event at the cut holds none (reason B,
-// approvalAtTheCut), and the open asks what the records at the cut do not give of them
-// (askFieldsAtTheCut). trees is whether the read carries display trees.
+// holds no member). Progress follows decision 9 (tasksAtTheCut). The documents leave out what the
+// records at the cut do not give of them (documentsAtTheCut): the documents of an approval request
+// whose newest event at the cut holds none (reason B, approvalAtTheCut), and the kind of a document
+// that an upload may have made of a file. The open asks leave out what the records at the cut do
+// not give of them (askFieldsAtTheCut). trees is whether the read carries display trees.
 // It leaves out pull_request too, which readIssue does not read at a cut: pull_request_heads keeps
 // only each pull request's present state.
 func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees bool) error {
@@ -84,11 +85,12 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 	for index := range read.OpenAsks {
 		asks[index] = read.OpenAsks[index].Ask
 	}
-	artifact := elementsOf("/artifacts")
+	artifacts := make([]model.Artifact, len(read.Artifacts))
 	for index := range read.Artifacts {
-		if approval := read.Artifacts[index].Approval; approval != nil {
-			approvalAtTheCut(ctx, &approval.ArtifactApproval, artifact(index))
-		}
+		artifacts[index] = read.Artifacts[index].Artifact
+	}
+	if err := s.documentsAtTheCut(ctx, artifacts, elementsOf("/artifacts")); err != nil {
+		return err
 	}
 	_, err = s.askFieldsAtTheCut(ctx, asks, elementsOf("/open_asks"), trees)
 	return err

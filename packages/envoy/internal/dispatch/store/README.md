@@ -59,6 +59,8 @@ So a read at a cut runs the filters, the joins, the order and the pages of the r
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
 It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
+An artifact's kind at the cut is what its versions at the cut store, not the row's kind: a document that a role-named Markdown upload made of a file or an image after the cut reads at the cut as that file or image, with no role, where its records at the cut show that it held bytes then (`kindEvidence` in `asof/shadows_documents.go`).
+Its `artifact.created` event, which the shadow reads through an index of the issue's events that leads with `issue_key`, says which of the two it was; where no record gives the kind, `asof.ArtifactKindsNotGivenStatement` names the document, and its answer leaves the kind out.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).

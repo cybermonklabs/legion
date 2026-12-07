@@ -33,8 +33,10 @@ import (
 // expression drifts from its index, the shadow still answers right, but reads each event of each
 // issue or ask again. On the copy, the issue listing took 1,215 ms without events_issue_state and
 // 33 ms with it, and an issue's asks with their threads 19 s without events_comment_state. A bound
-// written as `order by id desc limit 1` reads each event after the cut. The plan of each read,
-// bound to a cut amid the seeded events, is what this test holds.
+// written as `order by id desc limit 1` reads each event after the cut. The kind at the cut of an
+// issue's document reads its artifact.created from the issue's events by the issue's key, a read
+// no copy of the log measured. The plan of each read, bound to a cut amid the seeded events, is
+// what this test holds.
 func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	w := newWorld(t)
 	seedIndexedReads(t, w)
@@ -52,6 +54,10 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		// whole allows a read to scan its index without an index condition. The project settings
 		// index holds only three event types, none among the seeded events.
 		whole bool
+		// keyedBy holds the reads of each relation it names to the indexes that lead with the
+		// column it names, whichever of them the planner costs lowest, and requires one such read
+		// (requireReadKeyedBy).
+		keyedBy map[string]string
 	}{
 		{
 			// The listing's own filters and order (api/issue_queries.go, issueListFilters and
@@ -146,6 +152,21 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_ask_state",
 		},
 		{
+			// Which issue documents' kind no record gives at the cut (api's documentsAtTheCut): each
+			// document's versions through an index that leads with artifact_id, of which
+			// artifact_versions holds one, its unique (artifact_id, number), and the artifact.created
+			// event its issue holds for it through an index of the issue's events that leads with
+			// issue_key, whichever the planner costs lowest (events_issue_activity, whose predicate
+			// the type implies, or events_issue_key_seq_key), so the case names no index. No read
+			// of events may take an index that leads with another column, as events_created_at
+			// does, or scan the log.
+			name:      "the documents whose kind no record gives",
+			statement: asof.ArtifactKindsNotGivenStatement,
+			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
+			index:     explaintest.AnyIndex,
+			keyedBy:   map[string]string{"events": "issue_key", "artifact_versions": "artifact_id"},
+		},
+		{
 			// The candidates of an issue's children at the cut (api's issueChildrenStatementAtCut
 			// and issueProgressLateralAtCut): the issues whose whole-issue events name the
 			// parent, before the shadow builds their state.
@@ -193,6 +214,9 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut", rule)
 			if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, plan, "events") {
 				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
+			}
+			for relation, column := range read.keyedBy {
+				requireReadKeyedBy(t, keys, plan, read.name+" at a cut", relation, column)
 			}
 		})
 	}
@@ -568,6 +592,47 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 		if !read[index] {
 			t.Errorf("%s reads no events through %s:\n%s", subject, index, plan)
 		}
+	}
+}
+
+// requireReadKeyedBy holds every scan of relation in plan to an index whose first key column is
+// column, under a condition on it: each index scan of relation reads such an index, and each
+// bitmap heap scan of relation builds its bitmap from such scans alone. A read that two indexes
+// leading with column can serve is held to the column rather than to one of them, as an issue's
+// events are, through events_issue_activity or events_issue_key_seq_key. Any other read of
+// relation, through an index that leads with another column or through none, fails t naming
+// subject, the read under test, and so does a plan that reads relation through no such index.
+func requireReadKeyedBy(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject, relation, column string) {
+	t.Helper()
+	read := 0
+	keyed := func(scan explaintest.Node) bool {
+		if scan.Index == "" || keys.FirstKey(t, scan.Index) != column || !explaintest.CondNamesFirstKey(scan.IndexCond, column) {
+			return false
+		}
+		read++
+		return true
+	}
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation != relation || node.Type == "Bitmap Heap Scan" {
+			continue
+		}
+		if !keyed(node) {
+			t.Errorf("%s reads %s by %s on `%s`, not by an index keyed by %s:\n%s", subject, relation, node, node.IndexCond, column, plan)
+		}
+	}
+	for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
+		if len(scan.BitmapIndexScans) == 0 {
+			t.Errorf("%s reads %s by %s through no Bitmap Index Scan:\n%s", subject, relation, scan.Scan, plan)
+		}
+		for _, bitmap := range scan.BitmapIndexScans {
+			if !keyed(bitmap) {
+				t.Errorf("%s reads %s by a bitmap of %s on `%s`, not by an index keyed by %s:\n%s",
+					subject, relation, bitmap, bitmap.IndexCond, column, plan)
+			}
+		}
+	}
+	if read == 0 {
+		t.Errorf("%s reads %s through no index keyed by %s:\n%s", subject, relation, column, plan)
 	}
 }
 

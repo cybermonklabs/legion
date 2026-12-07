@@ -6660,6 +6660,9 @@ A source that is not SQL (the live document room, the route roster, the Envoy li
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
 An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
 At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
+A plan or a Verification document that a Markdown upload made of a file or an image after the cut reads at the cut as that file or image, with no role, as the read at that cut answered it, where the records at the cut show that it held bytes then: a version at the cut that stores bytes, in its row or in the file store, or an `artifact.created` event that records a file or an image, which shows its version 1 a file's, and no later version at the cut that stores neither text nor bytes.
+Its text route then refuses it `400 NOT_DOCUMENT`, and each of its versions at the cut that stores bytes serves them.
+What the document's versions at the cut store decides whether it was a document then, never its row's kind now, and its `artifact.created` event decides whether it was a file or an image (`kindEvidence`, `internal/dispatch/asof/shadows_documents.go`); where no record gives either, the answer leaves the kind out (below).
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
 A search at a cut still stores its record (Search, above), on the server's context with the cut taken off (`asof.WithoutCut`), since the shared pool refuses every write at a cut, and the record names the cut as its `as_of` filter.
 
@@ -6685,7 +6688,7 @@ Where the answer's status already went out, the server sends no more of the body
 `TestTheGuideNamesTheMembersEachAnswersRouteCanLeaveOut` holds this list to that table.
 An answer names a member only when it leaves that member out.
 
-- `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/pull_request`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/open_asks/*/anchor/block_id`.
+- `GET /api/v1/issues/{key}`: `/route_status`, `/route_holder`, `/route_status_reason`, `/holder_state`, `/last_seen`, `/takeable_at`, `/design_gates`, `/pull_request`, `/referenced_by_count`, `/open_asks/*/referenced_by_count`, `/components/ids`, `/components/unknown`, `/open_asks/*/revision`, `/open_asks/*/options/*/id`, `/open_asks/*/answer/id`, `/open_asks/*/waiting_on_person`, `/open_asks/*/approval/documents`, `/artifacts/*/approval/documents`, `/open_asks/*/question`, `/open_asks/*/options`, `/open_asks/*/multiple`, `/open_asks/*/urgency`, `/open_asks/*/question_tree`, `/artifacts/*/approval/content_sha256`, `/artifacts/*/approval/content_sha256_source`, `/artifacts/*/kind`, `/artifacts/*/role`, `/artifacts/*/approval`, `/artifacts/*/versions/*/token`, `/open_asks/*/anchor/block_id`.
 
 - `GET /api/v1/issues`, whose answer without a page is an array and whose page holds the issues under `issues`: `/*/route_status`, `/*/route_holder`, `/*/route_status_reason`, `/*/components/ids`, `/*/components/unknown`, `/issues/*/route_status`, `/issues/*/route_holder`, `/issues/*/route_status_reason`, `/issues/*/components/ids`, `/issues/*/components/unknown`.
 
@@ -6713,9 +6716,9 @@ An answer names a member only when it leaves that member out.
 
 - `GET /api/v1/agents/{session_id}/answers`: `/items/*/ask/question`, `/items`, `/total`.
 
-- `GET /api/v1/issues/{key}/artifacts` and `GET /api/v1/projects/{key}/artifacts`: `/*/approval/documents`, `/*/approval/content_sha256`, `/*/approval/content_sha256_source`.
+- `GET /api/v1/issues/{key}/artifacts` and `GET /api/v1/projects/{key}/artifacts`: `/*/approval/documents`, `/*/approval/content_sha256`, `/*/approval/content_sha256_source`, `/*/kind`, `/*/role`, `/*/approval`, `/*/versions/*/token`.
 
-- `GET /api/v1/issues/{key}/artifacts/{slug}`, `GET /api/v1/projects/{key}/artifacts/{slug}`, `GET /api/v1/agents/{session_id}/artifacts/{slug}` and `GET /api/v1/artifacts/{id}`: `/approval/documents`, `/approval/content_sha256`, `/approval/content_sha256_source`.
+- `GET /api/v1/issues/{key}/artifacts/{slug}`, `GET /api/v1/projects/{key}/artifacts/{slug}`, `GET /api/v1/agents/{session_id}/artifacts/{slug}` and `GET /api/v1/artifacts/{id}`: `/approval/documents`, `/approval/content_sha256`, `/approval/content_sha256_source`, `/kind`, `/role`, `/approval`, `/versions/*/token`.
 
 - `GET /api/v1/artifacts/{id}/text`, whose `?blocks=true` gives the blocks as the block routes give them: `/token`, `/blocks/*/token`, `/blocks/*/embedding`, `/blocks/*/id`, `/blocks/*/table/rows/*/id`, `/blocks/*/table/rows/*/cells/*/id`, `/blocks/*/references`.
 
@@ -6753,6 +6756,14 @@ The reasons, which `asof.AbsentFields` gives for each member:
   So where the source of a document's latest review is `backfill`, an answer at any cut, before the fill or after it, leaves both out of the document's approval.
   An approval whose review its insert pinned (`insert`) gives both at a cut, and one whose review holds no hash gives neither.
   `GET /api/v1/artifacts/{id}/reviews` answers no `as_of`, and an event log's review events keep their own payload, which the fill does not change.
+
+- A Markdown upload under the name of an issue's plan or Verification document makes a file or an image stored at that slug that document, and the file's versions keep their rows (`asof.ArtifactKindsNotGivenStatement`).
+  A version that stores bytes says that the artifact was a file or an image when it was written, and a version that stores markdown that it was a document; only the artifact's `artifact.created` event says whether it was a file or an image.
+  So where no such event records the kind, an answer at a cut after the bytes and before the upload leaves out the document's `kind`.
+  Where a version at the cut that stores neither text nor bytes follows the newest version that shows a file, or where nothing at the cut shows a file, an image or a document, that version may be the upload's, and no record gives whether the artifact was a document then.
+  The answer then leaves out its `kind`, and its `role` and its `approval` where it has them, which a document can hold and a file cannot.
+  It also names in `Dispatch-As-Of-Absent` the `token` of each version that stores a SHA256, which that version carries as a file's: the answer reads the artifact as the document its row is now, so it gives no version a token.
+  An issue's spec, and a document whose version 1 stores markdown, read with their kind at every cut.
 
 - The restore of a decided ask's wording (`docs.Service.RestoreDecidedWordings`) writes its question, options, `multiple` and urgency with no event.
   So these four are left out at a cut where the wording of the ask's newest event at the cut is not the wording just after it by the record: the previous wording of its next edit, the wording of its next other event, or the row's (`asof.AsksWordingUnknownStatement`).

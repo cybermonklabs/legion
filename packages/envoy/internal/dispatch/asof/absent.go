@@ -60,6 +60,12 @@ const (
 	// E, for the content hash of a document's latest review and its source.
 	reasonReviewHashFill = "The fill at boot pinned the content hash of this review with no event. " +
 		"No record gives the time of the fill, so no record gives whether the review held the hash at the cut."
+	// E, for the kind of an issue's document that an upload may have made of a file, and for its
+	// role, its approval and the token of each of its versions that stores a SHA256, which a
+	// document and a file do not both give.
+	reasonArtifactKind = "An upload of Markdown under a role document's name makes a file or an image that document, and its stored versions keep their rows. " +
+		"Here no record at the cut gives whether the bytes were a file or an image, or whether such an upload had made the artifact a document by then: " +
+		"no event records the kind it was created as, or a later version stores neither text nor bytes."
 	// P
 	reasonParts = "No writer stores an ask's revision or part ids in its events, so at a cut no record gives them."
 	// D
@@ -91,16 +97,18 @@ const (
 // the ask of an agent's answer; the snippet of an ask hit, searchFields), the route's status
 // reason of an ask's reach (routeReachFields), each reply of an ask's thread (commentFields), the
 // documents of an approval request in the inbox (askFields), the content hash of a document's
-// latest review and its source where the fill at boot pinned the review with no event
-// (documentFields), the place of an anchored block, and of the blocks that the text route gives,
-// the anchored counts and the ids of a table's rows and cells, which the block routes leave out
-// too (blockFields), and whether a result of a check that reads the program's current deploy
-// counts (not_counted, reasonCurrentDeploy). The list's snippet tree of a search result is here
-// for an ask hit alone, whose wording at the cut no record may give (searchFields): a past-time
-// search draws every other snippet tree from the headline of the text at the cut. A route that
-// the plan lists with no field has an empty list. A past-time answer names a member in the
-// Dispatch-As-Of-Absent header only when it leaves that member out, and it names only members
-// this table holds for its route (WriteHeaders, which tests check with ValidAbsent).
+// latest review and its source where the fill at boot pinned the review with no event, and the
+// kind of an issue's document that an upload may have made of a file, with its role, its approval
+// and the token of each version that stores a SHA256 (documentFields), the place of an anchored
+// block, and of the blocks that the text route gives, the anchored counts and the ids of a
+// table's rows and cells, which the block routes leave out too (blockFields), and whether a
+// result of a check that reads the program's current deploy counts (not_counted,
+// reasonCurrentDeploy). The list's snippet tree of a search result is here for an ask hit alone,
+// whose wording at the cut no record may give (searchFields): a past-time search draws every
+// other snippet tree from the headline of the text at the cut. A route that the plan lists with
+// no field has an empty list. A past-time answer names a member in the Dispatch-As-Of-Absent
+// header only when it leaves that member out, and it names only members this table holds for its
+// route (WriteHeaders, which tests check with ValidAbsent).
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (reasonPullRequest).
@@ -324,12 +332,21 @@ func routeReachFields(prefix string) []AbsentField {
 
 // documentFields are the fields of a document at prefix: the documents of the approval request
 // that its approval awaits, and the content hash of its latest review and that hash's source,
-// which the fill at boot pinned with no event at a time that no record gives.
+// which the fill at boot pinned with no event at a time that no record gives; and, of an issue's
+// document whose kind at the cut no record gives (ArtifactKindsNotGivenStatement), its kind, and
+// where no record gives whether it was a document then, its role and its approval where the
+// answer gives them, which a document can hold and a file cannot, and the token of each version
+// that stores a SHA256, which that version carries as a file's, though the answer, read as a
+// document, gives no version a token.
 func documentFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{prefix + "/approval/documents", reasonMigrationFill},
 		{prefix + "/approval/content_sha256", reasonReviewHashFill},
 		{prefix + "/approval/content_sha256_source", reasonReviewHashFill},
+		{prefix + "/kind", reasonArtifactKind},
+		{prefix + "/role", reasonArtifactKind},
+		{prefix + "/approval", reasonArtifactKind},
+		{prefix + "/versions/*/token", reasonArtifactKind},
 	}
 }
 

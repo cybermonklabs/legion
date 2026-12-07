@@ -5,14 +5,22 @@
     "/total"
   ],
   "GET /api/v1/agents/{session_id}/artifacts/{slug}": [
+    "/approval",
     "/approval/content_sha256",
     "/approval/content_sha256_source",
-    "/approval/documents"
+    "/approval/documents",
+    "/kind",
+    "/role",
+    "/versions/*/token"
   ],
   "GET /api/v1/artifacts/{id}": [
+    "/approval",
     "/approval/content_sha256",
     "/approval/content_sha256_source",
-    "/approval/documents"
+    "/approval/documents",
+    "/kind",
+    "/role",
+    "/versions/*/token"
   ],
   "GET /api/v1/artifacts/{id}/asks": [
     "/*/anchor/block_id",
@@ -176,9 +184,13 @@
   ],
   "GET /api/v1/issues/resolve": [],
   "GET /api/v1/issues/{key}": [
+    "/artifacts/*/approval",
     "/artifacts/*/approval/content_sha256",
     "/artifacts/*/approval/content_sha256_source",
     "/artifacts/*/approval/documents",
+    "/artifacts/*/kind",
+    "/artifacts/*/role",
+    "/artifacts/*/versions/*/token",
     "/components/ids",
     "/components/unknown",
     "/design_gates",
@@ -204,14 +216,22 @@
     "/takeable_at"
   ],
   "GET /api/v1/issues/{key}/artifacts": [
+    "/*/approval",
     "/*/approval/content_sha256",
     "/*/approval/content_sha256_source",
-    "/*/approval/documents"
+    "/*/approval/documents",
+    "/*/kind",
+    "/*/role",
+    "/*/versions/*/token"
   ],
   "GET /api/v1/issues/{key}/artifacts/{slug}": [
+    "/approval",
     "/approval/content_sha256",
     "/approval/content_sha256_source",
-    "/approval/documents"
+    "/approval/documents",
+    "/kind",
+    "/role",
+    "/versions/*/token"
   ],
   "GET /api/v1/issues/{key}/artifacts/{slug}/blocks": [
     "/*/embedding",
@@ -359,14 +379,22 @@
   ],
   "GET /api/v1/messages/{id}/history": [],
   "GET /api/v1/projects/{key}/artifacts": [
+    "/*/approval",
     "/*/approval/content_sha256",
     "/*/approval/content_sha256_source",
-    "/*/approval/documents"
+    "/*/approval/documents",
+    "/*/kind",
+    "/*/role",
+    "/*/versions/*/token"
   ],
   "GET /api/v1/projects/{key}/artifacts/{slug}": [
+    "/approval",
     "/approval/content_sha256",
     "/approval/content_sha256_source",
-    "/approval/documents"
+    "/approval/documents",
+    "/kind",
+    "/role",
+    "/versions/*/token"
   ],
   "GET /api/v1/projects/{key}/artifacts/{slug}/blocks": [
     "/*/embedding",

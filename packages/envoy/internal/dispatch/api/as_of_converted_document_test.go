@@ -1,0 +1,331 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// TestAPlanConvertedAfterTheCutReadsAsTheFileItWas: an issue's plan-md stored as a file, as
+// dispatch://BET-1328/artifact/plan-md was, becomes the issue's plan when a Markdown upload under
+// plan.md converts it (storeArtifact), and the decisions step can retire it after that
+// (docs.RetireDocument). A read as of a cut before the conversion answers what the read at that cut
+// answered: the artifact is a file with no role, its text route refuses it 400 NOT_DOCUMENT, and its
+// version 1 serves the file's bytes, whether the version's row holds them or the file store does.
+// So do the issue's list of documents, the read by slug and the issue read. That holds after the
+// retirement too, whose event records the role plan. A read as of a cut after the conversion and
+// before the retirement answers the plan document as the read at that cut did, its text included.
+// A document and a file of the same issue that nothing converted read at both cuts as they read
+// then, and the reads with no cut answer the rows as they stand: a document with no role, whose
+// version 1 is still the file it was.
+func TestAPlanConvertedAfterTheCutReadsAsTheFileItWas(t *testing.T) {
+	t.Parallel()
+	for _, variant := range []struct {
+		name    string
+		inStore bool
+	}{
+		{name: "the version's row holds the bytes"},
+		{name: "the file store holds the bytes", inStore: true},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			memory := filestest.NewMemory()
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{files: memory})
+			issue := createInteractionIssue(t, handler, "ASKC", "A plan stored as a file", roleDocumentSpec)
+			owner := "/api/v1/issues/" + issue.Key
+			const planType = "text/plain; charset=utf-8"
+			planText := []byte("The plan, typed in an editor and saved as plan.txt.\n")
+			plan := seedRoleFileAsAnEarlierUpload(t, database, deps.Events, memory, issue.Key, "plan.md", "file", planType, planText, variant.inStore, true)
+			notes := uploadDocument(t, handler, owner, "notes.md", "# Notes\n\nNever a file.\n").Artifact
+			uploaded := multipartRequest(t, handler, owner+"/artifacts", map[string]string{"name": "data.txt"}, "data.txt", "text/plain",
+				[]byte("Never a document.\n"), "alice")
+			if uploaded.Code != http.StatusCreated {
+				t.Fatalf("upload data.txt: status=%d body=%s", uploaded.Code, uploaded.Body.String())
+			}
+			data := decodeBody[uploadedArtifact](t, uploaded).Artifact
+			planRead := "/api/v1/artifacts/" + plan
+			reads := []struct{ route, target string }{
+				{"GET /api/v1/artifacts/{id}", planRead},
+				{"GET /api/v1/artifacts/{id}/text", planRead + "/text"},
+				{"GET /api/v1/artifacts/{id}/versions/{number}", planRead + "/versions/1"},
+				{"GET /api/v1/issues/{key}/artifacts/{slug}", owner + "/artifacts/plan-md"},
+				{"GET /api/v1/issues/{key}/artifacts", owner + "/artifacts"},
+				{"GET /api/v1/issues/{key}", owner},
+				{"GET /api/v1/artifacts/{id}", "/api/v1/artifacts/" + notes.ID},
+				{"GET /api/v1/artifacts/{id}", "/api/v1/artifacts/" + data.ID},
+				{"GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/" + data.ID + "/versions/1"},
+			}
+			// readAll reads each target now, each answering 200 but the text route of a plan that is
+			// a file, which answers 400 NOT_DOCUMENT.
+			readAll := func(t *testing.T, planIsFile bool) []asOfAnswer {
+				t.Helper()
+				answers := make([]asOfAnswer, len(reads))
+				for index, read := range reads {
+					answers[index] = documentRead(t, handler, read.target)
+					want := http.StatusOK
+					if planIsFile && read.target == planRead+"/text" {
+						want = http.StatusBadRequest
+						requireNotDocument(t, "GET "+read.target+" of the plan stored as a file", answers[index])
+					}
+					if answers[index].status != want {
+						t.Fatalf("GET %s: status=%d body=%s, want %d", read.target, answers[index].status, answers[index].body, want)
+					}
+				}
+				return answers
+			}
+			// compare holds each read as of cut to then, the answers read at cut.
+			compare := func(t *testing.T, stage string, cut asof.Cut, then []asOfAnswer) {
+				t.Helper()
+				for index, read := range reads {
+					asOf := documentRead(t, handler, withAsOf(t, read.target, cut))
+					comparison := asOfComparison{route: read.route, cut: cut, world: &asOfWorld{}}
+					for _, problem := range comparison.problems(then[index], asOf) {
+						t.Errorf("%s: GET %s as of %s: %s", stage, read.target, cut, problem)
+					}
+				}
+			}
+
+			settleServed(t, served)
+			beforeConversion := readAll(t, true)
+			requireArtifactKind(t, "the plan before the conversion", beforeConversion[0], "file", "")
+			conversionCut := databaseCut(t, database)
+			awaitDatabasePast(t, database, conversionCut.Time())
+
+			converted := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]string{
+				"name": "plan.md", "content": "# Plan\n\nThe plan as Markdown.\n", "summary": "The plan as Markdown",
+			}, "alice")
+			if converted.Code != http.StatusCreated {
+				t.Fatalf("a Markdown upload under plan.md onto the plan stored as a file: status=%d body=%s; want 201",
+					converted.Code, converted.Body.String())
+			}
+			settleServed(t, served)
+			afterConversion := readAll(t, false)
+			requireArtifactKind(t, "the plan after the conversion", afterConversion[0], "doc", model.ArtifactRolePlan)
+			retirementCut := databaseCut(t, database)
+			awaitDatabasePast(t, database, retirementCut.Time())
+
+			compare(t, "after the conversion", conversionCut, beforeConversion)
+			requireArtifactKind(t, "the plan as of the cut before the conversion", documentRead(t, handler, withAsOf(t, planRead, conversionCut)), "file", "")
+
+			retireTestDocument(t, database, plan)
+			settleServed(t, served)
+			compare(t, "after the retirement", conversionCut, beforeConversion)
+			compare(t, "after the retirement", retirementCut, afterConversion)
+			requireArtifactKind(t, "the plan after the retirement as of the cut before the conversion",
+				documentRead(t, handler, withAsOf(t, planRead, conversionCut)), "file", "")
+			requireArtifactKind(t, "the plan after the retirement as of the cut before it",
+				documentRead(t, handler, withAsOf(t, planRead, retirementCut)), "doc", model.ArtifactRolePlan)
+
+			// The reads with no cut answer the rows as they stand.
+			requireArtifactKind(t, "the plan now", documentRead(t, handler, planRead), "doc", "")
+			requireEarlierFileVersion(t, handler, plan, issue.Key, "plan-md", planType, planText)
+			requireArtifactKind(t, "notes.md now", documentRead(t, handler, "/api/v1/artifacts/"+notes.ID), "doc", "")
+			requireArtifactKind(t, "data.txt now", documentRead(t, handler, "/api/v1/artifacts/"+data.ID), "file", "")
+		})
+	}
+}
+
+// TestAConvertedPlanWhoseKindNoRecordGivesLeavesItOutAtACut: where no record at a cut gives the kind
+// of a plan that a Markdown upload made of a file or an image after the cut, each read of it as of
+// the cut leaves the kind out and names it in Dispatch-As-Of-Absent, and gives every other member
+// as the read at the cut gave it (asof.ArtifactKindsNotGivenStatement, documentsAtTheCut).
+//   - A picture in the file store whose artifact.created no record holds: its version 1 stores
+//     bytes, so it was no document then, and its text route refuses it 400 NOT_DOCUMENT as the
+//     read at the cut did. Its bytes and their stored type do not say whether it was a file or an
+//     image, so the kind alone is left out.
+//   - A file whose version 2, stored before the cut, holds neither text nor bytes: that version
+//     could be the upload that made it a document, so no record gives whether it was one then.
+//     The reads leave out its kind, its role and its approval, which a document has and a file
+//     does not, and name the token of its version 1, which stores a SHA256: a file's version
+//     carries that token, and the plan, read as a document, gives none. Its text route is not
+//     held to the read at the cut, which knew it a file: at the cut its newest version stores
+//     nothing to read.
+//
+// The read with no cut answers the row as it stands: the plan document.
+func TestAConvertedPlanWhoseKindNoRecordGivesLeavesItOutAtACut(t *testing.T) {
+	t.Parallel()
+	for _, variant := range []struct {
+		name, kind, contentType string
+		content                 []byte
+		recorded                bool
+		// emptyVersion stores, before the cut, a version 2 that holds neither text nor bytes.
+		emptyVersion bool
+		// absent is what GET /api/v1/artifacts/{id} names in Dispatch-As-Of-Absent at the cut.
+		absent []string
+	}{
+		{
+			name: "a picture whose artifact.created no record holds", kind: "image", contentType: "image/png",
+			content: pngBytes("the plan, drawn"), absent: []string{"/kind"},
+		},
+		{
+			name: "a file whose later version holds neither text nor bytes", kind: "file", contentType: "text/plain; charset=utf-8",
+			content: []byte("The plan, typed in an editor.\n"), recorded: true, emptyVersion: true,
+			absent: []string{"/approval", "/kind", "/role", "/versions/*/token"},
+		},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			memory := filestest.NewMemory()
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{files: memory})
+			issue := createInteractionIssue(t, handler, "ASKU", "A plan whose kind no record gives", roleDocumentSpec)
+			owner := "/api/v1/issues/" + issue.Key
+			plan := seedRoleFileAsAnEarlierUpload(t, database, deps.Events, memory, issue.Key, "plan.md", variant.kind,
+				variant.contentType, variant.content, true, variant.recorded)
+			planRead := "/api/v1/artifacts/" + plan
+			reads := []struct{ route, target string }{
+				{"GET /api/v1/artifacts/{id}", planRead},
+				{"GET /api/v1/artifacts/{id}/versions/{number}", planRead + "/versions/1"},
+				{"GET /api/v1/issues/{key}/artifacts/{slug}", owner + "/artifacts/plan-md"},
+				{"GET /api/v1/issues/{key}/artifacts", owner + "/artifacts"},
+				{"GET /api/v1/issues/{key}", owner},
+			}
+			if variant.emptyVersion {
+				seedExec(t, database, "plan.md's version 2, which holds neither text nor bytes",
+					`insert into artifact_versions (artifact_id, number, authors) values ($1, 2, '[{"kind":"user","id":"alice"}]')`, plan)
+				// Its bytes are missing at the cut as they were then.
+				reads = append(reads, struct{ route, target string }{"GET /api/v1/artifacts/{id}/versions/{number}", planRead + "/versions/2"})
+			} else {
+				reads = append(reads, struct{ route, target string }{"GET /api/v1/artifacts/{id}/text", planRead + "/text"})
+			}
+			settleServed(t, served)
+			then := make([]asOfAnswer, len(reads))
+			for index, read := range reads {
+				then[index] = documentRead(t, handler, read.target)
+			}
+			requireArtifactKind(t, "the plan before the conversion", then[0], variant.kind, "")
+			cut := databaseCut(t, database)
+			awaitDatabasePast(t, database, cut.Time())
+
+			converted := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]string{
+				"name": "plan.md", "content": "# Plan\n\nThe plan as Markdown.\n",
+			}, "alice")
+			if converted.Code != http.StatusCreated {
+				t.Fatalf("a Markdown upload under plan.md onto the plan stored as a %s: status=%d body=%s; want 201",
+					variant.kind, converted.Code, converted.Body.String())
+			}
+			settleServed(t, served)
+			for index, read := range reads {
+				asOf := documentRead(t, handler, withAsOf(t, read.target, cut))
+				comparison := asOfComparison{route: read.route, cut: cut, world: &asOfWorld{}}
+				for _, problem := range comparison.problems(then[index], asOf) {
+					t.Errorf("GET %s as of %s: %s", read.target, cut, problem)
+				}
+			}
+
+			asOf := documentRead(t, handler, withAsOf(t, planRead, cut))
+			if absent := absentPointers(asOf.header.Get(contracts.DispatchAsOfAbsentHeader)); !slices.Equal(absent, variant.absent) {
+				t.Errorf("GET %s as of the cut names %v absent, want %v", planRead, absent, variant.absent)
+			}
+			var read map[string]json.RawMessage
+			if err := json.Unmarshal(asOf.body, &read); asOf.status != http.StatusOK || err != nil {
+				t.Fatalf("GET %s as of the cut answers %d %s (%v), want 200", planRead, asOf.status, abbreviateAnswer(asOf.body), err)
+			}
+			for _, member := range []string{"kind", "role", "approval"} {
+				if value, given := read[member]; given {
+					t.Errorf("GET %s as of the cut gives %s %s, which no record at the cut gives", planRead, member, value)
+				}
+			}
+			var versions []map[string]json.RawMessage
+			if err := json.Unmarshal(read["versions"], &versions); err != nil || len(versions) == 0 {
+				t.Fatalf("GET %s as of the cut gives the versions %s (%v), want version 1 and on", planRead, read["versions"], err)
+			}
+			if token, given := versions[0]["token"]; given == variant.emptyVersion {
+				t.Errorf("GET %s as of the cut gives version 1 the token %s (given %t); want it given only where the kind at the cut is known to be no document",
+					planRead, token, given)
+			}
+			requireArtifactKind(t, "the plan now", documentRead(t, handler, planRead), "doc", model.ArtifactRolePlan)
+		})
+	}
+}
+
+// requireArtifactKind fails the test unless answer, a read of one artifact, answers 200 with kind
+// and role, an absent role for "".
+func requireArtifactKind(t *testing.T, what string, answer asOfAnswer, kind, role string) {
+	t.Helper()
+	var read roleArtifactRead
+	if err := json.Unmarshal(answer.body, &read); answer.status != http.StatusOK || err != nil {
+		t.Fatalf("%s answers %d %s (%v), want 200", what, answer.status, abbreviateAnswer(answer.body), err)
+	}
+	if read.Kind != kind || read.Role != role {
+		t.Errorf("%s reads kind %q and role %q, want kind %q and role %q", what, read.Kind, read.Role, kind, role)
+	}
+}
+
+// requireNotDocument fails the test unless answer is 400 NOT_DOCUMENT.
+func requireNotDocument(t *testing.T, what string, answer asOfAnswer) {
+	t.Helper()
+	var refusal refusalAnswer
+	_ = json.Unmarshal(answer.body, &refusal)
+	if answer.status != http.StatusBadRequest || refusal.Code != "NOT_DOCUMENT" {
+		t.Errorf("%s answers %d %s, want 400 NOT_DOCUMENT", what, answer.status, abbreviateAnswer(answer.body))
+	}
+}
+
+// seedRoleFileAsAnEarlierUpload stores issueKey's artifact named name as kind (file or image),
+// with no role, and its version 1 holding content under contentType: the rows that an upload of a
+// file under a role's name left before such an upload was refused (ARTIFACT_ROLE_NAME). With
+// recorded, the same transaction appends the artifact.created event the upload appended on the
+// issue (docs.ArtifactCreatedEventPayload); without it no record holds the kind the artifact was
+// created as. With inStore, memory, the server's file store, holds the bytes, and the version's
+// content is null with its sha256 naming them, as queueFileVersion writes a version where a file
+// store holds its bytes; else the row holds them. It answers the artifact's id.
+func seedRoleFileAsAnEarlierUpload(t *testing.T, database *store.Store, broker *events.Broker, memory *filestest.Memory,
+	issueKey, name, kind, contentType string, content []byte, inStore, recorded bool,
+) string {
+	t.Helper()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	sha := files.SHA256(content)
+	stored := content
+	if inStore {
+		if err := memory.Put(ctx, sha, contentType, content); err != nil {
+			t.Fatalf("put %s's bytes in the file store: %v", name, err)
+		}
+		stored = nil
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the upload of %s: %v", name, err)
+	}
+	defer tx.Rollback(ctx)
+	artifact := model.Artifact{IssueKey: &issueKey, Slug: model.ArtifactSlug(name), Name: name, Kind: kind, CreatedBy: alice}
+	if err := tx.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		select key, project_key, $2, $3, $4, '{"kind":"user","id":"alice"}' from issues where key = $1
+		returning id::text, project_key, ref_key, created_at`, issueKey, artifact.Slug, name, kind,
+	).Scan(&artifact.ID, &artifact.Project, &artifact.RefKey, &artifact.CreatedAt); err != nil {
+		t.Fatalf("store %s as a %s: %v", name, kind, err)
+	}
+	size := len(content)
+	token := model.FileVersionToken(sha)
+	version := model.Version{Number: 1, Authors: []model.Actor{alice}, Size: &size, MIME: &contentType, SHA256: &sha, Token: &token}
+	if err := tx.QueryRow(ctx, `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		values ($1, 1, $2, $3, $4, $5, '[{"kind":"user","id":"alice"}]') returning created_at`,
+		artifact.ID, stored, contentType, size, sha,
+	).Scan(&version.CreatedAt); err != nil {
+		t.Fatalf("store %s's version 1: %v", name, err)
+	}
+	artifact.Versions = []model.Version{version}
+	if recorded {
+		if _, err := broker.Append(ctx, tx, model.Event{
+			IssueKey: &issueKey, Type: "artifact.created", Actor: alice,
+			Payload: docs.ArtifactCreatedEventPayload(artifact, model.ReferenceChanges{}),
+		}); err != nil {
+			t.Fatalf("append %s's artifact.created: %v", name, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the upload of %s: %v", name, err)
+	}
+	return artifact.ID
+}
