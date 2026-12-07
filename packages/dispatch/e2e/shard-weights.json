@@ -101,11 +101,13 @@
       "handoffs.e2e.ts": 2.18,
       "heavy-streamed-turn.e2e.ts": 7.55,
       "held-sends.e2e.ts": 3.29,
+      "inbox-answer-dismisses.e2e.ts": 11.66,
       "inbox-approval-message.e2e.ts": 2.83,
       "inbox-cli.e2e.ts": 8.21,
       "inbox-compose.e2e.ts": 11.76,
       "inbox-decline.e2e.ts": 4.07,
       "inbox-dismiss.e2e.ts": 4.12,
+      "inbox-dismissed-window.e2e.ts": 19.91,
       "inbox-drawer.e2e.ts": 6.43,
       "inbox-mark-all.e2e.ts": 10.67,
       "inbox-pane-scroll.e2e.ts": 7.06,
@@ -252,6 +254,7 @@
       "agent-workspace-budget.e2e.ts": 7.94,
       "agent-workspace-timing.e2e.ts": 2.34,
       "heavy-bodies.e2e.ts": 1.93,
+      "inbox-dismissed-timing.e2e.ts": 31.77,
       "nested-directive.e2e.ts": 0.81
     },
     "chromium-bus": {
@@ -2121,6 +2124,9 @@
         "the row's Dismiss takes a thread out of the list, the counts and the Inbox number, and the selection moves on @pr": 3.58,
         "three thread rows picked with x go out together in one bulk Dismiss": 3.39
       },
+      "inbox-dismissed-window.e2e.ts": {
+        "a focused row scrolled out of the window is no loss of focus": 19.91
+      },
       "inbox-drawer.e2e.ts": {
         "a half-typed message in a live conversation survives opening the drawer, answering an ask in it and closing it": 2.61,
         "picker keeps a pick on screen: the assignee on the issue page and on its Inbox row, over reads that answer while its save is out": 7.01,
@@ -3765,6 +3771,9 @@
         "a reader who scrolls while a long body above them fills keeps where they scrolled to": 3.67,
         "the Inbox's ask card draws a reply of 8,000 list items without holding the main thread for a second": 2.32
       },
+      "inbox-dismissed-timing.e2e.ts": {
+        "the Dismissed view draws a window of its rows over thousands dismissed": 31.77
+      },
       "nested-directive.e2e.ts": {
         "Conversation draws a comment of 1,000 nested openers then 1,000 closing lines without holding the main thread for a second": 0.8,
         "Conversation draws a comment of 2,000 nested unclosed openers then a 21,000-character line without holding the main thread for a second": 0.82
@@ -4977,12 +4986,24 @@
     }
   },
   "source": {
-    "command": "bun --eval 'import { readFileSync, writeFileSync } from \"node:fs\";\nimport { rowTimes, weightsOf } from \"./e2e/tools/shard-weights\";\nconst rows = rowTimes(JSON.parse(readFileSync(process.env.WEIGHTS_REPORT!, \"utf8\")));\nconst weights = weightsOf([{commit:\"5a0fb61084e1bbbade3675f4bb98201149a959f1\",run:47661211315,rows}],new Date().toISOString(),process.env.WEIGHTS_COMMAND!);\nwriteFileSync(process.env.WEIGHTS_OUTPUT!, JSON.stringify(weights,null,2)+\"\\n\");\nconsole.log(JSON.stringify({runs:weights.source.runs,projects:Object.keys(weights.projects).length,rows:rows.size,files:Object.values(weights.files).reduce((total,files)=>total+Object.keys(files).length,0)}));\n'",
+    "command": "bun --eval 'import { readFileSync, writeFileSync } from \"node:fs\";\nimport { rowTimes, weightsOf } from \"./e2e/tools/shard-weights\";\nconst rows = rowTimes(JSON.parse(readFileSync(process.env.WEIGHTS_REPORT!, \"utf8\")));\nconst weights = weightsOf([{commit:\"5a0fb61084e1bbbade3675f4bb98201149a959f1\",run:47661211315,rows}],new Date().toISOString(),process.env.WEIGHTS_COMMAND!);\nwriteFileSync(process.env.WEIGHTS_OUTPUT!, JSON.stringify(weights,null,2)+\"\\n\");\nconsole.log(JSON.stringify({runs:weights.source.runs,projects:Object.keys(weights.projects).length,rows:rows.size,files:Object.values(weights.files).reduce((total,files)=>total+Object.keys(files).length,0)}));\n'; Dismissed timing and window weights from merged report 45249938146 (the timing row is assigned to chromium-alone); inbox-answer-dismisses.e2e.ts file weight from #4932 at 8c8c98bd, from merged reports 45536754874 and 45934891825",
     "read": "2026-12-07T01:03:24.589Z",
     "runs": [
       {
         "commit": "5a0fb61084e1bbbade3675f4bb98201149a959f1",
         "run": 47661211315
+      },
+      {
+        "commit": "e357cf98424c8cfb8d3e81ea5796bb6b8c5ed75a",
+        "run": 45249938146
+      },
+      {
+        "commit": "fb6d951b140f485739d0132f7872e9a51ec99540",
+        "run": 45536754874
+      },
+      {
+        "commit": "6b425c2acfc763be11dafe4d8cd592f2ae731c9d",
+        "run": 45934891825
       }
     ]
   }

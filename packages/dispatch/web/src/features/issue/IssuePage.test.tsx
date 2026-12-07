@@ -37,11 +37,11 @@ import { markCorrectedPost } from "../../api/corrected-post";
 import { issueCoverageQuery } from "../../api/queries";
 import type {
   Agent,
+  ApprovalGateLine,
   Ask,
   InboxRow,
   IssueCoverage,
   IssueDetails,
-  Project,
   RequirementCoverage,
   Subscriber,
   UserIssueState,
@@ -243,9 +243,7 @@ function stubIssuePage(
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
   api.getIssueSubscribers = async () => subscribers;
-  // The header reads the shared project list to learn which design-gate steps the project
-  // gates; a list without this issue's project gates nothing, which is the one chip these
-  // tests assert.
+  // The repository control in Details also uses this list.
   api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
@@ -3341,25 +3339,24 @@ test("IssuePage draws the priorities' chips in the Advances row of Details, not 
   }
 });
 
+const unwrittenSteps: ApprovalGateLine[] = [
+  { approval: null, artifact_id: null, step: "criteria" },
+];
+
 test("IssuePage draws a gated root issue's steps where the header's one chip sat", async () => {
+  const spec = {
+    ...issue.artifacts[0],
+    approval: { latest_version: 1, state: "awaiting" },
+  };
   const restore = stubIssuePage({
     ...issue,
-    artifacts: [
-      {
-        ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
-      },
+    approval_gate: [
+      ...unwrittenSteps,
+      { approval: spec.approval, artifact_id: spec.id, step: "spec" },
     ],
+    artifacts: [spec],
   });
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["criteria", "spec"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const listProjects = spyOn(api, "listProjects");
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
@@ -3383,6 +3380,9 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
       within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
     ).toBe(1);
     expect(within(stateActions).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
+    // The Repo control uses the project list, even while Details is hidden. Its empty answer did
+    // not stop the header from drawing the gate.
+    expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -3391,18 +3391,16 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
 });
 
 test("IssuePage draws the steps of a root whose parent is in another project", async () => {
-  // CORE-1 under OTHR-6 is a root of CORE: a parent of another project passes nothing on, so the
-  // issue stands in CORE's gate and the header reads the projects to draw it.
-  const restore = stubIssuePage({ ...issue, parent: "OTHR-6" });
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["criteria", "spec"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  // The issue read identifies CORE-1 as a root of CORE even under a parent in another project.
+  const restore = stubIssuePage({
+    ...issue,
+    approval_gate: [
+      ...unwrittenSteps,
+      { approval: null, artifact_id: issue.primary_artifact_id, step: "spec" },
+    ],
+    parent: "OTHR-6",
+  });
+  const listProjects = spyOn(api, "listProjects");
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
@@ -3414,6 +3412,7 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
         step.getAttribute("data-approval-step")
       )
     ).toEqual(["criteria", "spec"]);
+    expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -3424,6 +3423,8 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
 test("IssuePage keeps the primary document's chip when no gated step reviews it", async () => {
   const restore = stubIssuePage({
     ...issue,
+    // A deployment can gate Verification without gating the spec.
+    approval_gate: unwrittenSteps,
     artifacts: [
       {
         ...issue.artifacts[0],
@@ -3431,17 +3432,7 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
       },
     ],
   });
-  // A deployment may gate the Verification document and not the spec; the spec still has an
-  // approval to answer, and only the header's own chip can answer it.
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["criteria"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const listProjects = spyOn(api, "listProjects");
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
@@ -3460,6 +3451,7 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
+    expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listProjects.mockRestore();
