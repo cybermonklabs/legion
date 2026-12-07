@@ -722,7 +722,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     answeredAt = Date.now();
     await shown.fulfill({ json: [] });
   })();
-  await waitForRouteSettled(page, drawn, requests);
+  await waitForRouteSettled(page, drawn, requests, "layout");
   const settledOnRead = Date.now();
   await answer;
   expect(settledOnRead).toBeGreaterThanOrEqual(answeredAt);
@@ -737,7 +737,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     unmarkedAt = Date.now();
     await marked.evaluate((element) => element.removeAttribute("data-inbox-count-pending"));
   })();
-  await waitForRouteSettled(page, drawn, requests);
+  await waitForRouteSettled(page, drawn, requests, "layout");
   const settledOnMark = Date.now();
   await unmark;
   expect(settledOnMark).toBeGreaterThanOrEqual(unmarkedAt);

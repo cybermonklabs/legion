@@ -303,9 +303,11 @@ export async function loadRetryingNetworkChange(
 }
 
 /** Loads `address` fresh and waits until `route` has settled, reading the page's requests from
- *  `requests`, which come from routes. The layout sheet is already in every document the page
- *  loads (`installLayoutSheet`), so a document the page replaces on its own after the load has it
- *  too, and the settle wait follows the page to that document. */
+ *  `requests`, which come from routes. A layout reading measures geometry, so the wait is for
+ *  layout (`"layout"`) and waits for no state that is paint alone, such as an artifact header's
+ *  arrival ring. The layout sheet is already in every document the page loads
+ *  (`installLayoutSheet`), so a document the page replaces on its own after the load has it too,
+ *  and the settle wait follows the page to that document. */
 async function loadSettled(
   page: Page,
   route: LayoutRoute,
@@ -320,7 +322,7 @@ async function loadSettled(
         .at(-1)
         ?.failure()?.errorText
   );
-  await waitForRouteSettled(page, route, requests);
+  await waitForRouteSettled(page, route, requests, "layout");
 }
 
 /** Reads the settled page: the pinned faces loaded in the document that is current now, then
@@ -386,7 +388,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
     for (const state of route.states ?? []) {
       await loadSettled(page, route, address, requests);
       await state.act(page, seed);
-      await waitForRouteSettled(page, route, requests);
+      await waitForRouteSettled(page, route, requests, "layout");
       const acted = { route: route.name, state: state.name, width };
       failures.push(
         ...judgeReading(acted, await measureSettledPage(page), {

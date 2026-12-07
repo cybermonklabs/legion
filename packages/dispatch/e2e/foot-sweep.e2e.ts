@@ -284,7 +284,7 @@ for (const routes of routeRows()) {
         await openWithFloats(page, refused.key, route.path(seed));
         for (const size of ROUTE_SIZES) {
           await page.setViewportSize(size);
-          await waitForRouteSettled(page, route, listedRequests(page));
+          await waitForRouteSettled(page, route, listedRequests(page), "paint");
           await expectFootClear(page, cellName(route.name, size, ["pending", "banner"]));
         }
         await dismissBanner(page);

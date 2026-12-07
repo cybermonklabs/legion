@@ -78,11 +78,18 @@ export type ReviewRoute =
        *  direction no type can express - that every router route is covered. */
       readonly pattern: WalkRoutePath;
       readonly path: (seed: ReviewSeed) => string;
-      /** Everything that has to be on the screen before this page has settled, one locator per
-       *  fact: a page draws in parts, and the part that arrives last is not always the part a
-       *  heading proves. Each row's comment says what each of its locators proves, and
-       *  `waitForRouteSettled` is what both layers wait on, never one of these alone. */
+      /** Everything whose content has to be on the screen before this page has settled, one
+       *  locator per fact: a page draws in parts, and the part that arrives last is not always the
+       *  part a heading proves. Each row's comment says what each of its locators proves, and
+       *  `waitForRouteSettled` is what every layer waits on, never one of these alone. */
       readonly ready: (page: Page) => readonly Locator[];
+      /** What has to be painted, beyond `ready`, before a layer that reads paint may read this
+       *  page: a state that moves no box, such as a ring drawn as a shadow. `waitForRouteSettled`
+       *  waits for it only for a caller that reads paint - the shots, the scan, which reads
+       *  colours, and the foot sweep - and never for one that reads layout, which measures
+       *  geometry (`e2e/layout-routes.ts` takes `ready` alone). The row's comment says what each
+       *  of its locators proves. */
+      readonly paintReady?: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
     }
   | {
@@ -369,17 +376,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "issue-artifact",
     path: (seed) => `/issues/${seed.issue}/artifacts/${seed.issueArtifactSlug}`,
     pattern: "/issues/:key/*",
-    // Two facts. The document's connection dot, as the issue-spec row reads it and for the same
-    // reason: `artifact-header` is drawn while the editor still says "Connecting to the
-    // document…", and `ArtifactHeader.tsx` draws the dot inside that header. And the header with
-    // its arrival ring gone: `ArtifactRoutePanel.tsx` opens every document of this route
-    // highlighted, and the ring (`highlightRing`) stays for 2 s after the header mounts, so a page
-    // that connected inside those 2 s was shot with the ring and one that connected later
-    // without it (CI run 44032912332, dark: the header's border drawn as the ring's sky blue).
-    ready: (page) => [
-      page.getByRole("status", { name: "connected" }),
-      page.locator('[data-testid="artifact-header"]:not([data-highlighted])'),
-    ],
+    // The document's connection dot, as the issue-spec row reads it and for the same reason:
+    // `artifact-header` is drawn while the editor still says "Connecting to the document…", and
+    // `ArtifactHeader.tsx` draws the dot inside that header.
+    ready: (page) => [page.getByRole("status", { name: "connected" })],
+    // The header with its arrival ring gone: `ArtifactRoutePanel.tsx` opens every document of
+    // this route highlighted, and the ring (`highlightRing`) stays for 2 s after the header
+    // mounts, so a page that connected inside those 2 s was shot with the ring and one that
+    // connected later without it (CI run 44032912332, dark: the header's border drawn as the
+    // ring's sky blue). The ring is a shadow and moves no box, so it is paint alone.
+    paintReady: (page) => [page.locator('[data-testid="artifact-header"]:not([data-highlighted])')],
   },
   // `/priorities` draws one table at a time, on one of three tabs the address names (`?tab=`,
   // `web/src/features/priorities/PrioritiesPage.tsx`), so each tab is an entry of its own. The
@@ -670,6 +676,11 @@ export const phoneShotRoutes: readonly ReviewedRoute[] = reviewed.filter((route)
   route.layers.includes("shoot-phone")
 );
 
+/** What a caller of `waitForRouteSettled` reads off the settled page: its paint, as the shots, the
+ *  scan, which reads colours, and the foot sweep do; or its layout, as the layout rows do, which
+ *  measure geometry. */
+export type PageReading = "layout" | "paint";
+
 /** Waits until `route`'s page has settled, which is more than drawn.
  *
  *  A page that drew is a page whose first frame reached the screen. A page that settled is one
@@ -682,20 +693,24 @@ export const phoneShotRoutes: readonly ReviewedRoute[] = reviewed.filter((route)
  *  names everything its page draws only once its data is in, which is the half of this wait
  *  that is a route's own.
  *
- *  The other half is page-wide and belongs to no row, and it is three waits. No element may be
- *  left carrying `data-markdown-pending`, the mark a body wears while the parse worker owes its
- *  formatting (`web/src/features/refs/MarkdownBody.tsx`, `MarkdownPreview.tsx`). A body that
- *  long holds its own literal text until the answer lands, so a page read in between is a page
- *  of unformatted source, and it is cheap to rule out for every row at once rather than to argue
- *  per row about which bodies cross the threshold. No artifact header may still wear the ring it
- *  draws for 2 s after a link lands on its artifact (`ArtifactHeader.tsx`'s `highlighted`): a
- *  shot inside those 2 s draws it and one after does not, so a scheme shot after a slower settle
- *  lost it while the other kept it (CI runs 44308307388 and 44323538727 read the dark
- *  `issue-artifact` row without it and with it). It is counted, as the pending mark is, because
- *  most pages draw no artifact header: an assertion on the header itself waits for one to exist,
- *  and timed out every row of a page without one (run 44326108595). And the shell's one Inbox
- *  number must be final, which every page draws and no row names; what tells a final number
- *  depends on what answers the page (below).
+ *  The other half is page-wide and belongs to no row. No element may be left carrying
+ *  `data-markdown-pending`, the mark a body wears while the parse worker owes its formatting
+ *  (`web/src/features/refs/MarkdownBody.tsx`, `MarkdownPreview.tsx`). A body that long holds its
+ *  own literal text until the answer lands, so a page read in between is a page of unformatted
+ *  source, and it is cheap to rule out for every row at once rather than to argue per row about
+ *  which bodies cross the threshold. And the shell's one Inbox number must be final, which every
+ *  page draws and no row names; what tells a final number depends on what answers the page
+ *  (below).
+ *
+ *  `reads` says what the caller reads off the settled page, and so whether its paint has to have
+ *  settled as well as its content. A caller that reads paint (`"paint"`: the shots, the scan and
+ *  the foot sweep) also waits for each locator of the route's `paintReady`, and for no artifact
+ *  header to still wear the ring it draws for 2 s after a link lands on its artifact
+ *  (`ArtifactHeader.tsx`'s `highlighted`): a shot inside those 2 s draws it and one after does
+ *  not. The ring is counted page-wide, as the pending mark is, because most pages draw no
+ *  artifact header, and an assertion on the header itself would wait for one to exist. A caller
+ *  that reads layout (`"layout"`: the layout rows) waits for neither: the ring is a shadow, and a
+ *  state that is paint alone moves no box a layout reading measures.
  *
  *  Both layers wait on this, and for the same reason. The visual one would otherwise commit a
  *  baseline of a state that lasted a few hundred milliseconds and compare every later run
@@ -715,14 +730,22 @@ export const phoneShotRoutes: readonly ReviewedRoute[] = reviewed.filter((route)
  *  shows. */
 export async function waitForRouteSettled(
   page: Page,
-  route: Pick<ReviewedRoute, "ready">,
-  requests: PageRequests
+  route: Pick<ReviewedRoute, "paintReady" | "ready">,
+  requests: PageRequests,
+  reads: PageReading
 ): Promise<void> {
   for (const locator of route.ready(page)) {
     await expect(locator).toBeVisible();
   }
+  if (reads === "paint") {
+    for (const locator of route.paintReady?.(page) ?? []) {
+      await expect(locator).toBeVisible();
+    }
+  }
   await expect(page.locator("[data-markdown-pending]")).toHaveCount(0);
-  await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
+  if (reads === "paint") {
+    await expect(page.locator('[data-testid="artifact-header"].ring-2')).toHaveCount(0);
+  }
   switch (requests.answers) {
     case "routes":
       await waitForInboxCountUnmarked(page, requests.inFlight);

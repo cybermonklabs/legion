@@ -95,7 +95,7 @@ for (const route of scannedRoutes) {
         // a 404 or a page still resolving itself: the first two would pass with no findings at
         // all, and the third would report findings about a state no reader sees
         // (`waitForRouteSettled`).
-        await waitForRouteSettled(page, route, listedRequests(page));
+        await waitForRouteSettled(page, route, listedRequests(page), "paint");
         const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
         await testInfo.attach(`axe ${route.name} ${colorScheme}.json`, {
           body: JSON.stringify(results, null, 2),

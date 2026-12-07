@@ -211,7 +211,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       // still resolving itself - each would compare clean against itself for ever after,
       // and the third is what two container runs of this corpus disagreed about
       // (`waitForRouteSettled`).
-      await waitForRouteSettled(page, route, listedRequests(page));
+      await waitForRouteSettled(page, route, listedRequests(page), "paint");
       // `soft`, so a row that fails in light still shoots dark and reports both. A hard
       // assertion throws out of the `SCHEMES` loop, so a change that moved both schemes was
       // reported as one, and the reader fixed light, re-ran, and met dark the round after.
