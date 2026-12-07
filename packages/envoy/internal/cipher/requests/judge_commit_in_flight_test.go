@@ -59,7 +59,7 @@ func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 			return <-releases
 		}
 		go func() {
-			_, err := m.ApplyJudgeDecision(context.Background(), recordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(context.Background(), recordID))
+			_, err := m.ApplyJudgeDecision(context.Background(), recordID, judgeModel, map[string]any{"verdict": "approve"}, m.judgeRead(context.Background(), recordID))
 			done <- err
 		}()
 		select {

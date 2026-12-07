@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -339,10 +340,14 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 		writeUnavailable(w, "read the decided requests", err)
 		return
 	}
-	var printed, digests []string
+	// printed is each record the page prints with buttons, in page order, and digests the digest
+	// of the scope each shows: the one map the token signs and the hidden fields are written from
+	// (pageForm).
+	var printed []string
+	digests := make(map[string]string)
 	if main.Buttons {
 		printed = append(printed, id)
-		digests = append(digests, id+"="+detail.ScopeDigest)
+		digests[id] = detail.ScopeDigest
 	}
 	pending, err := p.cfg.Machine.PendingForApprover(r.Context(), sess.Login, requests.PendingStates{})
 	if err != nil {
@@ -370,12 +375,14 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 		if v := p.recordView(other, sess.Login, now); v.Buttons {
 			view.Records = append(view.Records, v)
 			printed = append(printed, v.ID)
-			digests = append(digests, v.ID+"="+other.ScopeDigest)
+			digests[v.ID] = other.ScopeDigest
 		}
 	}
 	if len(printed) > 0 {
-		expires := now.Add(tokenLifetime).Unix()
-		view.Form = tokenFields{Printed: printed, Token: pageToken(sess.secret, expires, printed, digests), Expires: strconv.FormatInt(expires, 10), Scopes: digests}
+		if view.Form, err = pageForm(sess.secret, now.Add(tokenLifetime).Unix(), printed, digests); err != nil {
+			writeUnavailable(w, "sign the page's decision form", err)
+			return
+		}
 	}
 	if len(printed) > 1 {
 		view.ApproveAll = printed
@@ -654,9 +661,26 @@ func pageMAC(secret []byte, expires int64, printed []string, digests map[string]
 }
 
 // pageToken is pageMAC hex-encoded.
-func pageToken(secret []byte, expires int64, printed, scopes []string) string {
-	digests, _ := scopeDigests(scopes)
+func pageToken(secret []byte, expires int64, printed []string, digests map[string]string) string {
 	return hex.EncodeToString(pageMAC(secret, expires, printed, digests))
+}
+
+// pageForm is the decision form of a page that prints each of printed with buttons, in page
+// order, each with digests' digest of the scope it shows: the token signs each record=digest line
+// (pageToken) and the hidden scope_digest fields carry the same lines, which ServeDecide reads back
+// (scopeDigests). A printed record whose digest is no digest (record.ValidID), an empty one among
+// them, is an error naming it, and no form: a form that signed "id=" would be refused on every
+// post (PAGE_TOKEN_INVALID).
+func pageForm(secret []byte, expires int64, printed []string, digests map[string]string) (tokenFields, error) {
+	scopes := make([]string, len(printed))
+	for i, id := range printed {
+		digest := digests[id]
+		if !record.ValidID(digest) {
+			return tokenFields{}, fmt.Errorf("record %s has no scope digest to sign (%q)", id, digest)
+		}
+		scopes[i] = id + "=" + digest
+	}
+	return tokenFields{Printed: printed, Token: pageToken(secret, expires, printed, digests), Expires: strconv.FormatInt(expires, 10), Scopes: scopes}, nil
 }
 
 // recordIDs reads a form's record ids, in order and each once, refusing any that is not a record

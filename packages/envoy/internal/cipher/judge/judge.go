@@ -180,7 +180,10 @@ type Requests interface {
 
 	// ApplyJudgeDecision writes the approval and its request.judged row in one
 	// transaction, so a grant and the record of why it exists commit together or not at all.
-	ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, shownDigest string) (requests.Decision, error)
+	// read is what the run read: the revision of the set its checks read and the digest
+	// RecordScope answered. A decision fenced under another revision, or whose scope changed,
+	// writes nothing (requests.ErrJudgeRevisionMoved, requests.ErrScopeChanged).
+	ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, read requests.JudgeRead) (requests.Decision, error)
 
 	// LogJudged writes the request.judged row of a run that decided nothing and hands the
 	// request to its person: it ends the judge's hold in the same transaction. That is a
@@ -196,17 +199,20 @@ type Requests interface {
 
 	// DenyJudged ends a request the judge holds as the judge's refusal: the denial, why as
 	// its detail for the agent to read, and the request.judged row, in one transaction. It
-	// refuses a request the judge does not hold (requests.ErrJudgeHoldEnded).
-	DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, shownDigest string) (requests.Decision, error)
+	// refuses a request the judge does not hold (requests.ErrJudgeHoldEnded), and holds read as
+	// ApplyJudgeDecision does.
+	DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string, read requests.JudgeRead) (requests.Decision, error)
 }
 
 // Options are what a Runner judges with.
 type Options struct {
 	// Policy is the broker's live policy, whose tags say which keys the judge may decide at all,
 	// for how long, and on what guidance (policy.Set.JudgeSeconds, policy.Secret.Guidance). A run
-	// reads it once, before the model (beforeTheModel), for its judge-tag and lifetime checks; the
-	// data the model is shown of each key, its seconds and guidance, is read off the set the run's
-	// scope read captured (Requests.RecordScope), the one its verdict's digest binds.
+	// reads it once, before the model (consider), for its judge-tag and lifetime checks, and its
+	// verdict carries that set's revision (requests.JudgeRead.Revision), so it commits only under
+	// the revision its checks read; the data the model is shown of each key, its seconds and
+	// guidance, is read off the set the run's scope read captured (Requests.RecordScope), the one
+	// its verdict's digest binds.
 	Policy *policy.Current
 	// Dispatch is the read of what a request's reason points at, and Model the one model the
 	// run asks.
@@ -285,13 +291,18 @@ func runEnd(ctx context.Context) time.Time {
 	return end
 }
 
-// consider is one run, from the first check to the row it writes.
+// consider is one run, from the first check to the row it writes. Its checks read one set of the
+// live policy, whose revision its verdict carries (requests.JudgeRead): every read after it, the
+// machine's policy check, its scope read and the decision itself, reads that revision or a later
+// one, since the live policy never moves to an older revision, so a decision fenced under the
+// checks' revision is one every read of the run made under it.
 func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 	if ctx.Err() != nil {
 		return
 	}
-	checks, data := r.beforeTheModel(ctx, p)
-	row := verdictRow{checks: checks, verdict: Verdict{Word: Deny}}
+	set := r.opts.Policy.Get()
+	checks, data := r.beforeTheModel(ctx, set, p)
+	row := verdictRow{checks: checks, verdict: Verdict{Word: Deny}, read: requests.JudgeRead{Revision: set.Head.Revision}}
 	failed := decidingFailure(checks)
 	mayAsk := firstFailure(checks) == nil || r.opts.SkipChecks
 	if mayAsk {
@@ -303,9 +314,9 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 		case err != nil:
 			row.notPending = "the request's scope could not be read: " + err.Error()
 		case !mayAsk:
-			row.scopeDigest = digest
+			row.read.Digest = digest
 		default:
-			row.scopeDigest = digest
+			row.read.Digest = digest
 			data.Keys = make([]KeyData, 0, len(p.Decided))
 			for _, name := range p.Decided {
 				seconds, _ := set.JudgeSeconds(name)
@@ -458,8 +469,9 @@ func (r *Runner) stillPending(ctx context.Context, p requests.PendingRequest) st
 // and builds the data the model would be shown. It stops at the first failure, so a request whose
 // keys' tags do not let the judge decide it costs no Dispatch read and no model call. Under
 // Options.SkipChecks it makes every check all the same, recording each, so the negative control
-// shows the model a request a check would have stopped.
-func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) ([]check, Data) {
+// shows the model a request a check would have stopped. set is the run's one read of the live
+// policy (consider).
+func (r *Runner) beforeTheModel(ctx context.Context, set *policy.Set, p requests.PendingRequest) ([]check, Data) {
 	var checks []check
 	// add records one check and answers whether the run goes on: it stops at the first
 	// failure, unless the checks have been turned off as a bar. final marks a failure that
@@ -473,11 +485,9 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 		return ok || r.opts.SkipChecks
 	}
 
-	// The judge's own two checks are read off one snapshot of the policy. The data the model is
-	// shown of each key comes from the set the run's scope read captures (consider), and holds
-	// the keys the judge decides and nothing of a key the session gets at once beside them, which
-	// no guidance is about.
-	set := r.opts.Policy.Get()
+	// The judge's own two checks are read off set. The data the model is shown of each key comes
+	// from the set the run's scope read captures (consider), and holds the keys the judge decides
+	// and nothing of a key the session gets at once beside them, which no guidance is about.
 	data := Data{Reason: p.Reason}
 
 	if ok, detail := judgeTags(set, p); !add(checkJudgeTag, ok, detail, false) {
@@ -695,8 +705,10 @@ func (r *Runner) ask(ctx context.Context, p requests.PendingRequest, data *Data)
 
 // verdictRow is one run's outcome, and what its request.judged row is written from.
 type verdictRow struct {
-	checks      []check
-	scopeDigest string
+	checks []check
+	// read is what the run read, which its decision is held to: its checks' revision, and the
+	// digest its scope read answered.
+	read requests.JudgeRead
 	// asked is whether the model was asked at all: a run stopped by a check was not.
 	asked bool
 	// calls is each key's own model call, in the request's key order (askEachKey); verdict,
@@ -827,7 +839,7 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 	case row.asked && row.err != nil:
 		// The model gave no verdict: handed over.
 	case row.asked && row.verdict.Word == Grant:
-		dec, err := r.opts.Requests.ApplyJudgeDecision(ctx, p.RecordID, modelID, row.detail(modelID), row.scopeDigest)
+		dec, err := r.opts.Requests.ApplyJudgeDecision(ctx, p.RecordID, modelID, row.detail(modelID), row.read)
 		if err == nil {
 			// The transaction wrote its own request.judged row and set that row's
 			// applied from what it did, so what is left for this line is the state
@@ -882,11 +894,13 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 // administrator's (the two guards currentPolicyAdmits makes for the judge alone), the key's owner
 // changed, its max-grant fell below the request's lifetime, or the request became a private
 // project's, all of which answer record.ErrNotApprover; a profiles roll took the request's target
-// out of its profile, which the approval's own target check answers requests.ErrTargetRefused; or
+// out of its profile, which the approval's own target check answers requests.ErrTargetRefused;
 // the key's owner lowered its judge tag below the request's lifetime or took it off, which the
-// decision's live read of the tags answers record.JudgeTagRefusal. Each is the ordinary outcome of
-// losing a race and no fault of the judge's (D10). Only that typed refusal is one: a record the
-// judge may never decide whatever its tags say, also record.ErrNotJudgeable, is a judge that
+// decision's read of the tags answers record.JudgeTagRefusal; the request's scope changed
+// (requests.ErrScopeChanged); or the committed policy revision is not the one the run's checks
+// read (requests.ErrJudgeRevisionMoved). Each is the ordinary outcome of losing a race and no
+// fault of the judge's (D10). Of the record.ErrNotJudgeable refusals, only the judge-tag one is
+// such an outcome: a record the judge may never decide whatever its tags say is a judge that
 // reached a request it should not have. The broker stopping under the approval
 // (context.Canceled in what the approval answered), a COMMIT that failed and, by the row
 // LogJudged read, did not apply (requests.ErrCommitUncertain), Dispatch not answering the
@@ -903,7 +917,8 @@ func (r *Runner) notApplied(p requests.PendingRequest, modelID string, err error
 			attrs...)
 	case errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) ||
 		errors.Is(err, requests.ErrJudgeHoldEnded) || errors.Is(err, record.ErrNotApprover) ||
-		errors.Is(err, requests.ErrScopeChanged) || errors.Is(err, requests.ErrTargetRefused) || errors.As(err, new(record.JudgeTagRefusal)):
+		errors.Is(err, requests.ErrScopeChanged) || errors.Is(err, requests.ErrTargetRefused) || errors.As(err, new(record.JudgeTagRefusal)) ||
+		errors.Is(err, requests.ErrJudgeRevisionMoved):
 		slog.Info("broker judge: the request was decided, expired, handed over or moved out of the judge's policy before the judge's grant landed",
 			attrs...)
 	case errors.Is(err, context.Canceled):
@@ -941,17 +956,19 @@ func rowContext(ctx context.Context, c clock.Clock, end time.Time) (context.Cont
 
 // refuse ends a request the judge holds with its refusal, the reason in its detail, and answers
 // whether it did. A refusal the machine declines — the request was decided, expired or handed over
-// in the meantime — leaves the verdict to be written alone, and so does one a broker whose policy
-// is behind the committed revision could not write (policy.ErrPolicyStale, a WARN line); one that
+// in the meantime, its scope changed, or the committed policy revision is not the one the run's
+// checks read — leaves the verdict to be written alone, and so does one a broker whose policy is
+// behind the committed revision could not write (policy.ErrPolicyStale, a WARN line); one that
 // failed for another reason is logged as an error and does the same, so the trail keeps the
 // verdict and the request goes to its person.
 func (r *Runner) refuse(ctx context.Context, p requests.PendingRequest, row verdictRow) bool {
 	modelID := r.opts.Model.ID
 	why := refusalOf(row)
-	if _, err := r.opts.Requests.DenyJudged(ctx, p.RecordID, modelID, row.detail(modelID), why, row.scopeDigest); err != nil {
+	if _, err := r.opts.Requests.DenyJudged(ctx, p.RecordID, modelID, row.detail(modelID), why, row.read); err != nil {
 		switch {
-		case errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) || errors.Is(err, requests.ErrJudgeHoldEnded) || errors.Is(err, requests.ErrScopeChanged):
-			slog.Info("broker judge: the request was decided, expired or handed over before the judge's refusal landed",
+		case errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) || errors.Is(err, requests.ErrJudgeHoldEnded) ||
+			errors.Is(err, requests.ErrScopeChanged) || errors.Is(err, requests.ErrJudgeRevisionMoved):
+			slog.Info("broker judge: the request was decided, expired, handed over or moved to another policy revision before the judge's refusal landed",
 				"record", p.RecordID, "request", p.RequestID, "model", modelID, "reason", err)
 		case errors.Is(err, policy.ErrPolicyStale):
 			slog.Warn("broker judge: the judge's refusal was not applied: this broker's policy is behind the committed revision; the request waits for its person",

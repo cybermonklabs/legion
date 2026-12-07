@@ -667,8 +667,7 @@ func (f *fakeRequests) JudgeRequestState(_ context.Context, _ string) (string, e
 
 func (f *fakeRequests) RecordScope(_ context.Context, id string) (*policy.Set, string, error) {
 	set := f.policy.Get()
-	return set, requests.ScopeDigest(set, requests.RecordDetail{RecordID: id,
-		Identifiers: pending().Secrets, LifetimeSeconds: pending().LifetimeSeconds}), nil
+	return set, requests.ScopeDigest(set, id, pending().Secrets, pending().LifetimeSeconds), nil
 }
 
 // transact is one write of this machine: the time it takes, and then whether the caller's
@@ -682,7 +681,7 @@ func (f *fakeRequests) transact(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, shownDigest string) (requests.Decision, error) {
+func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, _ requests.JudgeRead) (requests.Decision, error) {
 	f.mu.Lock()
 	reads, commit, clk := f.applyTakes, f.commitTakes, f.clock
 	f.mu.Unlock()
@@ -738,7 +737,7 @@ func (f *fakeRequests) LogJudged(ctx context.Context, _, _ string, judged map[st
 	return requests.JudgedLog{Write: wrote, Verdict: verdict}, f.logErr
 }
 
-func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, shownDigest string) (requests.Decision, error) {
+func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string, _ requests.JudgeRead) (requests.Decision, error) {
 	if err := f.transact(ctx); err != nil {
 		return requests.Decision{}, err
 	}

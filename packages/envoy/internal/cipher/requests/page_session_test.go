@@ -42,6 +42,14 @@ func (m *Machine) scopeForDecision(ctx context.Context, recordID string) string 
 	return digest
 }
 
+// judgeRead is what the model judge reads of recordID on m now, as a run reads it: the revision
+// of the set m holds, which its checks read first, and then the record's scope digest
+// (scopeForDecision).
+func (m *Machine) judgeRead(ctx context.Context, recordID string) JudgeRead {
+	revision := m.Policy.Get().Head.Revision
+	return JudgeRead{Revision: revision, Digest: m.scopeForDecision(ctx, recordID)}
+}
+
 // signInToThePage writes an approval-page session of login, signed in by its own account of
 // pageIssuer, live for an hour, as the page's sign-in callback does (store.Store.CreateBrowserSession),
 // and answers it as a decision names it.

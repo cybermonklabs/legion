@@ -21,8 +21,10 @@ import (
 type reviewedRequests struct {
 	*requests.Machine
 	beforeScope func()
-	scopeRead   atomic.Bool
-	digest      string
+	// atScope runs as the run reads its scope, before the machine reads it.
+	atScope   func()
+	scopeRead atomic.Bool
+	digest    string
 }
 
 func (m *reviewedRequests) JudgeRequestState(ctx context.Context, id string) (string, error) {
@@ -34,6 +36,9 @@ func (m *reviewedRequests) JudgeRequestState(ctx context.Context, id string) (st
 }
 
 func (m *reviewedRequests) RecordScope(ctx context.Context, id string) (*policy.Set, string, error) {
+	if m.atScope != nil {
+		m.atScope()
+	}
 	set, digest, err := m.Machine.RecordScope(ctx, id)
 	m.scopeRead.Store(true)
 	m.digest = digest
@@ -133,5 +138,73 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 				t.Fatalf("reviewed decision left state=%s held=%v events=%d grants=%d decisions=%d handovers=%d; want pending, handed to person, no decision", state, held, events, grants, decisions, handovers)
 			}
 		})
+	}
+}
+
+// TestAJudgeDenialWhoseRequestersTagChangedAfterItsChecksWritesNothing: DEEL_KEY lists the
+// session's person in its requesters tag when the session asks, and the request waits on the
+// judge. The tag then names another person, so the run's policy check denies the key to the
+// session for good, and the run goes on to refuse the request. As the run reads its scope, the
+// broker loads a revision that lists the person again: a requesters tag, which the scope digest
+// does not hold, is all that changed. The refusal carries the revision the run's checks read, which
+// is not the one it would commit under, so it writes nothing, and the run hands the request to its
+// person, whom the policy now lets ask.
+func TestAJudgeDenialWhoseRequestersTagChangedAfterItsChecksWritesNothing(t *testing.T) {
+	st := storetest.Open(t)
+	listed := func(requesters string) memory.Secret {
+		return policytest.Judged(policytest.ListedSecret("DEEL_KEY", testApprover, policy.TierHuman, requesters, "deel-v1"), 900, "")
+	}
+	local := memory.New(listed(testApprover))
+	cur := policytest.BoundCurrent(t, local, st)
+	relist := func(requesters string) {
+		local.Put(listed(requesters))
+		if err := cur.Refresh(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}
+	service, err := enroll.New(enroll.Service{Store: st}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &requests.Machine{Store: st, Policy: cur, Secrets: local, PendingTTL: time.Hour, Audience: "scope-judge", Skew: time.Minute, Replay: service.Replay, Subjects: ciphertest.Identities(t)}
+	enr, key := ciphertest.InsertSession(t, st.Pool, testApprover)
+	var p requests.PendingRequest
+	m.Judge = func(pending requests.PendingRequest) { p = pending }
+	signed, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "DEEL_KEY", Actions: []string{"inject"}}}, "ACME-12 needs this key", "", new(600), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := m.Create(t.Context(), enr, signed, "")
+	if err != nil || req.RecordID == nil || p.RecordID == "" {
+		t.Fatalf("Create = %+v, %v; want judge-held request", req, err)
+	}
+	relist("someone@example.com")
+	checked := cur.Get().Head.Revision
+	reviewed := &reviewedRequests{Machine: m, atScope: func() { relist(testApprover) }}
+	dispatch, model := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Deny, "unused"))
+	opts := testOptions(t, dispatch, model, newRequests())
+	opts.Requests = reviewed
+	opts.Policy = cur
+	New(t.Context(), opts).consider(t.Context(), p)
+	if !reviewed.scopeRead.Load() || cur.Get().Head.Revision == checked {
+		t.Fatalf("the run read its scope %v at revision %d; want it read after the checks' revision %d moved", reviewed.scopeRead.Load(), cur.Get().Head.Revision, checked)
+	}
+	var state string
+	var held bool
+	if err := st.Pool.QueryRow(t.Context(), `select state,coalesce(judge_until>now(),false) from requests where id=$1`, req.ID).Scan(&state, &held); err != nil {
+		t.Fatal(err)
+	}
+	var events, decisions, handovers int
+	var policyCheck string
+	if err := st.Pool.QueryRow(t.Context(), `select (select count(*) from credential_request_events where record_id=$1),(select count(*) from audit where request_id=$2 and kind in ('request.granted','request.denied')),(select count(*) from audit where request_id=$2 and kind='request.judged' and detail->>'verdict'=$3),
+		coalesce((select c->>'detail' from audit a, jsonb_array_elements(a.detail->'checks') c where a.request_id=$2 and a.kind='request.judged' and c->>'check'=$4), '')`,
+		p.RecordID, req.ID, requests.JudgedHandedOver, checkPolicy).Scan(&events, &decisions, &handovers, &policyCheck); err != nil {
+		t.Fatal(err)
+	}
+	if state != "pending" || held || events != 0 || decisions != 0 || handovers != 1 {
+		t.Fatalf("the refusal decided under a later revision left state=%s held=%v events=%d decisions=%d handovers=%d; want pending, handed to its person, no decision", state, held, events, decisions, handovers)
+	}
+	if !strings.Contains(policyCheck, "the policy denies DEEL_KEY to this session now") {
+		t.Fatalf("the run's policy check recorded %q; want the final denial its checks read", policyCheck)
 	}
 }

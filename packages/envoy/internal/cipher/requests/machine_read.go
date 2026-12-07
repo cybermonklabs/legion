@@ -245,10 +245,9 @@ type grantRelease struct {
 // the chain's verdict, the restricted member's end and every policy re-check under set, the one
 // set the release captured, with every grant end committed under that fence. A process behind the
 // committed head so decides nothing and ends nothing under its old set, and the chain's verdict
-// is the captured revision's: the chain reads the judge tags of the live set (Current.Get), which
-// is published only once its revision has committed and never moves to an older revision, and is
-// no older than set, so a head compare that finds the head equal to set proves the live set the
-// chain read was set's revision too.
+// is the captured set's: the chain reads set's judge tags (verifyChain), the set unservedJudgeKey
+// reads too, so a value refusal that publishes a set of the same revision between the capture and
+// the chain check pauses a judged grant rather than ending it.
 func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Set, read releaseReads, grantID, owner, at string) (grantRelease, error) {
 	// The grant's eligibility as it stands under the fence: the row the reads before it found,
 	// still live, still the caller's and still held by the enrollment Dispatch was asked about.
@@ -396,7 +395,7 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	if r.granted, err = requestedSecrets(ctx, m.Store.Pool, r.requestID); err != nil {
 		return releaseReads{}, err
 	}
-	if r.chain.recordID, r.chain.err = m.verifyChain(ctx, grantID); r.chain.err != nil {
+	if r.chain.recordID, r.chain.err = m.verifyChain(ctx, set, grantID); r.chain.err != nil {
 		return r, nil
 	}
 	// One policy snapshot serves both the grant re-check and the minters' name, tier and owners.
@@ -1883,10 +1882,9 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names, n.scopes from grants g
 // passed over, and the ask is answered as if it were not there. A reuse writes no request, record
 // or decision, and leaves the grant's request with the revision it was decided under. A head
 // that moved ahead of set answers errPolicyBehind, or policy.ErrPolicyStale, with nothing
-// committed (Create's fenced). The chain check reads the live set's judge tags (Current.Get),
-// which is published only after its revision commits, never moves to an older revision, and is no
-// older than set, so a head compare that finds the head equal to set proves the chain read set's
-// revision too.
+// committed (Create's fenced). The chain check reads set's judge tags (verifyChain), so the head
+// compare that finds the head equal to set holds the chain to the committed head too, and the
+// chain's verdict reads the set the chain read.
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
 	read, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, named, sorted)
 	if err != nil || len(read) == 0 {
@@ -1899,7 +1897,7 @@ func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted 
 				continue
 			}
 			var c chainRead
-			c.recordID, c.err = m.verifyChain(ctx, match.grantID)
+			c.recordID, c.err = m.verifyChain(ctx, set, match.grantID)
 			chains[match.grantID] = c
 		}
 	}
@@ -2873,7 +2871,7 @@ func (m *Machine) readRecord(ctx context.Context, recordID string, shown func(ro
 	}
 	if agentSecret {
 		detail.LifetimeSeconds = defaultLifetime(set, identifiers, body.LifetimeSeconds)
-		detail.ScopeDigest = ScopeDigest(set, detail)
+		detail.ScopeDigest = ScopeDigest(set, recordID, identifiers, body.LifetimeSeconds)
 	}
 	for _, name := range identifiers {
 		if i := slices.IndexFunc(secrets, func(p SecretProject) bool { return p.Name == name }); i >= 0 {
@@ -2939,12 +2937,11 @@ func (m *Machine) RecordScope(ctx context.Context, recordID string) (*policy.Set
 	if kind != record.KindAgentSecret {
 		return set, "", nil
 	}
-	detail := RecordDetail{RecordID: recordID, Identifiers: make([]string, len(obj.Details))}
+	identifiers := make([]string, len(obj.Details))
 	for i, d := range obj.Details {
-		detail.Identifiers[i] = d.Identifier
+		identifiers[i] = d.Identifier
 	}
-	detail.LifetimeSeconds = defaultLifetime(set, detail.Identifiers, body.LifetimeSeconds)
-	return set, ScopeDigest(set, detail), nil
+	return set, ScopeDigest(set, recordID, identifiers, body.LifetimeSeconds), nil
 }
 
 // recordProfiles captures each requested profile, kind-bound name and Google

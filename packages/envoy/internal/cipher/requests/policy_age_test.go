@@ -74,7 +74,7 @@ func agedRows() []agedRow {
 			fake, view := onAFakeClock(t, m, "")
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 			return m, fake, view, func(ctx context.Context) error {
-				_, err := m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(ctx, *req.RecordID))
+				_, err := m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.judgeRead(ctx, *req.RecordID))
 				return err
 			}
 		}},
@@ -110,7 +110,7 @@ func agedRows() []agedRow {
 			fake, view := onAFakeClock(t, m, "")
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 			return m, fake, view, func(ctx context.Context) error {
-				_, err := m.DenyJudged(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the reason names no approved post", m.scopeForDecision(ctx, *req.RecordID))
+				_, err := m.DenyJudged(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, "the reason names no approved post", m.judgeRead(ctx, *req.RecordID))
 				return err
 			}
 		}},

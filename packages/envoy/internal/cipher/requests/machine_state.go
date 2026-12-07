@@ -625,7 +625,8 @@ func limitOr(limit *ratelimit.Limit, fallback ratelimit.Limit) ratelimit.Limit {
 // records. cur is the live policy, the one the machine itself holds (Machine.Policy): its judge
 // tags reach the verifier as record.ChainVerifier.JudgeSeconds, read at each verification, so a
 // grant the model judge approved re-verifies against the bound its keys' tags give the judge now.
-// A nil cur gives the judge nothing, which refuses every such approval.
+// A release and a reuse verify through a copy whose JudgeSeconds is the set they captured
+// (verifyChain). A nil cur gives the judge nothing, which refuses every such approval.
 func NewChainVerifier(st *store.Store, audience string, skew time.Duration, cur *policy.Current) *record.ChainVerifier {
 	chain := st.ChainVerifier(record.KindAgentSecret, audience, skew)
 	if cur != nil {
@@ -2189,17 +2190,35 @@ func (m *Machine) ApplyPageDecision(ctx context.Context, recordID string, approv
 // an approval can commit and grant nothing (decider.judgedRow). The caller's own map is left
 // as it was.
 //
+// read is what the judge read before it decided (JudgeRead): the decision commits only under the
+// scope digest it read and the policy revision its checks read. A fenced set of another revision
+// is ErrJudgeRevisionMoved, and a scope that changed ErrScopeChanged; each writes nothing.
+//
 // This is the judge's one approval. A record its keys' judge tags do not let it decide is refused
 // with record.ErrNotJudgeable and nothing is written; a record a person decided first, or one
 // that expired, comes back as ErrTerminal or ErrExpired, and one the judge no longer holds as
 // ErrJudgeHoldEnded, which are the ordinary answers for a judge that lost the race and no fault
 // of its (D10). Each of those writes nothing, and the judge records its reasoning with LogJudged,
 // which hands a request it holds to its person, or with DenyJudged, which refuses it.
-func (m *Machine) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, shownDigest string) (Decision, error) {
-	who := byJudge(modelID, auditDetail(judged))
-	who.scopeDigest = shownDigest
-	return m.applyDecision(ctx, recordID, true, who)
+func (m *Machine) ApplyJudgeDecision(ctx context.Context, recordID, modelID string, judged map[string]any, read JudgeRead) (Decision, error) {
+	return m.applyDecision(ctx, recordID, true, byJudge(modelID, auditDetail(judged), read))
 }
+
+// JudgeRead is what the model judge read of a request before it decided: Revision, the revision
+// of the policy set its checks read (policyrev.Head.Revision), and Digest, the request's
+// ScopeDigest (RecordScope). The judge's approval and its denial commit only while the set they
+// are fenced under is of that revision and gives the request that digest, so no decision the
+// judge's checks made under one revision commits under another.
+type JudgeRead struct {
+	Revision int64
+	Digest   string
+}
+
+// ErrJudgeRevisionMoved is a decision of the model judge refused, writing nothing, because the
+// committed policy revision the decision is fenced under is not the one the judge's checks read
+// (JudgeRead.Revision): what the judge checked may not be what the policy says now, and the
+// judge's run hands the request to its person.
+var ErrJudgeRevisionMoved = errors.New("the committed policy revision is not the one the model judge's checks read")
 
 // JudgeHold is how long the model judge holds a request it decides, from the moment the request
 // is written (requests.judge_until): while it lasts the request is on no person's list and no
@@ -2228,11 +2247,11 @@ var ErrRequestersGroupUnread = errors.New("who may ask for it names a Google gro
 // (LogJudged) or the end of the hold. why is the sentence its agent reads in the request's
 // decision detail — what the judge found, and that this request will not be granted — since no
 // person is asked about it. judged is the judge's verdict, written as the request.judged row in
-// the same transaction, as ApplyJudgeDecision writes it beside an approval.
-func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why, shownDigest string) (Decision, error) {
-	who := byJudge(modelID, auditDetail(judged))
+// the same transaction, as ApplyJudgeDecision writes it beside an approval, and read is what the
+// judge read before it decided, held as ApplyJudgeDecision holds it.
+func (m *Machine) DenyJudged(ctx context.Context, recordID, modelID string, judged map[string]any, why string, read JudgeRead) (Decision, error) {
+	who := byJudge(modelID, auditDetail(judged), read)
 	who.refusal = why
-	who.scopeDigest = shownDigest
 	return m.applyDecision(ctx, recordID, false, who)
 }
 
@@ -2557,8 +2576,14 @@ type decider struct {
 	judged auditDetail
 	// refusal is why the judge refused a request it holds (DenyJudged), written as the
 	// denial's detail for its agent to read; empty for every other decision.
-	refusal     string
+	refusal string
+	// scopeDigest is the scope digest the decider was shown (the page's) or read (the judge's,
+	// JudgeRead.Digest), which the decision's set must give the record.
 	scopeDigest string
+	// revision is the policy revision the judge's checks read (JudgeRead.Revision), which the
+	// set the judge's decision is fenced under must be; zero for a person, whose page signs the
+	// scope alone.
+	revision int64
 }
 
 // bySession is the decider of a decision a person made on the broker's own approval page under
@@ -2568,11 +2593,11 @@ func bySession(session store.BrowserSessionRef) decider {
 	return decider{login: session.Login, session: session}
 }
 
-// byJudge is the decider of a decision the model judge made: the id of the model and the verdict
-// it wrote. No login is ever recorded for it — the judge is no person, and the person who would
-// otherwise have decided is named nowhere in what it writes.
-func byJudge(modelID string, judged auditDetail) decider {
-	return decider{modelID: modelID, judged: judged}
+// byJudge is the decider of a decision the model judge made: the id of the model, the verdict
+// it wrote and what it read before it decided. No login is ever recorded for it — the judge is
+// no person, and the person who would otherwise have decided is named nowhere in what it writes.
+func byJudge(modelID string, judged auditDetail, read JudgeRead) decider {
+	return decider{modelID: modelID, judged: judged, scopeDigest: read.Digest, revision: read.Revision}
 }
 
 // judgedRow is the judge's verdict as the request.judged row of this decision's own transaction
@@ -2898,6 +2923,13 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 				return Decision{}, false, err
 			}
 			if err := record.MayJudge(parsed, obj, set.JudgeSeconds, neededADecision(requested)); err != nil {
+				// The refusal is set's judge tags', which are the committed head's only once the
+				// fence says so: a process behind the head takes its one catch-up load first
+				// (errPolicyBehind) and decides again under the head's set, rather than handing
+				// the request to its person on a tag the head no longer holds.
+				if err := m.fence(ctx, tx, set, approve); err != nil {
+					return Decision{}, false, err
+				}
 				return Decision{}, false, fmt.Errorf("judge record %s: %w", recordID, err)
 			}
 		}
@@ -2931,14 +2963,19 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err := m.fence(ctx, tx, set, approve); err != nil {
 		return Decision{}, false, err
 	}
-	scope := RecordDetail{RecordID: recordID, LifetimeSeconds: parsed.LifetimeSeconds,
-		Identifiers: make([]string, len(obj.Details))}
+	identifiers := make([]string, len(obj.Details))
 	for i, detail := range obj.Details {
-		scope.Identifiers[i] = detail.Identifier
+		identifiers[i] = detail.Identifier
 	}
-	digest := ScopeDigest(set, scope)
+	digest := ScopeDigest(set, recordID, identifiers, parsed.LifetimeSeconds)
 	if who.scopeDigest != digest {
 		return Decision{}, false, ErrScopeChanged
+	}
+	// The judge's checks decided under the revision it read (JudgeRead.Revision), which the scope
+	// digest does not cover: a requesters tag or an owner, say. Under the committed head of another
+	// revision, after a catch-up or a load that landed during the run, the judge decides nothing.
+	if who.isJudge() && set.Head.Revision != who.revision {
+		return Decision{}, false, fmt.Errorf("decide record %s under revision %d, read under %d: %w", recordID, set.Head.Revision, who.revision, ErrJudgeRevisionMoved)
 	}
 	// An approval's names, which a restricted member's denial, currentPolicyAdmits, the target
 	// check and decidedUnder all read from this one read. The requests row is locked `for update`
@@ -2951,7 +2988,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		}
 	}
 	// Approval and denial bind the same effective lifetime, including its current default.
-	lifetime := defaultLifetime(set, scope.Identifiers, parsed.LifetimeSeconds)
+	lifetime := defaultLifetime(set, identifiers, parsed.LifetimeSeconds)
 	// denied is set when the current policy denies one of the names because the secret's
 	// requesters tag no longer lists this session, or because Dispatch calls the session's person
 	// a restricted member: the approval is recorded as the request's own denial below rather than
@@ -3299,18 +3336,19 @@ func verifyRecordBody(recordID, body string) (record.Body, error) {
 
 // VerifyChain re-verifies a grant's whole approval chain against whatever is true right now, not
 // just what was true when the grant was minted, through the shared record.ChainVerifier
-// machinery (m.Chain, built by NewChainVerifier): the record's stored body still hashes to its
-// own id, its embedded request object still verifies, and it carries exactly one terminal
-// decision, an approval by the login the record names as its approver — a tampered row, a forged
-// grant with no approval event, an approval naming another login, or a second decision all fail
-// here. An automatic grant (no record_id) needs none of this and always passes. A genuine
-// dependency failure inside m.Chain.Verify (a Postgres error from FetchRecord or FetchDecisions)
-// is returned as-is rather than folded into ErrGrantChainInvalid; only record.ErrChainBroken —
-// every reason the chain itself does not verify — is wrapped. It is verifyChain without the
-// record's id; the releases (checkRelease, for Values and AirlockValues) and reuseLiveGrant call
-// verifyChain, and chainVerdict logs a chain that fails (GrantChainInvalidMessage).
+// machinery (m.Chain, built by NewChainVerifier, whose judge tags are the live policy's): the
+// record's stored body still hashes to its own id, its embedded request object still verifies,
+// and it carries exactly one terminal decision, an approval by the login the record names as its
+// approver — a tampered row, a forged grant with no approval event, an approval naming another
+// login, or a second decision all fail here. An automatic grant (no record_id) needs none of this
+// and always passes. A genuine dependency failure inside the chain's Verify (a Postgres error from
+// FetchRecord or FetchDecisions) is returned as-is rather than folded into ErrGrantChainInvalid;
+// only record.ErrChainBroken — every reason the chain itself does not verify — is wrapped. It is
+// verifyChain without the record's id or a captured set; the releases (checkRelease, for Values
+// and AirlockValues) and reuseLiveGrant call verifyChain with the set they captured, and
+// chainVerdict logs a chain that fails (GrantChainInvalidMessage).
 func (m *Machine) VerifyChain(ctx context.Context, grantID string) error {
-	_, err := m.verifyChain(ctx, grantID)
+	_, err := m.verifyChain(ctx, nil, grantID)
 	return err
 }
 
@@ -3319,7 +3357,13 @@ func (m *Machine) VerifyChain(ctx context.Context, grantID string) error {
 // without reading the grant's row a second time. The id is "" for an automatic grant, which has
 // no record and always passes, and for a grant whose row could not be read; it is the record's
 // whenever the error is ErrGrantChainInvalid.
-func (m *Machine) verifyChain(ctx context.Context, grantID string) (recordID string, err error) {
+//
+// set is the set a release or a reuse captured: the chain holds a judge's approval to set's judge
+// tags (Set.JudgeSeconds), so the chain and the verdict the operation reaches on it under its
+// fence (chainVerdict, unservedJudgeKey) read one set, which the fence holds to the committed
+// head. A nil set holds it to the live policy's judge tags, as m.Chain does, which is
+// VerifyChain's.
+func (m *Machine) verifyChain(ctx context.Context, set *policy.Set, grantID string) (recordID string, err error) {
 	var id *string
 	if err := m.Store.Pool.QueryRow(ctx, `select r.record_id from grants g join requests r on r.id=g.request_id where g.id=$1`, grantID).Scan(&id); err != nil {
 		return "", err
@@ -3327,7 +3371,13 @@ func (m *Machine) verifyChain(ctx context.Context, grantID string) (recordID str
 	if id == nil {
 		return "", nil
 	}
-	if _, err := m.Chain.Verify(ctx, *id); err != nil {
+	chain := m.Chain
+	if set != nil {
+		under := *chain
+		under.JudgeSeconds = set.JudgeSeconds
+		chain = &under
+	}
+	if _, err := chain.Verify(ctx, *id); err != nil {
 		// A group approval whose group cannot vouch for its decider now (stale, or never read)
 		// has lapsed: the grant is no longer live, and no chain failed. The typed error is kept
 		// beneath, so noteLapsedApprover reads its group and decider.

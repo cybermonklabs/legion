@@ -36,6 +36,15 @@ func judgeable(t *testing.T, r *rig) {
 	r.machine.Judge = func(requests.PendingRequest) {}
 }
 
+// judgeRead is what the model judge reads of record id on m now, as a run reads it: the revision
+// of the set m holds, which its checks read first, and then the record's scope digest
+// (shownScope).
+func judgeRead(t *testing.T, m *requests.Machine, id string) requests.JudgeRead {
+	t.Helper()
+	revision := m.Policy.Get().Head.Revision
+	return requests.JudgeRead{Revision: revision, Digest: shownScope(t, m, id)}
+}
+
 // TestThePageNamesTheModelJudgeAsTheDecider: the judge's approval carries no login at all — the
 // person who would otherwise have decided is named nowhere in it — so the page reads the
 // decision's actor and names the judge, and never the record's approver, who decided nothing.
@@ -53,7 +62,7 @@ func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 		t.Fatalf("the page offers %s a decision of a record the judge holds: %v", ada, form)
 	}
 
-	if _, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}, shownScope(t, r.machine, p.recordID)); err != nil {
+	if _, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}, judgeRead(t, r.machine, p.recordID)); err != nil {
 		t.Fatalf("ApplyJudgeDecision: %v", err)
 	}
 	judge := record.JudgeActor(judgeModel)
@@ -93,7 +102,7 @@ func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T)
 	// now, so the approval the judge then makes is recorded as the request's denial. The judge
 	// tag stays, so it is the list and not the tag that answers.
 	r.retag(t, policytest.Judged(policytest.ListedSecret("TEST_SECRET", ada, policy.TierHuman, carol, "test-v1"), 900, "grant for the billing job"))
-	applied, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}, shownScope(t, r.machine, p.recordID))
+	applied, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}, judgeRead(t, r.machine, p.recordID))
 	want := "TEST_SECRET: " + policy.ReasonRequesterNotListed
 	if err != nil || applied.State != "denied" || applied.Detail != want {
 		t.Fatalf("the judge's approval after the list dropped the session = %+v, %v; want it denied with the detail %q", applied, err, want)
