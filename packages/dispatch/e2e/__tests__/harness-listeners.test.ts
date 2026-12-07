@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 import { dispatchListenersFor, parseProcessBEnv } from "../harness-listeners";
+import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const runServer = fileURLToPath(new URL("../run-server.sh", import.meta.url));
 const directory = temporaryDirectory("harness-listeners-b-env");
@@ -28,10 +29,12 @@ beforeAll(() => {
   );
 });
 
-async function runStandIn(
+function runStandIn(
   extraEnv: Record<string, string>
 ): Promise<{ code: number; stderr: string; stdout: string }> {
-  const child = Bun.spawn(["bash", runServer], {
+  return runBounded({
+    argv: ["bash", runServer],
+    bound: "short",
     env: {
       DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened",
       DISPATCH_E2E_PORT: "8778",
@@ -46,91 +49,96 @@ async function runStandIn(
       TMPDIR: tmpdir(),
       ...extraEnv,
     },
-    stderr: "pipe",
-    stdout: "pipe",
+    from: import.meta.url,
   });
-  const [code, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  return { code, stderr, stdout };
 }
 
 describe("DISPATCH_E2E_B_ENV", () => {
-  test("passes DISPATCH_TEST_* settings to process B alone, after the sweep, under DISPATCH_TEST_HOOKS=1", async () => {
-    const bEnv =
-      "DISPATCH_TEST_BACKLINK_WORKER=0 DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEA-1,SHAPEB-1";
-    const listeners = dispatchListenersFor({ bEnv, processCount: 2 });
-    const listenerA = listeners.find((l) => l.id === "dispatch-a");
-    const listenerB = listeners.find((l) => l.id === "dispatch-b");
-    expect(listenerA).toBeDefined();
-    expect(listenerB).toBeDefined();
+  // Each row runs run-server.sh twice, one after the other, so its limit is read from two short
+  // bounds.
+  test(
+    "passes DISPATCH_TEST_* settings to process B alone, after the sweep, under DISPATCH_TEST_HOOKS=1",
+    async () => {
+      const bEnv =
+        "DISPATCH_TEST_BACKLINK_WORKER=0 DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEA-1,SHAPEB-1";
+      const listeners = dispatchListenersFor({ bEnv, processCount: 2 });
+      const listenerA = listeners.find((l) => l.id === "dispatch-a");
+      const listenerB = listeners.find((l) => l.id === "dispatch-b");
+      expect(listenerA).toBeDefined();
+      expect(listenerB).toBeDefined();
 
-    // A's listener explicitly clears DISPATCH_E2E_SERVER_TEST_ENV; B's carries the parsed entries.
-    expect(listenerA?.env?.DISPATCH_E2E_SERVER_TEST_ENV).toBe("");
-    expect(listenerB?.env?.DISPATCH_E2E_SERVER_TEST_ENV).toBe(
-      "DISPATCH_TEST_BACKLINK_WORKER=0\nDISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEA-1,SHAPEB-1"
-    );
+      // A's listener explicitly clears DISPATCH_E2E_SERVER_TEST_ENV; B's carries the parsed
+      // entries.
+      expect(listenerA?.env?.DISPATCH_E2E_SERVER_TEST_ENV).toBe("");
+      expect(listenerB?.env?.DISPATCH_E2E_SERVER_TEST_ENV).toBe(
+        "DISPATCH_TEST_BACKLINK_WORKER=0\nDISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEA-1,SHAPEB-1"
+      );
 
-    // Even when the parent shell carries DISPATCH_E2E_B_ENV and an ambient
-    // DISPATCH_TEST_BACKLINK_WORKER=0, the sweep strips them and only process B receives B's list.
-    const ambient = {
-      DISPATCH_E2E_B_ENV: bEnv,
-      DISPATCH_TEST_BACKLINK_WORKER: "0",
-    };
+      // Even when the parent shell carries DISPATCH_E2E_B_ENV and an ambient
+      // DISPATCH_TEST_BACKLINK_WORKER=0, the sweep strips them and only process B receives B's
+      // list.
+      const ambient = {
+        DISPATCH_E2E_B_ENV: bEnv,
+        DISPATCH_TEST_BACKLINK_WORKER: "0",
+      };
 
-    const resultA = await runStandIn({ ...ambient, ...listenerA?.env });
-    expect(resultA.code, resultA.stderr).toBe(0);
-    expect(resultA.stdout).toBe(
-      [
-        "DISPATCH_TEST_HOOKS=1",
-        "DISPATCH_TEST_BACKLINK_WORKER=unset",
-        "DISPATCH_TEST_BACKLINK_HOLD_ISSUES=unset",
-        "DISPATCH_E2E_B_ENV=unset",
-        "DISPATCH_E2E_SERVER_TEST_ENV=unset",
-        "",
-      ].join("\n")
-    );
+      const resultA = await runStandIn({ ...ambient, ...listenerA?.env });
+      expect(resultA.code, resultA.stderr).toBe(0);
+      expect(resultA.stdout).toBe(
+        [
+          "DISPATCH_TEST_HOOKS=1",
+          "DISPATCH_TEST_BACKLINK_WORKER=unset",
+          "DISPATCH_TEST_BACKLINK_HOLD_ISSUES=unset",
+          "DISPATCH_E2E_B_ENV=unset",
+          "DISPATCH_E2E_SERVER_TEST_ENV=unset",
+          "",
+        ].join("\n")
+      );
 
-    const resultB = await runStandIn({ ...ambient, ...listenerB?.env });
-    expect(resultB.code, resultB.stderr).toBe(0);
-    expect(resultB.stdout).toBe(
-      [
-        "DISPATCH_TEST_HOOKS=1",
-        "DISPATCH_TEST_BACKLINK_WORKER=0",
-        "DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEA-1,SHAPEB-1",
-        "DISPATCH_E2E_B_ENV=unset",
-        "DISPATCH_E2E_SERVER_TEST_ENV=unset",
-        "",
-      ].join("\n")
-    );
-  });
+      const resultB = await runStandIn({ ...ambient, ...listenerB?.env });
+      expect(resultB.code, resultB.stderr).toBe(0);
+      expect(resultB.stdout).toBe(
+        [
+          "DISPATCH_TEST_HOOKS=1",
+          "DISPATCH_TEST_BACKLINK_WORKER=0",
+          "DISPATCH_TEST_BACKLINK_HOLD_ISSUES=SHAPEA-1,SHAPEB-1",
+          "DISPATCH_E2E_B_ENV=unset",
+          "DISPATCH_E2E_SERVER_TEST_ENV=unset",
+          "",
+        ].join("\n")
+      );
+    },
+    rowLimit("short", "short")
+  );
 
-  test("refuses any setting outside DISPATCH_TEST_* or overriding DISPATCH_TEST_HOOKS", async () => {
-    expect(() => parseProcessBEnv("DISPATCH_SPEC_ROOTS=ACME-1")).toThrow(/DISPATCH_TEST_\*/);
-    expect(() => parseProcessBEnv("DATABASE_URL=postgres://127.0.0.1/x")).toThrow(
-      /DISPATCH_TEST_\*/
-    );
-    expect(() => parseProcessBEnv("DISPATCH_TEST_BACKLINK_WORKER=0,DISPATCH_SPEC_ROOTS=X")).toThrow(
-      /DISPATCH_TEST_\*/
-    );
-    expect(() => parseProcessBEnv("DISPATCH_TEST_HOOKS=0")).toThrow(/DISPATCH_TEST_HOOKS/);
-    expect(() => parseProcessBEnv("DISPATCH_TEST_BACKLINK_WORKER")).toThrow(/DISPATCH_TEST_\*/);
+  test(
+    "refuses any setting outside DISPATCH_TEST_* or overriding DISPATCH_TEST_HOOKS",
+    async () => {
+      expect(() => parseProcessBEnv("DISPATCH_SPEC_ROOTS=ACME-1")).toThrow(/DISPATCH_TEST_\*/);
+      expect(() => parseProcessBEnv("DATABASE_URL=postgres://127.0.0.1/x")).toThrow(
+        /DISPATCH_TEST_\*/
+      );
+      expect(() =>
+        parseProcessBEnv("DISPATCH_TEST_BACKLINK_WORKER=0,DISPATCH_SPEC_ROOTS=X")
+      ).toThrow(/DISPATCH_TEST_\*/);
+      expect(() => parseProcessBEnv("DISPATCH_TEST_HOOKS=0")).toThrow(/DISPATCH_TEST_HOOKS/);
+      expect(() => parseProcessBEnv("DISPATCH_TEST_BACKLINK_WORKER")).toThrow(/DISPATCH_TEST_\*/);
 
-    // run-server.sh enforces the same guard itself.
-    const badSetting = await runStandIn({
-      DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: "test-shared-key",
-      DISPATCH_E2E_SERVER_TEST_ENV: "DISPATCH_SPEC_ROOTS=ACME-1",
-    });
-    expect(badSetting.code).not.toBe(0);
-    expect(badSetting.stderr).toContain("DISPATCH_TEST_*");
+      // run-server.sh enforces the same guard itself.
+      const badSetting = await runStandIn({
+        DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: "test-shared-key",
+        DISPATCH_E2E_SERVER_TEST_ENV: "DISPATCH_SPEC_ROOTS=ACME-1",
+      });
+      expect(badSetting.code).not.toBe(0);
+      expect(badSetting.stderr).toContain("DISPATCH_TEST_*");
 
-    const badHooks = await runStandIn({
-      DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: "test-shared-key",
-      DISPATCH_E2E_SERVER_TEST_ENV: "DISPATCH_TEST_HOOKS=0",
-    });
-    expect(badHooks.code).not.toBe(0);
-    expect(badHooks.stderr).toContain("DISPATCH_TEST_HOOKS");
-  });
+      const badHooks = await runStandIn({
+        DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: "test-shared-key",
+        DISPATCH_E2E_SERVER_TEST_ENV: "DISPATCH_TEST_HOOKS=0",
+      });
+      expect(badHooks.code).not.toBe(0);
+      expect(badHooks.stderr).toContain("DISPATCH_TEST_HOOKS");
+    },
+    rowLimit("short", "short")
+  );
 });

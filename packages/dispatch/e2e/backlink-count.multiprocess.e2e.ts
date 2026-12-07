@@ -20,6 +20,8 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
+import type { DispatchEvent } from "@legion/contracts";
+
 import { issuePageCountForm } from "../web/src/api/issue-cache";
 import type { LiveServerFrame } from "../web/src/api/types";
 import {
@@ -47,7 +49,6 @@ import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import { isLiveSocket } from "./live-socket-watch";
 import { resetSession, sql } from "./psql";
 import type { ProxiedSocket } from "./round-robin-proxy";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
@@ -101,12 +102,17 @@ interface NoticeLine {
 }
 
 /** The first frame of the page's `backlink_count` subscription of one issue, the one that carries
- *  `count`, as the page's own live socket received it. */
+ *  `count`, as the page's own live socket delivered it to the page. */
 interface FirstCountFrame {
-  /** When this process heard the page's socket receive the frame (`Date.now()`). */
+  /** When the page's socket delivered the frame, on the page's `Date.now()`: the clock
+   *  `watchCountDrawn` stamps the drawing on. */
   readonly atMs: number;
   /** The reader's stored count the frame carried, or null for none. */
   readonly count: number | null;
+}
+
+interface FirstFrameWindow extends Window {
+  __dispatchFirstCountFrame?: FirstCountFrame;
 }
 
 /** The attempt of the eventless group whose comment the test hook indexed, as its sample reads
@@ -114,7 +120,7 @@ interface FirstCountFrame {
 interface HookAttempt {
   readonly aOffset: number;
   readonly bOffset: number;
-  /** When the page drew the attempt's count (`Date.now()`). */
+  /** When the page drew the attempt's count, on the page's `Date.now()` (`watchCountDrawn`). */
   readonly drawnAt: number;
   /** From the hook's answer to the draw. */
   readonly elapsedMs: number;
@@ -177,8 +183,40 @@ function readAndAssertProcessLogs(): ProcessLogs {
   return { aPath: aPath as string, bPath: bPath as string, processA, processB };
 }
 
+/** The log at `path`'s size in bytes now, which a line written after this begins at or after:
+ *  taken before the action whose lines a case reads. */
 function logOffset(path: string): number {
-  return readFileSync(path, "utf8").length;
+  return statSync(path).size;
+}
+
+/** Reads the log at `path` from the byte `offset` on, and answers the whole lines written there
+ *  since. Each call reads only the bytes written since the call before, so a wait that calls it at
+ *  every poll never reads the log again from its start; a line still being written has no newline
+ *  yet, and is answered at a later call. */
+function logReader(path: string, offset: number): () => string {
+  const decoder = new StringDecoder("utf8");
+  let read = offset;
+  let text = "";
+  return () => {
+    const size = statSync(path).size;
+    if (size > read) {
+      const fd = openSync(path, "r");
+      try {
+        const bytes = Buffer.alloc(size - read);
+        let filled = 0;
+        while (filled < bytes.length) {
+          const got = readSync(fd, bytes, filled, bytes.length - filled, read + filled);
+          if (got === 0) break;
+          filled += got;
+        }
+        read += filled;
+        text += decoder.write(bytes.subarray(0, filled));
+      } finally {
+        closeSync(fd);
+      }
+    }
+    return text.slice(0, text.lastIndexOf("\n") + 1);
+  };
 }
 
 function logField(line: string, name: string): string {
@@ -191,7 +229,7 @@ function parseStoredLine(logSlice: string, issue: string): StoredLine | undefine
     .split("\n")
     .filter(
       (line) =>
-        line.includes('msg="dispatch: backlink count stored"') && line.includes(`issue=${issue}`)
+        line.includes('msg="dispatch: backlink count stored"') && logField(line, "issue") === issue
     );
   const line = lines.at(-1);
   if (line === undefined) return undefined;
@@ -210,7 +248,7 @@ function parseNoticeLine(logSlice: string, issue: string): NoticeLine | undefine
     .split("\n")
     .filter(
       (line) =>
-        line.includes('msg="dispatch: backlink count notice"') && line.includes(`issue=${issue}`)
+        line.includes('msg="dispatch: backlink count notice"') && logField(line, "issue") === issue
     );
   const line = lines.at(-1);
   if (line === undefined) return undefined;
@@ -265,12 +303,14 @@ function parseReadElapsedMs(
 }
 
 /** Sends an HTTP request directly to process A or B (bypassing the round-robin proxy's `/_test/`
- *  broadcast) with the proxy's `Host` header so the dev sign-in host fence admits it. */
+ *  broadcast) with the proxy's `Host` header so the dev sign-in host fence admits it. `signal`
+ *  ends a request that is still unanswered (`holdRelayScans`). */
 function sendToProcess(
   target: DispatchProcess,
   method: "DELETE" | "GET" | "POST" | "PUT",
   path: string,
-  body?: unknown
+  body?: unknown,
+  signal?: AbortSignal
 ): Promise<{ readonly body: string; readonly status: number }> {
   const ports = harnessPorts();
   const targetPort = target === "a" ? ports.dispatchA.port : ports.dispatchB.port;
@@ -297,6 +337,7 @@ function sendToProcess(
       method,
       path,
       port: targetPort,
+      signal,
     },
     (res) => {
       const chunks: Buffer[] = [];
@@ -377,42 +418,68 @@ function isPageIssueRead(method: string, url: string, issue: string, form: strin
   );
 }
 
-/** Watches the page's live socket, from here on, for the first frame of its `backlink_count`
- *  subscription of `issue`: the one that carries `count`, which no notice carries. Call it before
- *  the page opens its socket; what it answers is undefined until that frame has arrived. */
-function watchFirstCountFrame(page: Page, issue: string): () => FirstCountFrame | undefined {
-  let first: FirstCountFrame | undefined;
-  page.on("websocket", (socket) => {
-    if (!isLiveSocket(socket)) return;
-    socket.on("framereceived", ({ payload }) => {
-      const atMs = Date.now();
-      if (first !== undefined) return;
-      const frame = JSON.parse(String(payload)) as LiveServerFrame;
-      if (frame.type !== "backlink_count" || frame.issue !== issue || frame.count === undefined) {
-        return;
+/** Records in the page, from its next load on, the first frame of its `backlink_count`
+ *  subscription of `issue`: the one that carries `count`, which no notice carries. An init script
+ *  hands each live socket the page opens a `message` listener of its own, added in the socket's
+ *  constructor and so before the page's own listener, which stamps the frame on the page's
+ *  `Date.now()` as the socket hands it to the page: the clock `watchCountDrawn` stamps the drawing
+ *  on. It reads each message and changes, holds and drops none, as the wrapped socket of
+ *  `doc-reload-line.e2e.ts` does. Call it before the page opens the issue; what it answers is
+ *  undefined until that frame has arrived. */
+async function watchFirstCountFrame(
+  page: Page,
+  issue: string
+): Promise<() => Promise<FirstCountFrame | undefined>> {
+  await page.addInitScript((issue) => {
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        if (new URL(String(url), window.location.href).pathname !== "/ws/live") return;
+        const onMessage = ({ data }: MessageEvent) => {
+          const atMs = Date.now();
+          const watched = window as FirstFrameWindow;
+          if (watched.__dispatchFirstCountFrame !== undefined) {
+            this.removeEventListener("message", onMessage);
+            return;
+          }
+          if (typeof data !== "string" || !data.includes('"backlink_count"')) return;
+          const frame = JSON.parse(data) as LiveServerFrame;
+          if (
+            frame.type !== "backlink_count" ||
+            frame.issue !== issue ||
+            frame.count === undefined
+          ) {
+            return;
+          }
+          watched.__dispatchFirstCountFrame = { atMs, count: frame.count };
+          this.removeEventListener("message", onMessage);
+        };
+        this.addEventListener("message", onMessage);
       }
-      first = { atMs, count: frame.count };
-    });
-  });
-  return () => first;
+    };
+  }, issue);
+  return () => page.evaluate(() => (window as FirstFrameWindow).__dispatchFirstCountFrame);
 }
 
 /** Records in the page when (`Date.now()`) the count control `selector` first names `name`, into
- *  `__dispatchCountDrawnAt`. An observer sees the name change in the task that changed it, where a
- *  locator assertion from this process sees it only at its next try, up to 500 ms later. */
+ *  `__dispatchCountDrawnAt`, which `countDrawnAt` reads. An observer sees the name change in the
+ *  task that changed it, where a locator assertion from this process sees it only at its next try,
+ *  up to 500 ms later, and no query or locator assertion of this process moves the time it
+ *  records. It is installed before the write or the release whose drawing it times, so it fails
+ *  where the control names `name` already: that drawing came before what it would be timed from. */
 async function watchCountDrawn(page: Page, selector: string, name: string): Promise<void> {
-  await page.evaluate(
+  const already = await page.evaluate(
     ({ name, selector }) => {
       const drawn = window as DrawnWindow;
       drawn.__dispatchCountDrawnAt = undefined;
-      const named = (): boolean => {
-        if (document.querySelector(selector)?.getAttribute("aria-label") !== name) return false;
-        drawn.__dispatchCountDrawnAt = Date.now();
-        return true;
-      };
-      if (named()) return;
+      const named = (): boolean =>
+        document.querySelector(selector)?.getAttribute("aria-label") === name;
+      if (named()) return true;
       const observer = new MutationObserver(() => {
-        if (named()) observer.disconnect();
+        if (!named()) return;
+        drawn.__dispatchCountDrawnAt = Date.now();
+        observer.disconnect();
       });
       observer.observe(document, {
         attributeFilter: ["aria-label"],
@@ -420,9 +487,24 @@ async function watchCountDrawn(page: Page, selector: string, name: string): Prom
         childList: true,
         subtree: true,
       });
+      return false;
     },
     { name, selector }
   );
+  if (already) {
+    throw new Error(
+      `the count control ${selector} names ${name} already, before what its drawing is timed from`
+    );
+  }
+}
+
+/** When the page drew its count control naming `name`, on the page's `Date.now()`, as
+ *  `watchCountDrawn` recorded it; fails where it recorded none. Read once a locator assertion of
+ *  this process has seen the control name `name`. */
+async function countDrawnAt(page: Page, name: string): Promise<number> {
+  const drawnAt = await page.evaluate(() => (window as DrawnWindow).__dispatchCountDrawnAt);
+  expect(drawnAt, `the page recorded no time at which its control named ${name}`).toBeDefined();
+  return drawnAt as number;
 }
 
 /** Whether a `backlink_count` subscription of `issue` stands at process B's subscribe hold now
@@ -450,21 +532,54 @@ function referencedByCount(body: unknown): number | null {
   return count;
 }
 
-/** Reads `/_proxy/sockets` from the round-robin proxy. */
-async function readProxySockets(): Promise<ProxiedSocket[]> {
+/** The live sockets (`/ws/live`) the round-robin proxy has relayed to process B, open or closed,
+ *  in the order they opened (`GET /_proxy/sockets`). */
+async function liveSocketsOnB(): Promise<ProxiedSocket[]> {
   const res = await fetch(`${baseUrl}/_proxy/sockets`);
   expect(res.status, "GET /_proxy/sockets must answer 200").toBe(200);
-  return (await res.json()) as ProxiedSocket[];
+  return ((await res.json()) as ProxiedSocket[]).filter(
+    (s) => s.path.startsWith("/ws/live") && s.upstream === "b"
+  );
 }
 
-/** Asserts that `issue`'s event log contains no event whose kind names a backlink count. */
-async function assertNoCountEvent(issue: string): Promise<void> {
-  const events = await getIssueEvents(issue, { limit: 200 }, { process: "a" });
+/** The most events one page of `GET /api/v1/issues/{key}/events` holds (`maxEventPage`,
+ *  packages/envoy/internal/dispatch/api/events.go). */
+const EVENT_PAGE = 200;
+
+/** The `seq` of `issue`'s newest event on process A, or 0 where it holds none: a cursor that every
+ *  event appended to the issue after the read stands after, since each append moves the issue's
+ *  own sequence in its transaction (`issueEventSequence`, events.go). */
+async function newestEventSeq(issue: string): Promise<number> {
+  const [newest] = await getIssueEvents(issue, { limit: 1, order: "desc" }, { process: "a" });
+  return newest?.seq ?? 0;
+}
+
+/** Every event of `issue` after the sequence `after`, on process A, in sequence order: read page
+ *  by page from that cursor until a page holds fewer than `EVENT_PAGE`, so no full page hides one
+ *  appended after it. */
+async function eventsAfter(issue: string, after: number): Promise<DispatchEvent[]> {
+  const events: DispatchEvent[] = [];
+  for (let from = after; ; ) {
+    const batch = await getIssueEvents(issue, { after: from, limit: EVENT_PAGE }, { process: "a" });
+    events.push(...batch);
+    const last = batch.at(-1);
+    if (last === undefined || batch.length < EVENT_PAGE) return events;
+    from = last.seq;
+  }
+}
+
+/** Asserts that no event appended to `issue`'s log after the sequence `after` names a backlink
+ *  count, reading every one of them (`eventsAfter`), and answers the sequence of the newest one it
+ *  read, or `after` where none was appended: the next check's cursor, so the checks of a case's
+ *  runs together read every event appended since its first cursor. */
+async function assertNoCountEvent(issue: string, after: number): Promise<number> {
+  const events = await eventsAfter(issue, after);
   const countEvents = events.filter((ev) => /backlink|referenced_by/i.test(ev.type));
   expect(
     countEvents.map((ev) => ev.type),
     `${issue}'s event log must hold no entry for the backlink count`
   ).toEqual([]);
+  return events.at(-1)?.seq ?? after;
 }
 
 /** Whether `res` is the reindex hook's refusal of `commentId` as a source a write moved after the
@@ -583,6 +698,67 @@ async function waitForProcessBRelayListening(processB: string): Promise<number> 
   return Date.now();
 }
 
+/** The test hook that holds process B's backlink count relay at the scan after its next LISTEN,
+ *  once that LISTEN has committed and before the scan reads which counts moved
+ *  (`pauseBacklinkRelay`, packages/envoy/internal/dispatch/api/backlink_test_hooks.go). */
+const RELAY_PAUSE = "/api/v1/_test/backlink-relay-pause";
+
+/** Process B's relay held at the scan after its next LISTEN (`RELAY_PAUSE`). */
+interface RelayHold {
+  /** The hold's arm, `{held: true}`, which answers once the relay stands there. */
+  readonly armed: Promise<{ readonly body: string; readonly status: number }>;
+  /** Lets the held scan go on, `{held: false}`, and fails unless process B answers 204. However
+   *  often it is called it sends one release and answers that one, so a case's own release and
+   *  its `finally` both call it. It first ends an arm that is still unanswered, whose end lets the
+   *  hold go on process B too, so no request is left waiting on a relay that never stands there. */
+  readonly release: () => Promise<void>;
+}
+
+/** Arms the hold of process B's relay (`RelayHold`). */
+function holdRelayScans(): RelayHold {
+  const arming = new AbortController();
+  const armed = sendToProcess("b", "PUT", RELAY_PAUSE, { held: true }, arming.signal);
+  // A case that fails before it reads the arm, or whose release ends it, leaves no rejection
+  // unhandled; a case that reads the arm still meets its failure.
+  void armed.catch(() => undefined);
+  let released: Promise<void> | undefined;
+  return {
+    armed,
+    release: () => {
+      if (released === undefined) {
+        arming.abort();
+        released = sendToProcess("b", "PUT", RELAY_PAUSE, { held: false }).then((res) => {
+          expect(
+            res.status,
+            `PUT ${RELAY_PAUSE} held=false failed: ${res.status} ${res.body}`
+          ).toBe(204);
+        });
+      }
+      return released;
+    },
+  };
+}
+
+/** Runs `steps`, a case's cleanups from its `finally`, in order, each whatever an earlier one
+ *  threw. Where the case `passed`, the first cleanup failure is thrown, and any later one is
+ *  written to stderr. Where it failed, its own failure is the one the `finally` passes on, so each
+ *  cleanup failure is written to stderr beside it and none takes its place. */
+async function cleanUp(passed: boolean, steps: readonly (() => Promise<unknown>)[]): Promise<void> {
+  const failures: unknown[] = [];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  const [first, ...later] = failures;
+  for (const failure of passed ? later : failures) {
+    console.error("a cleanup of this case failed:", failure);
+  }
+  if (passed && failures.length > 0) throw first;
+}
+
 /** Matches one timed sample to A's `backlink count stored` line and B's `backlink count notice`
  *  line, failing if either is absent or names the wrong process, and logs the full split. */
 async function matchAndRecordSample(params: {
@@ -602,35 +778,13 @@ async function matchAndRecordSample(params: {
 }): Promise<void> {
   let stored: StoredLine | undefined;
   let notice: NoticeLine | undefined;
-  let bOffset = params.bOffset;
-  let bSlice = "";
-  const decoder = new StringDecoder("utf8");
-  const readProcessBLog = (): string => {
-    const size = statSync(params.logs.bPath).size;
-    if (size <= bOffset) return bSlice;
-
-    const fd = openSync(params.logs.bPath, "r");
-    try {
-      const bytes = Buffer.alloc(size - bOffset);
-      let filled = 0;
-      while (filled < bytes.length) {
-        const read = readSync(fd, bytes, filled, bytes.length - filled, bOffset + filled);
-        if (read === 0) break;
-        filled += read;
-      }
-      bOffset += filled;
-      bSlice += decoder.write(bytes.subarray(0, filled));
-    } finally {
-      closeSync(fd);
-    }
-    return bSlice;
-  };
+  const readProcessALog = logReader(params.logs.aPath, params.aOffset);
+  const readProcessBLog = logReader(params.logs.bPath, params.bOffset);
 
   await expect
     .poll(
       () => {
-        const aSlice = readFileSync(params.logs.aPath, "utf8").slice(params.aOffset);
-        stored = parseStoredLine(aSlice, params.issue);
+        stored = parseStoredLine(readProcessALog(), params.issue);
         notice = parseNoticeLine(readProcessBLog(), params.issue);
         return stored !== undefined && notice !== undefined;
       },
@@ -706,13 +860,21 @@ for (const issue of LAG_ISSUES) {
       const initialQ = await corpus.queryQNull(issue);
       await expect(control).toHaveAccessibleName(`Referenced by (${initialQ})`);
 
+      // The count the page shows before each run, which the run's citation moves by one, and the
+      // event cursor each run's check reads on from.
+      let shownQ = initialQ;
+      let eventsFrom = await newestEventSeq(issue);
       const elapsedList: number[] = [];
       for (let run = 1; run <= WARM_RUNS; run++) {
         if (run > 1) {
           await corpus.verify();
         }
         const aOffset = logOffset(logs.aPath);
-        const bOffset = statSync(logs.bPath).size;
+        const bOffset = logOffset(logs.bPath);
+        // The page's own record of its drawing, installed before the write: neither the oracle's
+        // read nor this process's locator retries below reach the time it records.
+        const drawnName = `Referenced by (${shownQ + 1})`;
+        await watchCountDrawn(page, countControlSelector(pageKind), drawnName);
 
         await createComment(
           host,
@@ -720,16 +882,17 @@ for (const issue of LAG_ISSUES) {
           { process: "a" }
         );
         const writeAnswerAt = Date.now();
-        const started = performance.now();
         corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
-        const expectedQ = await corpus.queryQNull(issue);
 
-        await expect(control).toHaveAccessibleName(`Referenced by (${expectedQ})`, {
-          timeout: 15_000,
-        });
-        const elapsedMs = performance.now() - started;
-        const drawnAt = Date.now();
+        await expect(control).toHaveAccessibleName(drawnName, { timeout: 15_000 });
+        const drawnAt = await countDrawnAt(page, drawnName);
+        const elapsedMs = drawnAt - writeAnswerAt;
         elapsedList.push(elapsedMs);
+        const expectedQ = await corpus.queryQNull(issue);
+        expect(expectedQ, `run ${run}'s citation moved Q(NULL) of ${issue} from ${shownQ}`).toBe(
+          shownQ + 1
+        );
+        shownQ = expectedQ;
 
         await matchAndRecordSample({
           aOffset,
@@ -743,7 +906,7 @@ for (const issue of LAG_ISSUES) {
           run,
           writeAnswerAtEpochMs: writeAnswerAt,
         });
-        await assertNoCountEvent(issue);
+        eventsFrom = await assertNoCountEvent(issue, eventsFrom);
       }
 
       const currentToken = await page.evaluate(
@@ -792,6 +955,12 @@ for (const issue of LAG_ISSUES) {
       const { control } = await openIssuePinnedToB(page, issue, pageKind);
       await waitForProcessBRelayListening(logs.processB);
 
+      // The count the page shows before each run, which the run's citation moves by one, and the
+      // event cursor each run's check reads on from, both read before the first run's script, so
+      // no read of them reaches Postgres between a script and its run.
+      let shownQ = await corpus.queryQNull(issue);
+      await expect(control).toHaveAccessibleName(`Referenced by (${shownQ})`);
+      let eventsFrom = await newestEventSeq(issue);
       for (let run = 1; run <= COLD_RUNS; run++) {
         if (run > 1) {
           await corpus.verify();
@@ -820,7 +989,12 @@ for (const issue of LAG_ISSUES) {
         await waitForProcessBRelayListening(logs.processB);
 
         const aOffset = logOffset(logs.aPath);
-        const bOffset = statSync(logs.bPath).size;
+        const bOffset = logOffset(logs.bPath);
+        // The page's own record of its drawing, installed before the write: neither the oracle's
+        // read nor this process's locator retries below reach the time it records, and the oracle
+        // reads the cold database only once the page has drawn.
+        const drawnName = `Referenced by (${shownQ + 1})`;
+        await watchCountDrawn(page, countControlSelector(pageKind), drawnName);
 
         await createComment(
           host,
@@ -828,15 +1002,16 @@ for (const issue of LAG_ISSUES) {
           { process: "a" }
         );
         const writeAnswerAt = Date.now();
-        const started = performance.now();
         corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
-        const expectedQ = await corpus.queryQNull(issue);
 
-        await expect(control).toHaveAccessibleName(`Referenced by (${expectedQ})`, {
-          timeout: 30_000,
-        });
-        const elapsedMs = performance.now() - started;
-        const drawnAt = Date.now();
+        await expect(control).toHaveAccessibleName(drawnName, { timeout: 30_000 });
+        const drawnAt = await countDrawnAt(page, drawnName);
+        const elapsedMs = drawnAt - writeAnswerAt;
+        const expectedQ = await corpus.queryQNull(issue);
+        expect(expectedQ, `run ${run}'s citation moved Q(NULL) of ${issue} from ${shownQ}`).toBe(
+          shownQ + 1
+        );
+        shownQ = expectedQ;
 
         await matchAndRecordSample({
           aOffset,
@@ -850,7 +1025,7 @@ for (const issue of LAG_ISSUES) {
           run,
           writeAnswerAtEpochMs: writeAnswerAt,
         });
-        await assertNoCountEvent(issue);
+        eventsFrom = await assertNoCountEvent(issue, eventsFrom);
         expect(
           elapsedMs,
           `cold run ${run} for ${issue} (${pageKind}) took ${elapsedMs.toFixed(1)} ms, want <= ${COLD_RUN_LIMIT_MS} ms`
@@ -878,35 +1053,39 @@ for (const issue of LAG_ISSUES) {
       let beforeQ = await corpus.queryQNull(issue);
       await expect(control).toHaveAccessibleName(`Referenced by (${beforeQ})`);
 
-      const eventsBefore = await getIssueEvents(issue, { limit: 50 }, { process: "a" });
+      // The writes go to the host and their count to the issue: each one's newest event before the
+      // first attempt is a cursor that every event appended to it since stands after.
+      const hostEventsFrom = await newestEventSeq(host);
+      const issueEventsFrom = await newestEventSeq(issue);
 
       // Each attempt writes a citing comment with no event (writeEventlessCitation), and its time
       // runs from the hook's answer. A comment the servers' block index reconciliation indexed
       // before the hook did times nothing: its links were indexed all the same, so its delta is
       // recorded and the page's draw of its count awaited, and the next attempt writes a new
       // comment from a count the page shows, with log offsets of its own. Every attempt is
-      // eventless, so the events read before the first still hold after any of them.
+      // eventless, so none of them appends an event to the host or to the issue.
       let backgroundAttempts = 0;
       let hookAttempt: HookAttempt | undefined;
       for (let attempt = 1; attempt <= EVENTLESS_ATTEMPTS; attempt++) {
         const aOffset = logOffset(logs.aPath);
-        const bOffset = statSync(logs.bPath).size;
+        const bOffset = logOffset(logs.bPath);
+        // The page's own record of its drawing, installed before the write: neither the oracle's
+        // read nor this process's locator retries below reach the time it records.
+        const drawnName = `Referenced by (${beforeQ + 1})`;
+        await watchCountDrawn(page, countControlSelector(pageKind), drawnName);
         const pass = await writeEventlessCitation(
           host,
           `Eventless reindex ${attempt} cites dispatch://${issue}.`
         );
         const writeAnswerAt = Date.now();
-        const started = performance.now();
         corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
+
+        await expect(control).toHaveAccessibleName(drawnName, { timeout: 15_000 });
+        const drawnAt = await countDrawnAt(page, drawnName);
         const expectedQ = await corpus.queryQNull(issue);
         expect(expectedQ).toBe(beforeQ + 1);
-
-        await expect(control).toHaveAccessibleName(`Referenced by (${expectedQ})`, {
-          timeout: 15_000,
-        });
         if (pass === "hook") {
-          const elapsedMs = performance.now() - started;
-          const drawnAt = Date.now();
+          const elapsedMs = drawnAt - writeAnswerAt;
           hookAttempt = { aOffset, bOffset, drawnAt, elapsedMs, expectedQ, writeAnswerAt };
           break;
         }
@@ -934,12 +1113,15 @@ for (const issue of LAG_ISSUES) {
         writeAnswerAtEpochMs: writeAnswerAt,
       });
 
-      const eventsAfter = await getIssueEvents(issue, { limit: 50 }, { process: "a" });
       expect(
-        eventsAfter.length,
+        (await eventsAfter(host, hostEventsFrom)).map((ev) => ev.id),
+        `the eventless writes on ${host} must append no event on it`
+      ).toEqual([]);
+      expect(
+        (await eventsAfter(issue, issueEventsFrom)).map((ev) => ev.id),
         "eventless write and count notice must append no event on the issue"
-      ).toBe(eventsBefore.length);
-      await assertNoCountEvent(issue);
+      ).toEqual([]);
+      await assertNoCountEvent(issue, issueEventsFrom);
       expect(await page.evaluate(() => (window as SentinelWindow).__dispatchNoReloadToken)).toBe(
         sentinel
       );
@@ -966,6 +1148,8 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
 
   const today = await openIssuePinnedToB(page, issue, "today");
   const newCtx = await browser.newContext();
+  let hold: RelayHold | undefined;
+  let passed = false;
   try {
     const newPage = await newCtx.newPage();
     const newer = await openIssuePinnedToB(newPage, issue, "new");
@@ -975,28 +1159,31 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
     await expect(today.control).toHaveAccessibleName(`Referenced by (${beforeQ})`);
     await expect(newer.control).toHaveAccessibleName(`Referenced by (${beforeQ})`);
 
-    const socketsBefore = (await readProxySockets()).filter(
-      (s) => s.path.startsWith("/ws/live") && s.upstream === "b" && s.open
-    );
-    expect(socketsBefore.length).toBeGreaterThanOrEqual(2);
-    const socketIdsBefore = socketsBefore.map((s) => s.id);
+    // Every live socket the proxy has relayed to B so far, open or closed, and those open now,
+    // the two pages' among them.
+    const socketsBefore = await liveSocketsOnB();
+    const openBefore = socketsBefore.filter((s) => s.open);
+    expect(openBefore.length).toBeGreaterThanOrEqual(2);
 
     const aOffset = logOffset(logs.aPath);
-    const bOffset = statSync(logs.bPath).size;
+    const bOffset = logOffset(logs.bPath);
+    // Each page's own record of its drawing, installed before the write: neither the oracle's
+    // read nor this process's locator retries below reach the time it records.
+    const drawnName = `Referenced by (${beforeQ + 1})`;
+    await watchCountDrawn(page, countControlSelector("today"), drawnName);
+    await watchCountDrawn(newPage, countControlSelector("new"), drawnName);
 
     // Pause B's next scan after LISTEN so we guarantee the write commits while B's listener is
     // severed, then terminate B's relay backend in pg_stat_activity.
-    const armPause = sendToProcess("b", "PUT", "/api/v1/_test/backlink-relay-pause", {
-      held: true,
-    });
+    hold = holdRelayScans();
     const killed = await terminateProcessBRelay(logs.processB);
     expect(killed, "must terminate process B's backlink relay backend").toBeGreaterThan(0);
 
     // Wait for B's relay to reconnect (LISTEN committed) and pause right before scan.
-    const armedRes = await armPause;
+    const armedRes = await hold.armed;
     expect(
       armedRes.status,
-      `PUT /api/v1/_test/backlink-relay-pause held=true failed: ${armedRes.status} ${armedRes.body}`
+      `PUT ${RELAY_PAUSE} held=true failed: ${armedRes.status} ${armedRes.body}`
     ).toBe(204);
 
     // Post a citing comment on process A while B is paused at the break, and wait for A to store.
@@ -1007,35 +1194,29 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
     );
     corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
     const expectedQ = await corpus.queryQNull(issue);
+    expect(expectedQ, `the recovery's citation moved Q(NULL) of ${issue} from ${beforeQ}`).toBe(
+      beforeQ + 1
+    );
 
+    const readProcessALog = logReader(logs.aPath, aOffset);
     await expect
-      .poll(
-        () => parseStoredLine(readFileSync(logs.aPath, "utf8").slice(aOffset), issue) !== undefined,
-        { timeout: 15_000 }
-      )
+      .poll(() => parseStoredLine(readProcessALog(), issue) !== undefined, { timeout: 15_000 })
       .toBe(true);
 
-    // Release B's relay scan: time from B listening/scanning again to both open pages drawing.
-    const resumeAt = performance.now();
+    // Release B's relay scan: time from B listening/scanning again to both open pages drawing,
+    // the later of the two pages' own records.
     const resumeEpoch = Date.now();
-    const releaseRes = await sendToProcess("b", "PUT", "/api/v1/_test/backlink-relay-pause", {
-      held: false,
-    });
-    expect(
-      releaseRes.status,
-      `PUT /api/v1/_test/backlink-relay-pause held=false failed: ${releaseRes.status} ${releaseRes.body}`
-    ).toBe(204);
+    await hold.release();
 
     await Promise.all([
-      expect(today.control).toHaveAccessibleName(`Referenced by (${expectedQ})`, {
-        timeout: 15_000,
-      }),
-      expect(newer.control).toHaveAccessibleName(`Referenced by (${expectedQ})`, {
-        timeout: 15_000,
-      }),
+      expect(today.control).toHaveAccessibleName(drawnName, { timeout: 15_000 }),
+      expect(newer.control).toHaveAccessibleName(drawnName, { timeout: 15_000 }),
     ]);
-    const elapsedMs = performance.now() - resumeAt;
-    const drawnAt = Date.now();
+    const drawnAt = Math.max(
+      await countDrawnAt(page, drawnName),
+      await countDrawnAt(newPage, drawnName)
+    );
+    const elapsedMs = drawnAt - resumeEpoch;
 
     // Both pages read the same path. read_elapsed_ms is the last matching GET across both pages.
     await matchAndRecordSample({
@@ -1058,25 +1239,31 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
     expect(await newPage.evaluate(() => (window as SentinelWindow).__dispatchNoReloadToken)).toBe(
       newer.sentinel
     );
-    const socketsAfter = (await readProxySockets()).filter(
-      (s) => s.path.startsWith("/ws/live") && s.upstream === "b"
-    );
-    for (const id of socketIdsBefore) {
+    const socketsAfter = await liveSocketsOnB();
+    for (const { id } of openBefore) {
       const stillOpen = socketsAfter.find((s) => s.id === id);
       expect(
         stillOpen?.open,
         `live socket ${id} on process B must stay open without reconnect`
       ).toBe(true);
     }
-    expect(socketsAfter.length, "no new live socket may open on process B during recovery").toBe(
-      socketsBefore.length
-    );
+    expect(
+      socketsAfter.map((s) => s.id),
+      "no new live socket may open on process B during recovery"
+    ).toEqual(socketsBefore.map((s) => s.id));
     expect(
       elapsedMs,
       `recovery drew in ${elapsedMs.toFixed(1)} ms after B listened again, want <= ${RECOVERY_LIMIT_MS} ms`
     ).toBeLessThanOrEqual(RECOVERY_LIMIT_MS);
+    passed = true;
   } finally {
-    await newCtx.close();
+    // B's relay is let go before the context closes, whichever step failed.
+    await cleanUp(passed, [
+      async () => {
+        await hold?.release();
+      },
+      () => newCtx.close(),
+    ]);
   }
 });
 
@@ -1095,66 +1282,74 @@ test("a count at the LISTEN and scan boundary is drawn @corpus", async ({ corpus
   await expect(control).toHaveAccessibleName(`Referenced by (${beforeQ})`);
 
   const aOffset = logOffset(logs.aPath);
-  const bOffset = statSync(logs.bPath).size;
+  const bOffset = logOffset(logs.bPath);
+  // The page's own record of its drawing, installed before the write, so the sample's drawing
+  // part is the page's and not this process's locator retries.
+  const drawnName = `Referenced by (${beforeQ + 1})`;
+  await watchCountDrawn(page, countControlSelector("new"), drawnName);
 
-  // Arm PUT /api/v1/_test/backlink-relay-pause {held: true} on process B, then break B's relay
-  // backend so its reconnect commits LISTEN and pauses strictly before its scan.
-  const holdPromise = sendToProcess("b", "PUT", "/api/v1/_test/backlink-relay-pause", {
-    held: true,
-  });
-  const killed = await terminateProcessBRelay(logs.processB);
-  expect(killed).toBeGreaterThan(0);
+  let hold: RelayHold | undefined;
+  let passed = false;
+  try {
+    // Arm PUT /api/v1/_test/backlink-relay-pause {held: true} on process B, then break B's relay
+    // backend so its reconnect commits LISTEN and pauses strictly before its scan.
+    hold = holdRelayScans();
+    const killed = await terminateProcessBRelay(logs.processB);
+    expect(killed).toBeGreaterThan(0);
 
-  const holdRes = await holdPromise;
-  expect(
-    holdRes.status,
-    `PUT /api/v1/_test/backlink-relay-pause held=true failed: ${holdRes.status} ${holdRes.body}`
-  ).toBe(204);
+    const holdRes = await hold.armed;
+    expect(
+      holdRes.status,
+      `PUT ${RELAY_PAUSE} held=true failed: ${holdRes.status} ${holdRes.body}`
+    ).toBe(204);
 
-  // Commit a new count on process A while process B stands between LISTEN and its scan.
-  await createComment(
-    host,
-    { body: `c-lag LISTEN-scan boundary citation to dispatch://${issue}.` },
-    { process: "a" }
-  );
-  corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
-  const expectedQ = await corpus.queryQNull(issue);
+    // Commit a new count on process A while process B stands between LISTEN and its scan.
+    await createComment(
+      host,
+      { body: `c-lag LISTEN-scan boundary citation to dispatch://${issue}.` },
+      { process: "a" }
+    );
+    corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
+    const expectedQ = await corpus.queryQNull(issue);
+    expect(expectedQ, `the boundary's citation moved Q(NULL) of ${issue} from ${beforeQ}`).toBe(
+      beforeQ + 1
+    );
 
-  await expect
-    .poll(
-      () => parseStoredLine(readFileSync(logs.aPath, "utf8").slice(aOffset), issue) !== undefined,
-      { timeout: 15_000 }
-    )
-    .toBe(true);
+    const readProcessALog = logReader(logs.aPath, aOffset);
+    await expect
+      .poll(() => parseStoredLine(readProcessALog(), issue) !== undefined, { timeout: 15_000 })
+      .toBe(true);
 
-  // Let B's held scan proceed and assert the open page draws the boundary count.
-  const releaseEpoch = Date.now();
-  const releaseRes = await sendToProcess("b", "PUT", "/api/v1/_test/backlink-relay-pause", {
-    held: false,
-  });
-  expect(
-    releaseRes.status,
-    `PUT /api/v1/_test/backlink-relay-pause held=false failed: ${releaseRes.status} ${releaseRes.body}`
-  ).toBe(204);
+    // Let B's held scan proceed and assert the open page draws the boundary count.
+    const releaseEpoch = Date.now();
+    await hold.release();
 
-  await expect(control).toHaveAccessibleName(`Referenced by (${expectedQ})`, { timeout: 15_000 });
-  const drawnAt = Date.now();
+    await expect(control).toHaveAccessibleName(drawnName, { timeout: 15_000 });
+    const drawnAt = await countDrawnAt(page, drawnName);
 
-  await matchAndRecordSample({
-    aOffset,
-    bOffset,
-    check: "c-lag:boundary",
-    drawnAtEpochMs: drawnAt,
-    expectedQNull: expectedQ,
-    issue,
-    logs,
-    pageKind: "new",
-    run: 1,
-    writeAnswerAtEpochMs: releaseEpoch,
-  });
-  expect(await page.evaluate(() => (window as SentinelWindow).__dispatchNoReloadToken)).toBe(
-    sentinel
-  );
+    await matchAndRecordSample({
+      aOffset,
+      bOffset,
+      check: "c-lag:boundary",
+      drawnAtEpochMs: drawnAt,
+      expectedQNull: expectedQ,
+      issue,
+      logs,
+      pageKind: "new",
+      run: 1,
+      writeAnswerAtEpochMs: releaseEpoch,
+    });
+    expect(await page.evaluate(() => (window as SentinelWindow).__dispatchNoReloadToken)).toBe(
+      sentinel
+    );
+    passed = true;
+  } finally {
+    await cleanUp(passed, [
+      async () => {
+        await hold?.release();
+      },
+    ]);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1218,6 +1413,8 @@ test("a reader who loses the right during the break gets no notice @corpus", asy
   // Open target as alice (will be revoked) and bob (owner, keeps access), both pinned to B.
   const aliceView = await openIssuePinnedToB(page, target.key, "new", "alice");
   const bobCtx = await browser.newContext();
+  let hold: RelayHold | undefined;
+  let passed = false;
   try {
     const bobPage = await bobCtx.newPage();
     const bobView = await openIssuePinnedToB(bobPage, target.key, "new", "bob");
@@ -1227,39 +1424,29 @@ test("a reader who loses the right during the break gets no notice @corpus", asy
     await expect(bobView.control).toHaveAccessibleName("Referenced by (2)", { timeout: 15_000 });
     // Pause B's next scan after LISTEN, break B's relay, revoke alice's access by making the
     // project private (owned by bob), then write a second citing comment on process A.
-    const holdPromise = sendToProcess("b", "PUT", "/api/v1/_test/backlink-relay-pause", {
-      held: true,
-    });
+    hold = holdRelayScans();
     expect(await terminateProcessBRelay(logs.processB)).toBeGreaterThan(0);
-    expect((await holdPromise).status).toBe(204);
+    expect((await hold.armed).status).toBe(204);
 
     await sql(`update projects set visibility = 'private' where key = '${projectKey}'`);
     revoked = true;
-    const aOffset = logOffset(logs.aPath);
-    const bOffset = logOffset(logs.bPath);
+    const readProcessALog = logReader(logs.aPath, logOffset(logs.aPath));
+    const readProcessBLog = logReader(logs.bPath, logOffset(logs.bPath));
     await createComment(
       host.key,
       { body: `Post-revocation citation to dispatch://${target.key}.` },
       { login: "bob", process: "a" }
     );
     await expect
-      .poll(
-        () =>
-          parseStoredLine(readFileSync(logs.aPath, "utf8").slice(aOffset), target.key) !==
-          undefined,
-        { timeout: 15_000 }
-      )
+      .poll(() => parseStoredLine(readProcessALog(), target.key) !== undefined, { timeout: 15_000 })
       .toBe(true);
 
     // Resume B's scan: bob draws 3, while B sends notice to 1 socket (bob alone) and alice gets none.
-    expect(
-      (await sendToProcess("b", "PUT", "/api/v1/_test/backlink-relay-pause", { held: false }))
-        .status
-    ).toBe(204);
+    await hold.release();
 
     await expect(bobView.control).toHaveAccessibleName("Referenced by (3)", { timeout: 15_000 });
 
-    const notice = parseNoticeLine(readFileSync(logs.bPath, "utf8").slice(bOffset), target.key);
+    const notice = parseNoticeLine(readProcessBLog(), target.key);
     expect(notice, "process B must log the notice sent to bob").toBeDefined();
     expect(
       notice?.sockets,
@@ -1273,8 +1460,15 @@ test("a reader who loses the right during the break gets no notice @corpus", asy
     // read's access rule, not as a notice.
     await sleep(500);
     expect(aliceNoticesAfterRevoke).toBe(0);
+    passed = true;
   } finally {
-    await bobCtx.close();
+    // B's relay is let go before bob's context closes, whichever step failed.
+    await cleanUp(passed, [
+      async () => {
+        await hold?.release();
+      },
+      () => bobCtx.close(),
+    ]);
   }
 });
 
@@ -1306,7 +1500,7 @@ for (const issue of LAG_ISSUES) {
       ).toBe(204);
       let held = true;
       try {
-        const firstFrame = watchFirstCountFrame(page, issue);
+        const firstFrame = await watchFirstCountFrame(page, issue);
         const firstRead = page.waitForResponse((res) =>
           isPageIssueRead(res.request().method(), res.url(), issue, form)
         );
@@ -1343,11 +1537,12 @@ for (const issue of LAG_ISSUES) {
         const expectedQ = await corpus.queryQNull(issue);
         expect(expectedQ).toBe(beforeQ + 1);
 
+        const readProcessALog = logReader(logs.aPath, aOffset);
         let stored: StoredLine | undefined;
         await expect
           .poll(
             () => {
-              stored = parseStoredLine(readFileSync(logs.aPath, "utf8").slice(aOffset), issue);
+              stored = parseStoredLine(readProcessALog(), issue);
               return stored !== undefined;
             },
             { timeout: 15_000 }
@@ -1360,7 +1555,7 @@ for (const issue of LAG_ISSUES) {
         // its first read's count and have had no first frame: a count it drew before the frame
         // reached it some other way, and such a run measures no first frame.
         expect(
-          firstFrame(),
+          await firstFrame(),
           `the held subscription of ${issue} sent its first frame before its release`
         ).toBeUndefined();
         expect(
@@ -1378,24 +1573,18 @@ for (const issue of LAG_ISSUES) {
           `DELETE ${holdPath} on process B failed: ${releaseRes.status} ${releaseRes.body}`
         ).toBe(204);
 
-        // No write follows the release: the page draws the held count from its first frame.
+        // No write follows the release: the page draws the held count from its first frame. The
+        // frame's delivery and the drawing are both the page's own records, on its one clock.
         await expect(control).toHaveAccessibleName(drawnName, { timeout: 15_000 });
         await expect
-          .poll(() => firstFrame() !== undefined, {
+          .poll(async () => (await firstFrame()) !== undefined, {
             message: `the page's live socket received no first backlink_count frame of ${issue}`,
             timeout: 15_000,
           })
           .toBe(true);
-        const frame = firstFrame() as FirstCountFrame;
-        const drawnAt = await page.evaluate(() => {
-          const drawn = window as DrawnWindow;
-          return drawn.__dispatchCountDrawnAt;
-        });
-        expect(
-          drawnAt,
-          `the page recorded no time at which its control named ${drawnName}`
-        ).toBeDefined();
-        const drawnAfterFrameMs = (drawnAt as number) - frame.atMs;
+        const frame = (await firstFrame()) as FirstCountFrame;
+        const drawnAt = await countDrawnAt(page, drawnName);
+        const drawnAfterFrameMs = drawnAt - frame.atMs;
 
         console.log(
           JSON.stringify({
@@ -1447,11 +1636,11 @@ for (const issue of LAG_ISSUES) {
 
       // Both watches start before the page opens, so the load's first read and its socket's first
       // frame are in them. No write is made.
-      const firstFrame = watchFirstCountFrame(page, issue);
+      const firstFrame = await watchFirstCountFrame(page, issue);
       const requests = watchApiRequests(page);
       const { control, sentinel } = await openIssuePinnedToB(page, issue, pageKind);
       await expect
-        .poll(() => firstFrame() !== undefined, {
+        .poll(async () => (await firstFrame()) !== undefined, {
           message: `the page's live socket received no first backlink_count frame of ${issue}`,
           timeout: 15_000,
         })
@@ -1462,10 +1651,15 @@ for (const issue of LAG_ISSUES) {
         `the page never went quiet after the first frame of ${issue}`
       );
 
-      const frame = firstFrame() as FirstCountFrame;
-      const reads = requests.requests.filter((request) =>
-        isPageIssueRead(request.method, request.path, issue, form)
-      ).length;
+      const frame = (await firstFrame()) as FirstCountFrame;
+      // Every GET of exactly the issue's path the load sent, in whatever count form or none, so a
+      // stray read in another form, or in none, is one more read of the issue.
+      const issueReads = requests.requests.filter(
+        (request) =>
+          request.method === "GET" &&
+          new URL(request.path, baseUrl).pathname === `/api/v1/issues/${issue}`
+      );
+      const reads = issueReads.length;
       const storedAfter = (await readStoredCounts([issue]))[issue];
       console.log(
         JSON.stringify({
@@ -1483,8 +1677,14 @@ for (const issue of LAG_ISSUES) {
       ).toEqual(storedBefore);
       expect(
         reads,
-        `the first load of ${issue} (${pageKind}) sent ${reads} GET /api/v1/issues/${issue}?referenced_by_count=${form}, want 1; the first frame carried ${JSON.stringify(frame.count)} and the control names ${JSON.stringify(await control.getAttribute("aria-label"))}`
+        `the first load of ${issue} (${pageKind}) sent ${reads} GET /api/v1/issues/${issue} (${JSON.stringify(issueReads.map((request) => request.path))}), want 1; the first frame carried ${JSON.stringify(frame.count)} and the control names ${JSON.stringify(await control.getAttribute("aria-label"))}`
       ).toBe(1);
+      expect(
+        issueReads.map((request) =>
+          new URL(request.path, baseUrl).searchParams.get("referenced_by_count")
+        ),
+        `the first load of ${issue} (${pageKind}) read the issue in another count form than referenced_by_count=${form}`
+      ).toEqual([form]);
       expect(await page.evaluate(() => (window as SentinelWindow).__dispatchNoReloadToken)).toBe(
         sentinel
       );

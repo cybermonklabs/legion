@@ -17,6 +17,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { Request, Response } from "@playwright/test";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type { LiveServerFrame } from "../web/src/api/types";
 import { ASK_FORM_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
@@ -132,6 +133,10 @@ const AWAITED_SAVE_RUNS = 10;
 
 interface LayoutShiftWindow extends Window {
   __dispatchCls?: number;
+}
+
+interface FirstShownWindow extends Window {
+  __dispatchCountFirstShown?: Promise<string | null>;
 }
 
 /** Sets 1440x900 under `chromium` (whose Desktop Chrome default is 1280 px), leaves `iphone` at
@@ -336,6 +341,37 @@ async function countBoxRect(
   return { height: rect?.height ?? 0, width: rect?.width ?? 0 };
 }
 
+/**
+ * Records in the page, from its next load on, the accessible name (`aria-label`) of the count
+ * control `selector` names in the first animation frame in which one of its elements is shown,
+ * shown as `drawn-watch.ts` reads it: `checkVisibility` with `visibility` read, and a non-empty
+ * box. Each frame's callback reads the control until then, so neither an element mounted hidden
+ * nor a name that a later change replaced before any frame drew it is taken for what the reader
+ * first saw. Call it before the page loads; what it answers waits in the page for that frame.
+ */
+async function watchFirstShownCount(
+  page: Page,
+  selector: string
+): Promise<() => Promise<string | null | undefined>> {
+  await page.addInitScript((selector) => {
+    const first = Promise.withResolvers<string | null>();
+    (window as FirstShownWindow).__dispatchCountFirstShown = first.promise;
+    const shown = (element: Element): boolean => {
+      if (!element.checkVisibility({ visibilityProperty: true })) return false;
+      const box = element.getBoundingClientRect();
+      return box.width > 0 && box.height > 0;
+    };
+    const frame = () => {
+      const control = [...document.querySelectorAll(selector)].find(shown);
+      if (control === undefined) requestAnimationFrame(frame);
+      else first.resolve(control.getAttribute("aria-label"));
+    };
+    requestAnimationFrame(frame);
+  }, selector);
+  return () =>
+    page.evaluate(async () => await (window as FirstShownWindow).__dispatchCountFirstShown);
+}
+
 // ---------------------------------------------------------------------------
 // 1. Timing case (holds the head's issue read; records main's beside it)
 // ---------------------------------------------------------------------------
@@ -535,12 +571,20 @@ test("today's header shows Referenced by (N) with the stored count at the first 
   await assertProjectViewport(page, testInfo);
   const expectedCount = await corpus.queryQNull(PRIMARY_ISSUE);
   const reads = watchApiRequests(page);
+  const pill = '[data-referenced-by-control="pill"]';
+  // The pill's name in the first frame that shows it, recorded from the page's load on, before
+  // Details opens it.
+  const firstShown = await watchFirstShownCount(page, pill);
   await openIssueOnPage(page, PRIMARY_ISSUE, "today");
   // Today's header draws Referenced by in its Details, which the reader opens.
   await openIssueDetails(page);
 
-  const control = page.locator('[data-referenced-by-control="pill"]');
+  const control = page.locator(pill);
   await expect(control).toBeVisible();
+  expect(
+    await firstShown(),
+    "today's header first drew Referenced by with another count than the stored one"
+  ).toBe(`Referenced by (${expectedCount})`);
   await expect(control).toHaveAccessibleName(`Referenced by (${expectedCount})`);
   await expect(control.locator("[data-referenced-by-count-box]")).toHaveText(String(expectedCount));
 
@@ -561,11 +605,19 @@ test("the new margin shows the issue's count at the first drawing with no list r
   await assertProjectViewport(page, testInfo);
   const expectedCount = await corpus.queryQNull(PRIMARY_ISSUE);
   const reads = watchApiRequests(page);
+  const margin = '[data-referenced-by-control="margin"]';
+  // The margin row's name in the first frame that shows it, recorded from the page's load on,
+  // before Details opens it.
+  const firstShown = await watchFirstShownCount(page, margin);
   await openIssueOnPage(page, PRIMARY_ISSUE, "new");
   await openDetails(page);
 
-  const control = page.locator('[data-referenced-by-control="margin"]');
+  const control = page.locator(margin);
   await expect(control).toBeVisible();
+  expect(
+    await firstShown(),
+    "the new margin first drew Referenced by with another count than the stored one"
+  ).toBe(`Referenced by (${expectedCount})`);
   await expect(control).toHaveAccessibleName(`Referenced by (${expectedCount})`);
   await expect(control.locator("[data-referenced-by-count-box]")).toContainText(
     String(expectedCount)
@@ -940,6 +992,22 @@ const AWAITED_PROJECT = CORPUS_PROJECTS[0];
 const AWAITED_ON_MAIN = process.env.DISPATCH_E2E_CORPUS_MAIN === "1";
 /** How every saved item names the large issue. */
 const CITATION = `dispatch://${PRIMARY_ISSUE}`;
+/** What the corpus documents an awaited save writes (`pmdoc/testdata/corpus/awaited-save-*.md`)
+ *  are written for: the run `run-01` on the issue `CORE-1`, which `inRun` replaces. */
+const SHAPE_TAG = "run-01";
+const SHAPE_KEY = "CORE-1";
+
+/** `shape`, a corpus document an awaited save writes, read through the one fixture table, rewritten
+ *  into this run as `bare-references.e2e.ts` rewrites its table into its world: the run's `tag` in
+ *  place of `SHAPE_TAG` and `key` in place of `SHAPE_KEY`. Fails where the document holds no
+ *  `SHAPE_TAG`, since nothing of it would then be this run's. */
+function inRun(shape: string, tag: string, key = SHAPE_KEY): string {
+  if (!shape.includes(SHAPE_TAG)) {
+    throw new Error(`setup: an awaited save's corpus document holds no ${SHAPE_TAG}: ${shape}`);
+  }
+  return shape.replaceAll(SHAPE_TAG, tag).replaceAll(SHAPE_KEY, key);
+}
+
 /** The agent that asks the questions and requests the approvals a person answers here: a person
  *  answers an agent's question, and an approval request waits on the issue's assignee. */
 const ASKER = {
@@ -1012,8 +1080,9 @@ interface PreparedAct {
   readonly target?: string;
   /** What making the run's own items moved on the large issue. */
   readonly setup: ArmMoves;
-  /** Untimed steps taken after the large issue's count is read and just before the act, for an
-   *  act whose setup would reach the count by itself if it were taken earlier. */
+  /** Untimed steps taken after the large issue's count is read and after every untimed wait of
+   *  the run, as the act's last steps before the measurement's setup and its input, for an act
+   *  whose setup would reach the count by itself if it were taken earlier. */
   readonly ready?: () => Promise<void>;
   /** The act's last input. */
   readonly save: () => Promise<void>;
@@ -1029,6 +1098,9 @@ interface PreparedAct {
   readonly pageClock?: PageClock;
   /** What the act moves on the large issue. */
   readonly moves: ArmMoves;
+  /** Fails where what changed the count the run reads after the act was written before the act's
+   *  input, by a step of `ready` the server settled by itself: run once that change has landed. */
+  readonly changedBySave?: () => Promise<void>;
   /** Puts back what the next run must find as the case began, once the act is read. */
   readonly after?: () => Promise<void>;
   /** What `after` moves on the large issue, where it moves anything: held to it, and recorded,
@@ -1647,10 +1719,11 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
   },
 
   // A document uploaded on a small corpus issue's Artifacts tab, whose count its documents arm
-  // holds: the picked file is staged, and its Upload stores it (`artifacts.e2e.ts`'s "Upload
-  // artifact", `confirmUpload` and its `artifact-<slug>` row, with the margin cleared off it).
-  // The document the upload stored is removed after the act, and the tab draws its row gone
-  // (`removeUpload`); the large issue's arms move with neither.
+  // holds: the picked file, the corpus document `awaited-save-upload.md` (`inRun`), is staged,
+  // and its Upload stores it (`artifacts.e2e.ts`'s "Upload artifact", `confirmUpload` and its
+  // `artifact-<slug>` row, with the margin cleared off it). The document the upload stored is
+  // removed after the act, and the tab draws its row gone (`removeUpload`); the large issue's
+  // arms move with neither.
   "new-document-or-upload": {
     prepare: async (run) => {
       const { page, phone, tag } = run;
@@ -1659,7 +1732,7 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await clearMargin(page, phone);
       const name = `awaited-${tag}.md`;
       await page.getByLabel("Upload artifact").setInputFiles({
-        buffer: Buffer.from(`# Awaited save ${tag}\n`),
+        buffer: Buffer.from(inRun(fixture("awaited-save-upload").markdown, tag)),
         mimeType: "text/markdown",
         name,
       });
@@ -1726,15 +1799,18 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
   // A version named of a document whose live text holds a citation of the large issue that no
   // version holds yet, from the document's Name version (`doc.e2e.ts`'s "Name this version"
   // dialog and its Version list, `ProofDocument.tsx`'s `nameVersion`). Naming the version
-  // settles the typed text into blocks that cite the issue. The citation is typed only after the
-  // count is read, since the room settles typed text by itself 2 s after the last key
-  // (`docs.DefaultSettle`), and the dialog is filled at once, inside that time. The Version list
-  // is the shared single pick (`SpecToolbar.tsx`'s `MultiSelect`, main's #3729), whose closed
-  // trigger shows the version on screen and not the list: the named version is read in the
-  // open list, as `doc.e2e.ts` reads it (`openVersions`), on both servers alike. The page's own
-  // watch opens that list, by the control `openVersions` presses, at the first frame where the
-  // dialog is gone (`DrawnWhen.opens`), so that press stands inside the timed span on both
-  // servers alike, and no poll from Node of the dialog comes before it.
+  // settles the typed text into blocks that cite the issue. The room also settles typed text by
+  // itself once its last update is a settle delay old, 250 ms in this harness
+  // (`DISPATCH_TEST_SETTLE_DELAY`, `e2e/run-server.sh`, in place of `docs.DefaultSettle`'s 2 s),
+  // so the citation is typed in `ready`, after the count is read and after every untimed wait of
+  // the run, and the dialog is filled at once after it; a run in which the room settled the
+  // citation before the timed Save fails (`changedBySave`), since its Save did not write what
+  // changed the count. The Version list is the shared single pick (`SpecToolbar.tsx`'s
+  // `MultiSelect`), whose closed trigger shows the version on screen and not the list: the named
+  // version is read in the open list, as `doc.e2e.ts` reads it (`openVersions`), on both servers
+  // alike. The page's own watch opens that list, by the control `openVersions` presses, at the
+  // first frame where the dialog is gone (`DrawnWhen.opens`), so that press stands inside the
+  // timed span on both servers alike, and no poll from Node of the dialog comes before it.
   "new-version-or-rebuild": {
     prepare: async ({ page, tag }) => {
       const said = `Awaited save ${tag}`;
@@ -1742,12 +1818,29 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await loadIssue(page, "today", host.key, "spec");
       await expect(documentEditor(page)).toContainText(said);
       await expect(connectedDot(page)).toHaveText("connected");
+      const spec = primaryDocument(host);
+      // The spec's newest version before `ready` types the citation.
+      const newestBefore = Math.max(
+        0,
+        ...((await getArtifact(spec)).versions ?? []).map((version) => version.number)
+      );
       const dialog = page.getByRole("dialog", { name: "Name this version" });
       const dialogGone = toHaveCount(byRole("dialog", { has: "Name this version" }), 0);
       return {
         // The list opened to read the named version closes before the next run loads its page.
         after: async () => {
           await page.keyboard.press("Escape");
+        },
+        // The first version written since the citation was typed is the one the timed Save
+        // named: a settlement the room ran by itself before it would be an earlier one, unnamed.
+        changedBySave: async () => {
+          const written = ((await getArtifact(spec)).versions ?? [])
+            .filter((version) => version.number > newestBefore)
+            .sort((a, b) => a.number - b.number);
+          expect(
+            written[0],
+            `the spec's first version after ${newestBefore} is not the one the timed Save named "${said}": the room settled the typed citation by itself before the Save, so the Save did not write what changed the count`
+          ).toMatchObject({ named: true, summary: said });
         },
         // The watch opened the list, so its expects read the open list rather than press its
         // control again, which would close it.
@@ -1819,11 +1912,13 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
 
   // A decision of an issue of the run's own, changed by a comment that cites the large issue.
   // The decision is a `decision` block in the `## Decisions` part of the issue's spec, which an
-  // agent writes over the agent bearer, as `decision-records.e2e.ts`'s `decisionsPart` does: its
-  // `decided_by` names a session, so the server's decisions read answers it waiting for review,
-  // and its `shaped` names the spec's one statement, which its words name too, so the new page's
-  // review list holds it as well (`decision-review.ts`'s `inReviewList`). Alice, the issue's
-  // assignee, reads both pages. Today's act is the Decisions tab's Change
+  // agent writes over the agent bearer, as `decision-records.e2e.ts`'s `decisionsPart` does; the
+  // spec's statement and that part are the corpus document `awaited-save-decision.md`, split where
+  // the part opens and each written into the run (`inRun`). Its `decided_by` names a session, so
+  // the server's decisions read answers it waiting for review, and its `shaped` names the spec's
+  // one statement, which its words name too, so the new page's review list holds it as well
+  // (`decision-review.ts`'s `inReviewList`). Alice, the issue's assignee, reads both pages.
+  // Today's act is the Decisions tab's Change
   // (`decision-records.e2e.ts`'s "Waiting for your review", `Change <decision>` form and Send
   // change), the new page's the Change on the decision's row in the Decisions view, whose node is
   // the spec's block (`blockNodeId`; `issue-page-q.e2e.ts`'s `data-row-action="change"`, "Your
@@ -1833,29 +1928,25 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
   "change-decision-by-comment": {
     prepare: async ({ page, pageKind, tag }) => {
       const heading = `Awaited save ${tag}`;
+      const shape = fixture("awaited-save-decision").markdown;
+      const decisionsAt = shape.indexOf("\n## Decisions\n");
+      if (decisionsAt === -1) {
+        throw new Error("setup: awaited-save-decision.md holds no ## Decisions part");
+      }
       const host = await awaitedIssue(tag, {
         assignee: "alice",
-        spec: `:::requirement{#r1}\n${heading} holds one statement.\n:::\n`,
+        spec: inRun(shape.slice(0, decisionsAt), tag),
       });
       const spec = primaryDocument(host);
+      // The corpus document's decision block.
       const decisionBlock = "d1";
-      const statement = `dispatch://${host.key}/spec#b-r1`;
       await editArtifact(
         spec,
         {
           ops: [
             {
               after: "end",
-              markdown: [
-                "## Decisions",
-                "",
-                `:::decision{#${decisionBlock} shaped="${statement}"}`,
-                `### ${heading}`,
-                "",
-                `Shapes ${statement}.`,
-                ":::",
-                "",
-              ].join("\n"),
+              markdown: inRun(shape.slice(decisionsAt + 1), tag, host.key),
               op: "insert",
             },
           ],
@@ -2530,9 +2621,11 @@ test.describe("awaited saves", () => {
           const before = await recordMoves(corpus, `run ${run}'s setup`, atStart, prepared.setup);
           const target = prepared.target ?? PRIMARY_ISSUE;
           const beforeQ = await corpus.queryQNull(target);
-          await prepared.ready?.();
-          // A mark the preparation wrote is counted before the click, so its count work is not
-          // timed with the save.
+          // Every untimed wait of the run comes here, before `ready`, whose steps are the act's
+          // last before the measurement's setup and its input, so no wait gives the server time to
+          // settle by itself what `ready` wrote (`PreparedAct.ready`, `changedBySave`). A mark the
+          // preparation wrote is counted before the click, so its count work is not timed with the
+          // save.
           const quietBeforeMs = AWAITED_ON_MAIN
             ? null
             : await countWorkQuiet(`${name} before the click`);
@@ -2542,6 +2635,14 @@ test.describe("awaited saves", () => {
             AWAITED_MARK_STATS && scheduled.set !== "warm"
               ? await quietMarkStats(`${name} before the click`)
               : null;
+          let preparationQuiet: PreparationQuiet | undefined;
+          if (pageKind === "today") {
+            // Both servers' pages reach the act's last steps, and its click, with the refresh
+            // scheduler in the same state: a second past the preparation's last fetch, so the
+            // flush defers no read on one side that it sends at once on the other.
+            preparationQuiet = await awaitPreparationQuiet(page);
+          }
+          await prepared.ready?.();
           // The new page's Request changes is held to three limits read in the page's own clock
           // (`PageClock`), whose recorder starts here, untimed.
           await prepared.pageClock?.install();
@@ -2574,12 +2675,7 @@ test.describe("awaited saves", () => {
             page.off("requestfailed", onRequestSettled);
           };
           let beforeEventId = 0n;
-          let preparationQuiet: PreparationQuiet | undefined;
           if (pageKind === "today") {
-            // Both servers' pages reach the click with the refresh scheduler in the same state: a
-            // second past the preparation's last fetch, so the flush defers no read on one side
-            // that it sends at once on the other.
-            preparationQuiet = await awaitPreparationQuiet(page);
             beforeEventId = BigInt((await sql("select coalesce(max(id), 0) from events")).trim());
           }
           page.on("request", onRequest);
@@ -2691,6 +2787,7 @@ test.describe("awaited saves", () => {
             })
             .not.toBe(beforeQ);
           const afterQ = await corpus.queryQNull(target);
+          await prepared.changedBySave?.();
           const acted = await recordMoves(corpus, `run ${run}'s act`, before, prepared.moves);
           await prepared.after?.();
           if (prepared.afterMoves !== undefined) {

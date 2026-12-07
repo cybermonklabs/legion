@@ -1211,6 +1211,141 @@
     }
   },
   {
+    "name": "awaited-save-decision",
+    "markdown": ":::requirement{#r1}\nAwaited save run-01 holds one statement.\n:::\n\n## Decisions\n\n:::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\n### Awaited save run-01\n\nShapes dispatch://CORE-1/spec#b-r1.\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "requirement",
+          "attrs": {
+            "blockId": "r1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Awaited save run-01 holds one statement."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 2,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Decisions"
+            }
+          ]
+        },
+        {
+          "type": "decision",
+          "attrs": {
+            "uncertainty": null,
+            "uncertainty_reason": null,
+            "shaped": [
+              "dispatch://CORE-1/spec#b-r1"
+            ],
+            "from_ask": null,
+            "replaced": false,
+            "decided_by": null,
+            "kept_by": null,
+            "kept_text_sum": null,
+            "blockId": "d1"
+          },
+          "content": [
+            {
+              "type": "heading",
+              "attrs": {
+                "id": "",
+                "level": 3,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Awaited save run-01"
+                }
+              ]
+            },
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Shapes dispatch://CORE-1/spec#b-r1."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARoBAAcBC3Byb3NlbWlycm9yAwtyZXF1aXJlbWVudAcAAQADCXBhcmFncmFwaAcAAQEGBAABAihBd2FpdGVkIHNhdmUgcnVuLTAxIGhvbGRzIG9uZSBzdGF0ZW1lbnQuKAABAQdibG9ja0lkAXcIYi0wMDAwMDEoAAEAB2Jsb2NrSWQBdwJyMYcBAAMHaGVhZGluZwcAAS0GBAABLglEZWNpc2lvbnMoAAEtAmlkAXcAKAABLQVsZXZlbAF9AigAAS0HYmxvY2tJZAF3CGItMDAwMDAyhwEtAwhkZWNpc2lvbgcAATsDB2hlYWRpbmcHAAE8BgQAAT0TQXdhaXRlZCBzYXZlIHJ1bi0wMSgAATwCaWQBdwAoAAE8BWxldmVsAX0DKAABPAdibG9ja0lkAXcIYi0wMDAwMDOHATwDCXBhcmFncmFwaAcAAVQGBAABVSNTaGFwZXMgZGlzcGF0Y2g6Ly9DT1JFLTEvc3BlYyNiLXIxLigAAVQHYmxvY2tJZAF3CGItMDAwMDA0KAABOwZzaGFwZWQBdQF3G2Rpc3BhdGNoOi8vQ09SRS0xL3NwZWMjYi1yMSgAATsIcmVwbGFjZWQBeSgAATsHYmxvY2tJZAF3AmQxAA==",
+    "rendered_by_milkdown": ":::requirement{#r1}\nAwaited save run-01 holds one statement.\n:::\n\n## Decisions\n\n:::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1\" replaced=\"false\"}\n### Awaited save run-01\n\nShapes dispatch://CORE-1/spec#b-r1.\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Awaited save run-01 holds one statement."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Shapes dispatch://CORE-1/spec#b-r1."
+        }
+      ]
+    }
+  },
+  {
+    "name": "awaited-save-upload",
+    "markdown": "# Awaited save run-01\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 1,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Awaited save run-01"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQYBAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwABAAYEAAEBE0F3YWl0ZWQgc2F2ZSBydW4tMDEoAAEAAmlkAXcAKAABAAVsZXZlbAF9ASgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "# Awaited save run-01\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": []
+    }
+  },
+  {
     "name": "bare-address-after-punctuation",
     "markdown": "see www\\.x.test b\n\nsee HTTP\\://x.test b\n\nsee http\\://x.test b\n\nx;https://x.test b\n\nx#https://x.test b\n\nx&https://x.test b\n\n\\*https://x.test b\n\n\\(www.x.test b\n\n\"www.a.test/?u=https://b.test\"\n\n\"https://x.test\" b\n\nx;https://x.test/a_ b\n\nx;https://x.test/a<b c\n\nx;https://a.test/*b* c\n\nsee http\\://x.test/a_ b\n\nsee http\\://x.test/a<b c\n\néhttps://x.test b\n\nx—https://x.test b\n\nx;www.x.test b\n\nx]https://x.test b\n\nx|https://x.test b\n\nx!https://x.test b\n\n&amp;https://x.test b\n\nx\"https://x.test\" b\n\n[https://x.test b\n\nx1https://x.test b\n\n`c`;https://x.test b\n\nfoo;\nhttps://x.test b\n\nSee <http://e.test/a\\\\b now.\n\nwww.e.test*b*\n\n`www.e.test_\n\nMail mailto:a@b.test now.\n\nMail xmpp:a@b.test now.\n\nx;a@b.test end\n\nwww.a@b.test\n\nMail a'b@c.test now.\n\nMail a!b@c.test now.\n\nMail a@b.test1 now.\n\n_a@b.test_\n\n\"a@b.test\"\n\na@-b.test\n\na\\@b.test\n\n\\<a@b.test>\n\n\\*a@b.test c\n\néa@b.test c\n\nx&amp;a@b.test c\n\nsee www\\.a@b.test\n\nx;mailto:a@b.test end\n\nx^a@b.test end\n\na~b~x@y.co\n\n~~a c~~x@y.co\n\n| a | b |\n| --- | --- |\n| x | \"https://x.test\" b |\n",
     "pm_json": {

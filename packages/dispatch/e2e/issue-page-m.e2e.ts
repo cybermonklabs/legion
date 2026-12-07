@@ -74,6 +74,7 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { readStoredCounts } from "./corpus-test";
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -4412,10 +4413,10 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
       blockedAt.y + blockedAt.height <= view.top,
       `Blocked by still reached into Details' view (its foot at ${Math.round(blockedAt.y + blockedAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
     ).toBe(true);
-    const onEntry = await page.evaluate(
-      ({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-history-entry]") !== null,
-      pointer
-    );
+    const onEntry = await page.evaluate(({ x, y }) => {
+      const element = document.elementFromPoint(x, y);
+      return element !== null && element.closest("[data-history-entry]") !== null;
+    }, pointer);
     expect(onEntry, "the pointer no longer rests on an entry of the history").toBe(true);
     const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
     expect(
@@ -7955,9 +7956,9 @@ async function readTheLeftIds(page: Page, large: BandIssue, every: boolean): Pro
     left.filter((id) => places[id]?.edge === true),
     "a left handoff stands at an edge of the band, where the row cannot tell which side"
   ).toEqual([]);
-  expect(near, "the viewport does not hold the six handoffs within one screen").toEqual(
-    every ? left : near
-  );
+  if (every) {
+    expect(near, "the viewport does not hold the six handoffs within one screen").toEqual(left);
+  }
   expect(
     later === undefined ? [] : [later.ids],
     "the reads after the first do not ask for the left handoffs within one screen alone"
@@ -8640,7 +8641,9 @@ test("a reference in an excerpt of Details' Referenced by is drawn in the words'
 // Details' References row, which draws it in the shared count control
 // (`features/refs/ReferencedByCountControl.tsx`): one button element for 0 and for a number, so
 // the row keeps its box when the number arrives or changes. An issue another issue's comment cites
-// draws the button enabled, which opens the list; a count of zero draws the same button disabled,
+// draws the button enabled and named with the count the worker stored, which opens the list; the
+// row waits for that count before the load and holds the name to it, since a count not stored yet
+// draws the label alone, still enabled. A count of zero draws the same button disabled,
 // named "Referenced by (0)", since there is no list to open. Every issue the API makes holds its
 // spec, which the count holds (the issue's `attached_to` arm), so no issue it makes answers 0: the
 // zero case is the same issue's read answered with a count of 0. It carries `@phone`: at 390 px
@@ -8653,6 +8656,13 @@ test("the new page's margin draws Referenced by as one button, enabled for a non
     browser,
     async () => ({ key: await seedCitedIssue() }),
     async (page, seeded) => {
+      await untilCountSettled(seeded.key);
+      const stored = (await readStoredCounts([seeded.key]))[seeded.key];
+      expect(
+        stored?.count,
+        `${seeded.key}'s stored count holds its spec and the comment that cites it`
+      ).toBeGreaterThan(0);
+      const cited = referencedByControlName(stored?.count as number);
       const read = (url: URL) => url.pathname === `/api/v1/issues/${seeded.key}`;
       const desktopProject = test.info().project.name !== "iphone";
       for (const width of desktopProject ? [1440, 390] : [390]) {
@@ -8668,6 +8678,10 @@ test("the new page's margin draws Referenced by as one button, enabled for a non
           control,
           `at ${width} px a cited issue draws no Referenced by button`
         ).toBeVisible();
+        await expect(
+          control,
+          `at ${width} px a cited issue's button does not name its stored count`
+        ).toHaveAccessibleName(cited);
         await expect(control, `at ${width} px a cited issue's button is disabled`).toBeEnabled();
 
         await page.route(read, async (route) => {
