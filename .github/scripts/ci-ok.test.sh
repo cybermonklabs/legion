@@ -391,12 +391,13 @@ echo "case: download-retry, whose output only a run started by hand turns on, is
 # ci.yaml's download_retry output is 'true' only in a run started by hand with download-retry=true
 # (ci-ok.jq's hand_run), whatever its filter says, so a pull request whose paths matched that filter
 # held nothing back: its skip gets no not-run line, while pi-legion's, held back by its label term,
-# still does, in the merge queue's own words.
+# still does, in the merge queue's own words. needs() gives every NEEDS dispatch-browser-pr, so the
+# shrunk classes keep it, pull-request-only as in ci.yaml, and its unset output leaves it skipped.
 by_hand=$(with_verdicts '{"typecheck": "true", "pi_legion": "false", "download_retry": "false"}' \
   '{"typecheck": "true", "pi_legion": "true", "download_retry": "true"}')
 saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only saved_merge_group_only=$merge_group_only
-selected_by='{"typecheck": "typecheck", "pi-legion": "pi_legion", "download-retry": "download_retry"}'
-pull_request_only='[]'
+selected_by='{"typecheck": "typecheck", "pi-legion": "pi_legion", "download-retry": "download_retry", "dispatch-browser-pr": "dispatch_browser_pr"}'
+pull_request_only='["dispatch-browser-pr"]'
 merge_group_only='[]'
 run_ci_ok "$(needs success "$by_hand" success typecheck=success pi-legion=skipped download-retry=skipped)"
 check "passes" "$(is "$status" 0)"
@@ -642,7 +643,8 @@ check "keeps it a failure" \
 
 echo "case: two jobs whose runners were shut down, both read inside the deadline"
 # runner-shutdown.sh reads every failed job's annotations while its deadline has not passed, so
-# a list the run reads whole is read as it always was, and no warning says it stopped.
+# a list the run reads whole is read as it always was, and no warning says it stopped. The run is
+# a merge group's, since worker-image, the second job, runs on no other event.
 check_runs changes lint typecheck envoy-client worker-image docs
 annotations typecheck \
   'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
@@ -650,7 +652,7 @@ annotations typecheck \
 annotations worker-image \
   'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
   'Process completed with exit code 143.'
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=failure docs=skipped)"
+run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=failure docs=skipped)" merge_group
 check "reads the first as cancelled" \
   "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
 check "and the second" \
@@ -660,10 +662,11 @@ check "says nothing of a deadline" "$(is "$(contains "$out" 'stopped reading ann
 echo "case: the annotations deadline is reached part way down the list"
 # Each read takes two seconds and the deadline is one, so the first job's read starts before it
 # and the second's would start after it: the first is read and found killed, the second is not
-# read and stands as a failure, and the warning names both counts.
+# read and stands as a failure, and the warning names both counts. As above, the run is a merge
+# group's, so worker-image is selected.
 touch "$work/slow"
 read_seconds=1
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=failure docs=skipped)"
+run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=failure docs=skipped)" merge_group
 read_seconds=
 rm -f "$work/slow"
 check "fails" "$(is "$status" 1)"

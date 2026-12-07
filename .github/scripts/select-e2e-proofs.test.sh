@@ -239,7 +239,7 @@ run_select "$root" workflow_dispatch beta-proof
 check "exits 0" "$(is "$status" 0)"
 check "its dispatch writes head_worker_image=true" "$(is "$head_worker_image" true)"
 check "and the entry carries no head_worker_image, a key the matrix does not read" \
-  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
+  "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,run_timeout_minutes,script,timeout_minutes")"
 run_select "$root" workflow_dispatch alpha-proof
 check "a dispatch of a hosted row without the key writes head_worker_image=false" "$(is "$head_worker_image" false)"
 run_select "$root" schedule
