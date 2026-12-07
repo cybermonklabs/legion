@@ -14,8 +14,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -121,27 +121,11 @@ func actionsRunOf(claims actionsTokenClaims) (model.ActionsRun, error) {
 		{"run_id", claims.RunID, &run.ID}, {"run_attempt", claims.RunAttempt, &run.Attempt},
 		{"check_run_id", claims.CheckRunID, &run.CheckRun},
 	} {
-		number, ok := positiveDecimalClaim(field.value)
+		number, ok := oauthwire.PositiveDecimal(field.value)
 		if !ok {
 			return model.ActionsRun{}, fmt.Errorf("%s claim is not a positive decimal number a signed 64-bit integer holds", field.claim)
 		}
 		*field.into = number
 	}
 	return run, nil
-}
-
-// positiveDecimalClaim is text read as a positive decimal number with no sign and no leading zero,
-// and whether it is one a signed 64-bit integer holds: the one spelling GitHub writes a run's
-// numbers in, so one number has one spelling.
-func positiveDecimalClaim(text string) (int64, bool) {
-	if text == "" || text[0] < '1' || text[0] > '9' {
-		return 0, false
-	}
-	for i := range len(text) {
-		if text[i] < '0' || text[i] > '9' {
-			return 0, false
-		}
-	}
-	number, err := strconv.ParseInt(text, 10, 64)
-	return number, err == nil
 }

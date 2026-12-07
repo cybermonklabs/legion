@@ -218,6 +218,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if !oneJob(stderr, *job, *checkRun, *workflowFlag) || !oneSource(stderr, reports, *outcomesFlag) {
 		return 2
 	}
+	fromOutcomes := *outcomesFlag != ""
 	if *commitFlag != "" && !commitSHA.MatchString(*commitFlag) {
 		say(stderr, "--commit is a commit of 40 lowercase hex characters, not %q", *commitFlag)
 		fmt.Fprintln(stderr, usage)
@@ -250,10 +251,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	var ran []specgraph.TestOutcome
 	var listed []listedOutcome
-	if len(reports) > 0 {
-		ran, err = loadReports(reports)
-	} else {
+	if fromOutcomes {
 		listed, err = loadOutcomes(*outcomesFlag)
+	} else {
+		ran, err = loadReports(reports)
 	}
 	if err != nil {
 		say(stderr, "%s", err)
@@ -280,7 +281,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	var planned []specreport.Planned
 	var named int
-	if *outcomesFlag != "" {
+	if fromOutcomes {
 		planned, named = planOutcomes(tree, *job, listed)
 	} else {
 		planned = specreport.PlanReports(tree, *job, ran)

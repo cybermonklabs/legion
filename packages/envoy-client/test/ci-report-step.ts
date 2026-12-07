@@ -4,8 +4,8 @@ import type { CIResultsStack, JobRun } from "./ci-results-stack";
 
 // The last step of a CI job as the live tests of packages/envoy's ci-report run it: a checkout of
 // a commit that holds spec files, and ci-report run in it on the secrets broker's path, under the
-// stack's real `agent-secrets result-grant`, which .github/actions/dispatch-results no longer
-// takes: the action gives ci-report the job's own GitHub Actions token. ci-report.live.test.ts and
+// stack's real `agent-secrets result-grant`, which .github/actions/dispatch-results does not
+// take: it writes with the job's own GitHub Actions token. ci-report.live.test.ts and
 // ci-report-long-output.live.test.ts share it.
 // Test-only: nothing outside this package's tests imports it.
 

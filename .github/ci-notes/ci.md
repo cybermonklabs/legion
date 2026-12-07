@@ -1927,7 +1927,9 @@ blocks written out would take ci.yaml over check-workflow-files.sh's 64,000 byte
 A job no check names pays the token request, one read of its check run from GitHub's API, and a
 `go build` of spec-check, which took 24 s in a pod of two CPUs with an empty build cache and the
 module cache warm, and then stops with a notice: it installs no Bun, joins no tailnet and
-builds no ci-report. A run of another event, and a fork's pull request, stop before any of that.
+builds no ci-report. On a pull request's run it also pays, before spec-check's build, a fetch of
+the pull request's head, one commit deep, since the checkout holds only the merge commit. A run of
+another event, and a fork's pull request, stop before any of that.
 
 ## ci-ok's classes are read off each job's if
 

@@ -31,7 +31,7 @@ function jsonObjectOf(part: string): Record<string, unknown> | undefined {
  * decides who issued a bearer (its `ActionsTokens.Issues`, then its verifier), so the client
  * needs to know no issuer.
  */
-export function readsAsJwt(value: string): boolean {
+function readsAsJwt(value: string): boolean {
   const parts = value.split(".");
   if (parts.length !== 3 || !parts.every((part) => BASE64URL_PART.test(part))) return false;
   const [header = "", payload = ""] = parts;
@@ -58,7 +58,7 @@ export function resultsCredential(value: string): RequestCredential {
  * proof of its own pod's key in place of any `DPoP` header the request carries. Dispatch refuses
  * the placeholder itself, so a write that goes around the proxy authenticates as nothing.
  */
-export function airlockCredential(placeholder: string): RequestCredential {
+function airlockCredential(placeholder: string): RequestCredential {
   return {
     scheme: "DPoP",
     headers: () => ({ Authorization: `DPoP ${placeholder}` }),

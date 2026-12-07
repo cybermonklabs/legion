@@ -93,8 +93,9 @@ The step runs right after the job's `Upload the go test events` step, and before
 
 ## Run go test without -v
 
-A job that reports runs `go test -json` with no `-v` and no `-test.v`.
+A check of `.dispatch/spec` names only a job whose go test lines pass no `-v` and no `-test.v`, but the `-test.v=test2json` that `-json` passes itself.
 `go test -json` runs the test binary with `-test.v=test2json`, which marks each line of go test's own, so the reader tells a line a test prints from go test's end of a test.
 Under `-v`, the test binary runs with `-test.v=true`, and Go's own converter turns a line a test prints, such as `--- PASS: <name>`, into a `pass` event of that test.
 So no reporter can tell that pass from a real one.
 The doc of `packages/envoy/internal/dispatch/specgraph/gotest.go#ReadGoTestJSON` says the same, as the reader's stated limit.
+Some Go test jobs run a step with `-v` today, no check names such a job, and no rule refuses one, so whoever adds a check reads the job's go test lines first.

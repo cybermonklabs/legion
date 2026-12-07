@@ -178,7 +178,7 @@ type resultsAction struct {
 // resultsActionJoin is the if: of the steps that run only for a job some check names.
 const resultsActionJoin = "steps.plan.outputs.join == 'true'"
 
-// resultsActionTailnet is the tailnet action, at the commit check-ci-filters.test.sh pins it to.
+// resultsActionTailnet is the tailnet action, at the commit action.yml pins it to.
 const resultsActionTailnet = "tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf"
 
 // resultsActionSetupBun is this repository's Bun setup, which the action runs only for a job some
@@ -639,9 +639,9 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		return []func(map[string]any){eventRun("merge_group", actionsQueueRef, repo.queue, checkRun), workflowRefs(resultsActionCalledPath)}
 	}
 	tailnetPairs := map[string]map[string]string{
-		"pull_request": {"oauth-client-id": "pull-request-client", "audience": "theorem.dev/tailnet/dispatch-results-legion-pr"},
-		"merge_group":  {"oauth-client-id": "merge-group-client", "audience": "theorem.dev/tailnet/dispatch-results-legion-queue"},
-		"schedule":     {"oauth-client-id": "schedule-client", "audience": "theorem.dev/tailnet/dispatch-results-legion-schedule"},
+		"pull_request": {"oauth-client-id": "pull-request-client", "audience": "tailnet.example.test/dispatch-results-pr"},
+		"merge_group":  {"oauth-client-id": "merge-group-client", "audience": "tailnet.example.test/dispatch-results-queue"},
+		"schedule":     {"oauth-client-id": "schedule-client", "audience": "tailnet.example.test/dispatch-results-schedule"},
 	}
 	// configOf is the config a job passes from its DISPATCH_RESULTS secret, for project at the
 	// Dispatch served, and configInput its text.

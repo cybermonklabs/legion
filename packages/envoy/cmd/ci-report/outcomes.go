@@ -15,10 +15,6 @@ type listedOutcome struct {
 	check, outcome, text string
 }
 
-// outcomeAbsent is the outcome of a check that gets no call, as specreport names it: the file
-// lists no outcome of the check, or the listed id is no check of the job.
-const outcomeAbsent = "absent"
-
 // loadOutcomes reads the outcomes file at path: one `<check id>=<step outcome>` for each check,
 // cut at the first "=", with white space around either part passed over, and empty lines passed
 // over. A line with no "=" or no id, and an id listed twice, whose outcome would then be two, are
@@ -85,7 +81,7 @@ func planOutcomes(tree specgraph.Tree, job string, listed []listedOutcome) ([]sp
 			}
 			delete(byID, check.ID)
 		} else {
-			p.Outcome, p.Why = outcomeAbsent, "the outcomes file lists no outcome of this check"
+			p.Outcome, p.Why = specreport.OutcomeAbsent, "the outcomes file lists no outcome of this check"
 		}
 		planned = append(planned, p)
 	}
@@ -94,7 +90,7 @@ func planOutcomes(tree specgraph.Tree, job string, listed []listedOutcome) ([]sp
 		if _, left := byID[l.check]; !left {
 			continue
 		}
-		p := specreport.Planned{Check: l.check, Outcome: outcomeAbsent}
+		p := specreport.Planned{Check: l.check, Outcome: specreport.OutcomeAbsent}
 		check, ok := tree.CheckByID(l.check)
 		switch {
 		case !ok:

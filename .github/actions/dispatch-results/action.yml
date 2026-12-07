@@ -51,10 +51,12 @@ inputs:
     description: >-
       The job's `go test -json` files: one or more paths or glob patterns, one a line, each read
       from the checkout when relative, and each file that a pattern matches passed to ci-report as
-      its own report. The action takes `report` or `outcomes`, exactly one. Each command that
-      writes one passes no -v and no -test.v but the -test.v=test2json that -json passes itself:
-      under any other value a test can print a line that reads as its own pass, and such a report
-      cannot be told from one made without -v.
+      its own report. The action takes `report` or `outcomes`, exactly one. A check of
+      .dispatch/spec names only a job whose go test lines pass no -v and no -test.v but the
+      -test.v=test2json that -json passes itself: under -v, Go's converter turns a line a test
+      prints, such as `--- PASS: <name>`, into a pass event of that test, and no reporter can tell
+      it from a real one. Some Go test jobs run a step with -v today, no check names such a job,
+      and no rule refuses one, so whoever adds a check reads the job's go test lines first.
     default: ''
   outcomes:
     description: >-
@@ -192,7 +194,7 @@ runs:
 
     # Only a job some check names gets here, and only such a job pays for Bun: the step report
     # runs the dispatch command under Bun, which imports the workspace's packages. A second
-    # install in a job that installed Bun already is the existing one (setup-bun's README).
+    # install in a job that installed Bun already is the existing one (setup-bun's action.yml).
     - id: bun
       name: Install Bun for the dispatch command
       if: steps.plan.outputs.join == 'true'
@@ -204,7 +206,7 @@ runs:
       run: bun install --frozen-lockfile
 
     # It joins the tailnet as tag:dispatch-results with the federated identity of its run's event,
-    # which the step plan picked, since Dispatch is on the tailnet. A pull request's job saves no
+    # which the step plan picked, since Dispatch is on the tailnet. No job restores or saves a
     # cache entry for a binary it downloads in seconds.
     - id: tailnet
       name: Join the tailnet as tag:dispatch-results

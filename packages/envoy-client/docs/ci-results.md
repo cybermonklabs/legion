@@ -148,8 +148,9 @@ what Dispatch answers of each read it recorded.
 
 ## A job's own GitHub Actions token
 
-`.github/actions/dispatch-results`, a job's last step, asks GitHub for the job's own OIDC token,
-for the audience Dispatch's `DISPATCH_RESULTS_OIDC_AUDIENCE` names, and gives it to each
+`.github/actions/dispatch-results`, a step at the end of a job, just before its ci-ok report
+step, asks GitHub for the job's own OIDC token, for the audience Dispatch's results route takes
+(Dispatch's `DISPATCH_RESULTS_OIDC_AUDIENCE`, else Dispatch's own URL), and gives it to each
 `dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
 presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
 `merge_group` or a `schedule` run of `ci.yaml`: it holds the result to the token's check run, its
