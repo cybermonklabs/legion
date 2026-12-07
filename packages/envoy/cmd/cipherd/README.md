@@ -253,10 +253,13 @@ under it or not at all.
 A process that finds the head moved loads once and runs the operation again; one still behind, or
 whose generation or configuration cannot reach the head, answers `503 POLICY_STALE` and commits
 nothing.
-Approvals and releases also refuse with `POLICY_STALE` at once, with no load, when the head's
-shared full validation began 600 seconds ago or more; when no full load validated the head, they
-take the one catch-up load and refuse only if the head is still unvalidated or moved again after
-it; creation, reuse and denials keep every other check but not that bound.
+Approvals and releases also refuse with `POLICY_STALE` at once, with no load, when the process
+holds the head's revision and the head's shared full validation began 600 seconds ago or more;
+a process behind the head takes its one catch-up load first, whose full load validates the head
+anew, so its operation usually goes through.
+When no full load validated the head, they take the one catch-up load and refuse only if the head
+is still unvalidated or moved again after it; creation, reuse and denials keep every other check
+but not that bound.
 `broker_policy_age_seconds` reports that validation's age, or `NaN` when it is not this process's
 revision or cannot be read.
 

@@ -2423,11 +2423,14 @@ release, reads no head and keeps every check it made before. Each request's crea
 under; a reuse keeps the revision of the grant's own decision.
 
 Approvals, by a person or the judge, and the three releases also need a current shared full
-validation of the head. When the head's last full validation began 600 seconds ago or more, they
-refuse with `503 POLICY_STALE` at once, with no load. When no full load validated the head's
-revision, as after a reread committed a new one, they take the one catch-up load, whose full load
-validates it, and refuse only if the head is still unvalidated or moved again after that load. A
-request's creation, a reuse and a denial take no part in that bound and keep every other check.
+validation of the head. When this pod holds the head's revision and the head's last full
+validation began 600 seconds ago or more, they refuse with `503 POLICY_STALE` at once, with no
+load. A pod behind the head takes its one catch-up load first, as above, and that full load
+validates the head anew, so its operation usually goes through. When no full load validated the
+head's revision, as after a reread committed a new one, they take the one catch-up load, whose
+full load validates it, and refuse only if the head is still unvalidated or moved again after
+that load. A request's creation, a reuse and a denial take no part in that bound and keep every
+other check.
 
 A pod of an older profile generation stays healthy on `GET /healthz` but answers `POLICY_STALE`
 to every operation the fence covers, so a rollout that leaves such pods running answers 503s until

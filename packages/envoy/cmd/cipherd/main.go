@@ -380,17 +380,6 @@ func main() {
 	// it that carries an owner and a tier tag (Secret Manager: annotation) and is encrypted with
 	// the agent-secrets key, and rereads them every five minutes.
 
-	// BROKER_UPPERCASE_NAMES: on (the default) or off; any other value refuses the start, a padded
-	// or capitalized one included. On, the broker serves the uppercase names, such as
-	// TYPESAFE_API_KEY, beside the dotted ones, such as typesafe.acme, as a deployment does while
-	// its names move. Off, each policy load refuses, name-malformed, each stored secret of an
-	// uppercase name and each profile of the profiles file of one, so the broker serves dotted
-	// names alone; each one left counts in broker_unservable_secrets, so turn it off once the
-	// store and the file hold no uppercase name. The settings that name a secret
-	// (BROKER_AZURE_LOGIN_SECRET, BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_GITHUB_APP_FIELD_SECRETS)
-	// take a name of either form whatever this says: one that names a refused secret names a
-	// secret the broker serves to nobody.
-
 	// The secret store, opened by its registry entry and logged with how it signs in, so an
 	// operator reads it from the log: the AWS SDK's credential chain, Application Default
 	// Credentials, or the memory secrets file.
@@ -1620,49 +1609,14 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 			githubApp,
 			secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
 			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret},
-			// BROKER_SERVICE_ACCOUNT_SECRETS: the one Google service account each google-service-account
-			// agent secret mints an access token for, and each anthropic-federation agent secret mints
-			// the identity token of for Anthropic's token exchange, whitespace-separated
-			// <SECRET NAME>=<account email> entries, such as
-			// GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com. The name is the stored secret's
-			// agent-secret name, uppercase or dotted (DEV_PERSON, GCP_ADMIN), never a profile's: a profile
-			// of a bound secret mints under its source's binding, whatever its own name. It is not that
-			// secret's store id or its slug, and each secret is named at most once; the account is a
-			// user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in
-			// lowercase, held to secrets.ValidServiceAccountEmail, the minter's own rule, so no binding
-			// can ever name an address the minter would refuse. A Google-managed service agent is
-			// refused here as it is in BROKER_VM_SERVICES: Google's own services run as those accounts
-			// and the broker must not be able to impersonate one. One account may be bound to two
-			// secrets, since only the secret's name is the key.
-			//
-			// This setting, and not a secret's stored value, is what chooses the account a
-			// google-service-account or anthropic-federation secret mints for
-			// (secrets.GoogleServiceAccount.Accounts and secrets.AnthropicFederation.Accounts, which the
-			// broker fills from it): the broker holds roles/iam.serviceAccountTokenCreator on every
-			// account bound here, so a stored value alone choosing the account would let whoever may
-			// create an agent secret store another person's service account in a secret of their own,
-			// list themselves among its requesters and mint that person's token. A mint happens only
-			// where this binding and the stored value name the same account; either missing or the two
-			// disagreeing is refused before any call reaches Google.
-			//
-			// Unset, no secret is bound and every google-service-account and anthropic-federation mint is
-			// refused with secrets.ErrMintNotBound, logged class=binding. That is the window a deployment is in
-			// between this build and the apply that writes its bindings, and it is deliberately the
-			// safe side of the change: a broker that went on minting on the stored value alone until
-			// the setting arrived is the very thing the setting exists to stop. Nothing else needs it:
-			// a broker with no binding still boots and still serves every other type. The policy loader
-			// reads it as well (policy.Configuration.ServiceAccounts), for one rule — a secret bound to a
-			// dev-<name> account is one person's own, so it may list no registered service among its
-			// requesters.
-
-			// The google-service-account minter takes the deployment's binding of each such
-			// secret to the one account it may mint for, the policy configuration's (the
-			// descriptor's service_accounts): the broker holds Token Creator on every bound
-			// account, so the binding and not the secret's stored value is what chooses the
-			// account, and a secret the deployment binds to none mints nothing. It still
-			// impersonates with the broker pod's own Workload Identity credentials, which it finds
-			// on its first mint and keeps, and asks Google's own IAM endpoint. It is passed by
-			// pointer because that is where it keeps those credentials.
+			// The google-service-account minter takes the deployment's binding of each of its
+			// secrets to the one account it may mint for, the policy configuration's
+			// (policy.Configuration.ServiceAccounts, BROKER_SERVICE_ACCOUNT_SECRETS): the broker
+			// holds Token Creator on every bound account, so the binding and not the secret's
+			// stored value is what chooses the account, and a secret the deployment binds to none
+			// mints nothing. It still impersonates with the broker pod's own Workload Identity
+			// credentials, which it finds on its first mint and keeps, and asks Google's own IAM
+			// endpoint. It is passed by pointer because that is where it keeps those credentials.
 			&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry},
 			// The anthropic-federation minter takes the same binding: the broker may mint the
 			// identity token of every bound account, so the binding chooses the account. Each
@@ -1682,44 +1636,16 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack},
 		AirlockProxyURL: cfg.AirlockProxyURL,
 		ProxyRoots:      ca.ReleaseRoots,
-		// BROKER_SIGNIN: unset, or exactly off, which turns the broker's person sign-in off. Unset,
-		// the broker signs people in to its approval page through BROKER_SIGNIN_ISSUER,
-		// BROKER_SIGNIN_CLIENT_ID, BROKER_SIGNIN_CLIENT_SECRET_FILE and BROKER_SIGNIN_DOMAIN, as it
-		// always has. off is a broker that signs nobody in, for a deployment whose way of signing
-		// people in is not settled yet: it needs none of those settings and serves no
-		// approval page (every route under /approve and /signin/ is a 404), and a request naming a
-		// secret whose answer would be a person's approval — a human-tier secret, another person's
-		// agent-tier secret, one the session's operator withheld from it — is denied at once, its
-		// detail naming this setting, rather than left pending for a person who cannot come. Of the
-		// requests a broker with sign-in on left or leaves pending, the next sweep expires the
-		// overdue ones first, then denies the rest whose signed record verifies for this broker. What
-		// the policy grants at once (a person's own or a shared agent-tier secret for their sessions,
-		// a service's own secret for its pods) is granted as with sign-in on, and a machine login,
-		// which a person decides on Dispatch's page, is unchanged. off refuses to start beside any
-		// BROKER_SIGNIN_* setting, naming the ones set, and beside the model judge, which decides
-		// only a request that waits for a person; any other value refuses naming it.
-		SignInOff: cfg.PolicyConfiguration.SignInOff,
-		// BROKER_GITHUB_APP_FIELD: off turns off the answer to the github_app field that an
-		// agent-secrets of a release before --target sends with --github-owner, --github-repo,
-		// --github-read-only and --github-token (requests.Machine.GitHubAppFieldOff): the field is
-		// then refused 400 GITHUB_APP_FIELD_REMOVED, as it was before this setting. Unset (or empty),
-		// the broker answers it: for the stored github-app secret the old body names, it serves the
-		// profile of that secret the profiles file grants the caller at once, narrowed to the body's
-		// account and repositories, minted in the released installations form and handed over outside
-		// the airlock, as legion-envoy-v33.7.0 did. Set it to off once no released client sends the
-		// field (the broker logs each answer, requests.GitHubAppFieldAnsweredMessage). Any other value
-		// refuses the start, naming the setting and the value.
-		GitHubAppFieldOff: cfg.PolicyConfiguration.GitHubAppFieldOff,
-		// BROKER_GITHUB_APP_FIELD_REQUESTERS: the registered services and people that field is
-		// answered for, separated by commas or spaces. Unset, the broker answers no service at
-		// all, and a person asking for their own App is answered whatever it names, so a
-		// deployment's own value is what turns the answer on for its pods.
+		// The sign-in switch and the github_app field's switch and two lists are the policy
+		// configuration's (policy.Configuration.SignInOff, GitHubAppFieldOff,
+		// GitHubAppFieldRequesters and GitHubAppFieldSecrets, which document BROKER_SIGNIN,
+		// BROKER_GITHUB_APP_FIELD and its two lists), so the machine runs with what the
+		// configuration's digest certifies.
+		SignInOff:                cfg.PolicyConfiguration.SignInOff,
+		GitHubAppFieldOff:        cfg.PolicyConfiguration.GitHubAppFieldOff,
 		GitHubAppFieldRequesters: cfg.PolicyConfiguration.GitHubAppFieldRequesters,
-		// BROKER_GITHUB_APP_FIELD_SECRETS: the stored github-app secrets that field hands over
-		// outside the airlock, separated by commas or spaces. Unset, the broker names none, so
-		// it answers the field for no secret at all.
-		GitHubAppFieldSecrets: cfg.PolicyConfiguration.GitHubAppFieldSecrets,
-		Groups:                groupReader,
+		GitHubAppFieldSecrets:    cfg.PolicyConfiguration.GitHubAppFieldSecrets,
+		Groups:                   groupReader,
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
 	m.Chain.Groups = groupReader

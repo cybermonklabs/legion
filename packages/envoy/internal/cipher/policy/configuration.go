@@ -42,22 +42,107 @@ const DescriptorVersion = 1
 // PodOperators, Audience, EdgeAudience, Skew and the concrete ServicesByAccount attribution, which
 // keep their own identity and rollout rules; and every credential and minting setting. No
 // credential, client, Go pointer or local value availability is a member.
+//
+// A setting that config.Config holds only through this descriptor (Config.PolicyConfiguration)
+// is documented on its field, where the broker's configuration reference reads it
+// (cmd/cipher-refgen).
 type Configuration struct {
-	StoreProvider            string            `json:"store_provider"`
-	Prefix                   string            `json:"prefix"`
-	SecondPrefix             string            `json:"second_prefix"`
-	SourcePrefix             string            `json:"source_prefix"`
-	SecondSourcePrefix       string            `json:"second_source_prefix"`
-	KeySelection             string            `json:"key_selection"`
-	RegisteredServices       []string          `json:"registered_services"`
-	ServiceAccounts          map[string]string `json:"service_accounts"`
-	ProjectChecks            bool              `json:"project_checks"`
-	UppercaseNamesOff        bool              `json:"uppercase_names_off"`
-	ServiceEnrollers         map[string]string `json:"service_enrollers"`
-	SignInOff                bool              `json:"signin_off"`
-	GitHubAppFieldOff        bool              `json:"github_app_field_off"`
-	GitHubAppFieldRequesters []string          `json:"github_app_field_requesters"`
-	GitHubAppFieldSecrets    []string          `json:"github_app_field_secrets"`
+	StoreProvider      string   `json:"store_provider"`
+	Prefix             string   `json:"prefix"`
+	SecondPrefix       string   `json:"second_prefix"`
+	SourcePrefix       string   `json:"source_prefix"`
+	SecondSourcePrefix string   `json:"second_source_prefix"`
+	KeySelection       string   `json:"key_selection"`
+	RegisteredServices []string `json:"registered_services"`
+	// BROKER_SERVICE_ACCOUNT_SECRETS: the one Google service account each google-service-account
+	// agent secret mints an access token for, and each anthropic-federation agent secret mints
+	// the identity token of for Anthropic's token exchange, whitespace-separated
+	// <SECRET NAME>=<account email> entries, such as
+	// GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com. The name is the stored secret's
+	// agent-secret name, uppercase or dotted (DEV_PERSON, GCP_ADMIN), never a profile's: a profile
+	// of a bound secret mints under its source's binding, whatever its own name. It is not that
+	// secret's store id or its slug, and each secret is named at most once; the account is a
+	// user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in
+	// lowercase, held to secrets.ValidServiceAccountEmail, the minter's own rule, so no binding
+	// can ever name an address the minter would refuse. A Google-managed service agent is
+	// refused here as it is in BROKER_VM_SERVICES: Google's own services run as those accounts
+	// and the broker must not be able to impersonate one. One account may be bound to two
+	// secrets, since only the secret's name is the key.
+	//
+	// This setting, and not a secret's stored value, is what chooses the account a
+	// google-service-account or anthropic-federation secret mints for
+	// (secrets.GoogleServiceAccount.Accounts and secrets.AnthropicFederation.Accounts, which the
+	// broker fills from it): the broker holds roles/iam.serviceAccountTokenCreator on every
+	// account bound here, so a stored value alone choosing the account would let whoever may
+	// create an agent secret store another person's service account in a secret of their own,
+	// list themselves among its requesters and mint that person's token. A mint happens only
+	// where this binding and the stored value name the same account; either missing or the two
+	// disagreeing is refused before any call reaches Google.
+	//
+	// Unset, no secret is bound and every google-service-account and anthropic-federation mint is
+	// refused with secrets.ErrMintNotBound, logged class=binding, so no stored value alone ever
+	// mints. Nothing else needs it: a broker with no binding still boots and still serves every
+	// other type. The policy loader reads it as well, for one rule: a secret bound to a
+	// dev-<name> account is one person's own, so it may list no registered service among its
+	// requesters.
+	ServiceAccounts map[string]string `json:"service_accounts"`
+	ProjectChecks   bool              `json:"project_checks"`
+	// BROKER_UPPERCASE_NAMES: on (the default) or off; any other value refuses the start, a padded
+	// or capitalized one included. On, the broker serves the uppercase names, such as
+	// TYPESAFE_API_KEY, beside the dotted ones, such as typesafe.acme, as a deployment does while
+	// its names move. Off, each policy load refuses, name-malformed, each stored secret of an
+	// uppercase name and each profile of the profiles file of one, so the broker serves dotted
+	// names alone; each one left counts in broker_unservable_secrets, so turn it off once the
+	// store and the file hold no uppercase name. The settings that name a secret
+	// (BROKER_AZURE_LOGIN_SECRET, BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_GITHUB_APP_FIELD_SECRETS)
+	// take a name of either form whatever this says: one that names a refused secret names a
+	// secret the broker serves to nobody.
+	UppercaseNamesOff bool              `json:"uppercase_names_off"`
+	ServiceEnrollers  map[string]string `json:"service_enrollers"`
+	// BROKER_SIGNIN: unset, or exactly off, which turns the broker's person sign-in off. Unset,
+	// the broker signs people in to its approval page through BROKER_SIGNIN_ISSUER,
+	// BROKER_SIGNIN_CLIENT_ID, BROKER_SIGNIN_CLIENT_SECRET_FILE and BROKER_SIGNIN_DOMAIN. off is
+	// a broker that signs nobody in, for a deployment whose way of signing people in is not
+	// settled yet: it needs none of those settings and serves no approval page (every route under
+	// /approve and /signin/ is a 404), and a request naming a secret whose answer would be a
+	// person's approval — a human-tier secret, another person's agent-tier secret, one the
+	// session's operator withheld from it — is denied at once, its detail naming this setting,
+	// rather than left pending for a person who cannot come. Of the requests a broker with sign-in
+	// on left or leaves pending, the next sweep expires the overdue ones first, then denies the
+	// rest whose signed record verifies for this broker. What the policy grants at once (a
+	// person's own or a shared agent-tier secret for their sessions, a service's own secret for
+	// its pods) is granted as with sign-in on, and a machine login, which a person decides on
+	// Dispatch's page, is unchanged. off refuses to start beside any BROKER_SIGNIN_* setting,
+	// naming the ones set, and beside the model judge, which decides only a request that waits
+	// for a person; any other value refuses naming it.
+	SignInOff bool `json:"signin_off"`
+	// BROKER_GITHUB_APP_FIELD: off turns off the answer to the github_app field that an
+	// agent-secrets of a release before --target sends with --github-owner, --github-repo,
+	// --github-read-only and --github-token (requests.Machine.GitHubAppFieldOff): the field is
+	// then refused 400 GITHUB_APP_FIELD_REMOVED. Unset (or empty), the broker answers it as its two
+	// lists allow (BROKER_GITHUB_APP_FIELD_REQUESTERS, BROKER_GITHUB_APP_FIELD_SECRETS): for the
+	// stored github-app secret the old body names, it serves the profile of that secret the
+	// profiles file grants the caller at once, narrowed to the body's account and repositories,
+	// minted in the released installations form and handed over outside the airlock. Set it to off
+	// once no released client sends the field (the broker logs each answer,
+	// requests.GitHubAppFieldAnsweredMessage). Any other value refuses the start, naming the
+	// setting and the value.
+	GitHubAppFieldOff bool `json:"github_app_field_off"`
+	// BROKER_GITHUB_APP_FIELD_REQUESTERS: the services and people the broker answers the
+	// github_app field for, separated by commas or spaces, each a registered service's name or a
+	// person's lowercase email. Unset, the broker answers no service at all, so a deployment's
+	// own value is what turns the answer on for its pods. A person asking for their own App, which
+	// the secret's owner tag names, is answered beside this list. Every other requester is refused
+	// 400 GITHUB_APP_FIELD_REMOVED, whatever the profiles file would grant it: a profile with no
+	// requesters list is granted to every agent-tier caller, and the old body hands over a real
+	// token outside the airlock, which such a caller's own --target request never gets.
+	GitHubAppFieldRequesters []string `json:"github_app_field_requesters"`
+	// BROKER_GITHUB_APP_FIELD_SECRETS: the stored github-app secrets whose release the github_app
+	// field hands over outside the airlock, separated by commas or spaces, each an agent-secret
+	// name, uppercase or dotted, such as EXAMPLE_APP. Unset, the broker names none, so it answers
+	// the field for no secret. The field's answer removes the profile's proxy block, so this
+	// setting, and not the requester list, is what says which App may leave the airlock at all.
+	GitHubAppFieldSecrets []string `json:"github_app_field_secrets"`
 }
 
 // configurationSet is values sorted and each once, never nil, so an empty set is the empty array.
