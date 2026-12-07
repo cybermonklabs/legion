@@ -46,8 +46,8 @@ describe("connectedClients", () => {
 
   // The path every stop takes when a client was left open and no caller named it: the read polls
   // until its window ends, and the window cuts the poll in flight. The earlier poll's answer is
-  // the read's answer, so the client is named; before, the cut poll threw and the stop said only
-  // that its clients "could not be read".
+  // the read's answer, so the client is named, not lost to a stop that says only that its clients
+  // "could not be read".
   test("a poll the window cuts after an earlier poll answered gives that answer", async () => {
     const monitor = standInMonitor(["stray-client"]);
     monitors.push(monitor);

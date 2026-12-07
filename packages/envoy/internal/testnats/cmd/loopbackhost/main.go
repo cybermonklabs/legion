@@ -1,9 +1,13 @@
 // Command loopbackhost prints a loopback address for one NATS server a script starts itself, claimed
 // for the script, so the server's listeners, and its clients' URL, name an address no other stack
-// of this user listens on (testport.Claim). A script that runs natsd may leave the choice to natsd,
-// which claims an address of its own when it is given none (-a); a script that restarts its server
-// on the same address, or runs a nats-server binary or container, asks here once per run and passes
-// the address to every start (`-a <address>`, `docker run -p <address>::4222`).
+// of this user listens on (testport.Claim). A script that runs a nats-server binary or container
+// on such an address asks here once per run, through packages/envoy/scripts/lib/nats-host.sh, and
+// passes the address to every start (`-a <address>`, `docker run -p <address>::4222`); so does
+// e2e-refill.sh, whose --natsd-bin may run an older natsd that has no -claim-for. A script that
+// runs natsd otherwise leaves the choice to natsd, which claims an address of its own when it is
+// given no -a, and one that restarts natsd on its old port starts it the first time with
+// `-claim-for $$`, so the claim is the script's and outlasts the restart, and passes the address
+// it read back with -a at every restart.
 //
 //	loopbackhost -owner PID          claim an address for PID and print it
 //	loopbackhost -owner PID -release ADDRESS

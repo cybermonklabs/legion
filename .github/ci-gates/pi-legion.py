@@ -26,8 +26,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                "rig.sh's connections_needed, which each batch's services_up runs: "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs one batch in {at('pi-legion', 'Test pi-legion')}",
                ENVOY, ["./internal/dispatch/store/cmd/connections"], mode="build"),
-    script_run("packages/envoy/scripts/lib/nats-host.sh",
-               'go -C "$_nats_host_envoy" build -o "$nats_host_bin" ./internal/testnats/cmd/loopbackhost || {',
+    script_run(NATS_HOST_LIB, LOOPBACKHOST_BUILD,
                "`packages/envoy/scripts/lib/nats-host.sh#claim_nats_host`, which rig.sh's services_up runs for each batch given no servers: "
                "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs one batch, and "
                "`packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts#controller-p0 T37: scratch Dispatch records six writes and scratch Envoy records the session's sends` "
@@ -84,10 +83,10 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                              "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#refuses a URL the runs cannot use before psql runs or the URL is written` source it, "
                                              "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies it beside rig.sh, and "
                                              "`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#pgUrl` copies it into its scratch checkout beside rig.sh"),
-    ("packages/envoy/scripts/lib/nats-host.sh", "`packages/pi-legion/scripts/skill-scenarios/rig.sh#$root/packages/envoy/scripts/lib/nats-host.sh` sources it for claim_nats_host and release_nats_host; "
-                                                "`packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts#$root/packages/envoy/scripts/lib/nats-host.sh` sources it as rig.sh does, "
-                                                "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies it beside rig.sh, and "
-                                                "`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#packages/envoy/scripts/lib/nats-host.sh` copies it into its scratch checkout"),
+    (NATS_HOST_LIB, "`packages/pi-legion/scripts/skill-scenarios/rig.sh#$root/packages/envoy/scripts/lib/nats-host.sh` sources it for claim_nats_host and release_nats_host; "
+                    "`packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts#$root/packages/envoy/scripts/lib/nats-host.sh` sources it as rig.sh does, "
+                    "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies it beside rig.sh, and "
+                    "`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#packages/envoy/scripts/lib/nats-host.sh` copies it into its scratch checkout"),
     (".omp-pin", "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies .omp-pin"),
     ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts", "`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts#runDaemonPane` writes the overlay and runs go run"),
     ("packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "`packages/pi-legion/scripts/skill-scenarios/label-texts.sh#compile` runs go test -c of three daemon packages"),

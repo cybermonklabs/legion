@@ -20,23 +20,6 @@ import (
 // is broken (one that gives the same address every time), not that the machine is full.
 const claimDraws = 64
 
-// Claim is a loopback address LoopbackIP draws that no live process of this user has claimed, now
-// claimed for owner, a process id: the file dir/<address> holds owner's id. A claim keeps two
-// processes, two script stacks that each start a server, from both taking one address. An address
-// whose claim names a process that no longer runs is free again, so a claim a killed script never
-// released costs nothing, and each Claim first removes every such claim in dir (sweep), so the
-// directory holds the live claims alone. Before it claims an address, Claim binds port 0 on it, so
-// an address that is not up fails here and names itself rather than at the server's start.
-//
-// Off Linux it is 127.0.0.1, the address LoopbackIP gives there, and nothing is claimed: every
-// server there shares it.
-//
-// Two processes that draw the same address at the same moment, both after its owner died, can
-// both take it; with 16,516,096 addresses to draw from, that is no case a script meets.
-func Claim(dir string, owner int) (string, error) {
-	return ClaimFrom(dir, owner, LoopbackIP)
-}
-
 // ClaimFrom is Claim with each address drawn from draw rather than LoopbackIP, so a test can
 // choose the address a claim meets: one a live process holds, or one that is not up.
 func ClaimFrom(dir string, owner int, draw func() net.IP) (string, error) {

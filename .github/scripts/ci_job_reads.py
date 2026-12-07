@@ -2755,6 +2755,10 @@ CLAIM_MODEL_SCRIPT = (f"{gotestsum_prefix('claim-model', verbose=True)} -count=1
 RUN_SERVER = "packages/dispatch/e2e/run-server.sh"
 BUILD_BINARIES = "docs/site/scripts/build-binaries.sh"
 DISPATCH_SERVER_BUILD = "flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch"
+# The library a script sources to claim its NATS server's loopback address, and the line of its
+# claim_nats_host that builds loopbackhost, which envoy-refill's and pi-legion's gates pin.
+NATS_HOST_LIB = f"{ENVOY}/scripts/lib/nats-host.sh"
+LOOPBACKHOST_BUILD = 'go -C "$_nats_host_envoy" build -o "$nats_host_bin" ./internal/testnats/cmd/loopbackhost || {'
 # The commands of the real broker's harness rows, and the Dispatch server with them: the
 # binaries job of dispatch-browser.yaml builds them all, since the shard and alone jobs run
 # them in a container and so run no go command of their own (that file says why).

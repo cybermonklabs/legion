@@ -3,10 +3,13 @@
 #
 # The loopback address a NATS server a script starts itself listens on: one of its own, so no
 # client of another stack on the same machine reaches it, whatever port it gets. Sourced, never run,
-# by every script that starts a nats-server binary or container, or restarts natsd
-# (internal/testnats/cmd/natsd) on its old port. A script that starts natsd once and never again
-# needs none of this: natsd claims an address itself when it is given no -a, and names it on its
-# `Listening for client connections on <address>:<port>` line, which the script reads.
+# by the scripts that start a nats-server binary or container on such an address, and by
+# e2e-refill.sh, whose --natsd-bin may run an older natsd (internal/testnats/cmd/natsd) that has no
+# -claim-for, so it claims here and passes -a at every start. A script that runs natsd needs none
+# of this otherwise: given no -a, natsd claims an address itself and names it on its `Listening for
+# client connections on <address>:<port>` line, which the script reads, and a script that restarts
+# natsd on its old port starts it the first time with `-claim-for $$`, so the claim is the script's
+# and outlasts the restart, and passes the address it read back with -a at every restart.
 #
 # Why. Two stacks run at once on one development machine, each with a server of its own. While a
 # stack restarts its server on its old port, its clients keep dialing that address and port, and

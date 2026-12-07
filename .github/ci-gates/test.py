@@ -35,7 +35,7 @@ GATE = gate("test", "test", runs=[
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.test.ts#SCRIPT`"),
     ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)}; "
                        f"{at('test', 'Test the e2e proof selector')}: the selector reads scripts/e2e/*.sh"),
-    (f"{ENVOY}/scripts/lib/nats-host.sh",
+    (NATS_HOST_LIB,
      f"{at('test', E2E_LIB_TESTS)}: `scripts/e2e/lib/live-daemon-proof.sh#$root/packages/envoy/scripts/lib/nats-host.sh` sources it, "
      "and live-daemon-proof.test.ts and approved-version-news-runs.test.ts run that library over "
      "`scripts/e2e/lib/live-daemon-proof-fixture.ts#liveDaemonStandIns`, whose go writes a stand-in loopbackhost; "

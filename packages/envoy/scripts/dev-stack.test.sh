@@ -2092,7 +2092,7 @@ DEV_STACK_TEST_NATSD_HOST_MOVES=1 run_instance 1 "$log1" "$psql_calls1" "$curl_c
 assert_instance_ready 'the run whose natsd address moves' "$log1" "$psql_calls1" "$curl_calls1"
 nats_port="${process_port[natsd]}"
 kill -USR1 "${instance_pid[1]}"
-wait_for_exit 1
+wait_for_exit 1 15 'a run whose natsd came back on another address'
 [[ "$exited_status" -ne 0 ]] || fail "a run whose natsd came back on another address reported success"
 grep -Eq "^dev-stack: natsd came back on 127\.67\.[0-9]+\.[0-9]+:${nats_port} \(monitor none\), not ${nats_host//./\\.}:${nats_port} \(monitor none\) it served before the restart; stopping$" "$log1" || {
   cat "$log1" >&2

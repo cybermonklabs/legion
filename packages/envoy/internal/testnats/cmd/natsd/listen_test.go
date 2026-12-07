@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -186,18 +185,15 @@ func TestAStartThatEndsBeforeAnAddressReturnsNatsdsMessage(t *testing.T) {
 	require.ErrorContains(t, err, "exit status 1", "natsd's exit status")
 }
 
-// natsInfoWithin dials address and reads its first line, each step bounded by span (none when
-// span is 0), and returns the server_id that line names (natsServerID), or says why it names none.
-func natsInfoWithin(address string, span time.Duration) (string, error) {
-	dialer := net.Dialer{Timeout: span}
-	conn, err := dialer.Dial("tcp", address)
+// natsInfoAt dials address and reads its first line, and returns the server_id that line names
+// (natsServerID), or says why it names none. Neither step has a bound of its own: its caller's
+// wait bounds it.
+func natsInfoAt(address string) (string, error) {
+	conn, err := net.Dial("tcp", address)
 	if err != nil {
 		return "", err
 	}
 	defer conn.Close()
-	if span > 0 {
-		_ = conn.SetReadDeadline(time.Now().Add(span))
-	}
 	return natsServerID(conn)
 }
 
@@ -235,7 +231,7 @@ func requireNatsInfo(t *testing.T, address string) string {
 	var id string
 	var err error
 	testwait.Returns(t, fmt.Sprintf("a NATS INFO line from %s", address), func() {
-		id, err = natsInfoWithin(address, 0)
+		id, err = natsInfoAt(address)
 	})
 	require.NoError(t, err, "the address natsd named, %s, does not answer", address)
 	return id
@@ -270,10 +266,17 @@ func TestNatsdListensOnALoopbackAddressOfItsOwnAndNamesIt(t *testing.T) {
 			return
 		}
 		defer conn.Close()
+		// natsd writes its INFO first whatever its client sends, and a server that waits for its
+		// client to speak first (HTTP, Postgres) answers this PING or closes.
+		if _, lineErr = conn.Write([]byte("PING\r\n")); lineErr != nil {
+			return
+		}
 		strayID, lineErr = natsServerID(conn)
 	})
-	// A first line that is no INFO naming a server_id, or a read that ended with no line (EOF, a
-	// reset), is another server's: such a server holding 127.0.0.1 at this port fails nothing.
+	// A first line that is no INFO naming a server_id, or a write or a read that ended with no line
+	// (EOF, a reset), is another server's. A holder of 127.0.0.1 at this port that accepts, ignores
+	// the PING and never writes still keeps this row waiting until testwait gives up at the
+	// binary's deadline.
 	if dialErr != nil {
 		require.ErrorIs(t, dialErr, syscall.ECONNREFUSED, "the dial of %s neither connects nor is refused", stray)
 	} else if lineErr == nil {

@@ -320,15 +320,15 @@ stop_nats() {
   nats_pid=""
 }
 
-# wait_for_nats returns once the server this script started is answering, and sets nats_host and
-# nats_port to the address and port that server reports; it fails otherwise. natsd listens on a
-# loopback address of its own (127.0.0.1 off Linux), which it names on the line that names its
-# port, so no client of another stack on this machine reaches it. It must never pass on another
-# server: something already holding an E2E_NATS_PORT — a run left behind, or another program —
-# greets a connection exactly as ours would. On Linux it holds 127.0.0.1 or another address, never
-# the one ours claimed; off Linux ours exits with "address already in use". So the address is read
-# from our own server's log once it says it is ready, and the wait ends the moment our own process
-# is gone.
+# wait_for_nats returns once the server this script started is answering, and sets nats_url to
+# nats://<address>:<port>, the address and port that server reports; it fails otherwise. natsd
+# listens on a loopback address of its own (127.0.0.1 off Linux), which it names on the line that
+# names its port, so no client of another stack on this machine reaches it. It must never pass on
+# another server: something already holding an E2E_NATS_PORT — a run left behind, or another
+# program — greets a connection exactly as ours would. On Linux it holds 127.0.0.1 or another
+# address, never the one ours claimed; off Linux ours exits with "address already in use". So the
+# address is read from our own server's log once it says it is ready, and the wait ends the moment
+# our own process is gone.
 wait_for_nats() {
   local deadline=$((SECONDS + 30))
   local banner address
@@ -350,8 +350,7 @@ wait_for_nats() {
       # the port answers.
       banner="$(curl -s --max-time 1 "telnet://${address}" </dev/null 2>/dev/null || true)"
       if [[ "$banner" == 'INFO '* ]]; then
-        nats_host="${address%:*}"
-        nats_port="${address##*:}"
+        nats_url="nats://${address}"
         return 0
       fi
     fi
@@ -364,8 +363,6 @@ wait_for_nats() {
 
 printf 'waiting for NATS\n'
 wait_for_nats
-readonly nats_host nats_port
-nats_url="nats://${nats_host}:${nats_port}"
 readonly nats_url
 printf 'NATS: %s\n' "$nats_url"
 
