@@ -956,6 +956,14 @@ function stopReplyCutoff(
   );
 }
 
+/** Whether Dispatch's accept answered the Send written or settled: such an accept hands nothing
+ *  to Oh My Pi. */
+function handsNothing(
+  accepted: AcceptedUserTurnDelivery
+): accepted is Extract<AcceptedUserTurnDelivery, { readonly receipt: "written" | "settled" }> {
+  return accepted.receipt === "written" || accepted.receipt === "settled";
+}
+
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Every notice, tool answer and tool error this extension gives the host passes the scrub of
   // the secrets this process holds, the backstop under the rules that name no peer's text.
@@ -2831,7 +2839,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       accepted.endHandoff();
       return undefined;
     }
-    if (accepted.receipt === "written" || accepted.receipt === "settled") return accepted;
+    if (handsNothing(accepted)) return accepted;
     const kind = commandKind(turn.body);
     if (kind !== undefined) ownedCommands.add(commandAddressKey(address));
     if (kind === undefined) {
@@ -3115,8 +3123,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             // a Stop has nothing of it to withdraw.
             if (
               accepted === undefined ||
-              accepted.receipt === "written" ||
-              accepted.receipt === "settled" ||
+              handsNothing(accepted) ||
               commandKind(accepted.turn.body) === "shell"
             ) {
               claim.releaseReservation();
@@ -3548,7 +3555,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {
           const { turn } = accepted;
-          if (accepted.receipt === "settled" || accepted.receipt === "written") {
+          if (handsNothing(accepted)) {
             await taken();
             return;
           }
@@ -4581,6 +4588,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
   };
 
+  // Writes the session's private Stop entry (`STOP_WITHDRAWN_ENTRY`) naming the messages a Stop
+  // withdrew, which every automatic reference list leaves out. A failed write is logged with
+  // `warning`, and the Stop goes on.
+  const appendStopWithdrawn = (
+    turn: AgentStreamTurn,
+    messageIds: readonly string[],
+    warning: string
+  ): void => {
+    try {
+      pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
+        turnId: turn.id,
+        messageIds,
+        at: Date.now(),
+      } satisfies StopWithdrawn);
+    } catch (error) {
+      logger.warn(warning, { error: messageFor(error), sessionID: turn.session });
+    }
+  };
+
   // A Stop withdraws each of the session's Sends whose accept is still open: Oh My Pi does not
   // have them yet, so the plugin holds them. Each withdrawal is on disk in the session's own
   // record before it counts (`NativeWriteReceipts.withdraw`), whatever the accept answers later,
@@ -4615,18 +4641,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     }
     if (fresh.length > 0) {
-      try {
-        pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
-          turnId: turn.id,
-          messageIds: fresh,
-          at: Date.now(),
-        } satisfies StopWithdrawn);
-      } catch (error) {
-        logger.warn("envoy: could not record the person's Sends a Stop withdrew while held", {
-          error: messageFor(error),
-          sessionID: turn.session,
-        });
-      }
+      appendStopWithdrawn(
+        turn,
+        fresh,
+        "envoy: could not record the person's Sends a Stop withdrew while held"
+      );
     }
     return withdrawn;
   };
@@ -4730,7 +4749,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // (`recoverInterruptedCommands`) and a returned frame of it is taken with nothing run. Dispatch
   // accepts one attempt of a message at most, so the message names the one receipt.
   const finishWithdrawnCommand = (session: string, messageID: string): void => {
-    for (const command of [...dispatchCommands.values()]) {
+    for (const command of dispatchCommands.values()) {
       if (command.session_id !== session || command.message_id !== messageID) continue;
       if (command.state !== "pending" && command.state !== "spent") continue;
       ownedCommands.delete(commandAddressKey(command));
@@ -4740,6 +4759,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         attempt: command.attempt,
         state: "answered",
       });
+      return;
     }
   };
 
@@ -4781,18 +4801,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     }
     if (!aborted || removed.size === 0) return;
-    try {
-      pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
-        turnId: turn.id,
-        messageIds: [...removed.keys()],
-        at: Date.now(),
-      } satisfies StopWithdrawn);
-    } catch (error) {
-      logger.warn("envoy: could not record queued Dispatch inputs withdrawn by Stop", {
-        error: messageFor(error),
-        sessionID: turn.session,
-      });
-    }
+    appendStopWithdrawn(
+      turn,
+      [...removed.keys()],
+      "envoy: could not record queued Dispatch inputs withdrawn by Stop"
+    );
   };
 
   const interruptAgentStreamTurn = (

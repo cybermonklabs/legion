@@ -781,6 +781,62 @@ describe("the live view's stop", () => {
       .filter((packet) => packet.subject === subject)
       .map((packet) => new TextDecoder().decode(packet.data));
 
+  /** The direct Send's first attempt's record in the session's native write receipts, read where
+   *  a row calls it. */
+  const sendRecord = () =>
+    join(
+      sessionDirectory(process.env, session),
+      "native-write-receipts",
+      createHash("sha256").update(handledAttemptKey(DIRECT_MESSAGE_ID, 1)).digest("hex")
+    );
+
+  /** The error reply on the direct Send's first attempt where a Stop withdrew it and no stopped
+   *  answer names it. */
+  const stopWithdrewReply = {
+    path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+    body: {
+      actor: { id: session, kind: "session" },
+      attempt: 1,
+      error:
+        "Oh My Pi did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.",
+    },
+  };
+
+  /** Another person's message in the session's answers, which no Stop withdrew. */
+  const unrelatedAnswer = (id: string): SessionAnswer => ({
+    kind: "message",
+    relation: "sent_you_a_message",
+    id,
+    at: new Date().toISOString(),
+    author: { kind: "user", id: "bob" },
+    text: "Keep this unrelated person's message.",
+    owner: null,
+    ref: null,
+    href: "/agents/ses_delivery/live",
+  });
+
+  /** A later request's automatic reference list, fresh and then cached while Dispatch's answers
+   *  fail (`setFailing`), holds neither `body` nor the private Stop entry, and keeps `keep`. */
+  async function expectReferencesLeaveOut(
+    emit: (name: string, event: unknown) => unknown,
+    body: string,
+    keep: SessionAnswer,
+    setFailing: (failing: boolean) => void
+  ): Promise<void> {
+    const prompt = {
+      role: "user",
+      content: [{ type: "text", text: "Answer an unrelated question." }],
+      timestamp: Date.now(),
+    };
+    for (const cached of [false, true]) {
+      setFailing(cached);
+      const result = await emit("context", { messages: [prompt] });
+      expect(JSON.stringify(result)).not.toContain(body);
+      expect(JSON.stringify(result)).not.toContain(STOP_WITHDRAWN_ENTRY);
+      expect(JSON.stringify(result)).toContain(keep.text);
+    }
+  }
+
   const queuedMessageID = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, "0")}`;
 
   function holdDispatchPicture(slug: string) {
@@ -886,17 +942,7 @@ describe("the live view's stop", () => {
 
   test("a real Stop's private record excludes the queued Send from fresh and cached automatic reference context", async () => {
     const body = "Withdraw this queued reference-only input.";
-    const keep: SessionAnswer = {
-      kind: "message",
-      relation: "sent_you_a_message",
-      id: "unrelated-reference",
-      at: new Date().toISOString(),
-      author: { kind: "user", id: "bob" },
-      text: "Keep this unrelated person's message.",
-      owner: null,
-      ref: null,
-      href: "/agents/ses_delivery/live",
-    };
+    const keep = unrelatedAnswer("unrelated-reference");
     const queued = { ...keep, id: NEXT_MESSAGE_ID, text: body };
     let failing = false;
     const host = createQueuedInputHost();
@@ -922,18 +968,9 @@ describe("the live view's stop", () => {
     await interrupt(running(), "stop-reference");
     await emit("agent_end");
     expect(stopEntries(fixture)).toHaveLength(1);
-    const prompt = {
-      role: "user",
-      content: [{ type: "text", text: "Answer an unrelated question." }],
-      timestamp: Date.now(),
-    };
-    for (const cached of [false, true]) {
+    await expectReferencesLeaveOut(emit, body, keep, (cached) => {
       failing = cached;
-      const result = await emit("context", { messages: [prompt] });
-      expect(JSON.stringify(result)).not.toContain(body);
-      expect(JSON.stringify(result)).not.toContain(STOP_WITHDRAWN_ENTRY);
-      expect(JSON.stringify(result)).toContain(keep.text);
-    }
+    });
   });
 
   test("withdrawn inputs remain reportable after the initial Stop deadline through the late-answer window", async () => {
@@ -2081,11 +2118,7 @@ describe("the live view's stop", () => {
         natsState.published
           .filter((published) => published.subject === subject)
           .map(({ data }) => new TextDecoder().decode(data));
-      const record = join(
-        sessionDirectory(process.env, session),
-        "native-write-receipts",
-        createHash("sha256").update(`${DIRECT_MESSAGE_ID}#1`).digest("hex")
-      );
+      const record = sendRecord();
       const inbox = `_INBOX.${slug}`;
       await watch();
       await emit("agent_start");
@@ -2120,17 +2153,7 @@ describe("the live view's stop", () => {
   // its text, and other messages stay.
   test("a later request's automatic reference list leaves out a Send a Stop withdrew while its accept was held", async () => {
     const body = "Withdraw this held reference-only Send.";
-    const keep: SessionAnswer = {
-      kind: "message",
-      relation: "sent_you_a_message",
-      id: "unrelated-held-reference",
-      at: new Date().toISOString(),
-      author: { kind: "user", id: "bob" },
-      text: "Keep this unrelated person's message.",
-      owner: null,
-      ref: null,
-      href: "/agents/ses_delivery/live",
-    };
+    const keep = unrelatedAnswer("unrelated-held-reference");
     const held = { ...keep, id: DIRECT_MESSAGE_ID, text: body };
     let failing = false;
     const accepting = Promise.withResolvers<void>();
@@ -2174,18 +2197,9 @@ describe("the live view's stop", () => {
     await until("the withdrawn Send's frame to settle", () =>
       relayAnswers("held-reference-claim").includes("done")
     );
-    const prompt = {
-      role: "user",
-      content: [{ type: "text", text: "Answer an unrelated question." }],
-      timestamp: Date.now(),
-    };
-    for (const cached of [false, true]) {
+    await expectReferencesLeaveOut(emit, body, keep, (cached) => {
       failing = cached;
-      const result = await emit("context", { messages: [prompt] });
-      expect(JSON.stringify(result)).not.toContain(body);
-      expect(JSON.stringify(result)).not.toContain(STOP_WITHDRAWN_ENTRY);
-      expect(JSON.stringify(result)).toContain(keep.text);
-    }
+    });
   });
 
   // A Stop's withdrawal is on disk at once, before the Stop knows its answer, and Dispatch marks a
@@ -2251,17 +2265,7 @@ describe("the live view's stop", () => {
       }
       if (end === "the plugin shuts down") await shutdown;
       else await until("the withdrawn Send's frame to settle", () => relay(inbox).includes("done"));
-      expect(replies).toEqual([
-        {
-          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
-          body: {
-            actor: { id: session, kind: "session" },
-            attempt: 1,
-            error:
-              "Oh My Pi did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.",
-          },
-        },
-      ]);
+      expect(replies).toEqual([stopWithdrewReply]);
       expect(sends).toEqual([]);
     }
   );
@@ -2277,8 +2281,8 @@ describe("the live view's stop", () => {
     const recovering = Promise.withResolvers<void>();
     const recovered = Promise.withResolvers<void>();
     let written = false;
-    const slug = "stop-handled-attempt";
-    const { agent, context, delivered, fixture, sends } = await bootDirectSession(slug, {
+    const slug = "handled-attempt";
+    const { agent, delivered, emit, sends } = await bootStop(slug, {
       abort: () => undefined,
       accept: () => ({ accepted: true, writeReceipt: "pending" }),
       dispatch: async (url, init) => {
@@ -2292,12 +2296,6 @@ describe("the live view's stop", () => {
         })(url, init);
       },
     });
-    const emit = (name: string, event: unknown = {}) =>
-      fixture.handlers.get(name)?.(event, context);
-    const relay = (subject: string) =>
-      natsState.published
-        .filter((published) => published.subject === subject)
-        .map(({ data }) => new TextDecoder().decode(data));
     const again = `_INBOX.${slug}.again`;
     await watch();
     await emit("agent_start");
@@ -2324,7 +2322,7 @@ describe("the live view's stop", () => {
     } finally {
       recovered.resolve();
     }
-    await until("the second frame to settle", () => relay(again).includes("done"));
+    await until("the second frame to settle", () => relayAnswers(again).includes("done"));
     expect(sends).toHaveLength(1);
   });
 
@@ -2338,9 +2336,9 @@ describe("the live view's stop", () => {
     const recovering = Promise.withResolvers<void>();
     const recovered = Promise.withResolvers<void>();
     let written = false;
-    const slug = "stop-handled-attempt-queued";
+    const slug = "handled-attempt-queued";
     const host = createQueuedInputHost();
-    const { agent, context, delivered, fixture, inputs } = await bootDirectSession(slug, {
+    const { agent, delivered, emit, fixture, inputs } = await bootStop(slug, {
       ...host,
       accept: () => ({ accepted: true, writeReceipt: "pending" }),
       dispatch: async (url, init) => {
@@ -2363,17 +2361,7 @@ describe("the live view's stop", () => {
         )(url, init);
       },
     });
-    const emit = (name: string, event: unknown = {}) =>
-      fixture.handlers.get(name)?.(event, context);
-    const relay = (subject: string) =>
-      natsState.published
-        .filter((published) => published.subject === subject)
-        .map(({ data }) => new TextDecoder().decode(data));
-    const record = join(
-      sessionDirectory(process.env, session),
-      "native-write-receipts",
-      createHash("sha256").update(`${DIRECT_MESSAGE_ID}#1`).digest("hex")
-    );
+    const record = sendRecord();
     const again = `_INBOX.${slug}.again`;
     await watch();
     await emit("agent_start");
@@ -2398,7 +2386,7 @@ describe("the live view's stop", () => {
     } finally {
       recovered.resolve();
     }
-    await until("the second frame to settle", () => relay(again).includes("done"));
+    await until("the second frame to settle", () => relayAnswers(again).includes("done"));
     expect(inputs).toHaveLength(1);
     expect(written).toBe(false);
   });
@@ -2431,11 +2419,7 @@ describe("the live view's stop", () => {
         },
         idle: () => false,
       });
-      const record = join(
-        sessionDirectory(process.env, session),
-        "native-write-receipts",
-        createHash("sha256").update(`${DIRECT_MESSAGE_ID}#1`).digest("hex")
-      );
+      const record = sendRecord();
       await watch();
       await emit("agent_start");
       const turnId = running();
@@ -2485,17 +2469,7 @@ describe("the live view's stop", () => {
         await settled("the held Send's error reply", replied(1));
         expect(relayAnswers(`${slug}-queued-claim`)).toEqual(["received", "nak"]);
         expect(stopEntries(fixture)).toEqual([heldEntry]);
-        expect(replies).toEqual([
-          {
-            path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
-            body: {
-              actor: { id: session, kind: "session" },
-              attempt: 1,
-              error:
-                "Oh My Pi did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.",
-            },
-          },
-        ]);
+        expect(replies).toEqual([stopWithdrewReply]);
       }
     }
   );
