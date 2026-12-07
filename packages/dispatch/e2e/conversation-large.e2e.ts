@@ -1,0 +1,461 @@
+/** @stack real the tab walks every page of the server's paged comments route and reads the issue's
+ *  asks, messages and handoffs over 3,500 comments the server holds, and the rows bound the wall
+ *  clock from the press, which neither a recording nor a builder can stand in for */
+import type { CommentThreadPage } from "@legion/contracts";
+
+import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
+import { pause } from "./issue-layout-seed-support";
+import { type Browser, devices, expect, type Page, type Response, test } from "./test";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { asUser } from "./users";
+
+/*
+ * The Conversation of the largest issue in production (dispatch://INFRA-7630, check `c-large`).
+ * The Conversation tab of LINUX-1301 crashed the page. A replay on `main` named the cause: from
+ * the press on Conversation the tab drew every card in one synchronous React commit - one long
+ * task of 7.9 s, 12.6 s of long tasks in all, and 13 s until all 1,199 of its cards were drawn -
+ * because it read every comment of the issue in one request and drew a card for each thread at
+ * once. The fix reads the paged comments route (`GET /api/v1/issues/{key}/comments?order=activity`,
+ * `{threads, before, remaining}`, which holds no comment on an ask: those come with the asks
+ * read) across every page, and draws the cards in small steps.
+ *
+ * The rows read the issue `conversation-large-seed.ts` writes: LINUX-1301's proportions with a
+ * margin above its 2,830 comments (1,125 comment threads, 2,025 replies, 350 comments on asks),
+ * and its 85 asks, 12 message threads and 58 handoffs. Each row counts what the tab draws against
+ * that seed, card by card: every top-level card of the list `Conversation turns` carries its
+ * conversation's id in `data-turn` (`conversationItemId`, `<kind>:<id>`, on the `li` that
+ * `CommentTurn`, `MessageTurn`, `HandoffTurn`, `TargetedMessageCard` and the ask's row each draw),
+ * so a count that matched while a kind was missing, doubled or replaced cannot pass. Rows A and B
+ * also count the threads of every page of the paged route the page read, against the seed's
+ * roots, and that its walk reached the page whose `before` is null; they bound the draw at 10 s
+ * from the press and every long task of the page from the press on at 200 ms, and fail on any
+ * error the page records. Row C makes the comments read fail and holds the tab to saying so while
+ * it draws the asks, messages and handoffs the other reads returned. Today's tab fails all three:
+ * rows A and B on the long task and on the paged route, which it never reads, and about the 10 s
+ * itself - on an issue pod of two cores it drew every card of this seed 10.2 s and 10.4 s after
+ * the press in one run and inside 10 s in another, each time in one task of 7.5 to 8.4 s - and
+ * row C because a failed comments read takes the whole tab down to `Could not load the
+ * conversation.`
+ *
+ * Each row reads a wall clock, so the file runs in the `chromium-alone` project, with the machine
+ * to itself (`clockSpecNames` in `e2e/configurations.ts`): `bun run e2e --
+ * --project=chromium-alone e2e/conversation-large.e2e.ts --workers=1`. Each row seeds the issue
+ * anew, since the reset empties the database before every row, and the seed takes about a minute,
+ * most of it the block index's drain, so each row has five minutes.
+ *
+ * The press is a timer of the page's own that clicks the tab, as `agent-workspace-timing.e2e.ts`
+ * presses its toggle, for the reason it gives: a Playwright click takes a trace snapshot of the
+ * page either side of itself, which here is a snapshot of a thousand cards in the window measured,
+ * and from the timer the press and whatever the page does in that task are one task of the page's
+ * own, which the browser reports as a long one when it is.
+ */
+
+declare global {
+  interface Window {
+    /** Every long task the page has run since its first script, as the browser reported it. */
+    __conversationLongTasks?: { duration: number; startTime: number }[];
+  }
+}
+
+/** How long each row has: the seed's minute, and the reads and bounds after it. */
+const ROW_MS = 300_000;
+
+/** How long after the press the tab has to draw every card (the check `c-large`). */
+const DRAW_BOUND_MS = 10_000;
+
+/** How long a row goes on reading the list past that bound, so a failure says when the tab did
+ *  draw every card: today's drew LINUX-1301's in 13 s. */
+const DRAW_WATCH_MS = 60_000;
+
+/** How often a row reads which cards the list draws. */
+const DRAW_POLL_MS = 100;
+
+/** The longest a task of the page may run from the press on (the check `c-large`). */
+const LONG_TASK_MS = 200;
+
+/** How long a row goes on recording the page's tasks once every card is drawn: the newest card on
+ *  screen for a second writes the issue's read mark (`useDwell` in `ConversationTab.tsx`), whose
+ *  answer draws the cards' unread marks again, which is work of the press too. */
+const AFTER_DRAW_MS = 3_000;
+
+/** How long row C waits for the tab to say the comments read failed: the page asks a failed read
+ *  twice more, 500 ms apart, before it shows the failure (`queryRetry`, `api/query-client.ts`). */
+const FAILED_READ_MS = 30_000;
+
+/** The widths of rows A and C. */
+const DESKTOP = { viewport: { height: 900, width: 1_440 } };
+
+/** Row B's context: the iPhone 13's settings, 390 px wide, in this project's engine. */
+const { defaultBrowserType: _engine, ...PHONE } = devices["iPhone 13"];
+
+/** What a row names a context's settings by. */
+type ContextOptions = Parameters<typeof asUser>[2];
+
+/** One answer of the paged comments route, as the page read it. */
+interface CommentPage {
+  /** The `before` the request named; null on the first page. */
+  readonly asked: string | null;
+  readonly status: number;
+  /** The root of each thread the page answered. */
+  readonly threads: readonly string[];
+  /** The page's own `before`: null on the last page, and undefined where no body was read. */
+  readonly before: string | null | undefined;
+  /** Why no body was read, where none was. */
+  readonly unread?: string;
+}
+
+/** What a row records of a page from before its first load on. */
+interface PageWatch {
+  /** Every error the page recorded, with the wall clock it reached this process at. */
+  readonly errors: { readonly at: number; readonly text: string }[];
+  /** Every answer of the paged comments route, once each has been read. */
+  pages(): Promise<CommentPage[]>;
+}
+
+/** One answer of the paged comments route, read once its body has arrived. */
+async function commentPage(response: Response, url: URL): Promise<CommentPage> {
+  const asked = url.searchParams.get("before");
+  const status = response.status();
+  if (status !== 200) return { asked, before: undefined, status, threads: [] };
+  try {
+    const answer = (await response.json()) as CommentThreadPage;
+    return {
+      asked,
+      before: answer.before,
+      status,
+      threads: (answer.threads ?? []).map((row) => row.comment.id),
+    };
+  } catch (error) {
+    return { asked, before: undefined, status, threads: [], unread: String(error) };
+  }
+}
+
+/**
+ * Installs, before the page's own scripts, an observer of every long task the page runs (buffered,
+ * so the tasks before it was installed count too), and records every error the page throws or
+ * logs, a crash among them, and every answer of the paged comments route of `key`.
+ */
+async function watchPage(page: Page, key: string): Promise<PageWatch> {
+  await page.addInitScript(() => {
+    const tasks: { duration: number; startTime: number }[] = [];
+    window.__conversationLongTasks = tasks;
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        tasks.push({ duration: entry.duration, startTime: entry.startTime });
+      }
+    }).observe({ buffered: true, type: "longtask" });
+  });
+  const errors: { at: number; text: string }[] = [];
+  page.on("pageerror", (error) => {
+    errors.push({ at: Date.now(), text: `${error.name}: ${error.message}` });
+  });
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push({ at: Date.now(), text: message.text() });
+  });
+  page.on("crash", () => {
+    errors.push({ at: Date.now(), text: "the page crashed" });
+  });
+  const path = `/api/v1/issues/${encodeURIComponent(key)}/comments`;
+  const read: Promise<CommentPage>[] = [];
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (
+      response.request().method() === "GET" &&
+      url.pathname === path &&
+      url.searchParams.get("order") === "activity"
+    ) {
+      read.push(commentPage(response, url));
+    }
+  });
+  return { errors, pages: () => Promise.all(read) };
+}
+
+/** Opens the issue at its own address, which shows its default tab, and waits until the page has
+ *  settled: its title and the Conversation tab shown and nothing in flight (`expectLoadSettled`). */
+async function openIssue(page: Page, seed: LargeConversation): Promise<void> {
+  const requests = watchApiRequests(page);
+  await page.goto(`/issues/${seed.key}`);
+  await expect(page.getByRole("heading", { level: 1, name: seed.title })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Conversation" })).toBeVisible();
+  await expectLoadSettled(requests);
+}
+
+/** Presses the Conversation tab from a timer of the page's own (the file's head says why), and
+ *  answers the page's clock (`performance.now()`) at the press. */
+function pressConversation(page: Page): Promise<number> {
+  return page.getByRole("tab", { name: "Conversation" }).evaluate((tab: HTMLElement) => {
+    const pressed = Promise.withResolvers<number>();
+    setTimeout(() => {
+      pressed.resolve(performance.now());
+      tab.click();
+    });
+    return pressed.promise;
+  });
+}
+
+/** The `data-turn` of each top-level card of the list `Conversation turns`, and the page's clock
+ *  when they were read. It reads the list by its label rather than its role, since a role query
+ *  walks a page of a thousand cards for every name it computes. */
+function drawnTurns(page: Page): Promise<{ at: number; ids: string[] }> {
+  return page.evaluate(() => ({
+    at: performance.now(),
+    ids: Array.from(
+      document.querySelectorAll<HTMLElement>('ol[aria-label="Conversation turns"] > li'),
+      (card) => card.dataset.turn ?? ""
+    ),
+  }));
+}
+
+/** The cards of `ids` that `expected` does not hold, and the ones of `expected` that `ids` does
+ *  not hold. */
+function differ(ids: readonly string[], expected: ReadonlySet<string>) {
+  const drawn = new Set(ids);
+  return {
+    extra: ids.filter((id) => !expected.has(id)).length + (ids.length - drawn.size),
+    missing: [...expected].filter((id) => !drawn.has(id)).length,
+  };
+}
+
+/** The card ids of `seed`'s conversations of each kind named. */
+function cardsOf(
+  seed: LargeConversation,
+  kinds: readonly ("ask" | "comment" | "handoff" | "message")[]
+): Set<string> {
+  const ids = {
+    ask: seed.asks,
+    comment: seed.roots,
+    handoff: seed.handoffs,
+    message: seed.messages,
+  };
+  return new Set(kinds.flatMap((kind) => ids[kind].map((id) => `${kind}:${id}`)));
+}
+
+/** How many of `ids` are cards of each kind, as a failure names them. */
+function byKind(ids: readonly string[]): string {
+  const kinds = ["comment", "ask", "message", "handoff"] as const;
+  return kinds
+    .map((kind) => `${ids.filter((id) => id.startsWith(`${kind}:`)).length} ${kind}`)
+    .join(", ");
+}
+
+/** The reading of one draw: when, after the press, a read of the list first held exactly
+ *  `expected`, the last read within `DRAW_BOUND_MS` of it, and the last read of all. */
+interface Drawn {
+  /** Milliseconds from the press to the first read that held every card and no other, or
+   *  undefined where no read within `DRAW_WATCH_MS` did. */
+  readonly every: number | undefined;
+  /** The last read taken within `DRAW_BOUND_MS` of the press, and its milliseconds after it. */
+  readonly inBound: { readonly at: number; readonly ids: readonly string[] };
+  /** The cards of the read the watch ended on. */
+  readonly last: readonly string[];
+}
+
+/** Reads the list every `DRAW_POLL_MS` from the press on, until a read holds every card of
+ *  `expected` and no other or `DRAW_WATCH_MS` have passed. A read the page's own work holds back
+ *  is taken when the page answers it, and timed by the page's clock then. */
+async function drawEveryCard(
+  page: Page,
+  expected: ReadonlySet<string>,
+  pressedAt: number
+): Promise<Drawn> {
+  let inBound: Drawn["inBound"] = { at: 0, ids: [] };
+  for (;;) {
+    // One instant's cards are the reading itself: the loop reads again until a read holds them.
+    const drawn = await drawnTurns(page);
+    const at = drawn.at - pressedAt;
+    if (at <= DRAW_BOUND_MS) inBound = { at, ids: drawn.ids };
+    const { extra, missing } = differ(drawn.ids, expected);
+    if (extra === 0 && missing === 0) return { every: at, inBound, last: drawn.ids };
+    if (at > DRAW_WATCH_MS) return { every: undefined, inBound, last: drawn.ids };
+    // The interval between two reads of the list, which is what rounds the reading up.
+    await pause(DRAW_POLL_MS);
+  }
+}
+
+/** Every long task the page ran from `pressedAt` on, read once `AFTER_DRAW_MS` more have passed in
+ *  the page: the browser hands an entry to the observer only once its task has ended. */
+async function longTasksFrom(
+  page: Page,
+  pressedAt: number
+): Promise<{ duration: number; startTime: number }[]> {
+  // The record is read after the page has run its settle, so every entry has arrived by then.
+  const tasks = await page.evaluate(async (settle) => {
+    const settled = Promise.withResolvers<void>();
+    setTimeout(settled.resolve, settle);
+    await settled.promise;
+    return window.__conversationLongTasks ?? null;
+  }, AFTER_DRAW_MS);
+  if (tasks === null) throw new Error("the page's long-task observer never started");
+  return tasks.filter((task) => task.startTime >= pressedAt);
+}
+
+/**
+ * Rows A and B: opens the issue in a context of `options`, presses Conversation, and holds the
+ * tab to the check: every card drawn within 10 s of the press, every page of the paged comments
+ * route read, no long task over 200 ms from the press on, and no error. Each assertion is soft,
+ * so a failure reports every reading, and each reading is kept on the result.
+ */
+async function drawsEveryCardInBounds(browser: Browser, options: ContextOptions): Promise<void> {
+  const seed = await seedLargeConversation();
+  const expected = cardsOf(seed, ["comment", "ask", "message", "handoff"]);
+  const context = await asUser(browser, "alice", options);
+  try {
+    const page = await context.newPage();
+    const watch = await watchPage(page, seed.key);
+    await openIssue(page, seed);
+    const pressedWall = Date.now();
+    // The page's clock at the press, which every reading after it is timed from.
+    const pressedAt = await pressConversation(page);
+    const drawn = await drawEveryCard(page, expected, pressedAt);
+    const tasks = await longTasksFrom(page, pressedAt);
+    const pages = await watch.pages();
+
+    const { extra, missing } = differ(drawn.inBound.ids, expected);
+    const longest = tasks.reduce((most, task) => (task.duration > most.duration ? task : most), {
+      duration: 0,
+      startTime: pressedAt,
+    });
+    const over = tasks.filter((task) => task.duration > LONG_TASK_MS);
+    const held = Math.round(tasks.reduce((sum, task) => sum + task.duration, 0));
+    const roots = new Set(seed.roots);
+    const walked = new Set(pages.flatMap((read) => read.threads));
+    const statuses = [...new Set(pages.map((read) => read.status))].join(", ");
+    const pageFaults = {
+      endedOnNull: pages.some((read) => read.status === 200 && read.before === null),
+      extra: [...walked].filter((id) => !roots.has(id)).length,
+      missing: seed.roots.filter((id) => !walked.has(id)).length,
+      notFollowed: pages.filter(
+        (read) =>
+          typeof read.before === "string" && !pages.some((next) => next.asked === read.before)
+      ).length,
+      unread: pages.filter((read) => read.unread !== undefined).length,
+    };
+    const everyAt =
+      drawn.every === undefined
+        ? `no read within ${DRAW_WATCH_MS / 1000} s held every one`
+        : `a read held every one ${Math.round(drawn.every)} ms after the press`;
+    const readings = [
+      {
+        description: `${drawn.inBound.ids.length} of ${expected.size} cards at ${Math.round(drawn.inBound.at)} ms after the press; ${everyAt}`,
+        type: "cards drawn",
+      },
+      {
+        description: `${tasks.length} long tasks, ${over.length} over ${LONG_TASK_MS} ms, ${held} ms in all; the longest ${Math.round(longest.duration)} ms`,
+        type: "long tasks from the press on",
+      },
+      {
+        description: `${pages.length} pages, ${walked.size} threads`,
+        type: "pages of the paged comments route",
+      },
+      { description: `${watch.errors.length}`, type: "errors the page recorded" },
+    ];
+    test.info().annotations.push(...readings);
+    console.log(
+      readings.map(({ description, type }) => `LARGE ${type}: ${description}`).join("\n")
+    );
+
+    expect
+      .soft(
+        drawn.every ?? Number.POSITIVE_INFINITY,
+        `the tab drew ${drawn.inBound.ids.length} of the seed's ${expected.size} cards (${byKind(drawn.inBound.ids)} of ${byKind([...expected])}) by its last read within ${DRAW_BOUND_MS} ms of the press, at ${Math.round(drawn.inBound.at)} ms: ${missing} missing and ${extra} not the seed's; ${everyAt}`
+      )
+      .toBeLessThanOrEqual(DRAW_BOUND_MS);
+    expect
+      .soft(
+        pageFaults,
+        `the page read ${pages.length} pages of GET /api/v1/issues/${seed.key}/comments?order=activity (status ${statuses || "none"}), holding ${walked.size} threads where the seed wrote ${roots.size}`
+      )
+      .toEqual({ endedOnNull: true, extra: 0, missing: 0, notFollowed: 0, unread: 0 });
+    expect
+      .soft(
+        longest.duration,
+        `from the press on the page ran ${tasks.length} long tasks, ${over.length} of them over ${LONG_TASK_MS} ms, ${held} ms in all; the longest ran ${Math.round(longest.duration)} ms from ${Math.round(longest.startTime - pressedAt)} ms after the press`
+      )
+      .toBeLessThanOrEqual(LONG_TASK_MS);
+    expect
+      .soft(
+        watch.errors.map(({ at, text }) => `${at - pressedWall} ms from the press: ${text}`),
+        `the page recorded ${watch.errors.length} errors`
+      )
+      .toEqual([]);
+    // The list the reading counted is the one the page names `Conversation turns`.
+    await expect
+      .soft(page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li"))
+      .toHaveCount(drawn.last.length);
+  } finally {
+    await context.close();
+  }
+}
+
+// SLOW(>=2s): seeds 3,500 comments and waits for the server to take them in, then reads the draw
+// of every card of the largest issue's Conversation from the press on.
+test("at 1440 px the Conversation of the largest issue draws every card within 10 s of the press, with no long task over 200 ms and no error", async ({
+  browser,
+}) => {
+  test.setTimeout(ROW_MS);
+  await drawsEveryCardInBounds(browser, DESKTOP);
+});
+
+// SLOW(>=2s): seeds 3,500 comments and waits for the server to take them in, then reads the draw
+// of every card of the largest issue's Conversation from the press on.
+test("at 390 px the Conversation of the largest issue draws every card within 10 s of the press, with no long task over 200 ms and no error", async ({
+  browser,
+}) => {
+  test.setTimeout(ROW_MS);
+  await drawsEveryCardInBounds(browser, PHONE);
+});
+
+// SLOW(>=2s): seeds 3,500 comments and waits for the server to take them in, then waits out the
+// page's retries of the failed comments read.
+test("when the largest issue's comments read fails, its Conversation says so and draws the asks, messages and handoffs the other reads returned", async ({
+  browser,
+}) => {
+  test.setTimeout(ROW_MS);
+  const seed = await seedLargeConversation();
+  const expected = cardsOf(seed, ["ask", "message", "handoff"]);
+  const context = await asUser(browser, "alice", DESKTOP);
+  try {
+    const page = await context.newPage();
+    const path = `/api/v1/issues/${encodeURIComponent(seed.key)}/comments`;
+    // Every read of the comments, whatever its query, fails for the whole row; a write goes on.
+    await page.route(
+      (url) => url.pathname === path,
+      (route) =>
+        route.request().method() === "GET"
+          ? route.fulfill({
+              body: JSON.stringify({ code: "SERVER_ERROR", error: "boom" }),
+              contentType: "application/json",
+              status: 500,
+            })
+          : route.fallback()
+    );
+    await openIssue(page, seed);
+    await pressConversation(page);
+    const panel = page.getByRole("tabpanel", { name: "Conversation" });
+    await Promise.all([
+      expect
+        .soft(
+          panel.getByText("Could not load the comments."),
+          "the Conversation says its comments read failed"
+        )
+        .toBeVisible({ timeout: FAILED_READ_MS }),
+      expect.soft
+        .poll(
+          async () => {
+            const drawn = await drawnTurns(page);
+            return { drawn: byKind(drawn.ids), ...differ(drawn.ids, expected) };
+          },
+          {
+            message: `the Conversation draws the seed's ${byKind([...expected])} cards and no other`,
+            timeout: FAILED_READ_MS,
+          }
+        )
+        .toEqual({ drawn: byKind([...expected]), extra: 0, missing: 0 }),
+    ]);
+    const said = (await panel.getByText(/^Could not load/).allTextContents()).join(" | ");
+    test.info().annotations.push({ description: said, type: "what the Conversation said" });
+    console.log(`LARGE what the Conversation said: ${said}`);
+  } finally {
+    await context.close();
+  }
+});

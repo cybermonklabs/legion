@@ -250,7 +250,10 @@ interface WrittenCopy {
 }
 
 /** `count` requests, ten at a time, each answered in the order of its index. */
-async function tenAtATime<T>(count: number, send: (index: number) => Promise<T>): Promise<T[]> {
+export async function tenAtATime<T>(
+  count: number,
+  send: (index: number) => Promise<T>
+): Promise<T[]> {
   const answered: T[] = [];
   for (let start = 0; start < count; start += 10) {
     answered.push(
@@ -512,7 +515,7 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
 /** Waits, reading every `DRAIN_POLL_MS` within `CURSOR_BOUND_MS`, until the server's block index
  *  has written its event cursor (`block_index_event_cursors`), and answers how long it took: the
  *  events a copy's comments write before it would start behind it (the file's head says why). */
-async function awaitBlockIndexCursor(): Promise<number> {
+export async function awaitBlockIndexCursor(): Promise<number> {
   const started = Date.now();
   for (;;) {
     const read = (await sql("select count(*) from block_index_event_cursors")).trim();
@@ -533,7 +536,7 @@ async function awaitBlockIndexCursor(): Promise<number> {
  *  has taken in what the copies wrote: no document version owes its blocks, no comment of the
  *  copies owes its own (`comment_block_state.owed_at`), and every one of them names its node.
  *  Answers how long it took. */
-async function awaitBlockIndexDrained(keys: readonly string[]): Promise<number> {
+export async function awaitBlockIndexDrained(keys: readonly string[]): Promise<number> {
   const issues = `array[${keys.map(sqlLiteral).join(", ")}]`;
   const started = Date.now();
   for (;;) {
