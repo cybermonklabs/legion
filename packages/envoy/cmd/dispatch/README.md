@@ -8422,12 +8422,30 @@ Each item below names a path with its method and identity, then its purpose.
   `assignee=me|unassigned|<email>` filters on the person each ask waits on — its explicit recipient, its issue's assignee, or its project's default assignee — so it keeps the asks waiting on the caller or on that person, and `unassigned` keeps the asks that chain names nobody for, which every project naming a default assignee leaves none of;
   an email nobody has signed in with is `400 ASSIGNEE_NOT_ALLOWED`.
 
-- `/api/v1/me/answers?limit=&offset=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+- `/api/v1/me/answers?limit=&offset=&project=&root=&through_token=&since=&until=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
   List the caller's answers and replies on asks, newest first.
   A row is either an answer with `current`, or a reply, and carries the ask's question, kind, state, owner and deep link.
   Answers come from user-authored `ask.answered` events whose actor is the answer's user; a restored answered block adds no row.
   `limit` is 1–200 (default 50), `offset` is 0 or more, and an invalid value is `400 INVALID_QUERY`.
+  `project` is repeatable and matches any named project, including standalone project documents.
+  `root` names an issue and matches it and every issue below it, including their documents; a standalone project document has no issue tree.
+  `through_token=yes` matches a recorded agent act, `no` matches the person directly, and any other value matches the token name recorded at the act.
+  `since` and `until` are inclusive RFC 3339 bounds on the recorded write's time; a malformed bound or `since` after `until` is `400 INVALID_QUERY`.
+  Filters combine before the total and the page are read.
+  Issue rows also carry optional `project` and `root` keys, the latter the root of the issue's whole tree, even when the filter starts at an intermediate issue.
+  `/api/v2/me/answers` keeps its unfiltered, closed row shape and takes only `limit` and `offset`.
+
+- `/api/v1/me/reviews?limit=&offset=&project=&root=&through_token=&since=&until=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
+
+  List the caller's document reviews made without an approval ask, newest recorded time first and then by global event id, as the answers history is ordered.
+  Reviews made through an ask are already on `/api/v1/me/answers` and are not repeated here.
+  Each row carries the review's id, document, version, state, actor with its recorded `act`, reason and `created_at`, plus the document version's `ref`.
+  Issue-owned rows also carry optional `project` and `root`.
+  The filters, page bounds and response envelope `{rows, total, limit, offset}` are those of `/api/v1/me/answers`.
+  A review's event is found by its owner and owner-local sequence.
+  The sequence alone cannot order reviews on different owners.
+  A legacy review with no event keeps its stored time and review-id tie break.
 
 - `/api/v1/me/replies?kind=&state=&limit=&offset=&cursor=&issue=|artifact=` (GET; cookie, trusted header, or bearer; needs the `person` scope)
 
