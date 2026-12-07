@@ -22,6 +22,18 @@
 -- asof.IssuesNamingBlocker says why, and drops the events after the cut by created_at, which a GIN
 -- index does not order.
 --
+-- So the blocked-by read is three selects, and the two inner ones end in offset 0, so that no test
+-- of a select is pushed into the one below it. The innermost reads events_issue_blocked_by by the
+-- containment test alone; the one over it drops the events after the cut; the outer one tests
+-- events' policy on what the cut kept. Written as one select, a plan can take created_at <= $2 to
+-- events_created_at beside the GIN index (a BitmapAnd), which reads every event at or before the
+-- cut, whatever it names: api's TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates
+-- (ao-bounded) measured that read grow by 107 blocks for 30 events that name the target only after
+-- the cut, past its bound of 70, where the statement's own read of the events shadow, the cut a
+-- literal, grew by 5. And in one filter the planner may test events' policy first, since
+-- dispatch_event_row_visible is declared cheaper than the test of created_at, and a viewer off the
+-- fast path would then read the rule's rows for each event the cut drops.
+--
 -- Each is stable, so it reads its caller's snapshot, and pins search_path to pg_catalog, public,
 -- naming every table by its schema. Each calls a rule, so neither is parallel safe.
 -- store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how each runs, and
@@ -49,9 +61,13 @@ create function public.dispatch_issues_naming_blocker(target text, cut timestamp
 returns table (issue_key text)
 language sql stable rows 10 security definer set search_path = pg_catalog, public
 as $$
-	select e.issue_key from public.events e
-	where e.type in ('issue.created', 'issue.updated', 'issue.closed') and e.payload->'blocked_by' @> jsonb_build_array($1::text)
-		and e.created_at <= $2
-		and ((select public.dispatch_caller_reads_every_row())
-			or public.dispatch_event_row_visible(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload))
+	select kept.issue_key from (
+		select found.issue_key, found.project_key, found.artifact_id, found.type, found.payload from (
+			select e.issue_key, e.created_at, e.project_key, e.artifact_id, e.type, e.payload from public.events e
+			where e.type in ('issue.created', 'issue.updated', 'issue.closed') and e.payload->'blocked_by' @> jsonb_build_array($1::text)
+			offset 0) found
+		where found.created_at <= $2
+		offset 0) kept
+	where (select public.dispatch_caller_reads_every_row())
+		or public.dispatch_event_row_visible(kept.project_key, kept.issue_key, kept.artifact_id, kept.type, kept.payload)
 $$;

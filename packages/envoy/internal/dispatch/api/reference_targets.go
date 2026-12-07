@@ -128,7 +128,7 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // tag stops matching once the reader's sight of a session the answer names moves, and still
 // matches while the answer stands.
 func (s *server) writeSightBoundAnswer(w http.ResponseWriter, r *http.Request, answer any) {
-	masked, err := maskedRead(r.Context(), maskStore{s.deps.Store}, answer)
+	masked, err := maskedRead(r.Context(), s.maskPool(), answer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

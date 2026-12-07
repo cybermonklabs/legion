@@ -61,7 +61,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	// written; the token names the reading and the parser that read the trees too
 	// (referencesETag), so a validator given for one reading never answers the other.
 	trees := wantsDisplayTrees(r)
-	shown, err := maskedRead(r.Context(), maskStore{s.deps.Store}, newIssueReferencesRead(model.IssueReferences{
+	shown, err := maskedRead(r.Context(), s.maskPool(), newIssueReferencesRead(model.IssueReferences{
 		Members:    members,
 		Truncated:  false,
 		Links:      read.Links,

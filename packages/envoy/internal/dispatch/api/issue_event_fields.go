@@ -98,21 +98,40 @@ func readsAsTheOwner(ctx context.Context) bool {
 	return !ok || viewer.SeesEveryProject()
 }
 
-// ownerIssueRead reads only key as the owner, inside the request's transaction.
-// The event log keeps this read even when the writer cannot see its parent or blockers.
-// The write's answer keeps read, its own view. Event feeds mask each reader's copy.
-// On the fast path, read is already the owner's read and no statement is added.
-func (s *server) ownerIssueRead(ctx context.Context, tx pgx.Tx, key string, read model.Issue) (model.Issue, error) {
+// ownerIssueRead answers an issue write's two reads of its own issue, key, inside the request's
+// transaction tx: read, as the request's viewer reads it, which the write's answer gives, and
+// owned, as the owner reads it, which the write's event records whoever wrote it. The event log
+// keeps the owner's read even where the writer does not see the issue's parent, a blocker or the
+// issue its priority comes from, and each event feed masks its reader's copy. A caller that read
+// key under the viewer already passes that read as known, and only the owner's is read.
+//
+// Where the request's reads are the owner's (readsAsTheOwner), owned is that same read: known,
+// with no statement sent, or else loadIssue's two statements. Any other request reads the owner's
+// read in one round trip with the switch to the owner and back (store.QueueAsOwner), and, without
+// known, its viewer's read before it in that same round trip (queueIssueRead). So a write that
+// reads its issue back after its writes sends one statement for both reads while it holds its
+// transaction id, where loadIssue and store.AsOwner sent six (TestXidWindowRouteTable).
+func (s *server) ownerIssueRead(ctx context.Context, tx pgx.Tx, key string, known *model.Issue) (read, owned model.Issue, err error) {
 	if readsAsTheOwner(ctx) {
-		return read, nil
+		if known != nil {
+			return *known, *known, nil
+		}
+		read, err = s.loadIssue(ctx, tx, key)
+		return read, read, err
 	}
-	var owned model.Issue
-	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-		var err error
-		owned, err = s.loadIssue(ctx, tx, key)
-		return err
+	reads := &store.WriteBatch{}
+	if known != nil {
+		read = *known
+	} else {
+		queueIssueRead(ctx, reads, key, &read)
+	}
+	store.QueueAsOwner(reads, func(b *store.WriteBatch) {
+		queueIssueRead(ctx, b, key, &owned)
 	})
-	return owned, err
+	if err = reads.Send(ctx, tx); err != nil {
+		return model.Issue{}, model.Issue{}, err
+	}
+	return read, owned, nil
 }
 
 // issueEdgeChanges names the issues whose reads an issue write moves through the issue's own

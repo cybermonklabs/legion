@@ -165,7 +165,7 @@ func TestEveryEventPayloadActorSiteFollowsItsReadersSight(t *testing.T) {
 			before, _ := json.Marshal(payload)
 			for _, login := range []string{rlsMember, rlsOwner} {
 				ctx := store.WithViewer(t.Context(), personViewer(t, w.database, login))
-				events, _, err := w.served.maskDeliveryEvents(ctx, maskStore{w.deps.Store}, []model.Event{{Type: eventType, IssueKey: &w.issue, Actor: model.Actor{Kind: "session", ID: sightHidden}, Payload: json.RawMessage(before)}})
+				events, _, err := w.served.maskDeliveryEvents(ctx, w.deps.Store.Pool, []model.Event{{Type: eventType, IssueKey: &w.issue, Actor: model.Actor{Kind: "session", ID: sightHidden}, Payload: json.RawMessage(before)}})
 				if err != nil {
 					t.Fatal(err)
 				}

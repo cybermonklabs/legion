@@ -104,7 +104,7 @@ func (s *server) sightedAnswers(handler http.HandlerFunc) http.HandlerFunc {
 // is the answer of a write, which its failure no longer refuses.
 func (a answerSight) mask(body any) (any, bool, error) {
 	ctx := context.WithoutCancel(a.request.Context())
-	q := maskStore{a.server.deps.Store}
+	q := a.server.maskPool()
 	if a.request.Method == http.MethodGet {
 		return maskAnswerActors(ctx, q, body)
 	}
@@ -324,17 +324,17 @@ func (w *actorWalk) value(v reflect.Value) (reflect.Value, bool) {
 		return out, true
 	case reflect.Struct:
 		var out reflect.Value
-		eachEncodedField(v, nil, func(path []int, field reflect.Value) {
-			item, changed := w.value(field)
+		for _, path := range encodedFieldPaths(v.Type()) {
+			item, changed := w.value(v.FieldByIndex(path))
 			if !changed {
-				return
+				continue
 			}
 			if !out.IsValid() {
 				out = reflect.New(v.Type()).Elem()
 				out.Set(v)
 			}
 			out.FieldByIndex(path).Set(item)
-		})
+		}
 		if !out.IsValid() {
 			return v, false
 		}
@@ -387,12 +387,25 @@ func copyOf(v reflect.Value) reflect.Value {
 	return out
 }
 
-// eachEncodedField calls each with the index path and the value of every field of v, a struct,
-// that the JSON encoder writes or reads into: each exported field not tagged "-", and the fields of
-// each embedded struct whose type is unexported, which the encoder promotes. Each value can be read
-// whole, and the same path on a settable copy of v can be set.
-func eachEncodedField(v reflect.Value, prefix []int, each func(path []int, field reflect.Value)) {
-	t := v.Type()
+var encodedFieldPathsOf sync.Map // reflect.Type -> [][]int
+
+// encodedFieldPaths is the index path of every field of t, a struct, that the JSON encoder writes
+// or reads into, in field order: each exported field not tagged "-", and the fields of each
+// embedded struct whose type is unexported, which the encoder promotes. The path read on a value
+// of t (reflect.Value.FieldByIndex) is that field whole, and the same path on a settable copy of
+// the value can be set. A type's paths are read once and kept.
+func encodedFieldPaths(t reflect.Type) [][]int {
+	if known, ok := encodedFieldPathsOf.Load(t); ok {
+		return known.([][]int)
+	}
+	paths := appendEncodedFieldPaths(nil, t, nil)
+	encodedFieldPathsOf.Store(t, paths)
+	return paths
+}
+
+// appendEncodedFieldPaths is paths with the path of each field of t that encodedFieldPaths names
+// appended, each under prefix, the path of t itself in the struct whose paths are read.
+func appendEncodedFieldPaths(paths [][]int, t reflect.Type, prefix []int) [][]int {
 	for index := range t.NumField() {
 		field := t.Field(index)
 		if field.Tag.Get("json") == "-" {
@@ -401,11 +414,12 @@ func eachEncodedField(v reflect.Value, prefix []int, each func(path []int, field
 		path := append(append(make([]int, 0, len(prefix)+1), prefix...), index)
 		switch {
 		case field.IsExported():
-			each(path, v.Field(index))
+			paths = append(paths, path)
 		case field.Anonymous && field.Type.Kind() == reflect.Struct:
-			eachEncodedField(v.Field(index), path, each)
+			paths = appendEncodedFieldPaths(paths, field.Type, path)
 		}
 	}
+	return paths
 }
 
 // holdsActors reports whether a value of t can hold a model.Actor or a model.ActorAct that the
@@ -483,7 +497,7 @@ func (s *server) maskStoredAnswer(r *http.Request, status int, stored []byte) []
 	if len(collect.sessions) == 0 {
 		return stored
 	}
-	hidden := hiddenDeliverySessionsOfAnswer(ctx, maskStore{s.deps.Store}, collect.sessions)
+	hidden := hiddenDeliverySessionsOfAnswer(ctx, s.maskPool(), collect.sessions)
 	if len(hidden) == 0 {
 		return stored
 	}
@@ -681,8 +695,8 @@ func encodedOr(raw []byte, value any) ([]byte, bool) {
 var encodedFieldTypes sync.Map // reflect.Type -> map[string]reflect.Type
 
 // encodedFields is the type of each member a value of t, a struct, is encoded with, by its name:
-// each field eachEncodedField reads, under its tag's name or its own, a field of t itself before one
-// an embedded struct promotes. Any other type has none.
+// each field encodedFieldPaths names, under its tag's name or its own, a field of t itself before
+// one an embedded struct promotes. Any other type has none.
 func encodedFields(t reflect.Type) map[string]reflect.Type {
 	if t.Kind() != reflect.Struct {
 		return nil

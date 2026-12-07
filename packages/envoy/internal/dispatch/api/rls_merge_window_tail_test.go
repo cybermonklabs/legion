@@ -32,6 +32,13 @@ func TestMergeWindowTailKeepsAHiddenRepositoryMissing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The repository rule (dispatch_repo_visible) reads a project's default repository as the
+	// project's through an issue of it that names no repository, and passes an open viewer a
+	// repository no issue resolves to (TestGitHubProxyEnforcesViewerRepositories, G2 and G4). So
+	// HUSH holds such an issue, and acme/private is hidden from bob once HUSH is private.
+	createdIssue(t, "file "+rlsHush+"'s issue", w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": rlsHush, "title": "An issue of the private repository's project", "force": true,
+	}))
 	path := "/api/v1/merge-window/repos/ACME/Private/tail"
 	before := w.asOK(t, "alice", http.MethodGet, path, nil, http.StatusOK)
 	tail := decodeBody[delivery.WindowTail](t, before)

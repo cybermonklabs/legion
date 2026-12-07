@@ -103,7 +103,12 @@ func insertTestBlock(t *testing.T, database *store.Store, document testDocument,
 }
 
 // seedAnsweredAsk writes an answered question ask of CORE-1 whose row names block blockID of
-// document, with its node stating it answered, and answers its id.
+// document, with its node stating it answered and its row naming that node, and answers its id.
+// The store holds an answer on an ask's node only where the ask's row names the node: asks.Settle
+// writes the answer on the node only once the row names it, and the boot step's backfill marks the
+// row in the transaction that states its node and its answer (writeAskBatch). So the row is
+// marked as that backfill marks it, and every read of the answer (asks.NodeValueOf) finds the
+// node through the row's node_address.
 func seedAnsweredAsk(t *testing.T, database *store.Store, document testDocument, blockID string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -122,6 +127,11 @@ func seedAnsweredAsk(t *testing.T, database *store.Store, document testDocument,
 		ToKind: graphstore.KindValue, ToID: asks.StateAnswered,
 		At: at, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}})
+	if _, err := database.Pool.Exec(ctx, `
+		update asks set node_kind = $2, node_address = id::text where id = $1::uuid
+	`, id, graphstore.KindAsk); err != nil {
+		t.Fatalf("name the node of the ask of block %s on its row: %v", blockID, err)
+	}
 	return id
 }
 

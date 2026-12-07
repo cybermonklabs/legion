@@ -3,10 +3,10 @@
 -- The request pool runs every statement as dispatch_app (set role), which meets the policies the
 -- row-security migrations before this one made. The role is NOLOGIN (only the migrating login
 -- takes it), NOBYPASSRLS and no superuser (so row security holds it), NOINHERIT, and owns nothing
--- (a table's owner bypasses row security). A role spans the cluster, so the DO block makes it only
--- where no database of the cluster has yet: it ignores duplicate_object, and unique_violation,
--- which two databases migrating at once on one cluster meet when both make it in the same moment.
--- No down migration and no test teardown drops it.
+-- (a table's owner bypasses row security). A role spans the cluster, so the first DO block makes it
+-- only where no database of the cluster has yet: it ignores duplicate_object, and
+-- unique_violation, which two databases migrating at once on one cluster meet when both make it in
+-- the same moment. No down migration and no test teardown drops it.
 --
 -- The migrating login is granted the role with SET, so it may set role dispatch_app, and without
 -- INHERIT, so it never holds the role's privileges as its own; on PostgreSQL 16 and later a login
@@ -14,7 +14,10 @@
 -- writes every table and uses every sequence of schema public, and the default privileges grant
 -- the same on every table and sequence the migrating login makes later, so a later migration's
 -- table is the request role's to read and write as it is made; its row security is that
--- migration's to state.
+-- migration's to state. The grant is the one statement of the second DO block, which runs it as
+-- written, as the migrating login and in the migration's transaction, because sqruff 0.44.0, which
+-- the quality report lints each changed migration with, cannot parse a GRANT of a role WITH SET or
+-- WITH INHERIT.
 --
 -- main's search coverage tables (search_coverage_counts, search_coverage_deltas and
 -- search_coverage_filled, 20261124011834) count the items of every project, private ones
@@ -80,7 +83,11 @@ exception
 end
 $$;
 
-grant dispatch_app to current_user with set true, inherit false;
+do $$
+begin
+  grant dispatch_app to current_user with set true, inherit false;
+end
+$$;
 
 grant usage on schema public to dispatch_app;
 grant select, insert, update, delete on all tables in schema public to dispatch_app;

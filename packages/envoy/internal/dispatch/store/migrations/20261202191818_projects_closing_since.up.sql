@@ -1,4 +1,4 @@
--- 20261128213825_projects_closing_since.up.sql — the database time a project began closing.
+-- 20261202191818_projects_closing_since.up.sql — the database time a project began closing.
 --
 -- The owner's switch to private sets closing_since through access.StartClosing. The
 -- membership answer uses it to tell the secrets broker not to mint developer-box tokens
@@ -8,5 +8,11 @@
 -- Adding a nullable column with no default changes only the catalog and rewrites no rows.
 -- The ALTER holds the table's ACCESS EXCLUSIVE lock for the catalog write alone, with the
 -- migration runner's lock timeout bounding the wait. The previous release does not read
--- or write this column. The identifier is the UTC moment this migration was written.
+-- or write this column.
+--
+-- The identifier follows main's 20261201141645_project_rank_order, which a deployment applied
+-- before this release, and comes before 20261202191819_projects_closing_seen_at, so a fresh
+-- database adds the column after rank_order, where a deployed one adds it: both hold the
+-- columns of projects in one order, the order asof's projects shadow answers them in
+-- (asof.TestEveryShadowAnswersEveryColumnOfItsTable). No migration before it names the column.
 alter table projects add column closing_since timestamptz;

@@ -1497,7 +1497,7 @@ var edgesFixtureTables = []copyTable{
 	{name: "comment_blocks", columns: []string{"comment_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
 	{name: "message_blocks", columns: []string{"message_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_at", "removed_at", "created_at"}},
 	{name: "refs", columns: []string{"from_kind", "from_id", "to_kind", "to_id", "kind", "created_at"}},
-	{name: "graph_nodes", columns: []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
+	{name: "graph_nodes", columns: []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event", "project_key"}},
 	{name: "block_refs", columns: []string{"artifact_id", "block_id", "from_node", "to_kind", "to_id", "kind", "to_types", "created_version", "created_at", "node_kind", "node_address"}},
 	{name: "graph_tuples", columns: []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event", "legacy_source_seq", "asserted"}},
 	{name: "ask_block_refs", columns: []string{"ask_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
@@ -1581,16 +1581,17 @@ func (w *edgesFixtureWriter) issue(key, project string, number int) {
 	w.add("issues", key, project, number, key, edgesFixtureActor, fmt.Sprintf("U%07d", number), at, at)
 }
 
-// edgesDocument is a document of the fixture: its uuid and its ref_key, which the copy writes as
-// the artifacts_ref_key trigger does, from its issue, else its project, and its slug.
-type edgesDocument struct{ id, refKey string }
+// edgesDocument is a document of the fixture: its uuid; its ref_key, which the copy writes as the
+// artifacts_ref_key trigger does, from its issue, else its project, and its slug; and its project,
+// which the node of each of its blocks names (storeNode).
+type edgesDocument struct{ id, refKey, project string }
 
 func (w *edgesFixtureWriter) document(issue *string, project, slug string) edgesDocument {
 	owner := project
 	if issue != nil {
 		owner = *issue
 	}
-	document := edgesDocument{id: w.uuid(), refKey: owner + "/" + slug}
+	document := edgesDocument{id: w.uuid(), refKey: owner + "/" + slug, project: project}
 	w.add("artifacts", document.id, issue, project, slug, slug, "doc", document.refKey, edgesFixtureActor, w.at())
 	return document
 }
@@ -1657,14 +1658,21 @@ func (w *edgesFixtureWriter) blockRef(document edgesDocument, blockID, kind stri
 	return node, at
 }
 
-// storeNode writes the store's node of kind and id, in state, once. It records no event, as a
-// write by no event does (graphstore.NoEvent).
-func (w *edgesFixtureWriter) storeNode(kind, id, supertag, state string) {
+// storeNode writes the store's node of kind and id, in state, once, in project. It records no
+// event, as a write by no event does (graphstore.NoEvent). Every writer of this build names the
+// project of a block's and an item's node, its document's or its issue's (refs' blockNode,
+// graphstore.AskNode, MessageNode and the comment's node), and a node that names neither a project
+// nor parties is one only an earlier build wrote, which the project census refuses as unscoped
+// until backfill-graph-store states its project (graphcensus.ProjectComplete). The row security of
+// graph_nodes and graph_tuples (dispatch_node_visible, dispatch_tuple_end_visible) passes such a
+// node to no viewer that is off the fast path, as planViewer is, so the fixture writes each node
+// with its project, as the store holds it.
+func (w *edgesFixtureWriter) storeNode(kind, id, supertag, state, project string) {
 	if w.nodes[[2]string{kind, id}] {
 		return
 	}
 	w.nodes[[2]string{kind, id}] = true
-	w.add("graph_nodes", kind, id, supertag, graphstore.VisibilityProject, state, w.at(), edgesFixtureActor, int(graphstore.NoEvent))
+	w.add("graph_nodes", kind, id, supertag, graphstore.VisibilityProject, state, w.at(), edgesFixtureActor, int(graphstore.NoEvent), project)
 }
 
 // storeTuple writes a tuple of the store, which asserts, or retracts where asserted is false, and
@@ -1680,7 +1688,7 @@ func (w *edgesFixtureWriter) storeTuple(fromKind, fromID, kind string, to Target
 // view answers the edge at.
 func (w *edgesFixtureWriter) tupleLink(document edgesDocument, blockID string, to Target, state string, retracted bool) (string, time.Time) {
 	node := document.refKey + "#" + blockID
-	w.storeNode(BlockNodeKind, node, BlockSupertag, state)
+	w.storeNode(BlockNodeKind, node, BlockSupertag, state, document.project)
 	at := w.at()
 	w.add("block_refs", document.id, blockID, node, to.Kind, to.ID, "mentions", nil, 1, at, BlockNodeKind, node)
 	w.storeTuple(BlockNodeKind, node, "mentions", to, at, true)
@@ -1695,7 +1703,7 @@ func (w *edgesFixtureWriter) tupleLink(document edgesDocument, blockID string, t
 // document that names the ask's node. It answers the ask's id and the tie's time.
 func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, to Target) (string, time.Time) {
 	ask := w.uuid()
-	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive)
+	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive, document.project)
 	at := w.at()
 	w.add("block_refs", document.id, blockID, document.refKey+"#"+blockID, to.Kind, to.ID, TupleShaped, nil, 1, at, graphstore.KindAsk, ask)
 	w.storeTuple(graphstore.KindAsk, ask, TupleShaped, to, at, true)
@@ -1948,19 +1956,24 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 }
 
 // subjectDocument writes the document of the two document reads, of CORE-1, with two current
-// blocks and the links of cite into it. Beside them it writes a typed pointer into its first block
-// whose target type the pointer's attribute does not allow, which block_ref_listed hides, and the
-// pointer's document's own mention of that block, which heldByABlock hides behind the pointer;
-// an answered ask's shaped tie to its first block, which the store states on the ask's node and
-// graph_edges answers from its tuple arm (shapedTie); and the asks and comments anchored to it and
-// owned by it. It answers the subject as the read with WholeDocuments false lists it, and as the
-// read with WholeDocuments true does.
+// blocks, each with the node the block index states for it in the document's project, and the
+// links of cite into it. The nodes are there as the store holds them, since a tuple of the store
+// passes graph_tuples' row security only where the node at each of its ends does
+// (dispatch_tuple_end_visible), so the links of the tuple arm into a block, tupleLink's and
+// shapedTie's, are listed only where the block's node is held. Beside them it writes a typed
+// pointer into its first block whose target type the pointer's attribute does not allow, which
+// block_ref_listed hides, and the pointer's document's own mention of that block, which
+// heldByABlock hides behind the pointer; an answered ask's shaped tie to its first block, which
+// the store states on the ask's node and graph_edges answers from its tuple arm (shapedTie); and
+// the asks and comments anchored to it and owned by it. It answers the subject as the read with
+// WholeDocuments false lists it, and as the read with WholeDocuments true does.
 func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 	document := w.document(new("CORE-1"), "CORE", "subject-md")
 	subject := edgesSubject{node: Target{Kind: "artifact", ID: document.refKey}, blockKind: "block", gone: document.refKey + "#b9"}
 	whole := edgesSubject{node: subject.node}
 	for index := range subject.blocks {
 		node, at := w.documentBlock(document, "b"+strconv.Itoa(index+1), "paragraph")
+		w.storeNode(BlockNodeKind, node, BlockSupertag, graphstore.StateLive, document.project)
 		subject.blocks[index] = node
 		subject.listed = append(subject.listed, edgeAt("part_of", "block", node, "", at))
 		whole.listed = append(whole.listed, edgeAt("part_of", "block", node, "", at))
@@ -1999,16 +2012,20 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 	return subject, whole
 }
 
-// subjectItem writes the ask, comment or message of a read, of CORE-1, with two current blocks, a
-// block a later revision removed and the links of cite into them. Beside them it writes three
-// replies: one to its first block, which is listed under that block and not by its replies_to
-// edge to the item; one to the item alone; and one to the removed block, which is listed by its
-// edge to the item alone. A comment's replies also name it as the comment they answer, which the
-// read folds into their replies_to edges (foldsAnswers). It writes a typed pointer into its second
-// block too, which is listed: block_ref_listed reads document_blocks alone, so it hides no pointer
-// into an item's block.
+// subjectItem writes the ask, comment or message of a read, of CORE-1, with its node in CORE, as
+// its create states it, two current blocks, a block a later revision removed and the links of
+// cite into them. The item's node is there since an item's block passes the row security of a
+// tuple that ends at it by the item's node (dispatch_node_visible), so tupleLink's link into the
+// block is listed only where that node is held. Beside them it writes three replies: one to its
+// first block, which is listed under that block and not by its replies_to edge to the item; one
+// to the item alone; and one to the removed block, which is listed by its edge to the item alone.
+// A comment's replies also name it as the comment they answer, which the read folds into their
+// replies_to edges (foldsAnswers). It writes a typed pointer into its second block too, which is
+// listed: block_ref_listed reads document_blocks alone, so it hides no pointer into an item's
+// block.
 func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	id, _ := w.item(kind, edgesItem{issue: new("CORE-1")})
+	w.storeNode(string(kind), id, string(kind), graphstore.StateLive, "CORE")
 	subject := edgesSubject{node: Target{Kind: string(kind), ID: id}, blockKind: kind.BlockKind()}
 	for index := range subject.blocks {
 		node, at := w.itemBlock(kind, id, "b"+strconv.Itoa(index+1), new(index))
