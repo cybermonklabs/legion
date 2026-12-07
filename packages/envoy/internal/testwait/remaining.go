@@ -7,6 +7,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 // This file holds Remaining and Left, with main's bodies, for the tests of the Envoy module that
@@ -23,9 +25,9 @@ const unbounded = time.Duration(1 << 60)
 // cleanups: that deadline less spare, less now; under -timeout 0, a span no wait reaches. A wait
 // bounded by it ends on its fact or gives up with spare left, never at a fixed span. With spare or
 // less left there is no span to wait, and Remaining fails t at once on the one line Left gives,
-// written to stderr first, as a wait that gives up writes its line (gaveUp), and then prints the
-// goroutine stacks, as a wait begun past the margin does (stacksFor): only when no give-up of the
-// binary has printed them.
+// written to stderr first, as a wait that gives up writes its line (gaveUp). After that line comes
+// the one a wait begun past its end prints (shared.Diagnostics): that its give-up is collateral,
+// and the longest completed testwait wait recorded so far, or that none is recorded yet.
 // A2's callers still use this; A2 deletes it with its last caller.
 func Remaining(t *testing.T, spare time.Duration) time.Duration {
 	t.Helper()
@@ -35,8 +37,7 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 		deadline, _ := t.Deadline()
 		text := err.Error()
 		_, _ = os.Stderr.WriteString(text + "\n")
-		stacks := diagnostics(t, "the span testwait.Remaining gives", started, deadline.Add(-spare), true, "the test binary's deadline less "+spare.String())
-		fail(t, text, stacks)
+		fail(t, text, shared.Wait{What: "the span testwait.Remaining gives", Began: started, End: deadline.Add(-spare), Spent: true, EndDescription: "the test binary's deadline less " + spare.String()})
 	}
 	return left
 }

@@ -19,9 +19,11 @@ func diagnostics(t testing.TB, what string, started, end time.Time, spent bool, 
 
 func printStacks(t testing.TB, stacks string) { shared.Print(t, stacks) }
 
-func fail(t testing.TB, text, stacks string) {
+// fail fails t with text through t.Fatalf and, once t has failed, prints wait's diagnostics after
+// that line (shared.Fail).
+func fail(t testing.TB, text string, wait shared.Wait) {
 	t.Helper()
-	shared.Fail(t, text, stacks)
+	shared.Fail(t, text, wait)
 }
 
 func watchBound(t testing.TB, function string, end time.Time, span bool, endDescription, site string) {

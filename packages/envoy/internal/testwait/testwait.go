@@ -48,9 +48,9 @@
 // not given up before it: the waiting goroutine's, then those its test started, bounded
 // (goroutineStacks). A wait that began past the margin did not wait, so its failure is collateral:
 // in place of the stacks it prints a line that says so and names the longest completed testwait
-// wait recorded so far, or says none is recorded yet (diagnostics). A wait with a failure text of
-// its own that takes its bound from Bounded, Remaining, Left or Context gets the same stacks, read
-// at that bound's end and printed when its test fails (watchBound).
+// wait recorded so far, or says none is recorded yet (shared.Diagnostics). A wait with a failure
+// text of its own that takes its bound from Bounded, Remaining, Left or Context gets the same
+// stacks, read at that bound's end and printed when its test fails (watchBound).
 //
 // # The waits
 //
@@ -121,6 +121,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 // margin is how long before the test binary's deadline a wait gives up: the time the failing
@@ -645,13 +647,13 @@ func announce(name, what, when string, reading func() string) string {
 	return text
 }
 
-// gaveUp ends a wait in t that the margin ended: it announces the failure, then records the
-// failure, its diagnostics, and its stop in one shared tail (fail). started is when the wait began,
-// end the moment it gave up at (GiveUpAt), and spent whether that moment had passed on the waits'
-// clock as it began. reading is the wait's last reading, or nil for a wait that has none.
+// gaveUp ends a wait in t that the margin ended: it announces the failure, then fails t with the
+// same text through the shared tail (fail), which, once t has failed, prints the wait's
+// diagnostics after that line. started is when the wait began, end the moment it gave up at
+// (GiveUpAt), and spent whether that moment had passed on the waits' clock as it began. reading is
+// the wait's last reading, or nil for a wait that has none.
 func gaveUp(t testing.TB, what string, started, end time.Time, spent bool, reading func() string) {
 	t.Helper()
 	text := announce(t.Name(), what, beforeTheDeadline, reading)
-	stacks := diagnostics(t, what, started, end, spent, "the test binary's deadline less "+margin.String())
-	fail(t, text, stacks)
+	fail(t, text, shared.Wait{What: what, Began: started, End: end, Spent: spent, EndDescription: "the test binary's deadline less " + margin.String()})
 }

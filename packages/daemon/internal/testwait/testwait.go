@@ -42,6 +42,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 // Poll is pace, the package's own, for a caller that asks a condition in a loop of its own. One
@@ -209,8 +211,7 @@ func Receive[T any](t *testing.T, what string, ch <-chan T) T {
 		t.Name(), what, ended.Sub(start).Round(time.Millisecond), ended.UTC().Format(time.RFC3339Nano), marginOf(timeout),
 		deadline.UTC().Format(time.RFC3339Nano), timeout))
 	_, _ = os.Stderr.WriteString(text + "\n")
-	stacks := diagnostics(t, what, started, end, spent, "the test binary's deadline less "+marginOf(timeout).String())
-	fail(t, text, stacks)
+	fail(t, text, shared.Wait{What: what, Began: started, End: end, Spent: spent, EndDescription: "the test binary's deadline less " + marginOf(timeout).String()})
 	return value
 }
 
@@ -395,10 +396,10 @@ func announce(name, what string, reading func() string) string {
 }
 
 // gaveUp ends a wait in t that ended at the test binary's deadline less margin: it writes the
-// failure's text at once, then records the failure, diagnostics and stop in one shared tail.
+// failure's text at once, then fails t with it through the shared tail (fail), which, once t has
+// failed, prints the wait's diagnostics after that line.
 func gaveUp(t testing.TB, what string, started, end time.Time, spent bool, reading func() string) {
 	t.Helper()
 	text := announce(t.Name(), what, reading)
-	stacks := diagnostics(t, what, started, end, spent, "the test binary's deadline less "+margin.String())
-	fail(t, text, stacks)
+	fail(t, text, shared.Wait{What: what, Began: started, End: end, Spent: spent, EndDescription: "the test binary's deadline less " + margin.String()})
 }

@@ -97,13 +97,24 @@ func Print(t testing.TB, stacks string) {
 	_, _ = io.WriteString(t.Output(), stacks)
 }
 
-// Fail records text as t's failure, writes the diagnostics after it, then stops t. Every internal
-// testwait failure follows this order so a reader sees the line before its stacks.
-func Fail(t testing.TB, text, diagnostics string) {
+// Fail fails t with text through t.Fatalf, for every testing.TB, so a double whose Fatalf fails no
+// test reads a give-up's text at the moment it fails. Fatalf ends the goroutine (by runtime.Goexit,
+// or for some doubles by a panic) or returns, and each runs the step Fail defers: where t.Failed
+// then reports true, it marks t's watch explicit (MarkExplicit) and prints wait's Diagnostics,
+// which records a completed wait in the binary's state and reads the stacks on the waiting
+// goroutine inside Fatalf's exit, so that goroutine's stack is still first and still runs through
+// the wait's frames. A test, or a double that keeps its test's Fatalf, so prints its failure line,
+// then the stacks, then --- FAIL; a double's give-up in a test that has not failed prints no
+// stacks and records nothing.
+func Fail(t testing.TB, text string, wait Wait) {
 	t.Helper()
-	t.Errorf("%s", text)
-	Print(t, diagnostics)
-	t.FailNow()
+	defer func() {
+		if t.Failed() {
+			MarkExplicit(t)
+			Print(t, Diagnostics(t, wait))
+		}
+	}()
+	t.Fatalf("%s", text)
 }
 
 // traces is the trace of every goroutine, the calling one's first, from one dump of them all.
