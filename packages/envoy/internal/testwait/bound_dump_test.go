@@ -85,7 +85,9 @@ func TestAWaitOfItsOwnBoundedByTestwaitPrintsTheStacks(t *testing.T) {
 // requireStacksAfter fails t unless out, the output of TestABoundedWaitChild's row named row, holds
 // after the failure line that ends with text, and before the row's --- FAIL line, the goroutine
 // stacks: a first line naming the bound (bound), a first stack naming function, a stack of
-// holdsTheBoundedFactBack, a last line, and then the line that says when the test ended.
+// holdsTheBoundedFactBack, a last line, and then the line that says when the test ended. The other
+// module's bound_dump_test.go holds the same body. It is not in the shared testwait package
+// because this file must build at a commit without that package, where its rows are the control.
 func requireStacksAfter(t *testing.T, row, out, text, bound, function string) {
 	t.Helper()
 	if n := strings.Count(out, "the goroutine stacks read at "); n != 1 {

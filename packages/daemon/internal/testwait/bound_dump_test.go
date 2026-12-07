@@ -39,6 +39,15 @@ func TestAWaitOfItsOwnBoundedByTestwaitPrintsTheStacks(t *testing.T) {
 		child.Stdout, child.Stderr = &stdout, &stderr
 		err := child.Run()
 		t.Logf("the %s child's output (%v):\n%s\nits stderr:\n%s", row, err, &stdout, &stderr)
+		// A child meant to fail fails whatever the race detector finds, so the row reads its report
+		// itself, as the Envoy module's rows do (requireNoRace). The check is written here, not in a
+		// helper of the package's tests, because this file must build alone, through an overlay, at
+		// a commit without this change, where its rows are the control.
+		for _, text := range []string{stdout.String(), stderr.String()} {
+			if strings.Contains(text, "WARNING: DATA RACE") {
+				t.Fatalf("the child reported a data race:\n%s", text)
+			}
+		}
 		if strings.Contains(stdout.String()+stderr.String(), "panic: test timed out") {
 			t.Fatalf("the %s child ran into the binary's deadline", row)
 		}
@@ -67,40 +76,10 @@ func TestAWaitOfItsOwnBoundedByTestwaitPrintsTheStacks(t *testing.T) {
 		if !strings.Contains(out, "forcing fired: "+row.forcing+", and the fact never comes") {
 			t.Errorf("the %s child logged no line that its forcing fired", row.name)
 		}
-		if !row.dump {
-			if strings.Contains(out, "the goroutine stacks") {
-				t.Errorf("the %s child printed stacks under spans that began after its earlier t.Error:\n%s", row.name, out)
-			}
-			continue
-		}
-		if n := strings.Count(out, "the goroutine stacks read at "); n != 1 {
-			t.Errorf("the %s child printed %d dumps of the goroutine stacks, want one, its latest reading", row.name, n)
-		}
-		output := strings.Split(out, "\n")
-		index := func(holds func(string) bool) int { return slices.IndexFunc(output, holds) }
-		failure := index(func(line string) bool { return strings.HasSuffix(line, row.text) })
-		header := index(func(line string) bool {
-			return strings.Contains(line, "testwait: TestABoundedWaitChild: the goroutine stacks read at ") && strings.Contains(line, row.bound)
-		})
-		end := index(func(line string) bool {
-			return strings.Contains(line, "testwait: TestABoundedWaitChild: end of the goroutine stacks: ")
-		})
-		ended := index(func(line string) bool {
-			return strings.Contains(line, "testwait: TestABoundedWaitChild: the test ended failed at ")
-		})
-		failed := index(func(line string) bool { return strings.HasPrefix(line, "--- FAIL: TestABoundedWaitChild (") })
-		if failure < 0 || header < failure || end < header || ended < end || failed < ended {
-			t.Errorf("the %s child's output holds no goroutine stacks naming %q after its wait's own failure (line %d) and before its --- FAIL line (line %d): their first line at %d, their last at %d, the test's end at %d",
-				row.name, row.bound, failure, failed, header, end, ended)
-			continue
-		}
-		stacks := output[header:end]
-		waiting, _, _ := strings.Cut(strings.Join(stacks[1:], "\n"), "\n    \n")
-		if !strings.Contains(waiting, row.function) {
-			t.Errorf("the %s child's first stack, the waiting goroutine's, names no %s:\n%s", row.name, row.function, waiting)
-		}
-		if !strings.Contains(strings.Join(stacks, "\n"), ".holdsTheBoundedFactBack(") {
-			t.Errorf("the %s child's stacks name no goroutine the test started that holds the fact back:\n%s", row.name, strings.Join(stacks, "\n"))
+		if row.dump {
+			requireStacksAfter(t, row.name, out, row.text, row.bound, row.function)
+		} else if strings.Contains(out, "the goroutine stacks") {
+			t.Errorf("the %s child printed stacks under spans that began after its earlier t.Error:\n%s", row.name, out)
 		}
 	}
 
@@ -113,6 +92,45 @@ func TestAWaitOfItsOwnBoundedByTestwaitPrintsTheStacks(t *testing.T) {
 	}
 	if strings.Contains(out, "the goroutine stacks") {
 		t.Error("the passing child printed goroutine stacks, though it passed")
+	}
+}
+
+// requireStacksAfter fails t unless out, the output of TestABoundedWaitChild's row named row, holds
+// after the failure line that ends with text, and before the row's --- FAIL line, the goroutine
+// stacks: a first line naming the bound (bound), a first stack naming function, a stack of
+// holdsTheBoundedFactBack, a last line, and then the line that says when the test ended. The other
+// module's bound_dump_test.go holds the same body. It is not in the shared testwait package
+// because this file must build at a commit without that package, where its rows are the control.
+func requireStacksAfter(t *testing.T, row, out, text, bound, function string) {
+	t.Helper()
+	if n := strings.Count(out, "the goroutine stacks read at "); n != 1 {
+		t.Errorf("the %s child printed %d dumps of the goroutine stacks, want one, its latest reading", row, n)
+	}
+	output := strings.Split(out, "\n")
+	index := func(holds func(string) bool) int { return slices.IndexFunc(output, holds) }
+	failure := index(func(line string) bool { return strings.HasSuffix(line, text) })
+	header := index(func(line string) bool {
+		return strings.Contains(line, "testwait: TestABoundedWaitChild: the goroutine stacks read at ") && strings.Contains(line, bound)
+	})
+	end := index(func(line string) bool {
+		return strings.Contains(line, "testwait: TestABoundedWaitChild: end of the goroutine stacks: ")
+	})
+	ended := index(func(line string) bool {
+		return strings.Contains(line, "testwait: TestABoundedWaitChild: the test ended failed at ")
+	})
+	failed := index(func(line string) bool { return strings.HasPrefix(line, "--- FAIL: TestABoundedWaitChild (") })
+	if failure < 0 || header < failure || end < header || ended < end || failed < ended {
+		t.Errorf("the %s child's output holds no goroutine stacks naming %q after its wait's own failure (line %d) and before its --- FAIL line (line %d): their first line at %d, their last at %d, the test's end at %d",
+			row, bound, failure, failed, header, end, ended)
+		return
+	}
+	stacks := output[header:end]
+	waiting, _, _ := strings.Cut(strings.Join(stacks[1:], "\n"), "\n    \n")
+	if !strings.Contains(waiting, function) {
+		t.Errorf("the %s child's first stack, the waiting goroutine's, names no %s:\n%s", row, function, waiting)
+	}
+	if !strings.Contains(strings.Join(stacks, "\n"), ".holdsTheBoundedFactBack(") {
+		t.Errorf("the %s child's stacks name no goroutine the test started that holds the fact back:\n%s", row, strings.Join(stacks, "\n"))
 	}
 }
 

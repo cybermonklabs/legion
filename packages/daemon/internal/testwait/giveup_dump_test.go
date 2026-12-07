@@ -33,6 +33,15 @@ func TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds(t *testing.T) {
 	if strings.Contains(stdout.String()+stderr.String(), "panic: test timed out") {
 		t.Fatal("the child's wait ran into the binary's deadline rather than giving up before it")
 	}
+	// A child meant to fail fails whatever the race detector finds, so the row reads its report
+	// itself, as the Envoy module's rows do (requireNoRace). The check is written here, not in a
+	// helper of the package's tests, because this file must build alone, through an overlay, at a
+	// commit without this change, where its row is the control.
+	for _, text := range []string{stdout.String(), stderr.String()} {
+		if strings.Contains(text, "WARNING: DATA RACE") {
+			t.Fatalf("the child reported a data race:\n%s", text)
+		}
+	}
 	output := strings.Split(stdout.String(), "\n")
 	name := "TestAGiveUpDumpChild/"
 	gaveUp := "testwait: " + name + "until: gave up waiting for the fact that never comes 30s before the test binary's deadline; last read: " +
