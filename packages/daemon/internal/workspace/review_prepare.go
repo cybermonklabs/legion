@@ -11,8 +11,51 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-const ReviewBaseEnv = "LEGION_REVIEW_BASE"
-const ReviewGitExecEnv = "LEGION_REVIEW_GIT"
+// The reviewer's launch variables: the recorded pull request head, its base tip, and the compiled
+// Git the reviewer reads them with (`legion review-read`).
+const (
+	ReviewHeadEnv    = "LEGION_REVIEW_HEAD"
+	ReviewBaseEnv    = "LEGION_REVIEW_BASE"
+	ReviewGitExecEnv = "LEGION_REVIEW_GIT"
+)
+
+// ReviewOrigin holds the forge URL and the read credential used to fill missing review objects.
+type ReviewOrigin struct {
+	URL        string
+	credential func() (remote, error)
+}
+
+func (o ReviewOrigin) IsZero() bool { return o.credential == nil }
+
+// OriginWithToken obtains a read lease only when a fetch needs it.
+func OriginWithToken(url string, token func() (string, error), credentialDir string) ReviewOrigin {
+	return ReviewOrigin{URL: url, credential: func() (remote, error) {
+		value, err := token()
+		if err != nil {
+			return remote{}, err
+		}
+		return newProvisioningCredential(credentialDir, value)
+	}}
+}
+
+// OriginWithHelper uses the role's GitHub credential without reading workspace configuration.
+func OriginWithHelper(url string) ReviewOrigin {
+	return ReviewOrigin{URL: url, credential: func() (remote, error) {
+		return remote{env: []string{
+			"GIT_ASKPASS=",
+			"GIT_TERMINAL_PROMPT=0",
+			"GIT_CONFIG_COUNT=4",
+			"GIT_CONFIG_KEY_0=credential.helper",
+			"GIT_CONFIG_VALUE_0=",
+			"GIT_CONFIG_KEY_1=credential.https://github.com.helper",
+			"GIT_CONFIG_VALUE_1=" + GitHubCredentialHelper,
+			"GIT_CONFIG_KEY_2=credential.useHttpPath",
+			"GIT_CONFIG_VALUE_2=true",
+			"GIT_CONFIG_KEY_3=credential.interactive",
+			"GIT_CONFIG_VALUE_3=false",
+		}}, nil
+	}}
+}
 
 // PrepareReviewObjects fills missing launch commits in the existing object store. Every Git
 // command it starts, the fetch's among them, runs through run. The fetch owns all of its other Git

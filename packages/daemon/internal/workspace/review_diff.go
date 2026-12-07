@@ -131,7 +131,7 @@ func (store *reviewObjectStore) importChanges(ctx context.Context, before, after
 				}
 			}
 		}
-		if err := store.readEach(ctx, "tree", trees, func(i int, data []byte) error {
+		if err := store.readEach(ctx, "tree", trees, true, func(i int, data []byte) error {
 			entries, err := store.parseTree(trees[i], data)
 			parsed[trees[i]] = entries
 			return err
@@ -146,10 +146,10 @@ func (store *reviewObjectStore) importChanges(ctx context.Context, before, after
 				return nil
 			}
 			var oldTree, newTree string
-			if a.mode == "40000" {
+			if a.mode == reviewTreeMode {
 				oldTree, a = a.oid, reviewEntry{}
 			}
-			if b.mode == "40000" {
+			if b.mode == reviewTreeMode {
 				newTree, b = b.oid, reviewEntry{}
 			}
 			if key := [2]string{oldTree, newTree}; oldTree != newTree && !walked[key] {
@@ -157,10 +157,10 @@ func (store *reviewObjectStore) importChanges(ctx context.Context, before, after
 				next = append(next, reviewPair{oldTree, newTree, path + "/"})
 			}
 			for _, file := range [2]reviewEntry{a, b} {
-				switch file.mode {
-				case "", "160000":
+				switch {
+				case file.mode == "" || file.mode == "160000":
 					// No file, or a submodule commit, which Git prints by its ID.
-				case "100644", "100755", "120000":
+				case isReviewFileMode(file.mode):
 					if _, queued := paths[file.oid]; !queued && !store.verified[file.oid] {
 						paths[file.oid] = path
 						blobs = append(blobs, file.oid)
@@ -186,7 +186,7 @@ func (store *reviewObjectStore) importChanges(ctx context.Context, before, after
 				}
 			}
 		}
-		err := store.readEach(ctx, "blob", blobs, func(int, []byte) error { return nil })
+		err := store.readEach(ctx, "blob", blobs, true, func(int, []byte) error { return nil })
 		var refused *reviewObjectError
 		if errors.As(err, &refused) && paths[refused.oid] != "" {
 			return fmt.Errorf("review path %q: %w", paths[refused.oid], err)
@@ -237,5 +237,5 @@ func (store *reviewObjectStore) render(ctx context.Context, before, after string
 	if err != nil {
 		return nil, fmt.Errorf("render the verified diff: %w", err)
 	}
-	return result.stdout, nil
+	return result.stdoutBytes, nil
 }

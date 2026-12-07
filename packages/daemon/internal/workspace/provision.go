@@ -362,20 +362,23 @@ func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string)
 	return filepath.Join(ReviewRoot(stateDir), repository.Owner(), repository.Name(), filepath.Base(located.Dir)), nil
 }
 
-// MakeReviewerStartDir creates the reviewer's neutral launch directory without following a link.
+// MakeReviewerStartDir creates the reviewer's neutral launch directory without following a link:
+// mkdir never follows a final link, and a path that already exists must be a directory itself.
 func MakeReviewerStartDir(dir string) error {
-	switch info, err := os.Lstat(dir); {
-	case err == nil && info.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("the reviewer's start directory %s is a link", dir)
-	case err == nil && !info.IsDir():
-		return fmt.Errorf("the reviewer's start directory %s is not a directory", dir)
-	case err == nil:
+	err := os.Mkdir(dir, 0o700)
+	if err == nil {
 		return nil
-	case !errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("the reviewer's start directory %s: %w", dir, err)
 	}
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("make the reviewer's start directory: %w", err)
+	}
+	switch info, err := os.Lstat(dir); {
+	case err != nil:
+		return fmt.Errorf("the reviewer's start directory %s: %w", dir, err)
+	case info.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("the reviewer's start directory %s is a link", dir)
+	case !info.IsDir():
+		return fmt.Errorf("the reviewer's start directory %s is not a directory", dir)
 	}
 	return nil
 }

@@ -224,7 +224,7 @@ func (store *reviewObjectStore) gitOKBounded(ctx context.Context, objects, stdin
 // read answers the verified object oid of type kind.
 func (store *reviewObjectStore) read(ctx context.Context, oid, kind string) ([]byte, error) {
 	var data []byte
-	err := store.readEach(ctx, kind, []string{oid}, func(_ int, body []byte) error {
+	err := store.readEach(ctx, kind, []string{oid}, false, func(_ int, body []byte) error {
 		data = body
 		return nil
 	})
@@ -232,9 +232,9 @@ func (store *reviewObjectStore) read(ctx context.Context, oid, kind string) ([]b
 }
 
 // readEach reads the objects oids, each of type kind, from the shared store and hands each to each,
-// in order, once Git hashed its bytes to its ID. Trees and blobs are written into the read's own
-// object store as they are hashed, for the diff to render from (render).
-func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids []string, each func(i int, data []byte) error) error {
+// in order, once Git hashed its bytes to its ID. With write, Git also writes each into the read's
+// own object store as it hashes it, for the diff to render from (importChanges, render).
+func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids []string, write bool, each func(i int, data []byte) error) error {
 	if len(oids) == 0 {
 		return nil
 	}
@@ -257,7 +257,7 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 		if err != nil {
 			return err
 		}
-		if err := store.verifyChunk(ctx, kind, oids[start:end], bodies); err != nil {
+		if err := store.verifyChunk(ctx, kind, oids[start:end], bodies, write); err != nil {
 			return err
 		}
 		for i, body := range bodies {
@@ -342,7 +342,7 @@ func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids
 	if err != nil {
 		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
 	}
-	out := result.stdout
+	out := result.stdoutBytes
 	bodies := make([][]byte, len(oids))
 	var frame [80]byte
 	for i, oid := range oids {
@@ -369,9 +369,10 @@ func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids
 }
 
 // verifyChunk writes each body into the read's own directory and has one hash-object command hash
-// them all as objects of type kind, refusing any whose hash is not its ID. A file changed between
-// its write and Git's read hashes to another ID and is refused the same way.
-func (store *reviewObjectStore) verifyChunk(ctx context.Context, kind string, oids []string, bodies [][]byte) error {
+// them all as objects of type kind, refusing any whose hash is not its ID. With write, that command
+// also writes each into the read's own object store. A file changed between its write and Git's
+// read hashes to another ID and is refused the same way.
+func (store *reviewObjectStore) verifyChunk(ctx context.Context, kind string, oids []string, bodies [][]byte, write bool) error {
 	switch kind {
 	case "blob", "tree", "commit":
 	default:
@@ -389,7 +390,7 @@ func (store *reviewObjectStore) verifyChunk(ctx context.Context, kind string, oi
 		}
 	}
 	args := []string{"hash-object", "--no-filters", "-t", kind, "--stdin-paths"}
-	if kind != "commit" {
+	if write {
 		args = append(args, "-w")
 	}
 	result, err := store.gitOK(ctx, store.own(), strings.Join(paths, "\n")+"\n", args...)

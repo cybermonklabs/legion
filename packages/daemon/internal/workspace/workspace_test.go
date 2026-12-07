@@ -81,7 +81,7 @@ func TestRunnerBoundsPrivateStdout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := string(result.stdout); got != "read" {
+		if got := string(result.stdoutBytes); got != "read" {
 			t.Fatalf("bounded stdout = %q, want the command's output", got)
 		}
 	})
@@ -91,7 +91,7 @@ func TestRunnerBoundsPrivateStdout(t *testing.T) {
 		if !errors.Is(err, errCommandStdoutTooLarge) {
 			t.Fatalf("overflow = %v, want the stdout limit refusal", err)
 		}
-		if result.Stdout != "" || result.stdout != nil {
+		if result.Stdout != "" || result.stdoutBytes != nil {
 			t.Fatal("overflow retained partial stdout")
 		}
 		if time.Since(started) >= 2*time.Second {

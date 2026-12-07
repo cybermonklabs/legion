@@ -47,14 +47,12 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, head
 			return nil, fmt.Errorf("review path component %q in tree %s: %w", part, tree, err)
 		}
 		if !more {
-			switch mode {
-			case "100644", "100755", "120000":
-				return store.read(ctx, oid, "blob")
-			default:
+			if !isReviewFileMode(mode) {
 				return nil, fmt.Errorf("review path component %q is not a Git file", part)
 			}
+			return store.read(ctx, oid, "blob")
 		}
-		if mode != "40000" {
+		if mode != reviewTreeMode {
 			return nil, fmt.Errorf("review path component %q is not a Git directory", part)
 		}
 		tree, name = oid, rest
@@ -76,6 +74,19 @@ func (store *reviewObjectStore) rootTree(ctx context.Context, head string) (stri
 
 type reviewEntry struct {
 	mode, oid string
+}
+
+// reviewTreeMode is the Git tree entry mode of a directory.
+const reviewTreeMode = "40000"
+
+// isReviewFileMode is whether a Git tree entry of mode is a file the reader reads as a blob: a
+// regular or executable file, or a symbolic link.
+func isReviewFileMode(mode string) bool {
+	switch mode {
+	case "100644", "100755", "120000":
+		return true
+	}
+	return false
 }
 
 func nextReviewEntry(tree []byte) (path, mode, oid, rest []byte, err error) {

@@ -149,7 +149,7 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 				}
 				to++
 			}
-			err := store.readEach(ctx, "commit", window[from:to], func(i int, body []byte) error {
+			err := store.readEach(ctx, "commit", window[from:to], false, func(i int, body []byte) error {
 				oid := window[from+i]
 				parents := reviewCommitParents(body)
 				store.commits[oid] = parents

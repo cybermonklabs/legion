@@ -83,7 +83,7 @@ type Command struct {
 	Timeout time.Duration
 	// stdoutLimit is the private output bound of a caller that reads command output as bytes. A
 	// positive bound stops the process group when its stdout would exceed the bound; that caller
-	// takes Result.stdout so the runner need not copy the bounded output through a string.
+	// takes Result.stdoutBytes so the runner need not copy the bounded output through a string.
 	stdoutLimit int64
 	// Clone is the shared clone whose workspace Dir is, for a jj command run in a workspace's own
 	// directory (RunCheckedIn, which also names Dir with -R): the runner refuses one whose `.jj`
@@ -107,9 +107,9 @@ type Result struct {
 	Stderr   string
 	ExitCode int
 	TimedOut bool
-	// stdout is only the bounded private output Command.stdoutLimit asked the runner to retain.
-	// It leaves Stdout untouched for all ordinary command callers.
-	stdout []byte
+	// stdoutBytes is only the bounded private output Command.stdoutLimit asked the runner to
+	// retain. It leaves Stdout untouched for all ordinary command callers.
+	stdoutBytes []byte
 }
 
 var errCommandStdoutTooLarge = errors.New("workspace command stdout limit exceeded")
@@ -411,7 +411,7 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 		if limited.tooLarge {
 			return result, errCommandStdoutTooLarge
 		}
-		result.stdout = limited.buffer.Bytes()
+		result.stdoutBytes = limited.buffer.Bytes()
 	} else {
 		result.Stdout = stdout.String()
 	}

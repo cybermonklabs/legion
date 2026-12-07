@@ -133,10 +133,10 @@ func TestReviewObjectVerifierRequiresTheRequestedIdentity(t *testing.T) {
 	}
 	t.Cleanup(store.close)
 	const id = "ce013625030ba8dba906f756967f9e9ca394464a"
-	if err := store.verifyChunk(t.Context(), "blob", []string{id}, [][]byte{[]byte("hello\n")}); err != nil {
+	if err := store.verifyChunk(t.Context(), "blob", []string{id}, [][]byte{[]byte("hello\n")}, false); err != nil {
 		t.Fatalf("the requested blob: %v", err)
 	}
-	if err := store.verifyChunk(t.Context(), "blob", []string{id}, [][]byte{[]byte("other\n")}); err == nil {
+	if err := store.verifyChunk(t.Context(), "blob", []string{id}, [][]byte{[]byte("other\n")}, false); err == nil {
 		t.Fatal("different bytes passed as the requested blob")
 	}
 }
@@ -156,14 +156,14 @@ func TestReviewFileUsesTheRecordedCommitNotTheWorkingCopy(t *testing.T) {
 	}
 	t.Cleanup(store.close)
 	commit := []byte(f.fixture.Raw(f.ws.Clone, f.git, "cat-file", "commit", head))
-	if err := store.verifyChunk(t.Context(), "commit", []string{head}, [][]byte{commit}); err != nil {
+	if err := store.verifyChunk(t.Context(), "commit", []string{head}, [][]byte{commit}, false); err != nil {
 		t.Fatalf("verify the recorded commit: %v", err)
 	}
 	const wrongDigest = "1000000000000000000000000000000000000001"
-	if err := store.verifyChunk(t.Context(), "commit", []string{wrongDigest}, [][]byte{commit}); err == nil {
+	if err := store.verifyChunk(t.Context(), "commit", []string{wrongDigest}, [][]byte{commit}, false); err == nil {
 		t.Fatal("the recorded commit passed under the wrong digest")
 	}
-	if err := store.verifyChunk(t.Context(), "blob", []string{wrongDigest}, [][]byte{[]byte("recorded\n")}); err == nil {
+	if err := store.verifyChunk(t.Context(), "blob", []string{wrongDigest}, [][]byte{[]byte("recorded\n")}, false); err == nil {
 		t.Fatal("the recorded file passed under the wrong digest")
 	}
 	f.checkout(head)

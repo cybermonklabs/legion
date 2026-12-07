@@ -16,6 +16,10 @@ import (
 
 const reviewRefLimit = 4096 // Linux's path limit, including the symbolic target.
 
+// reviewPackedRefsLimit is the most bytes of the clone's packed-refs the negotiation tip scans: a
+// few megabytes for a repository of hundreds of thousands of refs.
+const reviewPackedRefsLimit = 64 << 20
+
 // reviewNegotiationTip reads only the clone's HEAD and the branch it names.
 // Its result can reduce a fetch, but cannot select or verify review evidence.
 func reviewNegotiationTip(gitDir string) string {
@@ -52,7 +56,7 @@ func reviewNegotiationTip(gitDir string) string {
 		return ""
 	}
 	defer file.Close()
-	scan := bufio.NewScanner(io.LimitReader(file, packManifestLimit))
+	scan := bufio.NewScanner(io.LimitReader(file, reviewPackedRefsLimit))
 	for scan.Scan() {
 		oid, name, ok := bytes.Cut(scan.Bytes(), []byte{' '})
 		if ok && string(name) == ref && reviewround.IsHead(string(oid)) {
