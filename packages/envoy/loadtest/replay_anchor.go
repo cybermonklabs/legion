@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The branches chooseAnchor takes, by name, as replay-fetch counts them, the seed records them
@@ -464,48 +466,64 @@ func planHistory(text string, sizes []int, final int, steps []askStep, versions 
 	return p, nil
 }
 
-var (
-	askDirective = regexp.MustCompile(`^:::ask\{#([^ }]+)([^}]*)\}`)
-	answerAttr   = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer)="[^"]*"`)
-	// servedAttr is a server-owned attribute of an ask block's directive: the eight the text route
-	// takes off every ask block it serves. A version this build writes keeps only some of them,
-	// and the ask's state and answer are served from its node (servedAnswersQuery).
-	servedAttr = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="[^"]*"`)
-)
+// askDirective finds the id of an opener for askBlockIDs; it does not read its attributes.
+var askDirective = regexp.MustCompile(`^:::ask\{#([^ }]+)([^}]*)\}`)
 
 // stripAnswers is text with the typed ask blocks named in ids written as this build stores an
-// open block: no state, answered_by, answered_at, selected or answer (an answered or a resolved
-// block alike).
+// open block: it keeps neither the answer's state and authorship nor its words and selection.
 func stripAnswers(text string, ids map[string]bool) string {
 	if len(ids) == 0 {
 		return text
 	}
-	return rewriteAskDirectives(text, func(id, attrs string) (string, bool) {
-		return answerAttr.ReplaceAllString(attrs, ""), ids[id]
+	return rewriteAskDirectives(text, func(id string, attrs *pmdoc.BlockValues) bool {
+		if !ids[id] {
+			return false
+		}
+		view := pmdoc.AskOfValues(attrs)
+		changed := view.ClearState()
+		changed = view.ClearAnsweredBy() || changed
+		changed = view.ClearAnsweredAt() || changed
+		changed = view.ClearSelected() || changed
+		return view.ClearAnswer() || changed
 	})
 }
 
 // servedText is markdown as the text route serves it: every ask block's directive without a
-// server-owned attribute (servedAttr). Two texts that agree so are the same document whatever
+// server-owned attribute. Two texts that agree so are the same document whatever
 // state each wrote into its ask blocks; the answers are compared apart, as the asks' nodes hold
 // them (servedAnswers).
 func servedText(markdown string) string {
-	return rewriteAskDirectives(markdown, func(_, attrs string) (string, bool) {
-		return servedAttr.ReplaceAllString(attrs, ""), true
+	return rewriteAskDirectives(markdown, func(_ string, attrs *pmdoc.BlockValues) bool {
+		changed := false
+		for _, name := range pmdoc.ServerAttributes("ask") {
+			if _, present := (*attrs)[name]; present {
+				delete(*attrs, name)
+				changed = true
+			}
+		}
+		return changed
 	})
 }
 
-// rewriteAskDirectives is text with each typed ask block's directive given the attributes rewrite
-// answers for its id and its attributes, where rewrite says to rewrite that block.
-func rewriteAskDirectives(text string, rewrite func(id, attrs string) (string, bool)) string {
+// rewriteAskDirectives rewrites the attributes of the opener of a block of a type that waits on a
+// person (pmdoc.TypeWaitsOnPerson), an ask, only when rewrite changes them.
+func rewriteAskDirectives(text string, rewrite func(id string, attrs *pmdoc.BlockValues) bool) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		m := askDirective.FindStringSubmatch(line)
-		if m == nil {
+		if !strings.Contains(line, ":::") {
 			continue
 		}
-		if attrs, changed := rewrite(m[1], m[2]); changed {
-			lines[i] = ":::ask{#" + m[1] + attrs + "}" + line[len(m[0]):]
+		opener := withoutBlockMarkers(strings.TrimLeft(line, " \t"))
+		start := len(line) - len(opener)
+		opener = strings.TrimRight(opener, " \t\r")
+		kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opener)
+		if !ok || !pmdoc.TypeWaitsOnPerson(kind) {
+			continue
+		}
+		id, _ := attrs[pmdoc.BlockIDAttr].(string)
+		if rewrite(id, &attrs) {
+			brace := strings.IndexByte(opener, '{')
+			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
 		}
 	}
 	return strings.Join(lines, "\n")

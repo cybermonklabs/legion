@@ -112,10 +112,10 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 }
 
 // mergeQueueRemoval publishes the message of a merge-queue removal row (record.MergeQueueRemoval)
-// to the Envoy topic of the issue's merger, and to nothing else: the pull request left the merge
-// queue at the row's head, GitHub did not report it merged, and the event names no reason, so the
-// merger reads the reason on GitHub and acts on it (step 5 of its role prompt). It stops nothing
-// it reaches, as a hook prompt stops nothing.
+// to the Envoy topic of the worker on the issue's merger step (workerToken), and to nothing else:
+// the pull request left the merge queue at the row's head, GitHub did not report it merged, and
+// the event names no reason, so the merger reads the reason on GitHub and acts on it (step 5 of its
+// role prompt). It stops nothing it reaches, as a hook prompt stops nothing.
 //
 // The row is held as an architect's notice is held (notice_exceptions.go, noticeAnswered), not
 // ended as the row of a hook prompt nobody holds is (hookPrompt). That row can end because the
@@ -143,7 +143,7 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	if r.supervisor == nil {
 		return errors.New("merge-queue removal executor has no claim supervisor")
 	}
-	token, err := roleToken(r.project, row, claim.RoleMerger)
+	token, err := r.workerToken(ctx, row.Issue, claim.RoleMerger)
 	if err != nil {
 		return err
 	}

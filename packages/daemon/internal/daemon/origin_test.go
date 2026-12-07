@@ -60,7 +60,7 @@ func TestACancelledReleaseKeepsTheWakeOriginOffThePayload(t *testing.T) {
 	if !rig.machine.Claim().Released() || !rig.marked(t) {
 		t.Fatal("the running release did not record that it stopped the implementer")
 	}
-	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
+	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
 		t.Fatalf("take the settlement's wake = %t, %v", taken, err)
 	}
 	wake := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree, Role: claim.RoleImplementer,
