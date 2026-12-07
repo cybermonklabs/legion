@@ -12,6 +12,7 @@
  *  once. */
 import { writeFileSync } from "node:fs";
 
+import { Interrupted } from "./local-instance-support";
 import { sql } from "./psql";
 import type { VisualSeed } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
@@ -23,12 +24,38 @@ if (path === undefined) {
   process.exit(2);
 }
 
+/** The seed's waits have no bound of their own (`awaitFact`): what ends one that never settles
+ *  is the end of the run around it - the visual step's own `timeout-minutes` in CI, a person's
+ *  Ctrl-C at a desk. A bound of their own would be a clock: a seed that a loaded machine slows
+ *  past it fails the whole run with nothing wrong in the corpus. The run's end arrives as a
+ *  signal, which aborts the waits, so the one under way names its fact (below), and the process
+ *  exits with the status the signal's own death would have given. The exit waits one turn of the
+ *  event loop, which the abort's rejection reaches the catch below within, and no longer, so a
+ *  signal that lands between two waits ends the seed as promptly. */
+const stopping = new AbortController();
+let stoppedWith: number | undefined;
+for (const [signal, status] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+] as const) {
+  process.once(signal, () => {
+    stoppedWith = status;
+    stopping.abort();
+    setTimeout(() => process.exit(status), 0);
+  });
+}
+
 await resetDatabase();
-// No Playwright row runs this seed, so no expect timeout applies; 15 s is far above the 230 ms
-// the Inbox was read settling in (the sampler e2e/workspace.ts cites), so only a seed that does
-// not settle fails it.
-const seedBoundMs = 15_000;
-const seed = await seedReviewRoutes({ boundMs: seedBoundMs });
+const seed = await seedReviewRoutes({
+  boundMs: Number.POSITIVE_INFINITY,
+  signal: stopping.signal,
+}).catch((error: unknown) => {
+  if (error instanceof Interrupted) {
+    console.error(`e2e/visual-seed.ts was stopped: ${error.message}`);
+    process.exit(stoppedWith ?? 130);
+  }
+  throw error;
+});
 
 // Refresh planner statistics before the visual rows start: the harness database starts from an
 // unanalysed template, so without ANALYZE the ask backlink count inside GET /api/v1/inbox scans

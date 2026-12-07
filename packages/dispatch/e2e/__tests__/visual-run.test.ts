@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -9,21 +10,34 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 // What e2e/visual-run.sh tells a reader of a failed run: where a failed row's shots are, if a row
-// ran and failed; that it never says shots exist, since it cannot tell that a row ran; and that
-// however the run ends, the stack it started is stopped. The script runs
-// whole, as CI runs it, with `bun` and `docker` standing in on PATH: the stand-in `bun` prints
-// the stack's last variable for `e2e/harness-up.ts` and holds the stack up as the real one does,
-// writing its pid to `STUB_STACK_PID` where that is set, and the stand-in `docker` exits with the
-// status the row asks for, which is the status the Playwright run inside the container would
-// have, after writing its pid to `STUB_DOCKER_STARTED` and holding `STUB_DOCKER_HOLD` seconds
-// where those are set.
+// ran and failed; that it never says shots exist, since it cannot tell that a row ran; that a zero
+// exit which left no run record of Playwright's fails; and that however the run ends, the stack it
+// started is stopped. The script runs whole, as CI runs it, with `bun` and `docker` standing in on
+// PATH: the stand-in `bun` prints the stack's last variable for `e2e/harness-up.ts` and holds the
+// stack up as the real one does, writing its pid to `STUB_STACK_PID` where that is set, and
+// answers `e2e/visual-relay.ts` with the relay's ready line and holds it up too; the stand-in
+// `docker` exits with the status the row asks for, which is the status the Playwright run inside
+// the container would have, after writing its pid to `STUB_DOCKER_STARTED`, holding
+// `STUB_DOCKER_HOLD` seconds and writing the run record `STUB_DOCKER_RECORD` names, where those
+// are set.
+//
+// Each run is of a copy of the script in a package tree of its own, which the script works in:
+// a run removes the run record in its results directory before the container starts, and a run
+// of this package's own script would remove a person's record of their last run.
+//
+// The last row runs the script with the real `docker`, and holds a navigation of the container's
+// own browser while the host adds and removes a network (its comment says how).
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
+/** The host's own docker, read before any directory of this file's goes first on a PATH. */
+const docker = hostTool("docker");
 const stubs = mkdtempSync(join(tmpdir(), "visual-run-"));
 afterAll(() => rmSync(stubs, { force: true, recursive: true }));
 
@@ -35,6 +49,9 @@ case "$1" in
     [ -z "$STUB_STACK_PID" ] || echo $$ > "$STUB_STACK_PID"
     echo 'export DISPATCH_E2E_REUSE_SERVERS=1'
     exec sleep 60 2>/dev/null ;;
+  e2e/visual-relay.ts)
+    echo 'visual-relay: ready'
+    exec sleep 60 2>/dev/null ;;
   *) exit 0 ;;
 esac
 `
@@ -44,21 +61,39 @@ writeFileSync(
   `#!/bin/sh
 [ -z "$STUB_DOCKER_STARTED" ] || echo $$ > "$STUB_DOCKER_STARTED"
 [ -z "$STUB_DOCKER_HOLD" ] || sleep "$STUB_DOCKER_HOLD"
+if [ "$STUB_DOCKER_STATUS" = 0 ] && [ -n "$STUB_DOCKER_RECORD" ]; then
+  mkdir -p "$(dirname "$STUB_DOCKER_RECORD")" && echo '{"status":"passed","failedTests":[]}' > "$STUB_DOCKER_RECORD"
+fi
 exit "$STUB_DOCKER_STATUS"
 `
 );
 chmodSync(join(stubs, "bun"), 0o755);
 chmodSync(join(stubs, "docker"), 0o755);
 
-/** One run of the script with the stand-ins and the container's status. */
-function visualRun(status: number, args: readonly string[]) {
+/** A package tree of its own under the stand-ins' directory, holding a copy of the script. */
+function scriptTree(): string {
+  const tree = join(mkdtempSync(join(stubs, "tree-")), "packages/dispatch");
+  mkdirSync(join(tree, "e2e"), { recursive: true });
+  copyFileSync(join(dispatchPackage, "e2e/visual-run.sh"), join(tree, "e2e/visual-run.sh"));
+  return tree;
+}
+
+/** One run of the script with the stand-ins and the container's status, in `tree` (a new one
+ *  unless given), the container writing the run record `record` names, a path from the tree,
+ *  where it is given. */
+function visualRun(
+  status: number,
+  args: readonly string[],
+  { record, tree = scriptTree() }: { readonly record?: string; readonly tree?: string } = {}
+) {
   return runBounded({
     argv: ["sh", "e2e/visual-run.sh", ...args],
     bound: "short",
-    cwd: dispatchPackage,
+    cwd: tree,
     env: {
       HOME: process.env.HOME,
       PATH: `${stubs}:/usr/bin:/bin`,
+      STUB_DOCKER_RECORD: record,
       STUB_DOCKER_STATUS: String(status),
       TMPDIR: stubs,
     },
@@ -234,11 +269,63 @@ test(
 test(
   "a run that passed says nothing of a failure, on either stream",
   async () => {
-    const run = await visualRun(0, ["--output=e2e/x"]);
+    const run = await visualRun(0, ["--output=e2e/x"], { record: "e2e/x/.last-run.json" });
     expect(run.code).toBe(0);
     for (const stream of [run.stderr, run.stdout]) {
       expect(stream).not.toContain("the run failed");
     }
+  },
+  rowLimit("short")
+);
+
+// With no `--output`, Playwright writes its record under the config's own output directory,
+// `e2e/test-results` (e2e/playwright.config.ts's `outputDir` is read from the config's directory),
+// which is where the script must look: a record looked for anywhere else fails every run that
+// passed, as CI's visual step runs.
+test(
+  "a run that passed with Playwright's own output directory passes",
+  async () => {
+    const run = await visualRun(0, [], { record: "e2e/test-results/.last-run.json" });
+    expect(run.stderr).not.toContain("without writing");
+    expect(run.code).toBe(0);
+  },
+  rowLimit("short")
+);
+
+// Playwright writes its run record (`.last-run.json`, in the first project's output directory)
+// only once it has run, so a zero exit that left none compared nothing: a container whose
+// command ended before Playwright started passed the whole review that way.
+test(
+  "a zero exit that left no run record fails, naming the record it looked for",
+  async () => {
+    const named = await visualRun(0, ["--output=e2e/test-results-no-record"]);
+    expect(named.code).toBe(1);
+    expect(named.stderr).toContain(
+      "e2e/visual-run.sh: Playwright exited 0 without writing e2e/test-results-no-record/.last-run.json."
+    );
+    const own = await visualRun(0, []);
+    expect(own.code).toBe(1);
+    expect(own.stderr).toContain(
+      "e2e/visual-run.sh: Playwright exited 0 without writing e2e/test-results/.last-run.json."
+    );
+  },
+  rowLimit("short", "short")
+);
+
+// A record an earlier run left is that run's: the script removes it before the container starts,
+// so a run that wrote none fails even where one was there before it.
+test(
+  "a run record an earlier run left passes no run that wrote none",
+  async () => {
+    const tree = scriptTree();
+    mkdirSync(join(tree, "e2e/test-results"), { recursive: true });
+    writeFileSync(
+      join(tree, "e2e/test-results/.last-run.json"),
+      '{"status":"passed","failedTests":[]}'
+    );
+    const run = await visualRun(0, [], { tree });
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("without writing e2e/test-results/.last-run.json.");
   },
   rowLimit("short")
 );
@@ -259,7 +346,7 @@ test(
         "--output=e2e/x",
       ],
       bound: "short",
-      cwd: dispatchPackage,
+      cwd: scriptTree(),
       env: heldRun(dir, 130, undefined),
       from: import.meta.url,
     });
@@ -311,7 +398,7 @@ test(
         "--output=e2e/x",
       ],
       bound: "short",
-      cwd: dispatchPackage,
+      cwd: scriptTree(),
       env: heldRun(dir, 1, undefined),
       from: import.meta.url,
     });
@@ -341,7 +428,7 @@ test(
     mkdirSync(join(dashed, "-x"));
     copyFileSync(join(dispatchPackage, "e2e/visual-run.sh"), join(dashed, "e2e/visual-run.sh"));
     for (const [cwd, args] of [
-      [dispatchPackage, []],
+      [scriptTree(), []],
       [dashed, ["--output=-x"]],
     ] as const) {
       const dir = mkdtempSync(join(stubs, "int-"));
@@ -383,7 +470,7 @@ test(
         "visual-run",
       ],
       bound: "short",
-      cwd: dispatchPackage,
+      cwd: scriptTree(),
       env: heldRun(dir, 1, "1"),
       from: import.meta.url,
     });
@@ -392,3 +479,202 @@ test(
   },
   rowLimit("short")
 );
+
+/** The probe the network row has e2e/visual-run.sh run in the container in Playwright's place. */
+const probe = fileURLToPath(new URL("./visual-network-probe.ts", import.meta.url));
+
+/** How many requests the network row's page holds: every connection Chromium opens to one origin,
+ *  so the navigation after them waits for a connection. */
+const heldConnections = 6;
+
+/** How long the network row keeps the page's requests held once the host has added and removed
+ *  its network: the time the browser is given to see the change while its navigation still waits
+ *  for a connection. It is the forcing's own hold, not a wait for anything. */
+const heldAfterChangeMs = 1_000;
+
+/** The text of the page the probe's navigation opens. */
+const pageText = "the page outlived the host's network change";
+
+/** The visual review's pinned image, as e2e/visual-run.sh names it, once. */
+function pinnedImage(): string {
+  const script = readFileSync(join(dispatchPackage, "e2e/visual-run.sh"), "utf8");
+  const named = /ghcr\.io\/cybermonklabs\/legion\/ci@sha256:[0-9a-f]{64}/.exec(script);
+  if (named === null) throw new Error("e2e/visual-run.sh names no pinned image");
+  return named[0];
+}
+
+/** An HTML answer holding `body`, with an icon of its own, so no favicon request takes a
+ *  connection the row counts. */
+function page(body: string): Response {
+  return new Response(`<!doctype html><link rel="icon" href="data:,">${body}`, {
+    headers: { "content-type": "text/html" },
+  });
+}
+
+// Chromium fails every request that is waiting for a connection with `net::ERR_NETWORK_CHANGED`
+// when the network namespace it runs in gains or loses an address, and a page waits for one
+// whenever it holds six to one origin already. This row starts the review's own container through
+// e2e/visual-run.sh, with the real `docker` and the seam `VISUAL_RUN_PROBE`, so every `docker run`
+// argument is the script's, and stands in for the stack with a `bun` whose one port is the row's
+// server. The probe there (`visual-network-probe.ts`) opens six requests the server holds, then
+// navigates on the same origin; once that navigation is sent, the row adds a network on the host
+// and removes it, holds on a moment, and answers the six. The navigation must end with the page's
+// text: on the host's own network (`--network host`) it ends with `net::ERR_NETWORK_CHANGED`.
+// The script is a process this row drives rather than waits for, and is stopped in the `finally`.
+// It needs docker, so outside GitHub Actions a host without it skips the row, and under GitHub
+// Actions the row fails by name there (`hostGate`).
+hostGate({ programs: ["docker"] }).describe("the visual harness's own network", () => {
+  const networkRun = temporaryDirectories("visual-run-network");
+
+  test(
+    "a navigation of the visual harness's browser outlives the host adding and removing a network",
+    async () => {
+      const dockerPath = docker ?? "docker";
+      const pulled = await runBounded({
+        argv: [dockerPath, "pull", pinnedImage()],
+        bound: "imagePull",
+        from: import.meta.url,
+      });
+      expect({ code: pulled.code, stderr: pulled.stderr }).toEqual({
+        code: 0,
+        stderr: pulled.stderr,
+      });
+
+      const asked: string[] = [];
+      let held = 0;
+      const allHeld = Promise.withResolvers<void>();
+      const navigating = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        // The held answers outlast Bun's 10 s default for an idle connection on a slow runner.
+        idleTimeout: 0,
+        port: 0,
+        async fetch(request) {
+          const { pathname } = new URL(request.url);
+          asked.push(pathname);
+          if (pathname === "/start") {
+            return page(
+              `<script>for (let at = 0; at < ${heldConnections}; at += 1) fetch("/hold/" + at);</script>`
+            );
+          }
+          if (pathname.startsWith("/hold/")) {
+            held += 1;
+            if (held === heldConnections) allHeld.resolve();
+            await release.promise;
+            return new Response("held");
+          }
+          if (pathname === "/held") {
+            await allHeld.promise;
+            return new Response("held");
+          }
+          if (pathname === "/navigating") {
+            navigating.resolve();
+            await release.promise;
+            return new Response("released");
+          }
+          if (pathname === "/target") return page(`<p>${pageText}</p>`);
+          return new Response("", { status: 404 });
+        },
+      });
+
+      const directory = networkRun();
+      const bin = join(directory, "bin");
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, "bun"),
+        `#!/bin/sh
+case "$1" in
+  e2e/harness-up.ts)
+    echo "export DISPATCH_E2E_PORT=${server.port}"
+    echo 'export DISPATCH_E2E_REUSE_SERVERS=1'
+    exec sleep 600 ;;
+  e2e/visual-seed.ts) echo '{}' > "$2" ;;
+  *) exec "$NETWORK_ROW_BUN" "$@" ;;
+esac
+`
+      );
+      chmodSync(join(bin, "bun"), 0o755);
+      const script = spawn("sh", ["e2e/visual-run.sh"], {
+        cwd: dispatchPackage,
+        detached: true,
+        env: {
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([name]) => name.startsWith("DOCKER_"))
+          ),
+          HOME: process.env.HOME,
+          NETWORK_ROW_BUN: process.execPath,
+          PATH: `${bin}:${dirname(dockerPath)}:/usr/bin:/bin`,
+          TMPDIR: directory,
+          VISUAL_RUN_PROBE: probe,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      script.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      script.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+      const closed = Promise.withResolvers<number | null>();
+      script.on("close", (code) => closed.resolve(code));
+      let network: string | undefined;
+      try {
+        const first = await Promise.race([
+          navigating.promise.then(() => "navigating" as const),
+          closed.promise.then(() => "ended" as const),
+        ]);
+        if (first === "ended") {
+          throw new Error(
+            `e2e/visual-run.sh ended before the probe's navigation was sent; the server was ` +
+              `asked for ${asked.join(", ") || "nothing"}.\n${stderr}`
+          );
+        }
+        // The forcing: the host gains a network and loses it while the navigation waits.
+        network = `dispatch-visual-network-${process.pid}-${server.port}`;
+        for (const step of ["create", "rm"] as const) {
+          const changed = await runBounded({
+            argv: [dockerPath, "network", step, network],
+            bound: "short",
+            from: import.meta.url,
+          });
+          expect({ code: changed.code, step, stderr: changed.stderr }).toEqual({
+            code: 0,
+            step,
+            stderr: changed.stderr,
+          });
+        }
+        network = undefined;
+        await Bun.sleep(heldAfterChangeMs);
+        release.resolve();
+        const code = await closed.promise;
+        expect(stdout).not.toContain("ERR_NETWORK_CHANGED");
+        expect({ code, navigation: stdout.trim().split("\n").at(-1), stderr }).toEqual({
+          code: 0,
+          navigation: JSON.stringify({ text: pageText }),
+          stderr,
+        });
+      } finally {
+        release.resolve();
+        if (script.exitCode === null && script.signalCode === null && script.pid !== undefined) {
+          try {
+            process.kill(-script.pid, "SIGTERM");
+          } catch {
+            // Its group has gone already.
+          }
+        }
+        if (network !== undefined) {
+          await runBounded({
+            argv: [dockerPath, "network", "rm", network],
+            bound: "short",
+            from: import.meta.url,
+          });
+        }
+        server.stop(true);
+      }
+    },
+    rowLimit("imagePull", "short", "short", "short", "short")
+  );
+});

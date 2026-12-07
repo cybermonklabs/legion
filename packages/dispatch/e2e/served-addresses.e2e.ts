@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
+import { chromiumLaunchOptions } from "./browser-namespace";
 import { connectedDot, documentEditor } from "./editor";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
@@ -215,9 +216,16 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
     },
     { scope: "worker", timeout: 600_000 },
   ],
+  // Built with `chromiumLaunchOptions`, since these options replace the project's whole: off CI
+  // the browser then has a network namespace of its own, whose proxy reads this `MAP` as Chromium
+  // does (e2e/browser-namespace.ts).
   launchOptions: [
     async ({ rig }, use) => {
-      await use({ args: [`--host-resolver-rules=MAP *.example.test 127.0.0.1:${rig.proxyPort}`] });
+      await use(
+        chromiumLaunchOptions({
+          args: [`--host-resolver-rules=MAP *.example.test 127.0.0.1:${rig.proxyPort}`],
+        })
+      );
     },
     { scope: "worker" },
   ],

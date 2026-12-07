@@ -389,6 +389,12 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         // `e2e/review-routes.ts`.
         threshold: 0,
         maxDiffPixels: 20,
+        // No deadline of the comparison's own. Before it compares, the assertion takes shots
+        // until two in a row are the same, and under the project's 15 s `expect.timeout` a
+        // machine too loaded to take two in 15 s would fail the row as though the page had
+        // moved. A `timeout` of 0 leaves the row's own timeout as the only bound, as
+        // `waitForRouteSettled` does; a page that never holds still fails there.
+        timeout: 0,
       };
       const name = `${route.name}-${colorScheme}.png`;
       if (touchViewport === null) {

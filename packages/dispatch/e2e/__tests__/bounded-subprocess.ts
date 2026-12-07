@@ -27,8 +27,11 @@
  * starts, one for each fake a row of the four `outside-path-reach*` test files or of the three
  * `outside-edge-refusals*` ones asks for, the processes `local-instance-support.test.ts` starts
  * through its `Supervisor`, the stand-in Dispatches `prepareStandIn` of
- * `outside-agent-tailnet-stand-ins.ts` starts, and the squatters `squat` of
- * `outside-agent-acceptance.test.ts` leaves running until its row ends. Three subprocesses a row
+ * `outside-agent-tailnet-stand-ins.ts` starts, the squatters `squat` of
+ * `outside-agent-acceptance.test.ts` leaves running until its row ends, the relay's host half
+ * that the SIGTERM row of `visual-relay.test.ts` reads a line from and signals, and the run of
+ * `e2e/visual-run.sh` that the network row of `visual-run.test.ts` holds a navigation of while it
+ * changes the host's networks. Three subprocesses a row
  * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
  * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
  * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
@@ -128,10 +131,18 @@
  *   on 2026-11-26. Each run used the file's parallel P6 row and its browser row; the starts read
  *   6.018 s minimum, 9.1415 s median and 9.905 s maximum. Three times the maximum is 29.715 s,
  *   rounded up to 30 s.
+ * - `imagePull`, against 40 s: the slowest of five `docker pull` runs of the visual review's
+ *   pinned Playwright image (`e2e/visual-run.sh` names it), the "Pull the pinned Playwright copy"
+ *   step of `dispatch-browser / visual` in the merge-group runs 47840110216, 47840107028,
+ *   47840101084, 47817128301 and 47817125749 of 2026-12-07, on `ubuntu-24.04`: 37 s, 27 s, 27 s,
+ *   38 s and 40 s. Three times 40 s is 120 s. The network row of `visual-run.test.ts` pulls the
+ *   image so in `dispatch-ui-harness`, whose runner is `ubuntu-24.04-arm`, where no pull is read
+ *   yet.
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
- * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a stop
- * row's driver (`stoppedLeg`) after 90 s, a listing after 6 minutes, the generation after 6.5
+ * laptop as in CI: a `short` child after 60 s, a public T5 diagnostic child after 30 s, a pull of
+ * the visual image after 2 minutes, a stop row's driver (`stoppedLeg`) after 90 s, a listing after
+ * 6 minutes, the generation after 6.5
  * minutes, a run of the Codex leg after 3 minutes, a run of the public leg after 4 minutes, a run
  * of the edge check after 9 minutes, and
  * the two-stack build after 30 minutes.
@@ -184,6 +195,8 @@ export const bounds = Object.freeze({
   publicT5Diagnostic: 30_000,
   /** One run of `e2e/acceptance/outside-agent-public.sh` against the stand-ins of its tests. */
   publicRun: 240_000,
+  /** One `docker pull` of the visual review's pinned Playwright image. */
+  imagePull: 120_000,
 });
 
 /** The name of a bound, which is what a row and a run name rather than a number. */
