@@ -832,8 +832,8 @@ func TestCountGrowthVerdictCatchesQuadraticWorkAndRefusesACountOfNone(t *testing
 			name: "alternating synthetic input", unit: "block",
 			reading: countedReading{past: 1000, most: 1000, pastMost: 1500, bytesPastMost: 1050, targetC: 7.001, bytesTargetC: 1.001},
 		}
-		// perItem sets Update's statements, and ygo's equal to them, to perItem a item allowed at
-		// both sizes, with readings and ceilings that pass them, so only the per-item bounds judge.
+		// perItem sets Update's statements, and ygo's equal to them, to statements per item allowed
+		// at both sizes, with readings and ceilings that pass them, so only the per-item bounds judge.
 		perItem := func(leaf *countedLeaf, samples [2]*countedSample, statements float64) {
 			leaf.reading.past, leaf.reading.most = alternatingAllowance*statements, alternatingAllowance*statements
 			leaf.reading.pastMost, leaf.reading.targetC = 2*leaf.reading.past, 1e9

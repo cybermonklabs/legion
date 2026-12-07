@@ -549,14 +549,14 @@ func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 // updateShapes builds a fresh document outside each measured Update.
 func updateShapes() []countedShape {
 	var shapes []countedShape
-	for _, test := range []struct{ name, from, to string }{
-		{"seeding paragraphs", "", "a\n\n"},
-		{"seeding a quote of rules", "", "> ***\n"},
-		{"replacing headings with paragraphs", "#\n", "a\n\n"},
-		{"replacing every other heading with a paragraph", "#\n\na\n\n", "a\n\na\n\n"},
-		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n"},
+	for _, test := range []struct{ name, from, to, unit string }{
+		{"seeding paragraphs", "", "a\n\n", "block"},
+		{"seeding a quote of rules", "", "> ***\n", "block"},
+		{"replacing headings with paragraphs", "#\n", "a\n\n", "block"},
+		{"replacing every other heading with a paragraph", "#\n\na\n\n", "a\n\na\n\n", "block pair"},
+		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n", "block"},
 	} {
-		leaf := linearShape(test.name, "Update", "block")
+		leaf := linearShape(test.name, "Update", test.unit)
 		leaf.prepare = func(t *testing.T, blocks int) (int, int, func() countedResult) {
 			doc := crdt.New(crdt.WithClientID(1))
 			fragment := doc.GetXmlFragment("prosemirror")

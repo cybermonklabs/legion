@@ -302,9 +302,8 @@ var emptyChildren = crdt.NewYXmlElement("paragraph").Children()
 // stood at index. It is how y-prosemirror writes a fragment's new children (updateYFragment's tail
 // insert, and createTypeFromElementNode's). The pinned fork's leftChildAt finds index from the
 // fragment's nearest search marker (crdt/yxml.go findXMLChildMarker), so a call costs its distance
-// from that marker as well as its children; an element no document holds yet still copies its
-// buffered children on each insert. UpdateWork counts the children inserted, not ygo's search for
-// index.
+// from that marker as well as its children. UpdateWork counts the children inserted, not ygo's
+// search for index.
 func insertPChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, index int, children []normalizedChild) error {
 	if len(children) == 0 {
 		return nil
