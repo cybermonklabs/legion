@@ -89,6 +89,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	flags := flag.NewFlagSet("bazel-shards plan", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configs := flags.String("configurations", "", "the configuration file (.github/ci/configurations.json)")
+	workflow := flags.String("workflow", "", "the workflow file whose shard timeout bounds each shard configuration (.github/workflows/ci.yaml)")
 	cold := flags.String("cold-seconds", "", "the cold seconds of each configuration's labels (.github/ci/cold-seconds.tsv), by which the shard labels are placed")
 	shardsX64 := flags.Int("shards-x64", 0, "the number of x86-64 shard entries")
 	shardsArm64 := flags.Int("shards-arm64", 0, "the number of arm64 shard entries")
@@ -104,8 +105,8 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *configs == "" || *cold == "" || *out == "" || *shardsX64 < 1 || *shardsArm64 < 1 {
-		fmt.Fprintf(stderr, "bazel-shards plan: takes --configurations, --cold-seconds, --out, and --shards-x64 and --shards-arm64 of at least 1, and no argument\n%s", usage)
+	if flags.NArg() != 0 || *configs == "" || *workflow == "" || *cold == "" || *out == "" || *shardsX64 < 1 || *shardsArm64 < 1 {
+		fmt.Fprintf(stderr, "bazel-shards plan: takes --configurations, --workflow, --cold-seconds, --out, and --shards-x64 and --shards-arm64 of at least 1, and no argument\n%s", usage)
 		return 2
 	}
 	if *base == "" {
@@ -116,7 +117,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		fmt.Fprintf(stderr, "bazel-shards plan: takes --registry-mode head or --registry-mode merged-range, not %q\n%s", *registryMode, usage)
 		return 2
 	}
-	file, err := configurations.Read(fromWorkingDirectory(*configs))
+	file, err := configurations.Read(fromWorkingDirectory(*configs), fromWorkingDirectory(*workflow))
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
 		return 2

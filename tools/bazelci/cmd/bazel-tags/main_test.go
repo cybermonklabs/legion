@@ -41,6 +41,8 @@ const raceConfigurations = `{
   ]
 }`
 
+const fixtureWorkflow = "jobs:\n  shard:\n    timeout-minutes: 60\n"
+
 // The Darwin vet of the module, as hostgo.json writes it.
 var darwinVet = hostGoEntry{
 	Target:   vetDarwin,
@@ -79,11 +81,23 @@ func fixtureRepo(t *testing.T, extra map[string]string) string {
 	return root
 }
 
+func writeFixtureWorkflow(t *testing.T, root string) {
+	t.Helper()
+	path := filepath.Join(root, ".github", "workflows", "ci.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(fixtureWorkflow), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // fixtureSources answers each query from the files under testdata/cquery, captured from real
 // Bazel (testdata/cquery/README.md has each command), and fails the test on a query or flag set
 // the fixtures do not hold.
 func fixtureSources(t *testing.T, root, configs string, cqueries map[string]string, wantFlags []string) sources {
 	t.Helper()
+	writeFixtureWorkflow(t, root)
 	configPath := filepath.Join(root, ".github", "ci", "configurations.json")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
 		t.Fatal(err)

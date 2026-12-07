@@ -6,11 +6,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // File is .github/ci/configurations.json. The bazel-shards package doc describes its fields.
@@ -47,14 +50,9 @@ var tags = []string{"memory", "multiprocess", "serverchange", "natslive", "twobu
 var configurationName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 var laneName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
-// shardJobSeconds is the shard job's timeout-minutes in ci.yaml, 60, in seconds. A shard
-// configuration states a --test_timeout, and each of its values is under it, so Bazel's deadline
-// ends a hung test, and names it, before the runner cancels the job. With none stated, an eternal
-// test would take Bazel's default of 3600 seconds, the job's own end.
-const shardJobSeconds = 60 * 60
-
-// Read reads the configuration file and refuses a configuration the plan cannot run as written.
-func Read(path string) (*File, error) {
+// Read reads the configuration file and the workflow's shard timeout, and refuses a configuration
+// the plan cannot run as written.
+func Read(path, workflowPath string) (*File, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -65,13 +63,54 @@ func Read(path string) (*File, error) {
 	if err := decoder.Decode(&file); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
-	if err := file.validate(); err != nil {
+	shardJobSeconds, err := readShardJobSeconds(workflowPath)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", workflowPath, err)
+	}
+	if err := file.validate(shardJobSeconds); err != nil {
 		return nil, fmt.Errorf("%s: %v", path, err)
 	}
 	return &file, nil
 }
 
-func (f *File) validate() error {
+// readShardJobSeconds reads the shard job's deadline from a literal whole number of minutes.
+func readShardJobSeconds(path string) (int, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	var workflow struct {
+		Jobs struct {
+			Shard yaml.Node `yaml:"shard"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &workflow); err != nil {
+		return 0, err
+	}
+	shard := &workflow.Jobs.Shard
+	if shard.Kind != yaml.MappingNode {
+		return 0, fmt.Errorf("jobs.shard must be a mapping")
+	}
+	var job struct {
+		TimeoutMinutes yaml.Node `yaml:"timeout-minutes"`
+	}
+	if err := shard.Decode(&job); err != nil {
+		return 0, err
+	}
+	timeout := &job.TimeoutMinutes
+	minutes, err := strconv.ParseUint(timeout.Value, 10, 64)
+	if timeout.Kind != yaml.ScalarNode || timeout.Tag != "!!int" ||
+		timeout.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0 ||
+		err != nil || minutes == 0 || strings.HasPrefix(timeout.Value, "0") {
+		return 0, fmt.Errorf("jobs.shard.timeout-minutes must be a positive base-10 whole number")
+	}
+	if minutes > math.MaxInt/60 {
+		return 0, fmt.Errorf("jobs.shard.timeout-minutes is too large to express in seconds")
+	}
+	return int(minutes) * 60, nil
+}
+
+func (f *File) validate(shardJobSeconds int) error {
 	if len(f.Configurations) == 0 {
 		return fmt.Errorf("it holds no configuration")
 	}
@@ -87,7 +126,7 @@ func (f *File) validate() error {
 	// One runner runs each browser or lint job.
 	jobArchitecture := map[string]string{}
 	for _, c := range f.Configurations {
-		if err := c.validate(); err != nil {
+		if err := c.validate(shardJobSeconds); err != nil {
 			return fmt.Errorf("configuration %q %v", c.Name, err)
 		}
 		if names[c.Name] {
@@ -109,7 +148,7 @@ func (f *File) validate() error {
 	return nil
 }
 
-func (c Configuration) validate() error {
+func (c Configuration) validate(shardJobSeconds int) error {
 	if !configurationName.MatchString(c.Name) {
 		return fmt.Errorf("is no name of lower-case letters, digits and dashes")
 	}
@@ -170,7 +209,7 @@ func (c Configuration) validate() error {
 			}
 		}
 		if !stated {
-			return fmt.Errorf("runs in the job shard and states no --test_timeout: Bazel's default for an eternal test is %d seconds, the job's own end, so a shard configuration states one whose every value is under that", shardJobSeconds)
+			return fmt.Errorf("runs in the job shard and states no --test_timeout: a shard configuration states one whose every value is under the job's %d seconds (its timeout-minutes)", shardJobSeconds)
 		}
 	}
 	if len(c.PatternSets) == 0 {

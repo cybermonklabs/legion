@@ -34,6 +34,7 @@ Each Go file of the modules the root `go.work` uses must compile in a required C
 From the root, `go run ./tools/bazelci/cmd/bazel-tags` prints each file that no required target compiles.
 It reads `.github/ci/configurations.json`, or the file given by `-configurations`, and inventories every full merge-group configuration.
 This includes suites held back from pull requests.
+It also reads `.github/workflows/ci.yaml`, or the file given by `-workflow`, for the shard job's `timeout-minutes`, which strictly bounds each shard configuration's `--test_timeout` values after conversion to seconds.
 It uses each configuration's target sets, build or test command, flags and runner architecture.
 Configured `bazel cquery` edges supply build tags, platforms and transitions.
 A wildcard-only manual target proves no coverage unless a requested target depends on it.

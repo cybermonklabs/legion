@@ -107,16 +107,17 @@ func runReportSkips(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	planPath := flags.String("plan", "", "the shard plan the changes job wrote")
 	configs := flags.String("configurations", "", "the configuration file the plan was made from (.github/ci/configurations.json)")
+	workflow := flags.String("workflow", "", "the workflow file whose shard timeout bounds each shard configuration (.github/workflows/ci.yaml)")
 	results := flags.String("results", "", "the directory the shard jobs' results artifacts were downloaded into: each in a directory of its name, or the one artifact that matched extracted into it")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *planPath == "" || *configs == "" || *results == "" {
-		fmt.Fprintf(stderr, "bazel-shards report-skips: takes --plan, --configurations and --results, and no argument\n%s", usage)
+	if flags.NArg() != 0 || *planPath == "" || *configs == "" || *workflow == "" || *results == "" {
+		fmt.Fprintf(stderr, "bazel-shards report-skips: takes --plan, --configurations, --workflow and --results, and no argument\n%s", usage)
 		return 2
 	}
-	file, err := configurations.Read(fromWorkingDirectory(*configs))
+	file, err := configurations.Read(fromWorkingDirectory(*configs), fromWorkingDirectory(*workflow))
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards report-skips: %v\n", err)
 		return 2

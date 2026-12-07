@@ -105,6 +105,7 @@ func TestTagsCLI(t *testing.T) {
 	root := fixtureRepo(t, map[string]string{
 		"go.work":                                  "go 1.27.3\n\nuse ./packages/envoy\n",
 		".github/ci/configurations.json":           fixtureConfigurations,
+		".github/workflows/ci.yaml":                fixtureWorkflow,
 		"tools/bazelci/cmd/bazel-tags/hostgo.json": `{"entries":[]}`,
 	})
 	args := []string{"-root", root, "-bazel", bazel}
@@ -122,6 +123,18 @@ func TestTagsCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// An override, not the default workflow, supplies the bound for this invocation.
+	savedWorkflow := filepath.Join(root, "saved-workflow.yaml")
+	write(savedWorkflow, fixtureWorkflow)
+	write(filepath.Join(root, ".github/workflows/ci.yaml"), "jobs:\n  shard:\n    timeout-minutes: 15\n")
+	if out, errs, code := runCLI(t, cli, root, args...); code != 2 || out != "" || !strings.Contains(errs, "ends at 900 seconds") {
+		t.Fatalf("default workflow bound: exit %d, output %q, stderr %q", code, out, errs)
+	}
+	if out, errs, code := runCLI(t, cli, root, append(slices.Clone(args), "-workflow", savedWorkflow)...); code != 0 || out != "" {
+		t.Fatalf("workflow override: exit %d, output %q, stderr %q", code, out, errs)
+	}
+	write(filepath.Join(root, ".github/workflows/ci.yaml"), fixtureWorkflow)
+
 	writeHostGo := func(entries []hostGoEntry) {
 		t.Helper()
 		raw, err := json.Marshal(struct {

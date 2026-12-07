@@ -80,6 +80,7 @@ const skipsConfigurations = `{
 type skipsFixture struct {
 	root           string
 	configurations string
+	workflow       string
 	results        string
 	flat           bool
 	execLog        string
@@ -131,6 +132,7 @@ func newSkipsFixture(t *testing.T) *skipsFixture {
 	}
 	f.configurations = filepath.Join(f.root, ".github", "ci", "configurations.json")
 	writeSkipsFile(t, f.configurations, []byte(skipsConfigurations), 0o644)
+	f.workflow = writeWorkflow(t)
 	// The captured cold invocation's compact log stands for each group's: the reader holds it
 	// whole and to the build events' BuildStarted.uuid.
 	cold := filepath.Join("..", "..", "testdata", "bazel", "cold")
@@ -240,7 +242,7 @@ func (f *skipsFixture) plan(t *testing.T, shard ...entry) string {
 
 func (f *skipsFixture) report(plan string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
-	args := []string{"report-skips", "--plan", plan, "--configurations", f.configurations, "--results", f.results, "--root", f.root}
+	args := []string{"report-skips", "--plan", plan, "--configurations", f.configurations, "--workflow", f.workflow, "--results", f.results, "--root", f.root}
 	status := runWith(args, &stdout, &stderr, deps{})
 	return status, stdout.String(), stderr.String()
 }

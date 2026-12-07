@@ -7,7 +7,7 @@
 // ($BUILD_WORKSPACE_DIRECTORY) and the directory relative paths start from
 // ($BUILD_WORKING_DIRECTORY):
 //
-//	bazel-shards plan --configurations <file> --cold-seconds <file> --shards-x64 <n>
+//	bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n>
 //	                  --shards-arm64 <n> --out <file> --base <commit>
 //	                  --registry-mode <head|merged-range> [--event-name <event>]
 //	                  [--event-path <payload>] [--summary <file>]
@@ -17,13 +17,14 @@
 //	                  [--root <checkout>] [--bazel <command>]
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
 //	                  [--root <checkout>] <target or directory>...
-//	bazel-shards report-skips --plan <file> --configurations <file> --results <dir>
+//	bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir>
 //	                  [--root <checkout>]
 //
 // # plan
 //
-// plan reads the configuration file (.github/ci/configurations.json), applies the run policy
-// below, queries each nonempty configuration and writes the shard plan and each query's timing.
+// plan reads the configuration file (.github/ci/configurations.json) and the workflow (--workflow),
+// applies the run policy below, queries each nonempty configuration and writes the shard plan and
+// each query's timing.
 // Each configuration's query is tests() of its targets for a test configuration, and its targets
 // themselves for a build configuration. A target tagged manual is left out unless a pattern of its
 // configuration names it, as bazel test and bazel build leave out a manual target a wildcard
@@ -104,10 +105,10 @@
 // the job sets that names a service, a tool or the runner (the same string on every runner of one
 // architecture), and a tag's --test_filter is not written but computed (a --test_filter beside a
 // tag is refused). Each shard configuration states --test_timeout, one whole number of seconds or
-// Bazel's four comma-separated ones (short, moderate, long, eternal), each under 3600, the shard
-// job's timeout-minutes of 60, so Bazel ends a hung test before the runner ends the job: a shard
-// configuration that states none, whose eternal tests would take Bazel's default of 3600, one with
-// a value of 3600 or more, and one with a value that is no whole number are refused.
+// Bazel's four comma-separated ones (short, moderate, long, eternal), each under the shard job's
+// `timeout-minutes` in the supplied workflow, converted to seconds, so Bazel ends a hung test before
+// the runner ends the job. A shard configuration that states none, has a value at or above that
+// bound, or has a value that is no whole number is refused.
 //
 // # The cold-seconds file
 //
@@ -282,10 +283,10 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --workflow <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--two-builds-previous <commit or tag>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
-	"       bazel-shards report-skips --plan <file> --configurations <file> --results <dir> [--root <checkout>]\n"
+	"       bazel-shards report-skips --plan <file> --configurations <file> --workflow <file> --results <dir> [--root <checkout>]\n"
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 	if len(args) == 0 {

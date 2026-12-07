@@ -18,13 +18,15 @@
 //
 // Usage, from the root of the checkout:
 //
-//	bazel-tags [-root <checkout>] [-bazel <command>] [-list <file>] [-without <target>]... [-configurations <file>] [-hostgo <file>]
+//	bazel-tags [-root <checkout>] [-bazel <command>] [-list <file>] [-without <target>]... [-configurations <file>] [-workflow <file>] [-hostgo <file>]
 //
 // -without leaves out a target's hostgo.json entries, so a run can show the files only that
 // target compiles (without the three go_vet_darwin targets, a file only a Darwin vet compiles is
 // printed). -list writes every file, tab-separated: its path, its constraint
 // (`-` for none), and the configuration name, target and compile context, or NONE.
 // -configurations overrides .github/ci/configurations.json under -root.
+// -workflow overrides .github/workflows/ci.yaml under -root, whose shard timeout bounds the
+// configurations' --test_timeout values.
 // Exit codes: 0 every file compiles, 1 it printed a file, 2 it could not answer.
 package main
 
@@ -114,6 +116,7 @@ func runWith(args []string, stdout, stderr io.Writer, src sources) int {
 	})
 	listPath := flags.String("list", "", "write every file, its constraint and what compiles it to this file")
 	configurationsPath := flags.String("configurations", "", "read this configuration file (default: .github/ci/configurations.json under -root)")
+	workflowPath := flags.String("workflow", "", "read this workflow file for the shard timeout (default: .github/workflows/ci.yaml under -root)")
 	bazel := flags.String("bazel", "bazel", "the Bazel command")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -133,7 +136,7 @@ func runWith(args []string, stdout, stderr io.Writer, src sources) int {
 		return 2
 	}
 	defer os.RemoveAll(scratch)
-	src = src.withDefaults(absRoot, scratch, *bazel, *configurationsPath)
+	src = src.withDefaults(absRoot, scratch, *bazel, *configurationsPath, *workflowPath)
 	if src.hostGo == nil {
 		file := *hostGoFile
 		if file == "" {
@@ -166,7 +169,7 @@ func runWith(args []string, stdout, stderr io.Writer, src sources) int {
 	return 0
 }
 
-func (s sources) withDefaults(root, scratch, bazel, configurationsPath string) sources {
+func (s sources) withDefaults(root, scratch, bazel, configurationsPath, workflowPath string) sources {
 	if s.modules == nil {
 		s.modules = func() ([]string, error) { return workModules(root) }
 	}
@@ -175,7 +178,10 @@ func (s sources) withDefaults(root, scratch, bazel, configurationsPath string) s
 			if configurationsPath == "" {
 				configurationsPath = filepath.Join(root, ".github", "ci", "configurations.json")
 			}
-			return configurations.Read(configurationsPath)
+			if workflowPath == "" {
+				workflowPath = filepath.Join(root, ".github", "workflows", "ci.yaml")
+			}
+			return configurations.Read(configurationsPath, workflowPath)
 		}
 	}
 	if s.cquery == nil {

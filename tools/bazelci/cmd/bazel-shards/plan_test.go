@@ -76,6 +76,15 @@ func writeJSON(t *testing.T, path string, value any) {
 	}
 }
 
+func writeWorkflow(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "workflow.yaml")
+	if err := os.WriteFile(path, []byte("jobs:\n  shard:\n    timeout-minutes: 60\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func labels(prefix string, n int) []target {
 	var out []target
 	for i := range n {
@@ -207,7 +216,7 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
 	q := &fakeQuery{answers: answers}
 	var stdout, stderr bytes.Buffer
-	status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "3", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: q.query})
+	status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "3", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: q.query})
 	if status != 0 {
 		t.Fatalf("exit %d: %s", status, stderr.String())
 	}
@@ -221,7 +230,7 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 
 	// What the plan must hold: each configuration's labels, less the manual targets that only a
 	// wildcard matches.
-	file, err := configurations.Read(configs)
+	file, err := configurations.Read(configs, writeWorkflow(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +525,7 @@ func TestPlanPlacesShardLabelsByColdSeconds(t *testing.T) {
 			t.Fatal(err)
 		}
 		var stdout, stderr bytes.Buffer
-		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "3", "--base", "HEAD^", "--registry-mode", "head", "--summary", summary, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "3", "--base", "HEAD^", "--registry-mode", "head", "--summary", summary, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 			t.Fatalf("exit %d: %s", status, &stderr)
 		}
 		p, err := readPlan(out)
@@ -674,7 +683,7 @@ func TestPlanRefusesABadColdSecondsFile(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "shard-plan.json")
 		q := &fakeQuery{}
 		var stdout, stderr bytes.Buffer
-		status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: q.query})
+		status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: q.query})
 		if status != 2 || q.calls != 0 || !strings.Contains(stderr.String(), c.refusal) {
 			t.Errorf("a cold-seconds file that %s: exit %d after %d queries, stderr %q; want 2 before any, naming %q", c.why, status, q.calls, stderr.String(), c.refusal)
 		}
@@ -688,13 +697,12 @@ func TestPlanRefusesABadColdSecondsFile(t *testing.T) {
 	} {
 		q := &fakeQuery{}
 		var stdout, stderr bytes.Buffer
-		status := runWith(append([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, args...), &stdout, &stderr, deps{query: q.query})
-		want := "the cold-seconds file: open "
-		if len(args) == 0 {
-			want = "takes --configurations, --cold-seconds,"
+		status := runWith(append([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, args...), &stdout, &stderr, deps{query: q.query})
+		if status != 2 || q.calls != 0 {
+			t.Errorf("flags %q: exit %d after %d queries, stderr %q; want 2 before any query", args, status, q.calls, stderr.String())
 		}
-		if status != 2 || q.calls != 0 || !strings.Contains(stderr.String(), want) {
-			t.Errorf("flags %q: exit %d after %d queries, stderr %q; want 2 before any, naming %q", args, status, q.calls, stderr.String(), want)
+		if len(args) != 0 && !strings.Contains(stderr.String(), args[1]) {
+			t.Errorf("flags %q: stderr %q; want refusal naming the missing file %q", args, stderr.String(), args[1])
 		}
 	}
 }
@@ -717,7 +725,7 @@ func TestPlanBaseAndPreviousUseExplicitInputs(t *testing.T) {
 		}
 		out := filepath.Join(t.TempDir(), "shard-plan.json")
 		var stdout, stderr bytes.Buffer
-		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", commits[1], "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", commits[1], "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 			t.Fatalf("exit %d: %s", status, stderr.String())
 		}
 		p, err := readPlan(out)
@@ -750,7 +758,7 @@ func TestPlanBaseAndPreviousUseExplicitInputs(t *testing.T) {
 	// Another base and the manual-main mode come only through their flags, not the event.
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
 	var stdout, stderr bytes.Buffer
-	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", commits[0][:12], "--registry-mode", "merged-range", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", commits[0][:12], "--registry-mode", "merged-range", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 		t.Fatalf("exit %d: %s", status, stderr.String())
 	}
 	p, err := readPlan(out)
@@ -775,7 +783,7 @@ func TestPlanRequiresDeclaredBaseAndMode(t *testing.T) {
 		{"--base", "HEAD^", "--registry-mode", "event-name"},
 	} {
 		out := filepath.Join(t.TempDir(), "shard-plan.json")
-		args := []string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--out", out}
+		args := []string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--out", out}
 		q := &fakeQuery{}
 		var stdout, stderr bytes.Buffer
 		status := runWith(append(args, flags...), &stdout, &stderr, deps{query: q.query})
@@ -795,7 +803,7 @@ func TestShardPlanRoundTrip(t *testing.T) {
 	configs, cold, answers := sampleConfigurations(t, root)
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
 	var stdout, stderr bytes.Buffer
-	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 		t.Fatalf("exit %d: %s", status, stderr.String())
 	}
 	first, err := readPlan(out)
@@ -865,7 +873,7 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 		writeJSON(t, path, configurations.File{Configurations: []configurations.Configuration{bad}})
 		q := &fakeQuery{}
 		var stdout, stderr bytes.Buffer
-		status := runWith([]string{"plan", "--root", root, "--configurations", path, "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
+		status := runWith([]string{"plan", "--root", root, "--configurations", path, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
 		if status != 2 || q.calls != 0 {
 			t.Errorf("a configuration that %s: exit %d after %d queries, want 2 before any; stderr %s", c.why, status, q.calls, stderr.String())
 		}
@@ -873,23 +881,22 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "configurations.json")
 	writeJSON(t, path, configurations.File{Configurations: []configurations.Configuration{good, good}})
 	var stdout, stderr bytes.Buffer
-	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: (&fakeQuery{}).query}); status != 2 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: (&fakeQuery{}).query}); status != 2 {
 		t.Errorf("two configurations of one name: exit %d, want 2", status)
 	}
 	// A configuration whose query gives no target fails the run: a pattern that names nothing is a
 	// mistake, never an empty job.
 	writeJSON(t, path, configurations.File{Configurations: []configurations.Configuration{good}})
 	q := &fakeQuery{answers: map[string][]target{good.Expression(): nil}}
-	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query}); status != 1 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query}); status != 1 {
 		t.Errorf("a configuration of no target: exit %d, want 1", status)
 	}
 }
 
 // TestPlanRefusesAShardTestTimeoutTheJobEndsFirst: a shard configuration that states no
-// --test_timeout, which leaves an eternal test Bazel's 3600 seconds, and one whose --test_timeout,
-// or any of its four values, is 3600 seconds or more, which the shard job's timeout-minutes of 60
-// end first, is refused before any query, and the refusal names the configuration and why; one
-// whose every value is under 3600 is taken.
+// --test_timeout, or whose --test_timeout has a value at or above the fixture workflow's shard
+// deadline, is refused before any query, and the refusal names the configuration and why.
+// A configuration whose every value is under that deadline is taken.
 func TestPlanRefusesAShardTestTimeoutTheJobEndsFirst(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
 	for _, c := range []struct {
@@ -912,7 +919,7 @@ func TestPlanRefusesAShardTestTimeoutTheJobEndsFirst(t *testing.T) {
 			writeJSON(t, path, file)
 			q := &fakeQuery{answers: map[string][]target{config.Expression(): {{Label: "//a:a_test"}}}}
 			var stdout, stderr bytes.Buffer
-			status := runWith([]string{"plan", "--root", root, "--configurations", path, "--cold-seconds", evenColdSeconds(t, file), "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
+			status := runWith([]string{"plan", "--root", root, "--configurations", path, "--workflow", writeWorkflow(t), "--cold-seconds", evenColdSeconds(t, file), "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
 			if c.refusal == "" {
 				if status != 0 {
 					t.Errorf("flags %q: exit %d, want 0; stderr %s", c.flags, status, stderr.String())
@@ -984,7 +991,7 @@ fi
 			writeJSON(t, payload, map[string]any{"pull_request": map[string]any{"labels": []string{}}})
 			out := filepath.Join(t.TempDir(), "shard-plan.json")
 			var stdout, stderr bytes.Buffer
-			status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold,
+			status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold,
 				"--shards-x64", "2", "--shards-arm64", "1", "--base", commits[0], "--registry-mode", "head",
 				"--event-name", event, "--event-path", payload, "--bazel", bazel, "--out", out}, &stdout, &stderr, deps{})
 			if status != 0 {
@@ -1024,12 +1031,28 @@ fi
 	}
 	var stdout, stderr bytes.Buffer
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
-	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold,
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold,
 		"--shards-x64", "2", "--shards-arm64", "1", "--base", commits[0], "--registry-mode", "head",
 		"--bazel", bazel, "--out", out}, &stdout, &stderr, deps{}); status != 1 {
 		t.Fatalf("missing effective previous pin: exit %d, %s", status, &stderr)
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("a missing previous pin still wrote the plan: %v", err)
+	}
+}
+
+func TestConfigurationCommandsRequireWorkflow(t *testing.T) {
+	for _, args := range [][]string{
+		{"plan", "--configurations", "configurations.json", "--cold-seconds", "cold.tsv", "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD", "--registry-mode", "head", "--out", "plan.json"},
+		{"report-skips", "--plan", "plan.json", "--configurations", "configurations.json", "--results", "results"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			q := &fakeQuery{}
+			var stdout, stderr bytes.Buffer
+			status := runWith(args, &stdout, &stderr, deps{query: q.query})
+			if status != 2 || q.calls != 0 || !strings.Contains(stderr.String(), "--workflow") {
+				t.Fatalf("exit %d after %d queries, stderr %q; want usage refusal naming --workflow", status, q.calls, stderr.String())
+			}
+		})
 	}
 }
