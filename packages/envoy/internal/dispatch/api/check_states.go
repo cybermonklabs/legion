@@ -398,6 +398,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
+	subjects = slices.DeleteFunc(subjects, func(subject checkStateSubject) bool { return !subject.current })
 	placement := checkStatesPlacement{renames: c.renames, ownRepo: c.ownRepository(ctx, issue)}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: placement.canonical(head.Repo), head: head.HeadSHA})
