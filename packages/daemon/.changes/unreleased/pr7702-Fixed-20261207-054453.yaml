@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Strict document and plan reads refuse successful attachment responses before decoding their
+  bodies. A stored JSON file can no longer imitate an empty document or a plan with no blocks.
+  Genuine empty Markdown stays valid, and raw file reads keep their bytes.
+time: 2026-12-07T05:44:53Z
+custom:
+  Issue: pr7702
