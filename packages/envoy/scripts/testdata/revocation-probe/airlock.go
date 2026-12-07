@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,6 +62,7 @@ const (
 	mintPath        = "/repos/acme-org/proofs"
 	githubOwner     = "acme-org"
 	githubInstalled = 7
+	githubAppID     = "123456"
 	// carriedBound is how long after a grant's revocation its open call may still run (spec
 	// R11's watch interval): the bound on the WebSocket's end and the eviction's 407.
 	carriedBound = 15 * time.Second
@@ -71,6 +73,10 @@ const (
 	socketAValue = "socket-a-stand-in-value"
 	socketBValue = "socket-b-stand-in-value"
 )
+
+// proxiedAppSecret is the stored GitHub App secret behind the profiles a service's pods are
+// granted without asking; airlock.mint.new-generation writes a new version of it.
+const proxiedAppSecret = "revocation-app-proxied"
 
 // upstream is the airlock's one upstream service for both hosts, the probe's own HTTPS stand-in
 // under the run's authority: the GitHub host's ETag route, which answers each GET with an ETag
@@ -182,18 +188,22 @@ func (u *upstream) sent(host, path string) int {
 	return n
 }
 
-// airlockWorld is airlock mode's broker, stand-ins and pods.
+// airlockWorld is airlock mode's broker, stand-ins and pods, and the memory secrets file the
+// broker follows, with the secrets written into it and the GitHub App's key.
 type airlockWorld struct {
-	o         options
-	rep       *report
-	b         *broker
-	authority *proxyrulestest.Authority
-	github    *proxyrulestest.Service
-	up        *upstream
-	first     pod
-	second    pod
-	person    pod
-	shim      bool
+	o           options
+	rep         *report
+	b           *broker
+	authority   *proxyrulestest.Authority
+	github      *proxyrulestest.Service
+	up          *upstream
+	first       pod
+	second      pod
+	person      pod
+	shim        bool
+	secretsFile string
+	secrets     []storedSecret
+	appKey      *rsa.PrivateKey
 }
 
 func runAirlock(ctx context.Context, rep *report, o options) error {
@@ -228,8 +238,7 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 	standTB{}.Cleanup(up.service.Close)
 	up.service.AnswerWith(up.answer)
 
-	appValue, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": string(pem.EncodeToMemory(&pem.Block{
-		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(appKey)}))})
+	appValue, err := json.Marshal(map[string]string{"app_id": githubAppID, "private_key": appKeyPEM(appKey)})
 	if err != nil {
 		return err
 	}
@@ -246,7 +255,7 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		stored("revocation-socket-b", socketBValue),
 		stored("revocation-evict-http1", "evict-http1-stand-in-value"),
 		stored("revocation-evict-http2", "evict-http2-stand-in-value"),
-		app("revocation-app-proxied", serviceName, "agent"),
+		app(proxiedAppSecret, serviceName, "agent"),
 		app("revocation-app-human", ada, "human"),
 	}
 	secretsFile, err := writeJSONFile(o.dir, "memory-secrets.json", map[string]any{"secrets": secrets})
@@ -301,7 +310,7 @@ func runAirlock(ctx context.Context, rep *report, o options) error {
 		return err
 	}
 	w := &airlockWorld{o: o, rep: rep, b: newBroker(stack.Brokers["candidate"]), authority: authority, github: github, up: up,
-		shim: o.control == controlHeaderShim}
+		shim: o.control == controlHeaderShim, secretsFile: secretsFile, secrets: secrets, appKey: appKey}
 	if w.b.proxy == "" {
 		return errors.New("brokers.json names no proxy address for the broker")
 	}
@@ -357,9 +366,16 @@ func (w *airlockWorld) tlsConfig() *tls.Config {
 
 // client is g's HTTP client through the proxy, speaking HTTP/2 inside the proxy's TLS where http2
 // is set and HTTP/1.1 otherwise, on one connection it keeps. Under the header-shim control its
-// answers pass through shimmed.
+// answers pass through shimmed. Go's transport offers h2 over a TLS config of the caller's only
+// where that config's NextProtos names it, so the HTTP/2 client's offers h2 then http/1.1, as the
+// proxy's own HTTP/2 tests do (internal/cipher/proxy/h2_test.go); a row that claims a version
+// still holds each answer to its Proto, since the proxy may choose either.
 func (w *airlockWorld) client(g proxied, http2 bool) *http.Client {
-	transport := &http.Transport{Proxy: http.ProxyURL(w.proxyURL(g)), TLSClientConfig: w.tlsConfig(), MaxConnsPerHost: 1,
+	config := w.tlsConfig()
+	if http2 {
+		config.NextProtos = []string{"h2", "http/1.1"}
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(w.proxyURL(g)), TLSClientConfig: config, MaxConnsPerHost: 1,
 		ForceAttemptHTTP2: http2, IdleConnTimeout: time.Minute}
 	if !http2 {
 		transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
@@ -369,6 +385,14 @@ func (w *airlockWorld) client(g proxied, http2 bool) *http.Client {
 		through = shimmed{transport}
 	}
 	return &http.Client{Timeout: 30 * time.Second, Transport: through}
+}
+
+// protoOf is the Proto a client of client(_, http2) must be answered in.
+func protoOf(http2 bool) string {
+	if http2 {
+		return "HTTP/2.0"
+	}
+	return "HTTP/1.1"
 }
 
 // shimmed is the header-shim control: a response shim that writes Cipher-Proxy-Values-Removed: 1
@@ -533,28 +557,90 @@ func (w *airlockWorld) mintRows(ctx context.Context) {
 			tRelease-t0, forwarded, t1-t0, r1-r0, errText(err)),
 		map[string]any{"release_mints": tRelease - t0, "mints": t1 - t0, "revokes": r1 - r0})
 
-	// The next value generation: a reread of the name, then two calls, one more mint.
+	// The next value generation: a new version of the App secret written into the memory secrets
+	// file the broker follows, a reread of the name, which moves the name's value version, so the
+	// proxy drops the grant's value (proxy.Server.DropName), then two calls: one more mint.
 	ok, words = false, "not reached"
+	tReread, rReread := t1, r1
 	if err == nil {
-		if err = w.b.reread(ctx, w.first, "REVOCATION_APP_FIRST_USE"); err == nil {
-			ok, words = w.useTwice(ctx, g)
+		if err = w.moveAppValue(); err == nil {
+			if err = w.b.reread(ctx, w.first, "REVOCATION_APP_FIRST_USE"); err == nil {
+				tReread, rReread = w.mints()
+				ok, words = w.useTwice(ctx, g)
+			}
 		}
 	}
 	t2, r2 = w.mints()
-	w.rep.check("airlock.mint.new-generation", err == nil && ok && t2-t1 == 1,
-		"after a reread of the name, the grant's next value generation costs one more mint, once for two calls",
-		fmt.Sprintf("the reread answered %s, two calls (%s); GitHub was sent %d token requests and %d revokes", errText(err), words, t2-t1, r2-r1),
-		map[string]any{"mints": t2 - t1, "revokes": r2 - r1})
+	w.rep.check("airlock.mint.new-generation", err == nil && ok && t2-tReread == 1,
+		"after a new version of the App's stored value and a reread of the name, the grant's next value generation costs exactly one mint for its two calls",
+		fmt.Sprintf("the new version and the reread answered %s (the reread sent GitHub %d token requests and %d revokes); two calls (%s) then sent %d token requests and %d revokes",
+			errText(err), tReread-t1, rReread-r1, words, t2-tReread, r2-rReread),
+		map[string]any{"reread_mints": tReread - t1, "reread_revokes": rReread - r1, "mints": t2 - tReread, "revokes": r2 - rReread})
+}
+
+// appKeyPEM is the App's private key as the github-app secret's private_key holds it.
+func appKeyPEM(key *rsa.PrivateKey) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+}
+
+// moveAppValue writes a new version of the App secret proxiedAppSecret into the memory secrets
+// file the broker follows, which reads the file again at each read and gives a value whose bytes
+// changed a new version (secretstore/memory.Open). The GitHub stand verifies the App's one key,
+// so the new version is the same App and key with its JSON members in the other order: its bytes,
+// and with them its version, move while the stand still mints for it. The file is replaced by a
+// rename, so the broker never reads half of it.
+func (w *airlockWorld) moveAppValue() error {
+	moved, err := json.Marshal(struct {
+		PrivateKey string `json:"private_key"`
+		AppID      string `json:"app_id"`
+	}{PrivateKey: appKeyPEM(w.appKey), AppID: githubAppID})
+	if err != nil {
+		return err
+	}
+	secrets := slices.Clone(w.secrets)
+	found := false
+	for i := range secrets {
+		if secrets[i].Name != secretsPrefix+proxiedAppSecret {
+			continue
+		}
+		if secrets[i].Value == string(moved) {
+			return fmt.Errorf("the new version of %s is the value it holds", proxiedAppSecret)
+		}
+		secrets[i].Value, found = string(moved), true
+	}
+	if !found {
+		return fmt.Errorf("the memory secrets file holds no %s", proxiedAppSecret)
+	}
+	data, err := json.MarshalIndent(map[string]any{"secrets": secrets}, "", "  ")
+	if err != nil {
+		return err
+	}
+	next := w.secretsFile + ".next"
+	if err := os.WriteFile(next, data, 0o600); err != nil {
+		return fmt.Errorf("write the new memory secrets file: %w", err)
+	}
+	if err := os.Rename(next, w.secretsFile); err != nil {
+		return fmt.Errorf("replace the memory secrets file: %w", err)
+	}
+	w.secrets = secrets
+	return nil
 }
 
 // --- A revoked grant's open WebSocket (R11) --------------------------------------------------------
 
+// keptConnection is a client of the revoked grant's, holding the one connection it opened before
+// the revocation, and the call that opened it.
+type keptConnection struct {
+	client *http.Client
+	warm   call
+}
+
 // socketRows opens two grants' WebSockets, revokes the first and watches each. Before the
 // revocation it also opens the first grant's HTTP/1.1 and HTTP/2 connections through the proxy and
-// calls once on each, and answers that grant and those two clients for protocolRows, which calls
-// again on the connections they keep.
-func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]*http.Client) {
-	var kept [2]*http.Client
+// calls once on each, and answers that grant and those two connections for protocolRows, which
+// calls again on them.
+func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]keptConnection) {
+	var kept [2]keptConnection
 	a, errA := w.grantOf(ctx, w.first, "REVOCATION_SOCKET_A")
 	b, errB := w.grantOf(ctx, w.second, "REVOCATION_SOCKET_B")
 	if errA != nil || errB != nil {
@@ -607,10 +693,8 @@ func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]*http.Client
 		return proxied{}, kept
 	}
 	for i, http2 := range []bool{false, true} {
-		kept[i] = w.client(a, http2)
-		if warm := w.get(ctx, kept[i], a, http.MethodGet, socketHost, "/v1/probe"); warm.status != http.StatusOK {
-			kept[i] = nil
-		}
+		kept[i].client = w.client(a, http2)
+		kept[i].warm = w.get(ctx, kept[i].client, a, http.MethodGet, socketHost, "/v1/probe")
 	}
 	pause(ctx, time.Second)
 	revokeSent := time.Now()
@@ -634,35 +718,37 @@ func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]*http.Client
 }
 
 // protocolRows calls the live grant on a new connection of each proxy HTTP version, and the
-// revoked grant on the connection of that version it kept from before its revocation.
-func (w *airlockWorld) protocolRows(ctx context.Context, revoked proxied, kept [2]*http.Client) {
+// revoked grant on the connection of that version it kept from before its revocation. Every
+// answer a version's case reads, the kept connection's first among them, must be in that version's
+// Proto, so neither case passes over the other's protocol.
+func (w *airlockWorld) protocolRows(ctx context.Context, revoked proxied, kept [2]keptConnection) {
 	live, err := w.grantOf(ctx, w.second, "REVOCATION_SOCKET_B")
 	var seen []string
 	ok := err == nil && revoked.grant != ""
 	for i, http2 := range []bool{false, true} {
-		want := "HTTP/1.1"
-		if http2 {
-			want = "HTTP/2.0"
-		}
-		if !ok || kept[i] == nil {
+		want := protoOf(http2)
+		if !ok || kept[i].client == nil {
 			ok = false
 			seen = append(seen, want+": the revoked grant kept no connection of this version")
 			continue
 		}
+		warm := kept[i].warm
 		served := w.get(ctx, w.client(live, http2), live, http.MethodGet, socketHost, "/v1/probe")
-		refused := w.get(ctx, kept[i], revoked, http.MethodGet, socketHost, "/v1/probe")
-		seen = append(seen, fmt.Sprintf("%s: live %s, revoked on its kept connection (%t) %s", want, served, refused.reused, refused))
+		refused := w.get(ctx, kept[i].client, revoked, http.MethodGet, socketHost, "/v1/probe")
+		seen = append(seen, fmt.Sprintf("%s: the kept connection opened with %s before the revocation; live %s, revoked on its kept connection (%t) %s",
+			want, warm, served, refused.reused, refused))
 		// The revoked grant's call is refused 407 on the connection it kept, or, where the proxy
 		// closed that connection, at the CONNECT of a new one, which Go's transport reports as an
 		// error naming the proxy's 407.
 		atConnect := refused.err != nil && strings.Contains(refused.err.Error(), "Proxy Authentication Required")
 		onKept := refused.status == http.StatusProxyAuthRequired && refused.proto == want
-		if served.status != http.StatusOK || served.proto != want || served.forwarded != "true" || (!onKept && !atConnect) {
+		if warm.status != http.StatusOK || warm.proto != want ||
+			served.status != http.StatusOK || served.proto != want || served.forwarded != "true" || (!onKept && !atConnect) {
 			ok = false
 		}
 	}
 	w.rep.check("airlock.protocols.both-versions", ok,
-		"over HTTP/1.1 and HTTP/2 inside the proxy's TLS, the live grant's call is forwarded and the revoked grant's next call on its kept connection is refused 407",
+		"over HTTP/1.1 and HTTP/2 inside the proxy's TLS, each answer in its own version's Proto: the revoked grant's kept connection opened with a 200 before the revocation, the live grant's call is forwarded, and the revoked grant's next call on its kept connection is refused 407",
 		strings.Join(seen, "; ")+" "+errText(err), nil)
 }
 
@@ -683,9 +769,11 @@ func (w *airlockWorld) entries(ctx context.Context) (float64, error) {
 
 // evictRow keeps one proxy connection for a grant's call, revokes the grant through the broker's
 // API on another connection, and holds the next call on the kept connection to a 407 that reports
-// the one entry it removed, before 15 s from the revocation's send, and to the gauge's loss.
+// the one entry it removed, before 15 s from the revocation's send, and to the gauge's loss. Each
+// of its three answers must be in the Proto of the version the row is for.
 func (w *airlockWorld) evictRow(ctx context.Context, id, name string, http2 bool) {
-	expected := "on the kept proxy connection, the first call after the revocation is refused 407 GRANT_NOT_LIVE with Cipher-Proxy-Values-Removed: 1 within 15 s of the revocation's send, the gauge loses exactly that one entry, and the call after it is refused with no header and no change"
+	want := protoOf(http2)
+	expected := "on the kept proxy connection, every answer in " + want + ", the first call after the revocation is refused 407 GRANT_NOT_LIVE with Cipher-Proxy-Values-Removed: 1 within 15 s of the revocation's send, the gauge loses exactly that one entry, and the call after it is refused with no header and no change"
 	g, err := w.grantOf(ctx, w.second, name)
 	if err != nil {
 		w.rep.add(id, false, expected, "the grant: "+err.Error(), nil)
@@ -711,13 +799,15 @@ func (w *airlockWorld) evictRow(ctx context.Context, id, name string, http2 bool
 	}
 	gaugeMatches := errBefore == nil && errAfter == nil && errThird == nil &&
 		float64(headerSays) == before-after && float64(thirdSays) == after-afterThird
+	inProto := first.proto == want && second.proto == want && third.proto == want
 	w.rep.check(id,
-		errRevoke == nil && first.status == http.StatusOK && second.status == http.StatusProxyAuthRequired && second.code == "GRANT_NOT_LIVE" &&
+		errRevoke == nil && inProto && first.status == http.StatusOK && second.status == http.StatusProxyAuthRequired && second.code == "GRANT_NOT_LIVE" &&
 			second.reused && headerSays == 1 && took <= carriedBound && gaugeMatches && third.status == http.StatusProxyAuthRequired && len(third.removed) == 0,
 		expected,
 		fmt.Sprintf("first %s; revoked (%s), then on the same connection (%t) %s %.3f s after the revocation's send; broker_airlock_value_entries %v -> %v; then %s, the gauge %v",
 			first, errText(errRevoke), second.reused, second, took.Seconds(), before, after, third, afterThird),
-		map[string]any{"removal_seconds": seconds(took), "entries_before": before, "entries_after": after, "entries_after_third": afterThird})
+		map[string]any{"proto": want, "protos": []string{first.proto, second.proto, third.proto}, "removal_seconds": seconds(took),
+			"entries_before": before, "entries_after": after, "entries_after_third": afterThird})
 }
 
 // unknownPlaceholderRow opens one CONNECT whose password is placeholder-shaped and no grant's: it

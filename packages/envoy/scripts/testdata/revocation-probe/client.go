@@ -331,7 +331,7 @@ func (b *broker) redeem(ctx context.Context, login deviceLogin) (access, refresh
 	}
 	access, refresh = got.text("access_token"), got.text("refresh_token")
 	if got.status != http.StatusOK || access == "" || refresh == "" {
-		return "", "", fmt.Errorf("redeeming the device code answered %d %s", got.status, got.code())
+		return "", "", &tokenRefusal{what: "redeeming the device code", status: got.status, code: got.code()}
 	}
 	return access, refresh, nil
 }
@@ -350,9 +350,21 @@ func (b *broker) refresh(ctx context.Context, key *ecdsa.PrivateKey, refreshToke
 	}
 	access := got.text("access_token")
 	if got.status != http.StatusOK || access == "" {
-		return "", fmt.Errorf("the refresh answered %d %s", got.status, got.code())
+		return "", &tokenRefusal{what: "the refresh", status: got.status, code: got.code()}
 	}
 	return access, nil
+}
+
+// tokenRefusal is a token endpoint answer that carried no token: what was asked, the HTTP status
+// and the OAuth error code.
+type tokenRefusal struct {
+	what   string
+	status int
+	code   string
+}
+
+func (e *tokenRefusal) Error() string {
+	return fmt.Sprintf("%s answered %d %s", e.what, e.status, e.code)
 }
 
 // --- Sessions: a service's or a person's pod, and its secret requests -----------------------------

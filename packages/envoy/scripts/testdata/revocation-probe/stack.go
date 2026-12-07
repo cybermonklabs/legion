@@ -108,36 +108,41 @@ func standUp(dir string) (*issuer, string, error) {
 // --- A Dispatch for the hold gate ------------------------------------------------------------------
 
 // dispatchStand answers the broker's project-access client as Dispatch's access routes answer it
-// (internal/cipher/projectaccess): every person a full member who sees every project and is not
-// held, and a person named unavailable answered with not_held_until equal to its as_of, the
-// answer Dispatch gives a person it cannot confirm, which the broker's hold gate serves as
-// uncheckable whatever its clock says (internal/cipher/hold, notHeld). It holds every caller to
-// its one bearer.
+// (internal/cipher/projectaccess), as an IAP deployment's Dispatch does: every person a full
+// member who sees every project and is not held until an hour after the answer's as_of
+// (not_held_until). A person marked undeadlined is answered not held with no deadline, which a
+// broker under BROKER_HOLD_REQUIRES_DEADLINE holds uncheckable (internal/cipher/hold, notHeld,
+// errNoDeadline), as R3's in-process batch test sets its uncheckable person up
+// (internal/cipher/api, newBatchBroker with requireDeadline). It holds every caller to its one
+// bearer.
 type dispatchStand struct {
 	url, token string
 
 	mu          sync.Mutex
-	unavailable map[string]bool
+	undeadlined map[string]bool
 	asOf        time.Time
 }
+
+// notHeldFor is how long after its as_of the stand's not-held answer is served.
+const notHeldFor = time.Hour
 
 func newDispatchStand() (*dispatchStand, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("bind the Dispatch stand-in: %w", err)
 	}
-	s := &dispatchStand{url: "http://" + listener.Addr().String(), token: "dispatch-access-" + randomText(16), unavailable: map[string]bool{}}
+	s := &dispatchStand{url: "http://" + listener.Addr().String(), token: "dispatch-access-" + randomText(16), undeadlined: map[string]bool{}}
 	server := &http.Server{Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	standTB{}.Cleanup(func() { _ = server.Close() })
 	return s, nil
 }
 
-// setUnavailable makes the person route answer person with Dispatch's unavailable answer.
-func (s *dispatchStand) setUnavailable(person string) {
+// setNoDeadline makes the person route answer person not held with no deadline.
+func (s *dispatchStand) setNoDeadline(person string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.unavailable[person] = true
+	s.undeadlined[person] = true
 }
 
 func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
@@ -163,11 +168,11 @@ func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
 			asOf = s.asOf.Add(time.Microsecond)
 		}
 		s.asOf = asOf
-		unavailable := s.unavailable[person]
+		undeadlined := s.undeadlined[person]
 		s.mu.Unlock()
 		answer := map[string]any{"person": person, "member_kind": "full", "held": false, "as_of": asOf.Format(time.RFC3339Nano)}
-		if unavailable {
-			answer["not_held_until"] = asOf.Format(time.RFC3339Nano)
+		if !undeadlined {
+			answer["not_held_until"] = asOf.Add(notHeldFor).Format(time.RFC3339Nano)
 		}
 		write(http.StatusOK, answer)
 	case isProject && strings.HasSuffix(key, "/repositories"):

@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -134,9 +135,13 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 		"BROKER_SERVICES="+serviceName+"="+servicePodAccount,
 		"BROKER_POD_OPERATORS="+ada+"="+adaOperatorAccount,
 	)
+	// The candidate asks the Dispatch stand-in about holds, and serves a not-held answer only with
+	// a deadline, as an IAP deployment's broker does: the stand puts one on every answer but the
+	// one person it is told to answer without, whom the gate then holds uncheckable.
 	candidateSettings := append(append([]string{}, shared...),
 		"BROKER_PROJECT_ACCESS_URL="+dispatch.url,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+dispatchTokenFile,
+		"BROKER_HOLD_REQUIRES_DEADLINE=true",
 	)
 	stack, err := handshake(ctx, o, map[string][]string{"candidate": candidateSettings, "baseline": shared})
 	if err != nil {
@@ -166,15 +171,15 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 	if err := w.candidate.register(ctx, iss.mint(leePodAccount, brokerAudience, w.leeUID), w.leeSession, registrar); err != nil {
 		return err
 	}
-	// lee's token is exchanged while Dispatch still answers for lee, and from then on Dispatch
-	// answers lee unavailable: the batch's uncheckable hold, read once the gate's cache of the
-	// earlier answer (projectaccess.CacheTTL, 30 s) has lapsed.
+	// lee's token is exchanged while Dispatch still answers lee with a deadline, and from then on
+	// Dispatch answers lee not held with no deadline: the batch's uncheckable hold, read once the
+	// gate's cache of the earlier answer (projectaccess.CacheTTL, 30 s) has lapsed.
 	leeToken, err := w.candidate.exchange(ctx, key, exchangeForm(iss.mint(leePodAccount, exchangeAudience, w.leeUID), w.leeSession), "")
 	if err != nil {
 		return fmt.Errorf("lee's exchange: %w", err)
 	}
-	dispatch.setUnavailable(lee)
-	leeUnavailableFrom := time.Now()
+	dispatch.setNoDeadline(lee)
+	leeUndeadlinedFrom := time.Now()
 
 	staged, stagedAt := w.stageKey(ctx)
 	w.crossRows(ctx)
@@ -187,7 +192,7 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 	w.exhaustedRow(ctx)
 	w.cacheExpiryRow(ctx)
 	w.bucketRows(ctx)
-	pause(ctx, time.Until(leeUnavailableFrom.Add(31*time.Second)))
+	pause(ctx, time.Until(leeUndeadlinedFrom.Add(31*time.Second)))
 	w.batchRows(ctx, leeToken)
 	w.wholeQueryRow(ctx)
 	if staged != "" {
@@ -342,25 +347,44 @@ func (w *tokensWorld) rotation(ctx context.Context, id string, stagedAt time.Tim
 		map[string]any{"activated": activated.UTC().Format(time.RFC3339), "verify_until": keys[retained].verifyUntil,
 			"refresh_seconds": tokensRefreshSeconds, "access_seconds": tokensAccessSeconds, "device_seconds": tokensDeviceSeconds})
 
-	renewed, errRenew := "", errRefresh
-	if errRenew == nil {
-		renewed, errRenew = b.refresh(ctx, refreshLogin.key, oldRefresh)
+	// Right after activation an old-key issuance either committed before it or is refused 500
+	// server_error uncommitted by the store's generation fence, which reloads the ring on that
+	// refusal (spec R4, oauth.issuerRefusal); a client sends a new request with a new proof.
+	renewed, renewal := "", issuance{err: errRefresh, started: time.Now()}
+	if errRefresh == nil {
+		renewal = sendIssuance(ctx, func() error {
+			var err error
+			renewed, err = b.refresh(ctx, refreshLogin.key, oldRefresh)
+			return err
+		})
 	}
 	renewedActive := false
-	if errRenew == nil {
+	if renewal.err == nil {
 		_, answer, _, _ := b.introspect(ctx, renewed, w.apiToken)
 		renewedActive = answer.Active
 	}
-	w.rep.check("tokens.continuity.refresh-while-live", errRenew == nil && renewedActive,
-		"the old key's refresh token, used while it lives, renews into a live access token",
-		fmt.Sprintf("refreshed %.1fs after activation: %v; the renewed token introspects active %t", time.Since(activated).Seconds(), errText(errRenew), renewedActive), nil)
+	w.rep.check("tokens.continuity.refresh-while-live", renewal.err == nil && renewedActive,
+		"the old key's refresh token, used while it lives, renews into a live access token, after at most the fence's retryable 500 server_error answered with new requests and new proofs",
+		fmt.Sprintf("refreshed from %.1fs after activation: %s; the renewed token introspects active %t", renewal.started.Sub(activated).Seconds(), renewal, renewedActive),
+		renewal.detail())
 
+	redeemed, redemption := "", issuance{err: errApproved, started: time.Now()}
 	if errApproved == nil {
-		_, _, errApproved = b.redeem(ctx, approvedCode)
+		redemption = sendIssuance(ctx, func() error {
+			var err error
+			redeemed, _, err = b.redeem(ctx, approvedCode)
+			return err
+		})
 	}
-	w.rep.check("tokens.continuity.approved-code-redeemed", errApproved == nil,
-		"a device code approved before activation redeems after it",
-		"the code approved before activation, redeemed after it: "+errText(errApproved), nil)
+	redeemedActive := false
+	if redemption.err == nil {
+		_, answer, _, _ := b.introspect(ctx, redeemed, w.apiToken)
+		redeemedActive = answer.Active
+	}
+	w.rep.check("tokens.continuity.approved-code-redeemed", redemption.err == nil && redeemedActive,
+		"a device code approved before activation redeems after it into a live access token, after at most the fence's retryable 500 server_error answered with new requests and new proofs",
+		fmt.Sprintf("the code approved before activation, redeemed from %.1fs after it: %s; its access token introspects active %t", redemption.started.Sub(activated).Seconds(), redemption, redeemedActive),
+		redemption.detail())
 
 	pause(ctx, time.Until(activated.Add(continuityAfter)))
 	at := time.Since(activated)
@@ -387,6 +411,53 @@ func (w *tokensWorld) rotation(ctx context.Context, id string, stagedAt time.Tim
 	w.rep.check("tokens.continuity.pending-code-at-120s", errPending == nil,
 		"the old key's pending user code, approved 120 s after activation through the real routes, redeems",
 		fmt.Sprintf("%.1fs after activation the pending code was approved and redeemed: %s", time.Since(activated).Seconds(), errText(errPending)), nil)
+}
+
+// issuanceTries bounds the requests sendIssuance sends, one a second, inside the ring's 60 s
+// reload.
+const issuanceTries = 10
+
+// issuance is a token request sent again, each time with a new DPoP proof, while the token
+// endpoint answered it 500 server_error: when it started, how many requests it took, the first
+// one's error and the last one's.
+type issuance struct {
+	started time.Time
+	tries   int
+	first   error
+	err     error
+}
+
+// sendIssuance sends send until it succeeds, answers anything but 500 server_error, or has been
+// sent issuanceTries times, a second apart. Each send builds a new request with a new proof.
+func sendIssuance(ctx context.Context, send func() error) issuance {
+	got := issuance{started: time.Now()}
+	for {
+		got.tries++
+		got.err = send()
+		if got.tries == 1 {
+			got.first = got.err
+		}
+		var refused *tokenRefusal
+		retryable := errors.As(got.err, &refused) && refused.status == http.StatusInternalServerError && refused.code == "server_error"
+		if !retryable || got.tries >= issuanceTries || !pause(ctx, time.Second) {
+			return got
+		}
+	}
+}
+
+func (i issuance) String() string {
+	if i.tries == 0 {
+		return "not sent: " + errText(i.err)
+	}
+	return fmt.Sprintf("the first request answered %s; %d request(s) in all, the last answered %s", errText(i.first), i.tries, errText(i.err))
+}
+
+// detail is the issuance's numbers and answers for its row.
+func (i issuance) detail() map[string]any {
+	if i.tries == 0 {
+		return map[string]any{"requests": 0, "not_sent": errText(i.err)}
+	}
+	return map[string]any{"requests": i.tries, "first_answer": errText(i.first), "last_answer": errText(i.err)}
 }
 
 // --- Holders of two builds against brokers of two builds --------------------------------------------
@@ -869,7 +940,7 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 
 func (w *tokensWorld) batchRows(ctx context.Context, leeToken string) {
 	b := w.candidate
-	expected := "one 200 with one item per position in order: ada's live answer, the revoked token's and the unknown string's inactive answers, ada's answer again at the duplicate, 503 HOLD_UNCHECKABLE at lee's (Dispatch answers lee unavailable) and the job's live answer, each item one of answer or error, and no token echoed"
+	expected := "one 200 with one item per position in order: ada's live answer, the revoked token's and the unknown string's inactive answers, ada's answer again at the duplicate, 503 HOLD_UNCHECKABLE at lee's (Dispatch answers lee not held with no deadline, which this broker requires: BROKER_HOLD_REQUIRES_DEADLINE) and the job's live answer, each item one of answer or error, and no token echoed; the scalar route answers lee's token 503 HOLD_UNCHECKABLE too"
 	adaLive, err := w.adaToken(ctx)
 	revoked := ""
 	if err == nil {
@@ -919,21 +990,39 @@ func (w *tokensWorld) batchRows(ctx context.Context, leeToken string) {
 		inactive := func(i int) bool { a := answerAt(i); return a != nil && !a.Active }
 		hold := errorAt(4)
 		uncheckable := hold != nil && hold.Status == http.StatusServiceUnavailable && hold.Code == "HOLD_UNCHECKABLE"
+		// The scalar route's answer for lee's token on the same stack: the hold path both routes
+		// share (oauth.HoldAnswer) must give it the same 503, so a batch that admits lee while
+		// the scalar route refuses lee is the batch path's defect, and a scalar that admits lee
+		// too is a stack that put lee behind no hold check.
+		scalarStatus, scalarAnswer, scalarGot, scalarErr := b.introspect(ctx, leeToken, w.apiToken)
+		scalar := fmt.Sprintf("%d %s", scalarStatus, scalarGot.code())
+		if scalarStatus == http.StatusOK {
+			scalar = fmt.Sprintf("200 active=%t not_held_until=%d", scalarAnswer.Active, scalarAnswer.NotHeldUntil)
+		}
+		scalarUncheckable := scalarErr == nil && scalarStatus == http.StatusServiceUnavailable && scalarGot.code() == "HOLD_UNCHECKABLE"
+		verdict := ""
+		switch {
+		case scalarUncheckable && !uncheckable:
+			verdict = "; the scalar route refuses lee HOLD_UNCHECKABLE and the batch does not: the batch path's defect"
+		case !scalarUncheckable && !uncheckable:
+			verdict = "; neither route refuses lee HOLD_UNCHECKABLE: the stack put lee behind no uncheckable hold"
+		}
 		service := answerAt(5)
 		described := make([]string, len(items))
 		for i, item := range items {
 			switch {
 			case item.Answer != nil:
-				described[i] = fmt.Sprintf("answer active=%t", item.Answer.Active)
+				described[i] = fmt.Sprintf("answer active=%t not_held_until=%d", item.Answer.Active, item.Answer.NotHeldUntil)
 			case item.Error != nil:
 				described[i] = fmt.Sprintf("error %d %s", item.Error.Status, item.Error.Code)
 			}
 		}
 		w.rep.check("tokens.batch.mixed",
 			err == nil && got.status == http.StatusOK && one && !echoed && live(0) && answerAt(0).Session == w.adaSession &&
-				inactive(1) && inactive(2) && uncheckable && service != nil && service.Active && service.Person == "" && service.Service != "",
-			expected, fmt.Sprintf("HTTP %d, %d items for %d positions: [%s]; a token echoed: %t %s", got.status, len(items), len(positions), strings.Join(described, "; "), echoed, errText(err)),
-			map[string]any{"items": described})
+				inactive(1) && inactive(2) && uncheckable && scalarUncheckable && service != nil && service.Active && service.Person == "" && service.Service != "",
+			expected, fmt.Sprintf("HTTP %d, %d items for %d positions: [%s]; a token echoed: %t %s; lee's token on the scalar route: %s %s%s",
+				got.status, len(items), len(positions), strings.Join(described, "; "), echoed, errText(err), scalar, errText(scalarErr), verdict),
+			map[string]any{"items": described, "lee_scalar": scalar})
 		first, again := answerAt(0), answerAt(3)
 		same := first != nil && again != nil && again.Active && again.Session == first.Session && again.Person == first.Person && again.ExpiresAt == first.ExpiresAt
 		w.rep.check("tokens.batch.duplicates", same,

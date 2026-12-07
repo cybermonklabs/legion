@@ -2040,14 +2040,19 @@ directory that only their owner can read, and in the probe's memory.
 ### Tokens rows (c-runtime-tokens)
 
 The candidate runs refresh60/access900/device900, with its introspection clock 1 s ahead.
+It asks the probe's Dispatch stand-in about holds with `BROKER_HOLD_REQUIRES_DEADLINE=true`, as an
+IAP deployment's broker does. The stand-in answers every person not held until an hour after the
+answer's `as_of`, except lee, whom it answers not held with no deadline once lee's token is
+issued, so the gate holds lee uncheckable. R3's in-process batch test sets up its uncheckable
+person the same way.
 
 | Row | Passes when |
 | --- | --- |
 | `tokens.issuer-keys.add` | `issuer-keys add` stages a key, and `list` reads it as staged beside the active key. |
 | `tokens.issuer-keys.eligibility` | The staged key is eligible 2 minutes after it was created, and `activate` refuses it before then. |
 | `tokens.issuer-keys.activate` | `activate` makes it the signer. The key it replaces verifies until the latest end of the credentials it signed, which includes the old access token's `exp`. |
-| `tokens.continuity.refresh-while-live` | The old key's refresh token, used while it lives, renews into a live access token. |
-| `tokens.continuity.approved-code-redeemed` | A device code approved before activation redeems after it. |
+| `tokens.continuity.refresh-while-live` | The old key's refresh token, used right after activation, renews into a live access token. An answer of 500 `server_error` is the generation fence's retryable refusal (spec R4, `oauth.issuerRefusal`), so the row sends a new request with a new proof, a second apart, up to 10 requests. The observation names the first answer and the number of requests. |
+| `tokens.continuity.approved-code-redeemed` | A device code approved before activation redeems after it into a live access token, with the same retries on 500 `server_error`, which are recorded the same way. |
 | `tokens.continuity.access-at-120s` | The old key's pod access token is live and admitted 120 s after activation. |
 | `tokens.continuity.pending-code-at-120s` | The old key's pending user code, approved 120 s after activation through the real routes, redeems. |
 | `tokens.cross.candidate-holder-baseline-broker` | The candidate's strict holder, against the baseline broker, reports `broker_unreachable` and admits nothing. |
@@ -2064,7 +2069,7 @@ The candidate runs refresh60/access900/device900, with its introspection clock 1
 | `tokens.bucket.drained` | Introspections from one source address run its own bucket dry (429) after its burst of 22,400. |
 | `tokens.bucket.approval-control` | From that address, `GET /v1/pending`, `POST /v1/machine-logins/lookup` and the approval page answer with no 429. |
 | `tokens.bucket.signin-control` | From that address, `GET /signin/status` answers 200. |
-| `tokens.batch.mixed` | One 200 with one item per position, in order: live, inactive, inactive for an unknown string, a duplicate, 503 `HOLD_UNCHECKABLE` for an unavailable person, and a job's live answer. No token is echoed. |
+| `tokens.batch.mixed` | One 200 with one item per position, in order: live, inactive, inactive for an unknown string, a duplicate, 503 `HOLD_UNCHECKABLE` for lee, and a job's live answer. No token is echoed. The scalar route also answers lee's token 503 `HOLD_UNCHECKABLE`. The observation names lee's scalar answer and says whether a mismatch is the batch path's or the stack's. |
 | `tokens.batch.duplicates` | A token named twice gets the same answer at each of its positions. |
 | `tokens.batch.oversize` | A batch of 50,001 tokens is refused whole, 400. |
 | `tokens.batch.whole-query-failure` | While the database takes no connections, a batch is refused whole, 503 `DATABASE_UNAVAILABLE`, with no partial result, and it is answered 200 again afterward. |
@@ -2077,12 +2082,12 @@ The candidate runs refresh60/access900/device900, with its introspection clock 1
 | `airlock.mint.approved-release` | From the approval on the broker's page, through the release and two calls, the grant costs one mint and no revoke. |
 | `airlock.mint.automatic-one-mint` | A request nobody is asked about, released and used twice, costs one mint and no revoke. |
 | `airlock.mint.concurrent-first-use` | The release mints nothing, and eight concurrent first calls on eight connections share one mint. |
-| `airlock.mint.new-generation` | After a reread, the next value generation costs one more mint for two calls. |
+| `airlock.mint.new-generation` | After the probe writes a new version of the App secret into the memory secrets file the broker follows (the same App and key, its JSON members reordered, so the store's version moves) and rereads the name, the grant's next two calls cost exactly one mint. The reread's own mints are reported. |
 | `airlock.ws.open-both` | Two grants' RFC 6455 WebSockets open through the proxy. Each carries its real value to the service and a message both ways. |
 | `airlock.ws.revoked-closes` | The revoked grant's socket ends, with no close frame of the command's, at most 15 s after the revocation was sent. |
 | `airlock.ws.other-stays` | The other grant's socket still carries a message after that. |
-| `airlock.protocols.both-versions` | Over HTTP/1.1 and over HTTP/2 inside the proxy's TLS, the live grant's call is forwarded, and the revoked grant's next call on its kept connection is refused with 407. |
-| `airlock.evict.http1`, `airlock.evict.http2` | On the kept connection, the first call after the revocation is refused with 407 `GRANT_NOT_LIVE` and `Cipher-Proxy-Values-Removed: 1` within 15 s. The `broker_airlock_value_entries` gauge loses exactly that one entry, and the next call is refused with no header and no change. |
+| `airlock.protocols.both-versions` | Over HTTP/1.1 and over HTTP/2 inside the proxy's TLS, every answer is in that version's `Proto` (`HTTP/1.1`, `HTTP/2.0`; the HTTP/2 client offers `h2` then `http/1.1`). The revoked grant's kept connection opened with a 200 before the revocation, the live grant's call is forwarded, and the revoked grant's next call on its kept connection is refused with 407. |
+| `airlock.evict.http1`, `airlock.evict.http2` | Every answer is in the row's version's `Proto`. On the kept connection, the first call after the revocation is refused with 407 `GRANT_NOT_LIVE` and `Cipher-Proxy-Values-Removed: 1` within 15 s. The `broker_airlock_value_entries` gauge loses exactly that one entry, and the next call is refused with no header and no change. |
 | `airlock.evict.unknown-placeholder` | A CONNECT with a placeholder that no grant holds is refused with 407, has no removal header, and leaves the gauge unchanged. |
 | `airlock.outside-profile.refused` | A write and a read outside the profile's allow are refused 403 without being forwarded, and the upstream receives neither. |
 | `airlock.etag.grant-isolation` | Two grants of one installation token share no validator: each grant's second GET carries its own grant's ETag and gets its own stored body after GitHub's 304. |
@@ -2099,13 +2104,18 @@ The failover phase then runs for 64 s, with one renewer holding all 21,700 token
 stopped, and the broker's clock 1 s ahead. It includes one 50,000-position call.
 In each phase, a scalar sample and a batch sample are revoked under the load. Each sample's answer,
 written before the commit, is held on its way.
+Each process's scalar verifier introspects the way Dispatch's and the listener's verifiers do. They
+pass `ciphertoken` no HTTP client, so it introspects on a client with a 5 s timeout over
+`http.DefaultTransport`. The probe uses a clone of that transport with `Proxy` nil and nothing
+else changed. The batch renewers keep a transport with up to 1,024 idle connections per host,
+because no production consumer of the batch route exists in this tree to model.
 
 | Row | Passes when |
 | --- | --- |
 | `tenfold.population` | The 21,700 tokens and the samples are registered, all distinct, before the schedule starts. |
 | `tenfold.warmup` | One complete cycle of 21,700 validations runs before the steady phases. |
 | `tenfold.<phase>.scalar.offered` | The phase offers exactly 173,600 validations, each issued within 1 s of its moment. |
-| `tenfold.<phase>.scalar.completed` | Every scheduled validation is admitted within its 5 s deadline. |
+| `tenfold.<phase>.scalar.completed` | Every scheduled validation is admitted within its 5 s deadline. The observation and the detail name the three most frequent causes of broker-unreachable outcomes, with their counts. Each cause is the error after `ciphertoken.ErrBrokerUnreachable`, with every address written `<addr>`. |
 | `tenfold.<phase>.batch.renewals` | The renewers make every scheduled call (32, then 16), with 347,200 positions in each phase, every one live. Every token is renewed before the deadline that its previous answer installed, and every fourth call is held 2 s below that deadline. |
 | `tenfold.<phase>.no-capacity-429` | No caller is answered with a capacity 429 or a 5xx. |
 | `tenfold.<phase>.revocation.scalar`, `.revocation.batch` | The sample, probed every 100 ms beside the load, is last admitted at most 10 s after its revocation was sent. An answer written before the commit is kept on its way 3 s past it, and no admission comes at or after its answer's send plus `valid_for`. |

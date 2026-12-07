@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,7 +62,8 @@ func tenfoldRows() []string {
 	return rows
 }
 
-// phaseStats is one phase's scalar demand: what was offered, issued when, and how each ended.
+// phaseStats is one phase's scalar demand: what was offered, issued when, how each ended, and
+// what each broker-unreachable answer's cause was.
 type phaseStats struct {
 	name       string
 	start, end time.Time
@@ -71,6 +75,55 @@ type phaseStats struct {
 	inactive   atomic.Int64
 	other      atomic.Int64
 	maxLag     atomic.Int64
+	mu         sync.Mutex
+	causes     map[string]int
+}
+
+// addressText is an IPv4 address with its port, as a transport error names one: the port of a
+// connection's own end differs from one connection to the next.
+var addressText = regexp.MustCompile(`\b(\d{1,3}\.){3}\d{1,3}:\d+\b`)
+
+// unreachable counts one validation answered ciphertoken.ErrBrokerUnreachable under its cause:
+// the error's words after the sentinel's, the transport's error among them, with each address
+// written <addr>, so causes that differ by a connection's port alone count as one.
+func (s *phaseStats) unreachable(err error) {
+	cause := err.Error()
+	if _, after, found := strings.Cut(cause, ciphertoken.ErrBrokerUnreachable.Error()); found {
+		cause = strings.TrimPrefix(after, ": ")
+	}
+	if cause == "" {
+		cause = "no cause beyond the broker unreachable"
+	}
+	cause = addressText.ReplaceAllString(cause, "<addr>")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.causes == nil {
+		s.causes = map[string]int{}
+	}
+	s.causes[cause]++
+}
+
+// causeCount is one unreachable cause and how many validations it ended.
+type causeCount struct {
+	Cause string `json:"cause"`
+	Count int    `json:"count"`
+}
+
+// topCauses is the n most frequent unreachable causes, most frequent first.
+func (s *phaseStats) topCauses(n int) []causeCount {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	counted := make([]causeCount, 0, len(s.causes))
+	for cause, count := range s.causes {
+		counted = append(counted, causeCount{Cause: cause, Count: count})
+	}
+	slices.SortFunc(counted, func(a, b causeCount) int {
+		if a.Count != b.Count {
+			return b.Count - a.Count
+		}
+		return strings.Compare(a.Cause, b.Cause)
+	})
+	return counted[:min(n, len(counted))]
 }
 
 // renewalCall is one batch call of a renewer: its phase, whether it was held below its deadline,
@@ -240,8 +293,11 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 		}
 		return noFault
 	}
+	// Each process's scalar verifier introspects as Dispatch's and the listener's do, on a clone
+	// of http.DefaultTransport (newProductionTransport). The batch renewers keep the wide
+	// transport: no production consumer of the batch route exists in this tree to model.
 	for i, b := range []*broker{w.a, w.b} {
-		transport := newHolderTransport()
+		transport := newProductionTransport()
 		transport.inject = inject
 		for _, token := range w.samples {
 			transport.track(token)
@@ -452,6 +508,7 @@ func (w *tenfoldWorld) validate(ctx context.Context, done *sync.WaitGroup, n int
 		phase.inactive.Add(1)
 	case errUnreachable(err):
 		phase.unready.Add(1)
+		phase.unreachable(err)
 	default:
 		phase.other.Add(1)
 	}
@@ -550,12 +607,18 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 			fmt.Sprintf("%d offered (%.1f a second) over %s from %s, the latest issued %s after its moment",
 				offered, float64(offered)/span, steadyLength, stats.start.UTC().Format(time.RFC3339), lag.Round(time.Millisecond)),
 			map[string]any{"offered": offered, "offered_per_second": float64(offered) / span, "max_issue_lag_seconds": seconds(lag)})
+		causes := stats.topCauses(3)
+		named := make([]string, len(causes))
+		for i, c := range causes {
+			named[i] = fmt.Sprintf("%d: %s", c.Count, c.Cause)
+		}
 		w.rep.check("tenfold."+name+".scalar.completed", succeeded == scheduled && succeeded == offered,
 			"every scheduled unaffected validation is admitted within its 5 s deadline: 100% successful completion",
-			fmt.Sprintf("%d of %d admitted in time (%.1f a second); late %d, timeouts %d, broker unreachable %d, not active %d, other %d",
-				succeeded, offered, float64(succeeded)/span, stats.late.Load(), stats.timeouts.Load(), stats.unready.Load(), stats.inactive.Load(), stats.other.Load()),
+			fmt.Sprintf("%d of %d admitted in time (%.1f a second); late %d, timeouts %d, broker unreachable %d (most frequent causes: [%s]), not active %d, other %d",
+				succeeded, offered, float64(succeeded)/span, stats.late.Load(), stats.timeouts.Load(), stats.unready.Load(), strings.Join(named, "; "),
+				stats.inactive.Load(), stats.other.Load()),
 			map[string]any{"succeeded": succeeded, "succeeded_per_second": float64(succeeded) / span, "timeouts": stats.timeouts.Load(),
-				"unreachable": stats.unready.Load(), "not_active": stats.inactive.Load(), "late": stats.late.Load()})
+				"unreachable": stats.unready.Load(), "unreachable_causes": causes, "not_active": stats.inactive.Load(), "late": stats.late.Load()})
 
 		w.mu.Lock()
 		calls, positions, live, failures, slow := 0, 0, 0, 0, 0
