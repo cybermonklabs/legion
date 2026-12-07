@@ -541,8 +541,8 @@ func exportUnterminatedBlock() exportStateElement {
 	return exportStateElement{parts: []auditFixturePart{{exportPEMHeader, 1}, {"A ", 3 << 20}}, end: int64(len(exportPEMHeader)) + 6<<20, state: true}
 }
 
-// exportTrailingToken is an AWS-shaped token of 1 MiB that ends its string, with only " stop" after
-// it: knownCredential matches AKIA[A-Z0-9]{16,} greedily (credentialTokens in
+// exportTrailingToken is an AWS-shaped token of 1 MiB near its string's end, with only " stop"
+// after it: knownCredential matches AKIA[A-Z0-9]{16,} greedily (credentialTokens in
 // internal/cipher/audit/redact.go), so findKnown's one FindReaderIndex scan reads through the
 // token to the space in the string's last piece, which is the confirming scan exportPrefixTrace
 // counts.

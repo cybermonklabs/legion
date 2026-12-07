@@ -174,11 +174,15 @@ pages being encoded and written. A page that finds every place taken waits up to
 one. If none frees, the page is refused `429 RATE_LIMITED` with the same body and the same
 `Retry-After` as a listed caller whose address has spent its request bucket, so a caller retries
 the two alike. A page whose caller goes away while it waits is answered `503 REQUEST_ENDED` and
-counted `cancelled`, as every request whose caller went away is. Choose the bound and wait using
-measurements of the exporter beside continuous worst-case pages. Each pod keeps its own bound,
-so a fleet of N pods builds up to 3 × N pages at once. `cipher_grant_log_pages_building` and
-`cipher_grant_log_pages_refused_total` ([Metrics](#metrics)) read the pages building and the
-pages refused.
+counted `cancelled`, as every request whose caller went away is.
+The bound and wait are source constants: `GrantLogPageBound` and `GrantLogPageWait` in
+`packages/envoy/internal/cipher/api/handlers_grantlog.go`. No deployment setting changes them.
+A new value requires a measurement on the code it ships with.
+The measurement uses continuous pages at the admitted rate across a period that holds one 8-MiB audit row.
+The exporter must still deliver within two minutes and end each source transaction within ten seconds.
+Each pod keeps its own bound, so a fleet of N pods builds up to 3 × N pages at once.
+`cipher_grant_log_pages_building` and `cipher_grant_log_pages_refused_total` ([Metrics](#metrics))
+read the pages building and the pages refused.
 
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the

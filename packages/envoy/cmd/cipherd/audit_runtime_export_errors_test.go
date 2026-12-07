@@ -590,8 +590,10 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 		placement["fill_statements"] = fillStatements
 	}
 	mu.Unlock()
-	// After the fault fired, the round that met it reports it or moves the cursor within 20
-	// seconds; the evidence keeps whether it did, and native and old below judge what it did.
+	// After the fault fired, the round that met it must report it or move the cursor within 20
+	// seconds: noLaterObject below requires that settlement, since a count of created objects taken
+	// before the round ended cannot show that the round published nothing after the failed read.
+	// The evidence keeps whether it settled, and native and old below judge what it did.
 	settled := false
 	if hit {
 		settled = auditWait(20*time.Second, func() bool {
