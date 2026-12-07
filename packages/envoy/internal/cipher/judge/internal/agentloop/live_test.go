@@ -21,7 +21,7 @@
 //
 // Run the proof with:
 //
-//	go test -count=1 -tags modellive ./agentloop/ -run TestLive -v
+//	go test -count=1 -tags modellive ./internal/cipher/judge/internal/agentloop/ -run TestLive -v
 //
 // What the run prints is the evidence a person reads, so each test logs the reply it got, how many
 // model calls it took, what it consumed and what it cost. None of them logs the key, the gateway's

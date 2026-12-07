@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop"
 )
 
 // The judge's reply schema reaches its model with reason before verdict, so the model writes why

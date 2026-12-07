@@ -10,6 +10,10 @@ package main
 
 //ci:builds packages/envoy ./cmd/cipher CGO_ENABLED=0 GOOS=darwin TestTheAgentSecretsBinaryLinksItsListedModules requireModules' go list -deps . CGO_ENABLED=0 GOOS=darwin
 //ci:builds packages/envoy ./cmd/cipherd CGO_ENABLED=0 GOOS=linux TestTheBrokerBinaryLinksItsListedModules requireModules' go list -deps . in ../cipherd CGO_ENABLED=0 GOOS=linux
+//ci:reads packages/envoy/**/*.go TestAgentloopSitsUnderTheJudge runs go list ./... from packages/envoy (../..), which reads every package's imports, its test files' included
+//ci:reads packages/envoy/go.mod TestAgentloopSitsUnderTheJudge runs go list ./... from packages/envoy
+//ci:reads packages/envoy/go.sum TestAgentloopSitsUnderTheJudge runs go list ./... from packages/envoy
+//ci:reads go.work TestAgentloopSitsUnderTheJudge runs go list ./... from packages/envoy under the workspace go.work
 
 import (
 	"debug/buildinfo"
@@ -325,6 +329,68 @@ func isSDKModule(path string, sdks []string) bool {
 func TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules(t *testing.T) {
 	t.Parallel()
 	requireModules(t, "agent-secrets for linux without AWS", ".", agentSecretsModulesWithoutAWS, "CGO_ENABLED=0", "GOOS=linux", "GOFLAGS=-tags=cipher_no_aws")
+}
+
+// TestAgentloopSitsUnderTheJudge holds the model loop to the judge's own tree: the module has no
+// package at agentloop's old path and one at internal/cipher/judge/internal/agentloop, which Go's
+// internal rule lets only packages under internal/cipher/judge import. It lists every package of
+// the module with its imports, its tests' and its external tests' among them, as go list ./...
+// in the module's root prints them, and holds each package that imports the loop to the judge's
+// tree. Control: the judge itself imports the loop, so a listing that read no imports fails here
+// rather than finding no importer outside the tree.
+func TestAgentloopSitsUnderTheJudge(t *testing.T) {
+	t.Parallel()
+	const (
+		module = "github.com/sjawhar/envoy"
+		judge  = module + "/internal/cipher/judge"
+		loop   = judge + "/internal/agentloop"
+		old    = module + "/agentloop"
+	)
+	args := []string{"list", "-f", `{{.ImportPath}} {{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}`}
+	if overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY"); overlay != "" {
+		args = append(args, "-overlay", overlay)
+	}
+	list := exec.Command("go", append(args, "./...")...)
+	list.Dir = filepath.Join("..", "..")
+	out, err := list.Output()
+	if err != nil {
+		stderr := ""
+		if exit, ok := err.(*exec.ExitError); ok {
+			stderr = string(exit.Stderr)
+		}
+		t.Fatalf("go list ./... in %s: %v\n%s", list.Dir, err, stderr)
+	}
+	listed := false
+	var importers, outside []string
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		pkg := fields[0]
+		switch pkg {
+		case old:
+			t.Errorf("the module still has a package at %s, agentloop's old path", old)
+		case loop:
+			listed = true
+		}
+		if !slices.Contains(fields[1:], loop) {
+			continue
+		}
+		importers = append(importers, pkg)
+		if pkg != judge && !strings.HasPrefix(pkg, judge+"/") {
+			outside = append(outside, pkg)
+		}
+	}
+	if !listed {
+		t.Errorf("go list ./... lists no package %s", loop)
+	}
+	if !slices.Contains(importers, judge) {
+		t.Errorf("control: %s does not import %s, so the listing read no import of the loop; it found these importers: %q", judge, loop, importers)
+	}
+	if len(outside) > 0 {
+		t.Errorf("packages outside %s import %s: %q", judge, loop, outside)
+	}
 }
 
 // requireModules fails t unless the dependency modules listed by go list -deps for the command

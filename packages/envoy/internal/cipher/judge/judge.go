@@ -21,7 +21,7 @@
 // a refusal read Dispatch as every check does. A run whose checks pass reads what the reason
 // points at in Dispatch — the issue it names and the ask it cites — as data, and, if the machine
 // still shows the request pending (Runner.stillPending), puts each key it decides to one model
-// through packages/envoy/agentloop, in a call of its own (Runner.askEachKey): the call holds that
+// through internal/agentloop, in a call of its own (Runner.askEachKey): the call holds that
 // key's guidance as the instruction to follow, no other key's, and everything an agent wrote as
 // data to judge (D15). A request is granted only when every key's call grants; one that denies
 // refuses it. Grant is written with the approval itself, in one transaction, and deny with the
@@ -43,7 +43,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"

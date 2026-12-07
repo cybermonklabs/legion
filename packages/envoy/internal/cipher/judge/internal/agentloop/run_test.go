@@ -1597,7 +1597,8 @@ func TestTheEndpointComesFromTheRequestAndNeverTheEnvironment(t *testing.T) {
 	t.Setenv("ANTHROPIC_CUSTOM_HEADERS", environmentHeader+": yes")
 
 	openaiStandIn := newStandIn(t, openaiStream(openaiUsage{Input: 1, Output: 1}, "", openaiMessage("msg_1", "It says plum.")))
-	if result, err := Run(context.Background(), newFixture(t, openaiStandIn, OpenAIResponses, 1).req); err != nil || result.Fault != "" {
+	openai := newFixture(t, openaiStandIn, OpenAIResponses, 1)
+	if result, err := Run(context.Background(), openai.req); err != nil || result.Fault != "" {
 		t.Fatalf("the OpenAI run: %+v, %v", result, err)
 	}
 	anthropicStandIn := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 1, Output: 1}, anthropicText("It says plum.")))
@@ -1615,8 +1616,12 @@ func TestTheEndpointComesFromTheRequestAndNeverTheEnvironment(t *testing.T) {
 	if n := len(elsewhere.requests()); n != 0 {
 		t.Errorf("the environment's endpoint got %d requests, want none", n)
 	}
-	if got := openaiStandIn.requests()[0].header.Get("Authorization"); got != "Bearer standin-openai-token" {
-		t.Errorf("the OpenAI call's Authorization %q, want the request's token", got)
+	want, err := fileToken(openai.token)(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := openaiStandIn.requests()[0].header.Get("Authorization"); got != "Bearer "+want {
+		t.Errorf("the OpenAI call's Authorization %q, want the request's token %q from its file", got, want)
 	}
 	for _, c := range []struct {
 		kind Kind

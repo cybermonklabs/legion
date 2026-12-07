@@ -1125,10 +1125,10 @@ var JudgeSettings = []string{judgeModelURLSetting, judgeModelSetting, judgeModel
 // judgeModelProtocols are the wire protocols BROKER_JUDGE_MODEL_PROTOCOL takes, in the order
 // every refusal naming them uses. They are agentloop's four Run kinds — AnthropicMessages,
 // OpenAIResponses, OpenAIChat and AzureAnthropic, the Kind constants of
-// packages/envoy/agentloop/agentloop.go, where SystemOne is Decide's kind and no Run's — written
-// out here rather than imported: agentloop carries the Anthropic, OpenAI, Google and gRPC client
-// libraries with it, and config, which every broker command loads before anything else, imports
-// none of them. A value added there is added here.
+// packages/envoy/internal/cipher/judge/internal/agentloop/agentloop.go, where SystemOne is
+// Decide's kind and no Run's — written out here rather than imported: agentloop carries the
+// Anthropic, OpenAI, Google and gRPC client libraries with it, and config, which every broker
+// command loads before anything else, imports none of them. A value added there is added here.
 var judgeModelProtocols = []string{"anthropic-messages", "openai-responses", "openai-chat", "azure-anthropic"}
 
 // noUIToken is why BROKER_UI_TOKEN and its file are gone: the routes it authenticated take the
